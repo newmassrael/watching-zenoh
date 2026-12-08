@@ -845,8 +845,8 @@ def cmd_selftest() -> int:
                RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
                (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
         expect("the judgements read are the ones the packager's --release runs",
-               release_judgements() == {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS}
-               and "manual-translated" in release_judgements(), release_judgements())
+               release_judgements() == {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS},
+               release_judgements())
 
         def unrun(pops: dict) -> None:
             pops["judgements"] = set()

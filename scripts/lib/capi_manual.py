@@ -1,73 +1,72 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4979 (no register item) -- the pico C ABI library's manual, built from its sources and held
-to the interface it describes.
+"""R4979 (no register item) -- the reference facts of the pico C ABI library, exported as versioned
+data, and the renderer and judge of a manual made from them.
 
-## What it is
+## What this tree gives
 
-The manual a package of the pico C ABI library ships is one HTML file that opens with no network:
-a table of contents, a search, a light and a dark theme, and English and Korean behind one switch
-(English by default). Its sources are:
+The facts a manual of the library is made from, never written by hand: the units of every header a
+package ships ('zext.h', each header of 'zext/', 'zext_spi.h'), their declarations and comments, the
+codes of the errors header, the capabilities and the revision history of
+'docs/abi/capi-pico/register.toml', the limits and policies of 'deploy/wz-config.toml' and the
+schema of a message catalog. '--export OUT' writes them as one JSON document of the schema
+'deploy/capi-reference.schema.json' (EXPORT_SCHEMA), each text with the hash a translation of it is
+keyed by, so a manual kept elsewhere reads them at the commit it pins.
 
-- the hand-written pages, one Markdown file a page and a language, under
-  'crates/wz-capi-pico/package/manual/{en,ko}/', in the order 'manual.toml' gives;
-- the reference pages, never written by hand: one a header the package ships ('zext.h', each
-  header of 'zext/', 'zext_spi.h'), made from the declarations and their comments, the
-  capability table and the revision history made from 'docs/abi/capi-pico/register.toml';
-- the Korean of the reference, a catalog a header ('ko/reference/<page>.toml') whose entries are
-  keyed by the declaration and carry the hash of the English they translate.
-
-So the reference moves with every change of a header or of the register, and a page that names
-something the interface no longer has stops the commit that made it so.
-
-## Two judgements
-
-'--check' is the landing gate, and judges the English alone:
+'--check' with no manual is the landing gate, and judges the facts alone:
 
 - every public declaration of a shipped header ('zext_*', 'ZEXT_*', not 'zext_internal_*') has a
   comment: one above its block (the declarations with no blank line between them), one after it
   on its line, or, for the owned, loaned and moved types of a handle and its loan, move and drop
   functions, the comment of its owned type;
-- every 'zext_*' and 'ZEXT_*' a hand-written page names is in those headers, and every 'z_*',
-  'zp_*' and 'Z_*' in zenoh-pico's headers ('vendor/zenoh-pico/include'); a name ending in '*'
-  is a prefix that must name something;
-- 'manual.toml' lists every page there is and no page that is not; every link reaches a page and
-  a heading of it, every picture is there, every arm passage is closed;
-- the register and the catalogs read.
+- the register reads;
+- the export holds to its committed schema, and the schema to its version: its digest is the one
+  'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at
+  the merge base with origin/main keeps its digest, so a schema that changes takes the next version.
 
-'--check-translations' is the judgement of a release candidate: every page has its Korean, made
-from the English as it is now (the hash of the English page its first comment states), with the
-headings of the English and names and links that hold; every comment of the reference has its
-catalog entry made from the comment as it is now, and no entry translates what is gone. A page or
-an entry that is missing or stale is shown in the Korean manual as the English with a mark that
-its translation is pending, so a landing never waits on a translation, and a package of any commit
-carries a whole manual.
+## A manual
 
-A release is where the translation is judged: `pico_windows_package.py --release` refuses a package
-whose manual shows any such mark (`pending_marks`), the release judgement `manual-translated` that
-criterion C09 of docs/release-proof-pico-windows.md cites, so a release is cut only from a commit
-whose '--check-translations' passes, and that run names what is pending.
+A manual is its maker's, given as a directory ('--manual DIR'): its 'manual.toml', the hand-written
+pages, one Markdown file a page and a language under 'en/' and 'ko/', the Korean of the reference
+under 'ko/reference/' (a catalog a header, '<page>.toml', whose entries are keyed by the declaration
+and carry the hash of the English they translate), and its assets ('style.css', 'manual.js'). The
+reference pages are made from the facts above. '--build' renders one HTML file that opens with no
+network: a table of contents, a search, a light and a dark theme, and English and Korean behind one
+switch (English by default).
 
-## A package's own pages
+'--check --manual DIR' judges the English of that manual: every 'zext_*' and 'ZEXT_*' a page names
+is in the headers, and every 'z_*', 'zp_*' and 'Z_*' in zenoh-pico's headers
+('vendor/zenoh-pico/include'); a name ending in '*' is a prefix that must name something;
+'manual.toml' lists every page there is and no page that is not; every link reaches a page and a
+heading of it, every picture is there, every arm passage is closed.
+
+'--check-translations --manual DIR' is the judgement of a release candidate: every page has its
+Korean, made from the English as it is now (the hash of the English page its first comment states),
+with the headings of the English and names and links that hold; every comment of the reference has
+its catalog entry made from the comment as it is now, and no entry translates what is gone. A page
+or an entry that is missing or stale is shown in the Korean manual as the English with a mark that
+its translation is pending, so a build never waits on a translation; 'pico_windows_package.py
+--release' refuses a package whose manual shows any such mark ('pending_marks').
 
 '--extra DIR' adds the pages of another directory of the same shape (its 'manual.toml', 'en/',
-'ko/', 'img/'), each of its sections in a slot the core's 'manual.toml' declares, in the order of
-its 'order' within the slot; both judgements and '--build' take it. The core's text uses the core's
-default names, and a package writes its own over the finished file ('named_text' of
-'pico_windows_package.py'); no id, link or stored key of the file holds those names, so the
-renaming leaves every link working.
+'ko/', 'img/'), each of its sections in a slot the manual's 'manual.toml' declares, in the order of
+its 'order' within the slot. The text uses the library's default names, and a package writes its
+own over the finished file ('named_text' of 'pico_windows_package.py'); no id, link or stored key of
+the file holds those names, so the renaming leaves every link working.
 
-  python3 scripts/lib/capi_manual.py --check [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --check-translations [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --build OUT.html --arm multi|single [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --source-hash PAGE [--extra DIR]...
-  python3 scripts/lib/capi_manual.py --translation-skeleton PAGE
+  python3 scripts/lib/capi_manual.py --check
+  python3 scripts/lib/capi_manual.py --export OUT.json
+  python3 scripts/lib/capi_manual.py --check --manual DIR [--extra DIR]...
+  python3 scripts/lib/capi_manual.py --check-translations --manual DIR [--extra DIR]...
+  python3 scripts/lib/capi_manual.py --build OUT.html --arm multi|single --manual DIR [--extra DIR]...
+  python3 scripts/lib/capi_manual.py --source-hash PAGE --manual DIR [--extra DIR]...
+  python3 scripts/lib/capi_manual.py --translation-skeleton PAGE --manual DIR
   python3 scripts/lib/capi_manual.py --selftest
 
-Exit codes: 0 the manual holds (or was written); 1 findings, one a line, and '--build' writes
-nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's headers in a clone
-whose submodules were not checked out): not a pass.
+Exit codes: 0 the facts or the manual hold (or were written); 1 findings, one a line, and '--build'
+and '--export' write nothing; 2 usage, or a source the judgement needs and cannot read (zenoh-pico's
+headers in a clone whose submodules were not checked out, for a manual): not a pass.
 """
 
 from __future__ import annotations
@@ -78,6 +77,7 @@ import html
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -89,7 +89,15 @@ from wz_config import read_decl_toml  # noqa: E402
 import abi_register  # noqa: E402  (the register's reader, and what a revision says to a reader)
 
 ROOT = Path(__file__).resolve().parents[2]
-MANUAL = Path("crates/wz-capi-pico/package/manual")
+# The export of the reference facts (`--export`): its schema, whose `$id` names its version, and the
+# digest of the schema of each version, recorded once and never changed, so a schema that changes moves
+# its version (`schema_version_findings`).
+REFERENCE_SCHEMA = Path("deploy/capi-reference.schema.json")
+REFERENCE_VERSIONS = Path("deploy/capi-reference-versions.json")
+EXPORT_SCHEMA = "wz-capi-reference/1"
+CATALOG_SCHEMA = Path("deploy/message-catalog.schema.json")
+WORKSPACE_MANIFEST = Path("crates/Cargo.toml")
+ERRORS_HEADER = "zext/errors.h"
 INCLUDE = Path("crates/wz-capi-core/include")
 EXT_HEADER = "zext.h"
 EXT_DIR = "zext"
@@ -622,6 +630,7 @@ class Manual:
     pico: set
     assets: dict
     findings: list
+    directory: Path
 
     @property
     def order(self) -> list[str]:
@@ -644,9 +653,9 @@ def _labels(row: dict, where: str, findings: list[str]) -> dict:
     return labels
 
 
-def load_sections(root: Path, extras: list[Path]) -> tuple[dict, list[Section], list[str]]:
-    core = root / MANUAL
-    shown = f"{MANUAL.as_posix()}/manual.toml"
+def load_sections(root: Path, directory: Path, extras: list[Path]) -> tuple[dict, list[Section], list[str]]:
+    core = directory
+    shown = f"{shown_dir(root, core)}/manual.toml"
     data, findings = read_toml(core / "manual.toml", shown)
     if data is None:
         return {"en": "?", "ko": "?"}, [], findings
@@ -771,12 +780,11 @@ def read_catalog(path: Path, shown: str) -> tuple[dict, list[str]]:
     return entries, findings
 
 
-def load(root: Path, extras: list[Path] | tuple = ()) -> Manual:
-    """Everything the manual is made of. A source missing or malformed is a finding (and the
-    manual does not hold); zenoh-pico's headers missing is a Refusal."""
-    extras = [Path(e) for e in extras]
-    title, sections, findings = load_sections(root, extras)
-    pico = pico_names(root)
+def reference_facts(root: Path) -> tuple[list[Header], dict | None, list[str]]:
+    """The facts of the reference, made from the shipped headers and the register alone: the headers
+    read into their units, the register with its corrections applied (None when it does not read),
+    and what does not read."""
+    findings: list[str] = []
     headers: list[Header] = []
     for shown, path, page in header_paths(root):
         if not path.is_file():
@@ -785,6 +793,24 @@ def load(root: Path, extras: list[Path] | tuple = ()) -> Manual:
         units, more = parse_header(path.read_text(encoding="utf-8"), shown, page)
         findings += [f"{INCLUDE.as_posix()}/{f}" for f in more]
         headers.append(Header(shown, path, page, units))
+    try:
+        register = abi_register.corrected_register(root)
+    except abi_register.Refusal as err:
+        findings.append(str(err))
+        register = None
+    return headers, register, findings
+
+
+def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual:
+    """Everything the manual in `directory` (its manual.toml, en/, ko/, ko/reference/ and assets) is
+    made of, with the reference facts. A source missing or malformed is a finding (and the manual
+    does not hold); zenoh-pico's headers missing is a Refusal."""
+    directory = Path(directory)
+    extras = [Path(e) for e in extras]
+    title, sections, findings = load_sections(root, directory, extras)
+    pico = pico_names(root)
+    headers, register, more = reference_facts(root)
+    findings += more
     public: dict[str, str] = {}
     known: set[str] = set()
     for header in headers:
@@ -798,11 +824,7 @@ def load(root: Path, extras: list[Path] | tuple = ()) -> Manual:
         known.update(re.findall(r"\b(?:zext|ZEXT)_[A-Za-z0-9_]*", path.read_text(encoding="utf-8")))
     capabilities: list[dict] = []
     revisions: list[dict] = []
-    try:
-        register = abi_register.corrected_register(root)
-    except abi_register.Refusal as err:
-        findings.append(str(err))
-    else:
+    if register is not None:
         capabilities = register["rows"]
         revisions = [dict(row, summary=abi_register.shown_summary(register, row["revision"]))
                      for row in register["revisions"]]
@@ -828,18 +850,18 @@ def load(root: Path, extras: list[Path] | tuple = ()) -> Manual:
                 findings.append(f"{where}/en/{pid}.md: listed in manual.toml and missing")
             pages[pid] = Source(pid, origin, where, en.read_text(encoding="utf-8") if en.is_file() else None,
                                 ko.read_text(encoding="utf-8") if ko.is_file() else None)
-    for directory in [root / MANUAL] + extras:
-        where = shown_dir(root, directory)
-        for path in sorted((directory / "en").glob("*.md")) if (directory / "en").is_dir() else []:
-            if path.stem not in pages or pages[path.stem].origin != directory:
+    for book in [directory] + extras:
+        where = shown_dir(root, book)
+        for path in sorted((book / "en").glob("*.md")) if (book / "en").is_dir() else []:
+            if path.stem not in pages or pages[path.stem].origin != book:
                 findings.append(f"{where}/en/{path.name}: a page manual.toml does not list")
     catalogs: dict[str, dict] = {}
     catalog_files: dict[str, str] = {}
-    reference = root / MANUAL / "ko" / "reference"
+    reference = directory / "ko" / "reference"
     for page in [h.page for h in headers] + ["revisions"]:
         name = page[len(REF_PREFIX):] if page.startswith(REF_PREFIX) else page
         path = reference / f"{name}.toml"
-        shown = f"{MANUAL.as_posix()}/ko/reference/{name}.toml"
+        shown = f"{shown_dir(root, directory)}/ko/reference/{name}.toml"
         catalog_files[page] = shown
         if path.is_file():
             catalogs[page], more = read_catalog(path, shown)
@@ -848,14 +870,14 @@ def load(root: Path, extras: list[Path] | tuple = ()) -> Manual:
             catalogs[page] = {}
     assets: dict[str, str] = {}
     for asset in ASSETS:
-        path = root / MANUAL / asset
+        path = directory / asset
         if path.is_file():
             assets[asset] = path.read_text(encoding="utf-8")
         else:
-            findings.append(f"{MANUAL.as_posix()}/{asset}: missing")
+            findings.append(f"{shown_dir(root, directory)}/{asset}: missing")
             assets[asset] = ""
     return Manual(root, title, sections, pages, headers, capabilities, revisions, catalogs, catalog_files,
-                  public, sorted(known), pico, assets, findings)
+                  public, sorted(known), pico, assets, findings, directory)
 
 
 # ---------------------------------------------------------------------------
@@ -1404,10 +1426,10 @@ def translation_findings(manual: Manual) -> list[str]:
     for header in manual.headers:
         out += catalog_findings(manual, header.page, header.units, f"{INCLUDE.as_posix()}/{header.shown}")
     out += catalog_findings(manual, "revisions", revision_units(manual), REGISTER.as_posix())
-    reference = manual.root / MANUAL / "ko" / "reference"
+    reference = manual.directory / "ko" / "reference"
     known_files = set(manual.catalog_files.values())
     for path in sorted(reference.glob("*.toml")) if reference.is_dir() else []:
-        shown = f"{MANUAL.as_posix()}/ko/reference/{path.name}"
+        shown = f"{shown_dir(manual.root, manual.directory)}/ko/reference/{path.name}"
         if shown not in known_files:
             out.append(f"{shown}: translates no page")
     return unique(out)
@@ -1692,12 +1714,13 @@ def json_text(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True).replace("</", "<\\/")
 
 
-def build_html(arm: str, extras: list | tuple = (), root: Path = ROOT) -> str:
-    """The manual of the threading arm 'arm' ('multi' or 'single') as one HTML file, in the core's
-    default names. Findings of '--check' refuse it (Findings); a source it cannot read, Refusal."""
+def build_html(arm: str, directory: Path, extras: list | tuple = (), root: Path = ROOT) -> str:
+    """The manual in `directory` of the threading arm 'arm' ('multi' or 'single') as one HTML file,
+    in the core's default names. Findings of '--check' refuse it (Findings); a source it cannot
+    read, Refusal."""
     if arm not in ARMS:
         raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
-    manual = load(root, extras)
+    manual = load(root, directory, extras)
     findings = english_findings(manual)
     if findings:
         raise Findings(findings)
@@ -1747,18 +1770,211 @@ def skeleton(manual: Manual, page: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The export of the reference facts
+# ---------------------------------------------------------------------------
+
+
+def workspace_version(root: Path) -> str | None:
+    """The version of the workspace's crates ([workspace.package] of crates/Cargo.toml), or None."""
+    path = root / WORKSPACE_MANIFEST
+    if not path.is_file():
+        return None
+    match = re.search(r'(?ms)^\[workspace\.package\]$.*?^version\s*=\s*"([^"]+)"', path.read_text(encoding="utf-8"))
+    return match.group(1) if match else None
+
+
+def unit_fact(unit: Unit) -> dict:
+    return {"kind": unit.kind, "uid": unit.uid, "line": unit.line, "title": unit.title, "text": unit.doc,
+            "hash": unit.source, "under_section": unit.under_section,
+            "declarations": [{"names": list(d.names), "code": d.code, "line": d.line, "trailing": d.trailing,
+                              "guard": list(d.guard)} for d in unit.decls]}
+
+
+def error_facts(headers: list[Header]) -> list[dict]:
+    """The codes the errors header names by a value of its own: each `#define NAME (VALUE)` there, with
+    the unit whose text says what it is."""
+    out = []
+    for header in headers:
+        if header.shown != ERRORS_HEADER:
+            continue
+        for unit in header.units:
+            for decl in unit.decls:
+                for name in decl.names:
+                    found = re.search(rf"#\s*define\s+{re.escape(name)}\s+\(?\s*(-?\d+)\s*\)?", decl.code)
+                    if found:
+                        out.append({"name": name, "value": int(found.group(1)), "unit": unit.uid})
+    return out
+
+
+def config_facts(root: Path) -> dict:
+    """The limits and policies a build and a run's configuration state, as the declaration states them."""
+    data = read_decl_toml((root / "deploy" / "wz-config.toml").read_text(encoding="utf-8"))
+    limit_keys = ("id", "kconfig", "kind", "default", "range", "scope")
+    policy_keys = ("id", "kconfig", "kind", "choices", "default", "scope", "mutability")
+    def fact(row: dict, keys: tuple[str, ...]) -> dict:
+        text = str(row.get("help", "")).strip("\n")
+        return {**{key: row[key] for key in keys if key in row}, "help": text, "hash": short_hash(text)}
+    return {"limits": [fact(row, limit_keys) for row in data.get("limit", [])],
+            "policies": [fact(row, policy_keys) for row in data.get("policy", [])]}
+
+
+def export_document(root: Path) -> tuple[dict, list[str]]:
+    """The reference facts a manual is made from, as data of the schema `EXPORT_SCHEMA`: the version of
+    the library they are of, the units of every shipped header with the hash of each text, the codes
+    of the errors header, the capabilities and the revisions of the register, the limits and policies
+    of the declaration and the schema of a message catalog. Every text carries the hash a translation
+    of it is keyed by (`short_hash`), so a translation kept elsewhere is judged against this export
+    as the catalogs are (`catalog_findings`)."""
+    headers, register, findings = reference_facts(root)
+    findings += documentation_findings(headers, INCLUDE.as_posix())
+    revisions = [] if register is None else [
+        dict(row, summary=abi_register.shown_summary(register, row["revision"])) for row in register["revisions"]]
+    last = revisions[-1] if revisions else {}
+    catalog_text = (root / CATALOG_SCHEMA).read_text(encoding="utf-8")
+    doc = {
+        "schema": EXPORT_SCHEMA,
+        "version": {"workspace": workspace_version(root),
+                    "family": abi_register.PICO.name,
+                    "revision": last.get("revision"), "major": last.get("major"),
+                    "released_majors": [] if register is None else sorted(register.get("released", []))},
+        "headers": [{"path": header.shown, "page": header.page, "units": [unit_fact(u) for u in header.units]}
+                    for header in headers],
+        "errors": error_facts(headers),
+        "capabilities": [] if register is None else [dict(row) for row in register["rows"]],
+        "revisions": [{"revision": row["revision"], "major": row["major"],
+                       "summary": str(row["summary"]).strip("\n"),
+                       "hash": short_hash(str(row["summary"]).strip("\n"))} for row in revisions],
+        "config": config_facts(root),
+        "catalog": {"path": CATALOG_SCHEMA.as_posix(), "hash": short_hash(catalog_text),
+                    "schema": json.loads(catalog_text)},
+    }
+    return doc, findings
+
+
+def schema_findings(value: object, schema: dict, defs: dict, where: str = "$") -> list[str]:
+    """Where `value` breaks `schema`, of the part of JSON Schema the export's schema is written in:
+    $ref into $defs, type, const, enum, required, properties, additionalProperties and items."""
+    if "$ref" in schema:
+        return schema_findings(value, defs[schema["$ref"].rsplit("/", 1)[-1]], defs, where)
+    out: list[str] = []
+    kinds = schema.get("type")
+    if kinds is not None:
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        is_kind = {"object": lambda v: isinstance(v, dict), "array": lambda v: isinstance(v, list),
+                   "string": lambda v: isinstance(v, str), "boolean": lambda v: isinstance(v, bool),
+                   "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+                   "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+                   "null": lambda v: v is None}
+        if not any(is_kind[k](value) for k in kinds):
+            return [f"{where}: is not {' or '.join(kinds)}"]
+    if "const" in schema and value != schema["const"]:
+        out.append(f"{where}: is not {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        out.append(f"{where}: is not one of {schema['enum']}")
+    if isinstance(value, dict):
+        for key in schema.get("required", []):
+            if key not in value:
+                out.append(f"{where}: has no {key}")
+        props = schema.get("properties", {})
+        extra = schema.get("additionalProperties", True)
+        for key, item in value.items():
+            if key in props:
+                out += schema_findings(item, props[key], defs, f"{where}.{key}")
+            elif extra is False:
+                out.append(f"{where}: has {key}, which the schema does not name")
+            elif isinstance(extra, dict):
+                out += schema_findings(item, extra, defs, f"{where}.{key}")
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            out += schema_findings(item, schema["items"], defs, f"{where}[{index}]")
+    return out
+
+
+def git_show(root: Path, spec: str) -> str | None:
+    done = subprocess.run(["git", "show", spec], cwd=root, capture_output=True, text=True, encoding="utf-8")
+    return done.stdout if done.returncode == 0 else None
+
+
+def merge_base(root: Path) -> str | None:
+    done = subprocess.run(["git", "merge-base", "HEAD", "origin/main"], cwd=root, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def schema_version_findings(root: Path, base_versions: str | None) -> list[str]:
+    """The export's schema keeps its version honest: its `$id` is `EXPORT_SCHEMA`, the versions file
+    records the digest of the schema of every version and the newest is this one, the schema read now
+    is the digest recorded for its version (a schema changed under the version it had is a finding:
+    give it the next version and record its digest), and every version `base_versions` (the versions
+    file at the merge base with origin/main) records keeps its digest."""
+    out: list[str] = []
+    schema_path, versions_path = root / REFERENCE_SCHEMA, root / REFERENCE_VERSIONS
+    if not schema_path.is_file() or not versions_path.is_file():
+        return [f"{REFERENCE_SCHEMA.as_posix()} and {REFERENCE_VERSIONS.as_posix()} are the export's schema and "
+                "the record of its versions; one is missing"]
+    text = schema_path.read_text(encoding="utf-8")
+    try:
+        schema = json.loads(text)
+        versions = json.loads(versions_path.read_text(encoding="utf-8")).get("versions")
+    except (ValueError, AttributeError) as err:
+        return [f"{REFERENCE_SCHEMA.as_posix()} or {REFERENCE_VERSIONS.as_posix()} does not read: {err}"]
+    if schema.get("$id") != EXPORT_SCHEMA:
+        out.append(f"{REFERENCE_SCHEMA.as_posix()}: its $id is {schema.get('$id')!r}, and the export is "
+                   f"{EXPORT_SCHEMA!r}")
+    if not isinstance(versions, dict) or not versions or not all(
+            k.isdigit() and isinstance(v, str) for k, v in versions.items()):
+        return out + [f"{REFERENCE_VERSIONS.as_posix()}: versions is no object of version numbers and digests"]
+    number = EXPORT_SCHEMA.rsplit("/", 1)[-1]
+    if max(versions, key=int) != number:
+        out.append(f"{REFERENCE_VERSIONS.as_posix()}: the newest version recorded is {max(versions, key=int)}, "
+                   f"and the export is of version {number}")
+    digest = sha256(text)
+    if versions.get(number) != digest:
+        out.append(f"{REFERENCE_SCHEMA.as_posix()} reads {digest[:12]}, and version {number} was recorded "
+                   f"as {str(versions.get(number))[:12]}: a schema that changes takes the next version "
+                   f"(EXPORT_SCHEMA and its $id) and records its digest")
+    if base_versions is not None:
+        try:
+            before = json.loads(base_versions).get("versions") or {}
+        except (ValueError, AttributeError):
+            before = {}
+        for key, value in sorted(before.items()):
+            if versions.get(key) != value:
+                out.append(f"{REFERENCE_VERSIONS.as_posix()}: version {key} was recorded as {str(value)[:12]} "
+                           "at the merge base, and a recorded version never changes")
+    return out
+
+
+def reference_check(root: Path, base_versions: str | None) -> tuple[dict, list[str]]:
+    """What '--check' judges with no manual: the export and its findings, the export held to its
+    schema, and the schema's version."""
+    doc, findings = export_document(root)
+    findings += schema_version_findings(root, base_versions)
+    try:
+        schema = json.loads((root / REFERENCE_SCHEMA).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        schema = None
+    if isinstance(schema, dict):
+        findings += [f"the export: {f}" for f in schema_findings(doc, schema, schema.get("$defs", {}))]
+    return doc, unique(findings)
+
+
+# ---------------------------------------------------------------------------
 # The command
 # ---------------------------------------------------------------------------
 
-USAGE = ("usage: capi_manual.py --check | --check-translations | --build OUT --arm multi|single | "
-         "--source-hash PAGE | --translation-skeleton PAGE | --selftest, with --extra DIR... "
-         "(not with --selftest or --translation-skeleton)")
+USAGE = ("usage: capi_manual.py --check [--manual DIR [--extra DIR]...] | --export OUT | "
+         "--check-translations --manual DIR | --build OUT --arm multi|single --manual DIR | "
+         "--source-hash PAGE --manual DIR | --translation-skeleton PAGE --manual DIR | --selftest; "
+         "--extra DIR... goes with --manual")
+# The modes that read a manual, which --manual names: the reference facts alone are this tree's.
+NEEDS_MANUAL = ("--check-translations", "--build", "--source-hash", "--translation-skeleton")
 
 
-def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, list[Path]]:
+def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, Path | None, list[Path]]:
     mode: str | None = None
     value: str | None = None
     arm: str | None = None
+    manual: Path | None = None
     extras: list[Path] = []
     i = 0
     while i < len(argv):
@@ -1769,7 +1985,7 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, list[Path]
             mode = word
             i += 1
             continue
-        if word in ("--build", "--source-hash", "--translation-skeleton", "--arm", "--extra"):
+        if word in ("--build", "--export", "--source-hash", "--translation-skeleton", "--arm", "--extra", "--manual"):
             if i + 1 >= len(argv):
                 raise Refusal(f"{word} takes a value. {USAGE}")
             given = argv[i + 1]
@@ -1777,6 +1993,10 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, list[Path]
                 if arm is not None:
                     raise Refusal("--arm is given once")
                 arm = given
+            elif word == "--manual":
+                if manual is not None:
+                    raise Refusal("--manual is given once")
+                manual = Path(given)
             elif word == "--extra":
                 extras.append(Path(given))
             else:
@@ -1792,9 +2012,15 @@ def parse_args(argv: list[str]) -> tuple[str, str | None, str | None, list[Path]
         raise Refusal("--arm goes with --build, and --build with --arm")
     if arm is not None and arm not in ARMS:
         raise Refusal(f"--arm is one of {', '.join(ARMS)}, not {arm!r}")
-    if extras and mode in ("--selftest", "--translation-skeleton"):
+    if mode in NEEDS_MANUAL and manual is None:
+        raise Refusal(f"{mode} reads a manual: name its directory with --manual DIR")
+    if manual is not None and mode in ("--selftest", "--export"):
+        raise Refusal(f"--manual does not go with {mode}")
+    if extras and manual is None:
+        raise Refusal("--extra adds to a manual: name it with --manual DIR")
+    if extras and mode == "--translation-skeleton":
         raise Refusal(f"--extra does not go with {mode}")
-    return mode, value, arm, extras
+    return mode, value, arm, manual, extras
 
 
 def report(findings: list[str], out) -> int:
@@ -1808,13 +2034,27 @@ def run(argv: list[str], root: Path = ROOT, out=None, err=None) -> int:
     out = out or sys.stdout
     err = err or sys.stderr
     try:
-        mode, value, arm, extras = parse_args(argv)
+        mode, value, arm, directory, extras = parse_args(argv)
         if mode == "--selftest":
             return selftest()
-        for extra in extras:
-            if not (extra / "manual.toml").is_file():
-                raise Refusal(f"--extra {extra} holds no manual.toml")
-        manual = load(root, extras)
+        if mode in ("--check", "--export") and directory is None:
+            base = merge_base(root)
+            doc, findings = reference_check(
+                root, git_show(root, f"{base}:{REFERENCE_VERSIONS.as_posix()}") if base else None)
+            if findings:
+                return report(findings, out)
+            if mode == "--export":
+                write_atomically(Path(value), json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+                print(f"capi_manual: wrote {value} ({EXPORT_SCHEMA})", file=out)
+                return 0
+            units = sum(len(header["units"]) for header in doc["headers"])
+            print(f"capi_manual: the reference holds ({len(doc['headers'])} headers, {units} units, "
+                  f"{len(doc['revisions'])} revisions; {EXPORT_SCHEMA})", file=out)
+            return 0
+        for path in [directory] + extras:
+            if not (path / "manual.toml").is_file():
+                raise Refusal(f"{path} holds no manual.toml")
+        manual = load(root, directory, extras)
         if mode == "--check":
             findings = english_findings(manual)
             if findings:
@@ -1986,6 +2226,11 @@ FIXTURE_USE = "# Using it\n\nWhen the fixture is used.\n\n## Steps\n\n- one\n- t
 FIXTURE_KO_INDEX = ("# 개요\n\n시험용 라이브러리입니다.\n\n## 문\n\n" + BT + "zext_thing_open" + BT
                     + " 으로 엽니다. [단계](use.md#steps)를 봅니다.\n\n<!-- arm: multi-threaded -->\n다중 스레드.\n"
                     "<!-- arm: end -->\n<!-- arm: single-threaded -->\n단일 스레드.\n<!-- arm: end -->\n")
+# The directory the fixture's manual is laid in, as a package's own manual is: any directory.
+FIXTURE_BOOK = Path("book")
+FIXTURE_DECL = ("[[limit]]\nid = \"MAX_A\"\nkconfig = \"WZ_LIMIT_MAX_A\"\nkind = \"bound\"\ndefault = 4\n"
+                "scope = \"session\"\nhelp = '''\nThe most of a.\n'''\n\n[[policy]]\nid = \"b\"\nkind = \"bool\"\n"
+                "kconfig = \"WZ_POLICY_B\"\ndefault = \"off\"\nscope = \"session\"\nhelp = '''\nWhether b.\n'''\n")
 FIXTURE_KO_USE = "# 사용하기\n\n시험용 라이브러리를 사용할 때 읽습니다.\n\n## 단계\n\n- 하나\n- 둘\n"
 
 
@@ -2002,7 +2247,13 @@ def lay_fixture(root: Path) -> None:
     put(root / REGISTER, FIXTURE_REGISTER)
     put(root / PICO_INCLUDE / "zenoh-pico.h", FIXTURE_PICO)
     put(root / EXAMPLES / "demo.c", '#include "zext.h"\nconst char *port = getenv("ZEXT_EXAMPLE_PORT");\n')
-    manual = root / MANUAL
+    put(root / "deploy" / "wz-config.toml", FIXTURE_DECL)
+    put(root / CATALOG_SCHEMA, '{"title": "Message catalog", "type": "object"}\n')
+    put(root / WORKSPACE_MANIFEST, '[workspace.package]\nversion = "9.8.7"\n')
+    schema_text = (ROOT / REFERENCE_SCHEMA).read_text(encoding="utf-8")
+    put(root / REFERENCE_SCHEMA, schema_text)
+    put(root / REFERENCE_VERSIONS, json.dumps({"versions": {EXPORT_SCHEMA.rsplit("/", 1)[-1]: sha256(schema_text)}}))
+    manual = root / FIXTURE_BOOK
     put(manual / "manual.toml", FIXTURE_TOML)
     put(manual / "style.css", "body{}\n")
     put(manual / "manual.js", "void 0;\n")
@@ -2013,11 +2264,11 @@ def lay_fixture(root: Path) -> None:
 
 def translate_fixture(root: Path) -> None:
     """The Korean of every page and every comment, as made from the English now."""
-    manual = root / MANUAL
+    manual = root / FIXTURE_BOOK
     for pid, text in (("index", FIXTURE_KO_INDEX), ("use", FIXTURE_KO_USE)):
         english_text = (manual / "en" / f"{pid}.md").read_text(encoding="utf-8")
         put(manual / "ko" / f"{pid}.md", f"<!-- source-sha256: {sha256(english_text)} -->\n{text}")
-    loaded = load(root)
+    loaded = load(root, manual)
     for page in [h.page for h in loaded.headers] + ["revisions"]:
         units = (revision_units(loaded) if page == "revisions"
                  else next(h for h in loaded.headers if h.page == page).units)
@@ -2058,7 +2309,8 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         lay_fixture(root)
-        manual = load(root)
+        book = root / FIXTURE_BOOK
+        manual = load(root, book)
         header = next(h for h in manual.headers if h.page == "ref-a")
         kinds = [(u.kind, u.uid) for u in header.units]
         expect("a header reads as its intro, sections, notes and blocks, the C++ arm and internal "
@@ -2101,7 +2353,7 @@ def selftest() -> int:
             before = path.read_text(encoding="utf-8") if path.is_file() else None
             put(path, text)
             try:
-                m = load(root)
+                m = load(root, book)
                 return english_findings(m) + (translation_findings(m) if korean_too else [])
             finally:
                 if before is None:
@@ -2117,7 +2369,7 @@ def selftest() -> int:
                has(found, "zext/a.h:", "zext_thing_bare has no comment"), found)
         found = findings_with(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle, see below."))
         expect("a comment's change is no finding of the English", found == [], found)
-        index = root / MANUAL / "en" / "index.md"
+        index = book / "en" / "index.md"
         for bad, needle in (("Call " + BT + "zext_nothing" + BT + ".", "names zext_nothing"),
                             ("Call " + BT + "zext_none_*" + BT + ".", "a prefix of nothing"),
                             ("Call " + BT + "z_nothing" + BT + ".", "zenoh-pico's headers"),
@@ -2133,9 +2385,9 @@ def selftest() -> int:
             expect(f"a page with {bad!r} is a finding ({needle})", has(found, "en/index.md", needle), found)
         found = findings_with(index, FIXTURE_INDEX + "\nSet " + BT + "ZEXT_EXAMPLE_PORT" + BT + ".\n")
         expect("a name a shipped example defines is one a page may name", found == [], found)
-        found = findings_with(root / MANUAL / "en" / "extra.md", "# Extra\n")
+        found = findings_with(book / "en" / "extra.md", "# Extra\n")
         expect("a page manual.toml does not list is a finding", has(found, "extra.md", "does not list"), found)
-        found = findings_with(root / MANUAL / "manual.toml", FIXTURE_TOML.replace('"use"]', '"use", "gone"]'))
+        found = findings_with(book / "manual.toml", FIXTURE_TOML.replace('"use"]', '"use", "gone"]'))
         expect("a listed page that is missing is a finding", has(found, "gone.md", "missing"), found)
 
         found = findings_with(index, FIXTURE_INDEX + "\nMore words.\n", korean_too=True)
@@ -2143,15 +2395,15 @@ def selftest() -> int:
                has(found, "ko/index.md", "translates the English of")
                and not any("en/index.md" in f for f in found), found)
         put(index, FIXTURE_INDEX + "\nMore words.\n")
-        stale_site = render_site(load(root), "multi")
+        stale_site = render_site(load(root, book), "multi")
         put(index, FIXTURE_INDEX)
         ko_index = stale_site[stale_site.index('data-page="index" data-l="ko"'):]
         expect("a stale Korean page is shown as its English with the pending mark",
                "pending-page" in ko_index[:4000] and "Open with" in ko_index[:4000], ko_index[:300])
-        ko_path = root / MANUAL / "ko" / "index.md"
+        ko_path = book / "ko" / "index.md"
         ko_text = ko_path.read_text(encoding="utf-8")
         ko_path.unlink()
-        found = translation_findings(load(root))
+        found = translation_findings(load(root, book))
         put(ko_path, ko_text)
         expect("a page with no Korean is a translation finding", has(found, "ko/index.md", "no Korean page"), found)
         found = findings_with(ko_path, ko_text.replace("## 문", "### 문"), korean_too=True)
@@ -2162,17 +2414,17 @@ def selftest() -> int:
         expect("a comment moved past its catalog entry is a translation finding",
                has(found, "a.toml", "zext_owned_thing_t translates the English of"), found)
         put(a_path, FIXTURE_A.replace("/* A handle, opaque.", "/* A handle, see below."))
-        site = render_site(load(root), "multi")
+        site = render_site(load(root, book), "multi")
         put(a_path, FIXTURE_A)
         ko_ref = site[site.index('data-page="ref-a" data-l="ko"'):]
         expect("a stale catalog entry is shown as its English with the pending mark",
                "A handle, see below." in ko_ref and UI["ko"]["pending"] in ko_ref)
-        whole = pending_marks(render_site(load(root), "multi"))
+        whole = pending_marks(render_site(load(root, book), "multi"))
         expect("a stale page and a stale entry each add one mark a release reads, and nothing else "
                "of a site counts as one",
                pending_marks(stale_site) == whole + 1 and pending_marks(site) == whole + 1,
                (whole, pending_marks(stale_site), pending_marks(site)))
-        catalog = root / MANUAL / "ko" / "reference" / "a.toml"
+        catalog = book / "ko" / "reference" / "a.toml"
         found = findings_with(catalog, catalog.read_text(encoding="utf-8")
                               + '\n[[entry]]\nid = "zext_gone"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
                               korean_too=True)
@@ -2185,7 +2437,7 @@ def selftest() -> int:
         put(extra / "manual.toml", 'schema = "wz-manual/1"\n\n[[section]]\nid = "late"\nen = "Late"\nko = "나중"\n'
                                    'slot = "after-start"\norder = 2\npages = ["second"]\n\n[[section]]\nid = "early"\n'
                                    'en = "Early"\nko = "먼저"\nslot = "after-start"\norder = 1\npages = ["first"]\n')
-        joined = load(root, [extra])
+        joined = load(root, book, [extra])
         expect("a directory's sections take their slot in their order",
                [s.sid for s in joined.sections] == ["start", "early", "late", "reference"]
                and english_findings(joined) == [], ([s.sid for s in joined.sections], english_findings(joined)))
@@ -2199,7 +2451,7 @@ def selftest() -> int:
             put(extra / "manual.toml", (extra / "manual.toml").read_text(encoding="utf-8")
                 .replace('slot = "after-start"\norder = 1', text.replace("order = 2", 'slot = "after-start"\norder = 2')
                          if text == "order = 2" else text + "\norder = 1"))
-            found = english_findings(load(root, [extra]))
+            found = english_findings(load(root, book, [extra]))
             expect(f"a directory's section with {text} is a finding", has(found, needle), found)
             put(extra / "manual.toml", 'schema = "wz-manual/1"\n\n[[section]]\nid = "late"\nen = "Late"\nko = "나중"\n'
                                        'slot = "after-start"\norder = 2\npages = ["second"]\n\n[[section]]\nid = "early"\n'
@@ -2208,28 +2460,90 @@ def selftest() -> int:
             put(extra / "manual.toml", f'schema = "wz-manual/1"\n\n[[section]]\nid = "x"\nen = "X"\nko = "X"\n'
                                        f'slot = "after-start"\norder = 1\npages = ["{pid}"]\n')
             put(extra / "en" / f"{pid}.md", "# X\n")
-            found = english_findings(load(root, [extra]))
+            found = english_findings(load(root, book, [extra]))
             expect(f"a directory's page {pid} is a finding ({needle})", has(found, needle), found)
         put(extra / "manual.toml", 'schema = "wz-manual/1"\n\n[title]\nen = "x"\nko = "x"\n')
-        expect("a directory may not name the title", has(english_findings(load(root, [extra])), "core manual's alone"))
+        expect("a directory may not name the title", has(english_findings(load(root, book, [extra])), "core manual's alone"))
 
         out_path = root / "out" / "manual.html"
         sink = open(os.devnull, "w", encoding="utf-8")
+        with_book = ["--manual", str(book)]
         try:
-            expect("--check of the clean fixture exits 0", run(["--check"], root, sink, sink) == 0)
-            expect("--build writes the file", run(["--build", str(out_path), "--arm", "multi"], root, sink, sink) == 0
+            expect("--check of the clean fixture's manual exits 0", run(["--check"] + with_book, root, sink, sink) == 0)
+            expect("--build writes the file",
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink) == 0
                    and out_path.is_file())
             out_path.unlink()
             put(index, FIXTURE_INDEX + "\n" + BT + "zext_nothing" + BT + "\n")
             expect("--build of a broken manual exits 1 and writes nothing",
-                   run(["--build", str(out_path), "--arm", "multi"], root, sink, sink) == 1 and not out_path.exists())
-            expect("--check of it exits 1", run(["--check"], root, sink, sink) == 1)
+                   run(["--build", str(out_path), "--arm", "multi"] + with_book, root, sink, sink) == 1
+                   and not out_path.exists())
+            expect("--check of it exits 1", run(["--check"] + with_book, root, sink, sink) == 1)
+            expect("--check with no manual judges the reference alone, which a broken page does not move",
+                   run(["--check"], root, sink, sink) == 0)
             put(index, FIXTURE_INDEX)
-            for argv in (["--build", str(out_path)], ["--check", "--arm", "multi"], ["--frob"], [],
-                         ["--build", str(out_path), "--arm", "both"], ["--check", "--extra", str(root / "none")]):
+            for argv in (["--build", str(out_path)] + with_book, ["--check", "--arm", "multi"], ["--frob"], [],
+                         ["--build", str(out_path), "--arm", "both"] + with_book,
+                         ["--check", "--extra", str(root / "none")],
+                         ["--check", "--manual", str(root / "none")],
+                         ["--build", str(out_path), "--arm", "multi"], ["--check-translations"],
+                         ["--export", str(root / "x.json")] + with_book):
                 expect(f"{argv} is a usage error (2)", run(argv, root, sink, sink) == 2)
+            exported = root / "out" / "reference.json"
+            expect("--export writes the reference facts", run(["--export", str(exported)], root, sink, sink) == 0
+                   and json.loads(exported.read_text(encoding="utf-8"))["schema"] == EXPORT_SCHEMA)
+            doc = json.loads(exported.read_text(encoding="utf-8"))
+            unit = next(u for h in doc["headers"] if h["page"] == "ref-a" for u in h["units"]
+                        if u["uid"] == "zext_owned_thing_t")
+            expect("an exported unit carries the hash a catalog entry of it is keyed by",
+                   unit["hash"] == next(u for h in load(root, book).headers if h.page == "ref-a" for u in h.units
+                                        if u.uid == "zext_owned_thing_t").source, unit)
+            expect("the export states the version and the facts of the tree",
+                   doc["version"] == {"workspace": "9.8.7", "family": abi_register.PICO.name, "revision": 2,
+                                      "major": 1, "released_majors": []}
+                   and [r["summary"] for r in doc["revisions"]] == ["The first revision, with " + BT
+                                                                     + "zext_thing_open" + BT + ".",
+                                                                     "The second, as corrected."]
+                   and [row["id"] for row in doc["config"]["limits"]] == ["MAX_A"]
+                   and doc["config"]["policies"][0]["help"] == "Whether b."
+                   and doc["catalog"]["schema"]["title"] == "Message catalog", doc["version"])
+            schema = json.loads((root / REFERENCE_SCHEMA).read_text(encoding="utf-8"))
+            expect("the export holds to its committed schema, and a fact the schema does not name breaks it",
+                   schema_findings(doc, schema, schema["$defs"]) == []
+                   and has(schema_findings(dict(doc, extra=1), schema, schema["$defs"]), "$: has extra")
+                   and has(schema_findings(dict(doc, errors=[{"name": "X", "value": "1", "unit": "u"}]), schema,
+                                           schema["$defs"]), "$.errors[0].value: is not integer"))
+            versions = root / REFERENCE_VERSIONS
+            recorded = versions.read_text(encoding="utf-8")
+            schema_path = root / REFERENCE_SCHEMA
+            schema_text = schema_path.read_text(encoding="utf-8")
+            expect("a schema read as its version was recorded holds, at a base that recorded it so",
+                   schema_version_findings(root, recorded) == [] and schema_version_findings(root, None) == [])
+            put(schema_path, schema_text.replace('"title"', '"title" ', 1))
+            changed = schema_version_findings(root, None)
+            expect("a schema that changed under its version is a finding, and --check exits 1",
+                   has(changed, "a schema that changes takes the next version")
+                   and run(["--check"], root, sink, sink) == 1, changed)
+            put(versions, json.dumps({"versions": {"1": sha256(schema_path.read_text(encoding="utf-8"))}}))
+            moved = schema_version_findings(root, recorded)
+            expect("a recorded version's digest written over is a finding against the merge base",
+                   has(moved, "version 1 was recorded as", "never changes"), moved)
+            put(versions, json.dumps({"versions": {"1": sha256(schema_text), "2": "f" * 64}}))
+            ahead = schema_version_findings(root, recorded)
+            expect("a version recorded past the export's is a finding",
+                   has(ahead, "the newest version recorded is 2"), ahead)
+            put(schema_path, schema_text)
+            put(versions, recorded)
+            errors = error_facts([Header(ERRORS_HEADER, root, "ref-errors", parse_header(
+                "/* The codes. */\n\n/* Gone. */\n#define ZEXT_ERR_GONE (-140)\n#define ZEXT_ERR_LATE (-141) /* late */\n",
+                ERRORS_HEADER, "ref-errors")[0])])
+            expect("the errors header's codes are read with their values and units",
+                   [(e["name"], e["value"]) for e in errors] == [("ZEXT_ERR_GONE", -140), ("ZEXT_ERR_LATE", -141)],
+                   errors)
             (root / PICO_INCLUDE / "zenoh-pico.h").unlink()
-            expect("no zenoh-pico header is exit 2, not a pass", run(["--check"], root, sink, sink) == 2)
+            expect("no zenoh-pico header is exit 2 for a manual, not a pass",
+                   run(["--check"] + with_book, root, sink, sink) == 2)
+            expect("the reference is judged without zenoh-pico's headers", run(["--check"], root, sink, sink) == 0)
         finally:
             sink.close()
 

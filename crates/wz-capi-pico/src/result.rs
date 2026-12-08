@@ -680,7 +680,7 @@ mod tests {
         }
     }
 
-    /// E1: every code a door's text or a page of the package's manual names is defined: in
+    /// E1: every code a door's text or the package's usage notes name is defined: in
     /// `zext/errors.h`, or by zenoh-pico's public header; a family named by its prefix (`ZEXT_ERR_LINK_*`) has a member. zenoh-pico's
     /// reserved spelling (`_Z_ERR_*`) is `zext/errors.h`'s alone, which says what each alias
     /// stands for. Turned red by a header that names a code the table does not define.
@@ -696,11 +696,6 @@ mod tests {
         for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
             texts.push(entry.unwrap().path());
         }
-        let pages = texts.len();
-        for entry in std::fs::read_dir(crate_dir().join("package/manual/en")).unwrap() {
-            texts.push(entry.unwrap().path());
-        }
-        assert!(texts.len() > pages, "the manual's pages were read");
         let mut named = 0;
         for path in &texts {
             let text = read(path);
