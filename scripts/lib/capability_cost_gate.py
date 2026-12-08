@@ -702,9 +702,10 @@ ROUTER_NODE = r"drive::router_node::"
 # cooperative build without the feature does not instantiate. The witness names the cooperative
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
-# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), which a build with
-# `gossip` holds and one without it does not link.
-GOSSIP_CORE = r"wz_router_core::gossip::GossipCore\b"
+# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), held as its table over
+# a store of rows (`gossip::rows::GossipTable`, 708f21c070), which a build with `gossip` holds and
+# one without it does not link.
+GOSSIP_CORE = r"\bwz_router_core::gossip::rows::GossipTable<"
 # The cooperative engine's groups joined on the host's sockets (`wz-capi-coop`'s `group-host`),
 # named wherever a group's drive is instantiated over them: what a cooperative build with
 # `multicast-transport` has and the tokio engine's `MULTICAST` is not.
@@ -4409,7 +4410,8 @@ def cmd_selftest() -> int:
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
                       "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
                       "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
-        (GOSSIP_CORE, "<wz_router_core::gossip::GossipCore>::graph_text"),
+        (GOSSIP_CORE, "<wz_router_core::gossip::rows::GossipTable<"
+                      "wz_router_core::gossip::rows::GrowingGossipStore>>::write_entry"),
         (COOP_GROUP, "<wz_capi_coop::host_group::HostGroups<S> as "
                      "wz_runtime_coop::group_transport::GroupJoiner>::join"),
         (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
