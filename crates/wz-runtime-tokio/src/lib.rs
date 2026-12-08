@@ -741,7 +741,7 @@ pub use wz_admin::adminspace;
 /// (`plugin_version!()`) and `v` with the tree's git description, or with that version where
 /// the build has no git (`plugin_long_version!()`). Every crate of this workspace takes the
 /// workspace's version and a git description is the tree's, so this crate's two are the ones
-/// the bridge's crate states as well (`wz_rest::RestAdmin::plugin_record`).
+/// the bridge's crate states as well, as the plugin of its session's node (`wz_rest::admin`).
 #[cfg(feature = "adminspace-plugins-handlers")]
 pub fn compiled_plugins() -> Vec<wz_admin::adminspace::AdminPlugin> {
     use wz_admin::adminspace::{AdminPlugin, AdminPluginState};
@@ -779,8 +779,9 @@ const PLUGIN_LONG_VERSION: &str = env!("WZ_PLUGIN_LONG_VERSION");
 /// A wz "plugin" is a cargo-feature/subsystem, so this list IS the registry: an
 /// empty one (the admin surface compiled, no subsystem) is valid and means what it
 /// says. `rest` is spelled here and as `wz_rest::admin::PLUGIN_ID` there, because
-/// `wz-rest` sits ABOVE this crate and cannot be named from it; the join is held by
-/// a test in `wz-rest`, which is the only crate that can see both spellings.
+/// `wz-rest` sits ABOVE this crate and cannot be named from it; both are upstream's
+/// `RestPlugin::DEFAULT_NAME` (`plugins/zenoh-plugin-rest/src/lib.rs` @
+/// `const DEFAULT_NAME: &'static str = "rest";`).
 #[cfg(feature = "adminspace-plugins-handlers")]
 fn compiled_plugin_ids() -> Vec<&'static str> {
     let mut ids = Vec::new();
@@ -820,11 +821,10 @@ pub fn compiled_plugins_dyn(storage_started: bool) -> Vec<wz_admin::adminspace::
 
     // The SAME membership [`compiled_plugins`] reports, with the one subsystem this
     // builder is told about promoted. `rest` is not promoted here and must not be:
-    // whether the bridge is accepting is a fact only the bridge holds, and it hands
-    // the host a whole `Started` record through `wz_rest::RestAdmin::plugin_record`
-    // to fold over this one. Adding a second bool here would ask the host to keep a
-    // flag in step with something it does not own, which is the shape
-    // `RestAdmin` exists to refuse.
+    // whether the bridge is accepting is a fact only the bridge holds, and it reports
+    // it as a started plugin of the Rust API's node (`wz_rest::admin`), not to this
+    // registry. Adding a second bool here would ask the host to keep a flag in step
+    // with something it does not own.
     let mut plugins = compiled_plugins();
     if storage_started {
         if let Some(sm) = plugins.iter_mut().find(|p| p.id == "storage_manager") {
@@ -912,7 +912,7 @@ mod compiled_plugins_tests {
 
     // The DYNAMIC builder promotes the ONE subsystem it is told about and leaves
     // every other member alone. `rest` in particular must stay `Loaded` here: its
-    // running state is the bridge's to report (`wz_rest::RestAdmin`), and a builder
+    // running state is the bridge's to report (`wz_rest::admin`), and a builder
     // that guessed it would be reporting a port nobody is listening on.
     #[cfg(feature = "adminspace-config-hotreload")]
     #[test]

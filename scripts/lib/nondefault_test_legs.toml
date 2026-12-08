@@ -3641,11 +3641,10 @@
 # green over tests nothing compiled.
 # MEASURED before widening, per this block's own rule: `cargo test -p wz-rest
 # --features rest-sse-subscribe,adminspace-plugins-handlers` = 21 passed /
-# 0 failed, 11s. Ten of those seconds are one test: `rest_admin_plugin_e2e`
-# asks the bridge about itself, and the admin GET is also routed to the far
-# face, which has no matching queryable and never finals — so the query is
-# reaped at the bridge's own `QUERY_TIMEOUT_MS`. Upstream's plugin issues its
-# GET the same way; the cost is the shape of a REST admin GET, not a stall.
+# 0 failed, 11s. Ten of those seconds were one test, `rest_admin_plugin_e2e`,
+# whose admin GET was also routed to a far face that never finals. The test now
+# asks the bridge's own node, which has no far face, so it is not reaped at the
+# bridge's `QUERY_TIMEOUT_MS`; not measured since.
 "wz-rest:*:8749a640" = "wz-rest|hook||"
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
