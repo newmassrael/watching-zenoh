@@ -433,7 +433,7 @@ enum Round {
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 86] = [
+    const ALL: [Round; 91] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -737,7 +737,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 94] = [
+const FAMILIES: [(&str, Round, Part); 99] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
