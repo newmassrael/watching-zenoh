@@ -315,6 +315,14 @@ config WZ_CAP_LINK_FACTS
 	  Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LINK_ACCESSORS
+	bool "link-accessors"
+	default n
+	select WZ_CAP_CONNECTIVITY
+	help
+	  z_link_interfaces, z_link_group and z_link_reliability answer the link's facts in place of pico's stubs.
+	  Exported by: pico.
+
 config WZ_CAP_ADMIN_SPACE
 	bool "admin-space"
 	default n

@@ -1472,6 +1472,21 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors)."
 
+# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
+# `z_link_reliability`) answer what the link said: its NICs asked back of the session while the
+# link stands, a member's group, a unicast link's reliability. Off in the pico preset, where each
+# answers as zenoh-pico's stub does; no door is added, and the link value keeps nothing beyond
+# zenoh-pico's layout.
+[[capability]]
+id = "link-accessors"
+kconfig = "WZ_CAP_LINK_ACCESSORS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "z_link_interfaces, z_link_group and z_link_reliability answer the link's facts in place of pico's stubs."
+
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
 # `@/<zid>/pico/**` documents, and the open options' `auto_start_admin_space`. pico's CMake

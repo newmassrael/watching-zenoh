@@ -13,9 +13,9 @@
 //! as its handshake completes (`FaceLinks::bring_up_with`), with the identity that handshake gave it,
 //! and down as its link is lost (`FaceLinks::lose_face_link`); an OAM a face reads is handed to the
 //! gossip as its records are dispatched, walked where its frame lies. What the gossip owes is
-//! carried out by the session's own turn once its lock is let go of (`CoopEngine::session_turn`):
+//! carried out by the session's own turn once its lock is let go of (`Session::session_turn`):
 //! each list sent on its face as a reliable OAM, each node it names dialled as a face of its own
-//! beside the dial role's, as `CoopEngine::attach_face` dials one.
+//! beside the dial role's, as `Session::attach_face` dials one.
 
 use super::*;
 use core::fmt::Display;
@@ -242,7 +242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Carry out what the session's gossip answered, with the session's lock let go of and no
     /// face's slot held (`Self::session_turn`): each list sent on its face as a reliable OAM, and

@@ -176,6 +176,7 @@ fn empty_tables() -> Tables {
         commands: Some(Table::new()),
         packages: Some(Table::new()),
         parted: Some(Parted::new()),
+        tools: Some(Table::new()),
     }
 }
 
@@ -296,9 +297,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         shape, want,
         "G(t) is the dispatch table's lanes, each unit named by its id"
     );
-    // Red if a python argv list of constants, or one that reads the graph, is called opaque, or
-    // one whose package is computed is not, or if the computed build of a module G's script
-    // imports and never calls makes G opaque.
+    // Red if a python argv list, of constants or not, or one that reads the graph, is called
+    // opaque, or a shell call whose package is computed is not, or if the computed build of a
+    // module G's script imports and never calls makes G opaque.
     let opaque: Vec<String> = got
         .iter()
         .filter(|u| u.get("opaque") == Some(&J::Bool(true)))
@@ -306,11 +307,37 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .collect();
     assert_eq!(
         opaque,
-        ["O", "P"],
-        "only the lanes whose packages are computed are opaque"
+        ["O"],
+        "only the lane whose shell call's packages are computed is opaque"
+    );
+    let ctx = dg.context(&first, None).expect("the context");
+    let computed_p = dg.analyse(&ctx, "P", None).expect("an analysis");
+    let built: BTreeMap<String, BTreeSet<String>> = computed_p
+        .why
+        .builds
+        .iter()
+        .map(|(root, keys)| (root.clone(), keys.iter().cloned().collect()))
+        .collect();
+    let every: BTreeMap<String, BTreeSet<String>> = ctx
+        .base
+        .spaces
+        .iter()
+        .map(|(root, ws)| (root.clone(), ws.members.iter().cloned().collect()))
+        .collect();
+    // Red if an argv list whose package is computed builds less than every package of every
+    // workspace and every submodule: a change of a package it may build would keep its verdict.
+    assert!(
+        built == every
+            && ctx
+                .base
+                .gitlinks
+                .keys()
+                .all(|link| computed_p.links.contains_key(link)),
+        "an argv list whose package is computed builds every package and submodule of the tree: \
+         {:?}",
+        computed_p.why
     );
     // Red if `resolve_call` stops normalising the crates/-relative manifest it tries.
-    let ctx = dg.context(&first, None).expect("the context");
     let call = Call {
         sub: "test".into(),
         packages: vec![],
@@ -459,10 +486,10 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &data, "G") && !moved(&mut dg, &data, "C"),
         "a data file a lane's script names moves that lane"
     );
-    let declared = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    let globbed = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
     // Red if the `decl` globs leave the inputs.
     assert!(
-        moved(&mut dg, &declared, "G") && !moved(&mut dg, &declared, "C"),
+        moved(&mut dg, &globbed, "G") && !moved(&mut dg, &globbed, "C"),
         "a file a lane declares moves it"
     );
     let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
@@ -496,6 +523,23 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         !moved(&mut dg, &manifest, "C") && !moved(&mut dg, &manifest, "B"),
         "and no lane that builds in another workspace"
     );
+    let targeted = h.step(&[("crates/app/src/main.rs", Some("fn main() { }\n"))], &[]);
+    // Red if a lane that reads the graph lists a path cargo discovers a target by with its blob:
+    // a line of any test would move every lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &targeted, "C") && !moved(&mut dg, &targeted, "R"),
+        "a target's source moves the lane that builds it and not one that reads the graph"
+    );
+    let found_target = h.step(
+        &[("crates/core/tests/added.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    // Red if a path the graph reads for being there leaves the inputs: a target added would move
+    // no lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &found_target, "R"),
+        "a target added moves a lane that reads the graph"
+    );
     let body_text = RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)");
     let body = h.step(&[(RUNCI, Some(body_text.as_str()))], &[]);
     // Red if the spec holds run-ci.sh whole instead of the lane's own text.
@@ -519,7 +563,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         out.sort();
         out
     };
-    // O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+    // O is opaque and A reads the whole file (below): an edit of run-ci.sh moves both.
     let shared_text = runci_text
         .replace(
             "_fixture_helper() {",
@@ -539,7 +583,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     // Red if `function_closure` stops following a call, or follows one no lane makes.
     assert!(
         shared_text.matches("_fixture_shared").count() == 3
-            && movers(&mut dg, &shared) == ["A", "B", "C", "O", "P"],
+            && movers(&mut dg, &shared) == ["A", "B", "C", "O"],
         "a helper two lanes call moves exactly those two of the lanes that run definitions: {:?}",
         movers(&mut dg, &shared)
     );
@@ -555,7 +599,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a record");
     assert!(
         own_text != shared_text
-            && movers(&mut dg, &own) == ["A", "O", "P", "W"]
+            && movers(&mut dg, &own) == ["A", "O", "W"]
             && runci_of(&own_w).get("unit").and_then(J::as_str) == Some("definitions"),
         "a lane's own function moves that lane alone of the lanes that run definitions: {:?}",
         movers(&mut dg, &own)
@@ -749,6 +793,52 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         text.contains("crates/core/src/lib.rs") && text.starts_with("C: selected"),
         "explain names the input that moved: {text}"
     );
+    // Red if explain stops saying what made a moved file an input: a lane selected by a file it
+    // should not read would not say which reading took it.
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("    a source of the build in crates of ")
+                && l.ends_with(": crates/core/src/lib.rs")),
+        "explain says a moved file is a source of a package the lane builds: {text}"
+    );
+    let said_of = |dg: &mut Digester, step: &(String, String), unit: &str| {
+        dg.explain(&step.0, &step.1, unit, Some(reader))
+            .expect("an explanation")
+    };
+    let said = said_of(&mut dg, &data, "G");
+    // Red if a named file stops naming the text that names it, or the chain of texts that ran it.
+    assert!(
+        said.lines()
+            .any(|l| l == format!("    named by scripts/lib/gate.py <- {RUNCI}: deploy/table.json")),
+        "explain says which text names a moved file, and what ran that text: {said}"
+    );
+    let said = said_of(&mut dg, &globbed, "G");
+    // Red if a file the entry's glob holds is said to come from anything but that glob.
+    assert!(
+        said.lines().any(|l| l
+            == "    matched by docs/notes/**, which the lane's entry declares: docs/notes/a.md"),
+        "explain says which glob of the entry a moved file matches: {said}"
+    );
+    let said = said_of(&mut dg, &manifest, "R");
+    // Red if a manifest read for the graph is said to be read for anything else.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    read for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks about: \
+                 tool/Cargo.toml"
+            )),
+        "explain says a moved manifest is read for the graph a text asks cargo about: {said}"
+    );
+    let said = said_of(&mut dg, &found_target, "R");
+    // Red if a path the graph reads for being there is said to be read whole.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    there or not for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks \
+                 about: crates/core/tests/added.rs"
+            )),
+        "explain says a target added is read for being there: {said}"
+    );
     let text = dg
         .explain(&outside.0, &outside.1, "C", Some(reader))
         .expect("an explanation");
@@ -759,7 +849,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let sel = dg
         .select(&data.0, &data.1, Some(reader), &tables)
         .expect("a selection");
-    assert_eq!(sel, ["G", "O", "P"], "select is digest inequality");
+    assert_eq!(sel, ["G", "O"], "select is digest inequality");
 
     // A base with no declaration at all, and a head that adds it and moves one source.
     let bare = h.step(&[(lane_decl::DECL_PATH, None)], &[]);
@@ -820,7 +910,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a selection");
     assert_eq!(
         sel,
-        ["G", "O", "P"],
+        ["G", "O"],
         "a lane whose entry differs between the base and the head is selected"
     );
     let no_r = DECL_FIXTURE.replace(
@@ -833,7 +923,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .select(&whole.0, &whole.1, Some(reader), &tables)
         .expect("a selection");
     assert!(
-        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O", "P"],
+        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O"],
         "a lane the base's declaration has no entry for is read with the head's: {sel:?}"
     );
     let undeclared_runci = RUNCI_FIXTURE.to_string() + "run_layer X layer_c_app || overall=1\n";
@@ -873,6 +963,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         commands: Some(Table::new()),
         packages: Some(Table::new()),
         parted: Some(split_parted),
+        tools: Some(Table::new()),
     };
     let parted_text = RUNCI_FIXTURE.replace(
         "layer_b_build() {\n",
@@ -1515,7 +1606,24 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             let why = dg
                 .explain(&base, &head, id, Some(reader))
                 .expect("an explanation");
-            let moved: Vec<&str> = why.lines().skip(1).collect();
+            // That the dispatch script is an input whole says what the unit reads, not what moved:
+            // a change of the script would be a file changed. So does an opaque unit's reading of
+            // the whole tree, when what makes it opaque is a lane of the dispatch script it runs,
+            // which no reading of the tree bounds; any other reason is a finding.
+            let whole = format!("  {RUNCI} is an input whole: ");
+            let runs_a_lane = |l: &str| {
+                (l.starts_with("  opaque at ") || l.starts_with("  opaque (")) && {
+                    let reasons = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    reasons
+                        .split("; ")
+                        .all(|r| r.ends_with("runs another lane of run-ci.sh"))
+                }
+            };
+            let moved: Vec<&str> = why
+                .lines()
+                .skip(1)
+                .filter(|l| !l.starts_with(&whole) && !l.starts_with("    ") && !runs_a_lane(l))
+                .collect();
             let through = moved.iter().all(|l| {
                 l.starts_with("  files changed (") && {
                     let named = l.split_once("): ").map_or("", |(_, rest)| rest);
@@ -1634,6 +1742,36 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
 }
 
 #[test]
+fn digest_digests_gives_each_unit_its_digest_in_the_order_of_the_units() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let listed = dg
+        .digests(&first, Some(reader), &tables)
+        .expect("the digests");
+    let units = ids(&dg.lanes(&first, &tables, None, true).expect("units"));
+    let each: Vec<(String, String)> = units
+        .iter()
+        .map(|id| {
+            let value = dg.digest(&first, id, Some(reader), None).expect("a digest");
+            (id.clone(), value)
+        })
+        .collect();
+    // Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+    // than `digest`: the parity with the Python would compare other digests than the plan's.
+    assert_eq!(listed, each);
+    let distinct: BTreeSet<&String> = listed.iter().map(|(_, value)| value).collect();
+    assert!(distinct.len() > 1, "{listed:?}");
+}
+
+#[test]
 fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
     let (fx, first) = first_commit();
     let dg = Digester::new(fx.root());
@@ -1664,17 +1802,82 @@ fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
     let tables = empty_tables();
     let mut dg = Digester::new(fx.root());
     let ctx = dg.context(&first, None).expect("a context");
-    let found: Vec<usize> = [
-        ("crates/core/src", "G"),
-        ("crates/core/src", "B"),
-        ("crates/none", "G"),
+    let guarded: Vec<(usize, String)> = [
+        ("crates/core/src", &["G"][..]),
+        ("crates/core/src", &["G", "B"][..]),
+        ("crates/none", &["G"][..]),
     ]
     .iter()
-    .map(|(dir, unmoved)| guard_selection(&mut dg, &ctx, dir, unmoved, &tables).expect("a guard"))
+    .map(|(dir, unmoved)| {
+        let mut said: Vec<u8> = Vec::new();
+        let found =
+            guard_selection(&mut dg, &ctx, dir, unmoved, &tables, &mut said).expect("a guard");
+        (found, String::from_utf8(said).expect("text"))
+    })
     .collect();
-    // Red if the guard finds nothing where the unit it holds moves or no source is there to
-    // change, or finds something where the change moves units and leaves that one.
-    assert_eq!(found, vec![0, 1, 1]);
+    // Red if the guard finds nothing where a unit it holds unmoved moves or there is no source to
+    // change, finds something where a lane builds the sources and the units stay, or stops
+    // explaining a unit it finds moved.
+    assert_eq!(
+        guarded.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        vec![0, 1, 1],
+        "{guarded:?}"
+    );
+    assert!(
+        guarded[1]
+            .1
+            .contains("moves B, which reads no Rust source:\nB: selected")
+            && !guarded[1].1.contains("moves G")
+            && guarded[2].1.contains("has none"),
+        "{guarded:?}"
+    );
+}
+
+#[test]
+fn digest_origin_names_the_innermost_directory_and_the_reading_that_named_it() {
+    let reading = |text: &str, parent: &str| (text.to_string(), parent.to_string());
+    let held_dirs = Analysis {
+        runci: J::Dict(vec![("unit".into(), J::s("definitions"))]),
+        scripts: IndexMap::new(),
+        files: ["crates/a/tests/t.rs", "docs/x.md"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect(),
+        links: IndexMap::new(),
+        lock: vec![],
+        opaque: vec![],
+        views: BTreeMap::new(),
+        why: Origins {
+            named: [
+                (
+                    "crates".to_string(),
+                    vec![reading("scripts/lib/conf.py", "scripts/lib/doc.py")],
+                ),
+                (String::new(), vec![reading("tools/g.rs", "")]),
+            ]
+            .into_iter()
+            .collect(),
+            ..Origins::default()
+        },
+        via: [
+            ("scripts/lib/conf.py", "scripts/lib/other.py"),
+            ("scripts/lib/doc.py", RUNCI),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect(),
+    };
+    let no_graph = |_: &str| false;
+    // Red if `origin` stops naming the innermost directory that holds a path, or the reading
+    // that named it: the importer whose names reached it, not the first text that reached it.
+    assert_eq!(
+        origin(&held_dirs, "crates/a/tests/t.rs", &no_graph),
+        format!("under crates/, named by scripts/lib/conf.py <- scripts/lib/doc.py <- {RUNCI}")
+    );
+    assert_eq!(
+        origin(&held_dirs, "docs/x.md", &no_graph),
+        "under the whole tree, named by tools/g.rs"
+    );
 }
 
 #[test]

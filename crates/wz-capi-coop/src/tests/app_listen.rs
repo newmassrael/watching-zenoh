@@ -24,7 +24,7 @@ use wz_session_core::app_transport::{
 use super::client_config;
 use super::sim::{each_seed, Sim};
 use crate::tests::app_links;
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// The program's table of links, behind a lock of the test's own.
 struct Table(Mutex<AppLinkTable>);
@@ -66,7 +66,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
             Box::new(Taking),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        if let Err(refused) = CoopEngine::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
+        if let Err(refused) = Session::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
             panic!("a listener at the build's limits is refused: {refused:?}");
         }
     });
@@ -290,7 +290,7 @@ mod under_way {
     }
 
     /// A session the application drives, over the simulated world's clock.
-    type Held = crate::EngineHold<CoopEngine<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
+    type Held = crate::EngineHold<Session<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
 
     /// A session opened with `config` over a bound transport.
     fn open_with(
@@ -299,7 +299,7 @@ mod under_way {
         config: CoopConfig,
     ) -> Result<Held, OpenError> {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        CoopEngine::open(links, sim.clock(), sim.entropy(), config)
+        Session::open(links, sim.clock(), sim.entropy(), config)
     }
 
     /// A session that listens on `listen`, with `persistence`, over a bound transport: opened
@@ -498,14 +498,12 @@ mod under_way {
             ..client_config()
         };
         let sim = Sim::new(SEED);
-        let open_under = |transport: &Arc<AppTransport>,
-                          listen,
-                          value|
-         -> Result<Held, OpenError> {
-            let config = config(listen);
-            let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-            CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
-        };
+        let open_under =
+            |transport: &Arc<AppTransport>, listen, value| -> Result<Held, OpenError> {
+                let config = config(listen);
+                let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
+            };
 
         let (transport, asked, word) = bound_transport();
         assert!(
@@ -578,7 +576,7 @@ mod under_way {
                 &config.limits,
             ));
             let opened: Result<Held, OpenError> =
-                CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
+                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
             match opened {
                 Ok(engine) => {
                     assert!(starts, "{whatami:?} {value:?}: started alone");
@@ -738,7 +736,7 @@ mod under_way {
     /// The CONTROL is the same ask before the end, answered with no group counted, the group's
     /// join being under way. Turned red by an ask that reads the end off the session's release
     /// (`EngineHalf::released`), which a step's end leaves unwritten, or that answers what it walked
-    /// past an end (`CoopEngine::send_join_on_groups`).
+    /// past an end (`Session::send_join_on_groups`).
     #[cfg(feature = "group")]
     #[test]
     fn a_join_asked_of_a_session_a_step_ended_is_refused_as_after_its_close() {
@@ -806,7 +804,7 @@ mod under_way {
     /// group), by a session built on a join under way (`GroupPump::seat` not asking
     /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
-    /// `joins_groups`, or `CoopEngine::has_transport` answering for any group it was told).
+    /// `joins_groups`, or `Session::has_transport` answering for any group it was told).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_reported_joined_after_the_open_is_sent_its_join_then() {
@@ -1005,7 +1003,7 @@ mod under_way {
     /// link goes at the seam where the session read the stack's answer that it joined
     /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
-    /// a join again whose link did not open read as a lost group (`CoopEngine::group_turn` not
+    /// a join again whose link did not open read as a lost group (`Session::group_turn` not
     /// asking `Groups::group_link_judged`, or `GroupFace::seated` ending the group's open when
     /// the session is built), whose next join waits a second, and by a join counted as a transport before its
     /// first step (`GroupFace::joined`).
@@ -1170,7 +1168,7 @@ mod under_way {
     /// link did not open, where the open requires it; where it does not, and another group stands,
     /// the open goes on without it and joins the other. The CONTROL is the other group, joined
     /// once the program reports it. Turned red by an open that names no group for it
-    /// (`CoopEngine::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
+    /// (`Session::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
     /// and by a report the open does not judge before it returns.
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
@@ -1313,7 +1311,7 @@ mod under_way {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
         (move || config)
             .open_with(|input| {
-                CoopEngine::assemble(
+                Session::assemble(
                     links,
                     sim.clock(),
                     sim.entropy(),
@@ -1323,9 +1321,7 @@ mod under_way {
                     storage,
                 )
             })
-            .and_then(|engine| {
-                CoopEngine::open_assembled_until(engine, crate::OpenUntil::DialBegun)
-            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
     }
 
     /// The program reports the last dial of [`DIALLED_LATE`] it was asked for refused.
@@ -1531,8 +1527,8 @@ mod under_way {
     /// program reports the join up and a step sends its first JOIN, the group is the session's
     /// transport, so a write is taken and its put is sent on the group, and the step's report
     /// counts the group among the links up. The CONTROL is the write before the join. Turned red
-    /// by a write judged by the unicast faces alone (`CoopEngine::write_unlinked` reading
-    /// `faces_up`), and by a report that counts no group (`CoopEngine::links_up`).
+    /// by a write judged by the unicast faces alone (`Session::write_unlinked` reading
+    /// `faces_up`), and by a report that counts no group (`Session::links_up`).
     #[cfg(feature = "group")]
     #[test]
     fn a_session_that_only_joins_a_group_takes_a_write_once_the_group_is_joined() {

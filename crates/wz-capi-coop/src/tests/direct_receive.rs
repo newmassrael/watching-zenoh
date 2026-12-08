@@ -210,7 +210,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// peer's query pinned between two subscribers on its key is handed to the queryable alone, and a
 /// Push on that key to the subscribers alone, each kind's record to its own kind's callback. The
 /// CONTROL is every count before the records. Turned red by the hand-out's queryable arm making
-/// no call for a query's walk (`Walk::Query` in `CoopEngine::call_pinned`), a query's pin that
+/// no call for a query's walk (`Walk::Query` in `Session::call_pinned`), a query's pin that
 /// begins a call on a subscriber's row, or a Push's that begins one on a queryable's.
 #[cfg(feature = "queryable")]
 #[test]
@@ -420,7 +420,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
 /// reply to its get, each taking the session once (a Push none of its own in the one-lock form,
 /// whose step hands it the take the step is made under), a peer's query to its queryable, and a
 /// peer's token to the liveliness subscriber, whose Declare takes the session a second time, after its
-/// read, to pin the liveliness subscribers the token reaches (`CoopEngine::hand_peer_token`). The
+/// read, to pin the liveliness subscribers the token reaches (`Session::hand_peer_token`). The
 /// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
 /// session again for a kind (a lookup and a read each under a take of its own), or that reads a
 /// kind as nothing.
@@ -793,7 +793,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
 /// bring the answer to the router, as zenoh-pico's callback writes its answer in its put's own call.
 /// The CONTROL is the sample, handed once, and the put, which the session took. Turned red by a put
 /// from a callback held for a later read or handed to another thread rather than written on the
-/// link in its own call (`CoopEngine::wait_leg` and the link's send), which turns of the world
+/// link in its own call (`Session::wait_leg` and the link's send), which turns of the world
 /// alone never bring to the router.
 #[test]
 fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
@@ -1213,9 +1213,9 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
 /// and what falls due ends the set for a pass gathered whole. The
 /// CONTROLs are the reads the kept set served and the leg halfway to its deadline: still open.
 /// Turned red by a read on held input that leaves the look at the life or the pump's due work to
-/// the next read that waits (`CoopEngine::row_turn`), that still reads the clock for its wait
+/// the next read that waits (`Session::row_turn`), that still reads the clock for its wait
 /// (`link_wait`), or, on the kept set, that looks at the life all the same or never ends the set
-/// for a due (`CoopEngine::pass_on_kept`).
+/// for a due (`Session::pass_on_kept`).
 #[cfg(feature = "query")]
 #[test]
 fn reads_on_held_input_still_serve_what_falls_due() {
@@ -1533,7 +1533,7 @@ fn a_keep_alive_runs_no_bookkeeping() {
 /// whole, owes the link no turn of the replay, and holds no face's send place for one: a droppable
 /// publish on another thread would find that place held and be dropped. CONTROL: the look ran the
 /// bookkeeping. Turned red by a look that holds every face's send place for a replay turn that is
-/// not due (`replays` in `CoopEngine::look`).
+/// not due (`replays` in `Session::look`).
 #[test]
 fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     each_seed(|seed| {
@@ -1660,7 +1660,7 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
 /// A redeclare a callback asks for from inside the read's step tells the router the subscriber
 /// again: the replay's lap holds the link's send place, which the step does not hold, and nothing
 /// is left owed for a later read. Turned red by a lap handed no wire inside the step
-/// (`CoopEngine::live_on_link`), which tells nothing, or by a redeclare that counts no face.
+/// (`Session::live_on_link`), which tells nothing, or by a redeclare that counts no face.
 #[test]
 fn a_redeclare_inside_the_reads_step_is_told() {
     each_seed(|seed| {
@@ -1734,7 +1734,7 @@ fn an_operation_reaches_each_face_through_the_wire_it_holds() {
 /// Where the dial role's face is the only face, its place is held inside an operation, so a send
 /// to it under the session's lock is made through a held wire and never finds the place another
 /// holder has. Turned red by a hold of the dial role's face that takes no place
-/// (`CoopEngine::hold_dial`) or keeps it past the operation (`DialHeld`'s drop). A build that
+/// (`Session::hold_dial`) or keeps it past the operation (`DialHeld`'s drop). A build that
 /// takes more faces, or that keeps every value under the session's lock (`wz_one_lock`), holds
 /// none (its twin is `an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock`).
 #[cfg(not(any(wz_one_send_place, wz_one_lock, wz_face_places)))]
@@ -1765,8 +1765,8 @@ fn an_operation_holds_the_place_of_every_face_with_a_link() {
 /// free inside the operation and after it. Twin of
 /// `an_operation_reaches_each_face_through_the_wire_it_holds` and
 /// `an_operation_holds_the_place_of_every_face_with_a_link`. Turned red by an operation of that
-/// form that holds a face's place before the session's lock (`CoopEngine::live_on_link` or
-/// `CoopEngine::begin_plan` taking the dial role's or every face's), which a send then reaches
+/// form that holds a face's place before the session's lock (`Session::live_on_link` or
+/// `Session::begin_plan` taking the dial role's or every face's), which a send then reaches
 /// through its held wire and a try finds held, or by a `FaceTx::held_wire` of that form that
 /// answers a held wire.
 #[cfg(any(wz_one_send_place, wz_one_lock, wz_face_places))]
@@ -1796,8 +1796,8 @@ fn an_operation_holds_no_face_place_where_the_faces_share_the_sessions_lock() {
 /// An operation on a closed session runs nothing, and leaves the dial role's send place free:
 /// the hold of the place taken before the session is found closed is let go of with it, and
 /// where the faces share the session's lock as their one send place no place is taken. Turned
-/// red by a hold that runs the operation on a closed session (`CoopEngine::hold_dial` without
-/// `CoopEngine::live`), or that keeps the place it took.
+/// red by a hold that runs the operation on a closed session (`Session::hold_dial` without
+/// `Session::live`), or that keeps the place it took.
 #[test]
 fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
     each_seed(|seed| {
@@ -1823,7 +1823,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `CoopEngine::mark_faces_up`).
+/// `Session::mark_faces_up`).
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {
@@ -1846,7 +1846,7 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
 /// A callback of a record the read's step hands out finds the link's send place free: the step
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
-/// hands records out (`CoopEngine::walk` lending the place): the try finds it held.
+/// hands records out (`Session::walk` lending the place): the try finds it held.
 #[test]
 fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
     each_seed(|seed| {
@@ -1889,10 +1889,10 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
 /// row that holds none; each turned whole, or stepped with no look where its last look found it
-/// quiet (`CoopEngine::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
+/// quiet (`Session::row_turn`, with `threads` and `listen` or `group`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
-/// would (`DirectFace::init_at`, `CoopEngine::pump` over `CoopEngine::turned`).
+/// would (`DirectFace::init_at`, `Session::pump` over `Session::turned`).
 #[test]
 fn a_read_turns_every_face_once() {
     each_seed(|seed| {
@@ -1994,7 +1994,7 @@ const KEPT_ACROSS_READS: bool = cfg!(all(
 ));
 
 /// Whether a read steps a face with no look at its life, which it looks at only where its life's
-/// entry comes (`direct::CoopEngine::row_turn`): a build with threads that takes faces. Elsewhere
+/// entry comes (`direct::Session::row_turn`): a build with threads that takes faces. Elsewhere
 /// each read looks at the face it turns.
 const STEPS_WITH_NO_LOOK: bool = cfg!(all(
     feature = "threads",
@@ -2021,7 +2021,7 @@ fn kept_turns(takes: &crate::engine::Takes) -> usize {
 /// found the face ready: none here, where nothing arrives. Turned red by a read that takes the
 /// slot before its wait and again for its turn (two takes a read), as a read did while another
 /// could read beside it, or by a read on the kept set that reaches a face nothing made ready
-/// (`CoopEngine::kept_turn`).
+/// (`Session::kept_turn`).
 #[test]
 fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
     each_seed(|seed| {
@@ -2060,9 +2060,9 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// by the holder of the face's slot through the timers' bound, which a read of several faces waits
 /// for in their place, with no row held and none read. The session's link is up, so its pump is
 /// due at its keep-alive, never at no time. Turned red by an arm that writes its entry and lowers
-/// no bound (`CoopEngine::arm_pump`), a wait that reads a due other than the bound
-/// (`CoopEngine::wait_due`), or a step that leaves its pump's due unwritten
-/// (`CoopEngine::walk`).
+/// no bound (`Session::arm_pump`), a wait that reads a due other than the bound
+/// (`Session::wait_due`), or a step that leaves its pump's due unwritten
+/// (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
     each_seed(|seed| {
@@ -2084,7 +2084,7 @@ fn a_read_waits_for_the_due_its_faces_hold() {
 /// A burst of records read on a steady face reads the session's clock only as the reads that hand
 /// it out do, at most once for each read's wait, its quiet pass and its look at the one face's
 /// life: no reading belongs to a record, whose step arms its face's pump through the timers' bound
-/// and reads no clock. Turned red by a step that reads the clock (`CoopEngine::walk`), or a pass that reads it again for each due it serves. The CONTROLs:
+/// and reads no clock. Turned red by a step that reads the clock (`Session::walk`), or a pass that reads it again for each due it serves. The CONTROLs:
 /// every record of the burst is handed out, and the burst holds more records than its reads may
 /// read the clock.
 #[test]
@@ -2148,8 +2148,8 @@ fn a_message_reads_no_clock() {
 /// (`wz_one_lock`) takes none either: its links' due words and its own due are the target's
 /// atomic word, read with nothing held. Turned red
 /// by a wait that takes the session's lock before it reads the faces' facts
-/// (`CoopEngine::link_wait`), or by a pass on the kept set that takes it for a read on held input
-/// (`CoopEngine::pass_on_kept`).
+/// (`Session::link_wait`), or by a pass on the kept set that takes it for a read on held input
+/// (`Session::pass_on_kept`).
 #[test]
 fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
     each_seed(|seed| {

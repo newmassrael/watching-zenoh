@@ -24,7 +24,7 @@ use wz_capi_port::{
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 use wz_runtime_coop::ClockSource;
 
-use super::{lock, os, CoopEngine, CoopLinks, EngineHold, ProgramTaskRefused, ReadTask};
+use super::{lock, os, CoopLinks, EngineHold, ProgramTaskRefused, ReadTask, Session};
 
 /// What a driver waits on for one entry of the read's wait: a socket or the session's wake by the
 /// stack's number for it, and anything else as no handle the host's readiness names. A socket
@@ -42,7 +42,7 @@ fn handle_of(wait: LinkWait) -> DriveHandle {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Arm the session's read for a driver of the program's executor: from here the driver's
     /// turns ([`Self::driven_turn`]) read the session, a program's step beside them is refused,
@@ -67,7 +67,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Arm the driven read, its faces given to the process's owners where `team`.
     fn arm_driven(&self, team: bool) -> Result<DrivenRun, ProgramTaskRefused> {
-        if CoopEngine::is_closed(self) {
+        if Session::is_closed(self) {
             return Err(ProgramTaskRefused::Closed);
         }
         let mut reader = lock(&self.reader);
@@ -131,7 +131,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a driven read is armed: a read of the program's beside it reads nothing
-    /// ([`CoopEngine::read`]).
+    /// ([`Session::read`]).
     pub(super) fn driven_read_armed(&self) -> bool {
         matches!(lock(&self.reader).as_ref(), Some(ReadTask::Driven { .. }))
     }
@@ -184,22 +184,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-impl<L, C, Abi> DrivenSession for EngineHold<CoopEngine<L, C, Abi>>
+impl<L, C, Abi> DrivenSession for EngineHold<Session<L, C, Abi>>
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks + 'static,
-    EngineHold<CoopEngine<L, C, Abi>>: Send + Sync,
+    EngineHold<Session<L, C, Abi>>: Send + Sync,
 {
     fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
-        let engine: &CoopEngine<L, C, Abi> = self;
+        let engine: &Session<L, C, Abi> = self;
         engine.driven_turn(run, most_ms, waits)
     }
 
     fn lease_turn(&self) -> Option<u64> {
         #[cfg(feature = "lease-beside-read")]
         {
-            let engine: &CoopEngine<L, C, Abi> = self;
+            let engine: &Session<L, C, Abi> = self;
             engine.lease_turn().ok().map(|turn| turn.next_in_ms)
         }
         #[cfg(not(feature = "lease-beside-read"))]
@@ -209,7 +209,7 @@ where
     }
 
     fn end(&self, run: DrivenRun) {
-        let engine: &CoopEngine<L, C, Abi> = self;
+        let engine: &Session<L, C, Abi> = self;
         engine.end_driven_reader(run);
     }
 }

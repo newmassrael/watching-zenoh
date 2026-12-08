@@ -162,7 +162,7 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// filters and their matching listeners read in its stead (`registry::Peers::declares`).
     matches: Arc<RoutedMatches>,
     /// Where the session's ports are reached, as the router's link-state last named them
-    /// (`CoopEngine::advertise_ports`).
+    /// (`Session::advertise_ports`).
     advertised: Mutex<Vec<String>>,
     /// The nodes the router names to dial, each of which rings the router's wake
     /// (`FaceRouter::enable_autoconnect_into`): `None` for a router that dials none it is told
@@ -171,9 +171,9 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     dials: Option<Mutex<std::sync::mpsc::Receiver<HostDial>>>,
 }
 
-/// The session as the router's local face (`CoopEngine::host_in_router`): what the router's
+/// The session as the router's local face (`Session::host_in_router`): what the router's
 /// hosted subscribers and queryables were handed, kept for the session's own entry to hand out
-/// with nothing held (`CoopEngine::hand_routed`), since the router calls them under its tables'
+/// with nothing held (`Session::hand_routed`), since the router calls them under its tables'
 /// guard.
 #[derive(Default)]
 struct LocalFace {
@@ -267,7 +267,7 @@ enum Hosted {
     Liveliness(u64),
 }
 
-/// What an entity of the session is hosted as by the router (`CoopEngine::host_in_router`).
+/// What an entity of the session is hosted as by the router (`Session::host_in_router`).
 pub(super) enum HostAs {
     Subscriber,
     /// A queryable, answering for the whole of its key when `complete`.
@@ -451,7 +451,7 @@ pub(super) const ROUTED_QUERY: u64 = u64::MAX;
 type RoutedReply = Arc<dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)) + Send + Sync>;
 
 /// A query the router handed a queryable it hosts for the session, copied out of the router's
-/// call for the session's own entry to hand to the queryable's row (`CoopEngine::hand_routed`).
+/// call for the session's own entry to hand to the queryable's row (`Session::hand_routed`).
 #[cfg(feature = "queryable")]
 struct RoutedQuery {
     row: DeclaredRow,
@@ -555,7 +555,7 @@ struct RouterOwed {
 /// as the router last answered (`FaceRouter::matching`): what the filters and their matching
 /// listeners read once the router speaks for the session, since the faces' peers declare to the
 /// router and not to the session. Read under the session's lock, it is answered outside it, where
-/// the session's own entry is served (`CoopEngine::match_in_router`), as the router's tables are
+/// the session's own entry is served (`Session::match_in_router`), as the router's tables are
 /// never taken under the session's lock; a key it holds no answer for reads as declared by none
 /// until that answer is in.
 pub(super) struct RoutedMatches {
@@ -637,7 +637,7 @@ impl RouterOwed {
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> RouterRole<L, C, Abi> {
     /// The role of `router`, whose wake owes it a turn and wakes the session's reader through
-    /// `reader` (`CoopEngine::reader_wake`), `None` where the session's stack gives no wake: its
+    /// `reader` (`Session::reader_wake`), `None` where the session's stack gives no wake: its
     /// reads then find the turn at their next pass.
     fn new(router: CoopRouter<L, C, Abi>, reader: Option<core::task::Waker>) -> Self {
         let router = Arc::new(router);
@@ -707,7 +707,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
 
     /// Have the router dial each node its link-state names that `policy` admits and no face of
     /// it reaches, as the tokio engine's node has its forwarder: each named node is queued for
-    /// the session's turn (`CoopEngine::dial_router_named`), which the router's wake owes.
+    /// the session's turn (`Session::dial_router_named`), which the router's wake owes.
     #[cfg(feature = "gossip")]
     fn autoconnect(&mut self, policy: wz_routing_graph::AutoConnect) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -739,7 +739,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     }
 }
 
-/// What the router is owed at a turn of the session's own entry (`CoopEngine::router_turn`).
+/// What the router is owed at a turn of the session's own entry (`Session::router_turn`).
 #[derive(Clone, Copy, Default)]
 pub(super) struct RouterTurn {
     /// Its wake rang: what it holds for links with no room is offered again.
@@ -755,7 +755,7 @@ pub(super) struct CoopFace<L: CoopLinks + 'static, C: ClockSource + 'static, Abi
 );
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> CoopFace<L, C, Abi> {
-    /// The handle on `face`. Only the engine's router holds one (`CoopEngine::route_faces`): the
+    /// The handle on `face`. Only the engine's router holds one (`Session::route_faces`): the
     /// engine declares the router before its rows, so every handle is dropped before the row it
     /// points to, and a row stays where it lies for the engine's life.
     fn of(face: &direct::DirectFace<L, C, Abi>) -> Self {
@@ -1069,7 +1069,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Route between the session's faces: the engine's router, made at the first call as a router
     /// of the session's zid, holds each face whose link is up now, by its row, and each look of a
@@ -2042,7 +2042,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
-    /// as owed by besides its due (`direct::CoopEngine::session_came`), since a ring from another
+    /// as owed by besides its due (`direct::Session::session_came`), since a ring from another
     /// thread writes no due of the session's.
     pub(super) fn router_rang(&self) -> bool {
         self.router
@@ -2052,7 +2052,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// What the router is owed at `now_us`, taken under the session's lock `tick_us` (the
     /// session's `EngineHalf::router_tick_us`) by its bookkeeping
-    /// (`direct::CoopEngine::serve_session`), which carries it out once the lock is let go of
+    /// (`direct::Session::serve_session`), which carries it out once the lock is let go of
     /// (`Self::carry_router`): a tick taken moves the next a period on, so the due the hold leaves
     /// as it lets go is the next tick's.
     pub(super) fn router_turn(&self, tick_us: &mut u64, now_us: u64) -> RouterTurn {
@@ -2119,7 +2119,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// messages fill what the router holds for a link with no room is not read until that is sent
     /// (`RouterInbound::read_gate`), as the router's own engine waits on the gate's wake before
     /// it reads the face again. The face's input is then neither taken nor waited for
-    /// (`direct::CoopEngine::link_wait`), and the gate's wake owes the router the turn that lets
+    /// (`direct::Session::link_wait`), and the gate's wake owes the router the turn that lets
     /// the face go (`Self::carry_router`).
     pub(super) fn gate_face(&self, face: &direct::DirectFace<L, C, Abi>) {
         let Some(role) = self.router.get() else {
@@ -2149,7 +2149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `lent`, the rows a read's wait passes over as lent to another read's step, with the faces
-    /// the router does not read now (`direct::CoopEngine::link_wait`).
+    /// the router does not read now (`direct::Session::link_wait`).
     pub(super) fn gated_rows<R: RowsLent>(&self, lent: R) -> GatedRows<'_, R, L, C, Abi> {
         GatedRows {
             lent,
@@ -2426,7 +2426,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// The rows a read's wait passes over (`CoopEngine::gated_rows`): those lent to another read's
+/// The rows a read's wait passes over (`Session::gated_rows`): those lent to another read's
 /// step, and, while the router holds back some face's read, the faces it does.
 pub(super) struct GatedRows<
     'e,
@@ -2437,7 +2437,7 @@ pub(super) struct GatedRows<
 > {
     lent: R,
     /// The engine whose faces' gates are read, `None` while it gates none.
-    engine: Option<&'e CoopEngine<L, C, Abi>>,
+    engine: Option<&'e Session<L, C, Abi>>,
 }
 
 impl<R: Copy, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Clone

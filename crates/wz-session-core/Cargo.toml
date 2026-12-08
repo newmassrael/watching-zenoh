@@ -1717,6 +1717,13 @@ link-quic-datagram = []
 # pico ABI's `link-facts`).
 link-loss-count = []
 
+# `row-said-at`: each row of a face's link names where the engine that made it keeps what the link
+# said as it came up (`face::SaidAt`, two words; of no size without it), so a reader handed the row
+# with no lock of the engine's asks it back for those facts while the link stands. Off by default,
+# as zenoh-pico's link keeps none of them: named by the engines that answer a program's link
+# accessors (the pico ABI's `link-accessors`).
+row-said-at = []
+
 # `declaration-sync-watch`: the no-progress watch of the peer's initial declarations
 # (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` under a reacting `reliable-gap-reconnect`): the progress
 # each event the engine notes shows (`SessionLinkActions::note_declare_finals_in`), the deadline it

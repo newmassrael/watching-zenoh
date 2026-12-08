@@ -1107,6 +1107,15 @@ DEFERRED: dict[str, dict[str, str]] = {
             "twin, so the feature swaps an implementation rather than removing "
             "a path; there is no resolution error for rustc to annotate"
         ),
+        # `row-said-at` names, in each row of a face's link, where the engine that made it keeps
+        # what the link said (`face::SaidAt`). The type and its `NONE` are declared twice, under
+        # the feature (a place and a generation) and under `not` (no field), so turning it off
+        # swaps the type's fields and leaves every path in place.
+        "row-said-at": (
+            "@defer cfg-not-twin -- the only path it gates has a `cfg(not(...))` twin, so the "
+            "feature swaps the type's fields rather than removing a path; there is no "
+            "resolution error for rustc to annotate"
+        ),
         # Its simple-cfg public items with no twin (`SIGNING_KEY_MAX`, the fixed `SessionBytes`)
         # went to `session-fixed-storage`, which it turns on. What it gates under a simple cfg
         # now is a storage form with a `cfg(not(..))` twin of the same name (`ExtChainOwned`,

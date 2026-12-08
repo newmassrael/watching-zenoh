@@ -68,7 +68,7 @@ pub(in crate::engine) fn lend_session<
     let Taken {
         state,
         engine: claim,
-    } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, CoopEngine<L, C, Abi>>(memory)?;
+    } = crate::image::take::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(memory)?;
     let transport = plan.transport().counted()?;
     #[cfg(feature = "udp-listen")]
     let ports = plan.transport().ports_sized();
@@ -148,7 +148,7 @@ pub(in crate::engine) fn lend_session<
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
-    let core = unsafe { CoopEngine::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
+    let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     // The application's tables, counted where the session keeps them, from the rows the plan counts
     // for them, none taking a row before its first, their keys counted against the state's budget;
     // the session's one table set holds its tokens as rows, as above. Refused before anything is

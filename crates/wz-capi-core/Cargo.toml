@@ -702,6 +702,10 @@ log-sink = ["unstable-api"]
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
 # `link-loss-count`).
 link-facts = ["connectivity", "wz-session-core/link-loss-count"]
+# The link accessors pico leaves as stubs answering the link's facts (`z_link_interfaces`,
+# `z_link_group`, `z_link_reliability`): each row names where its engine keeps what the link said
+# (`wz-session-core`'s `row-said-at`).
+link-accessors = ["connectivity", "wz-session-core/row-said-at"]
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]

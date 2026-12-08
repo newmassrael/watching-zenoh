@@ -28,6 +28,11 @@ takes the same subcommands and options:
 | `gate_ledger.py summary [--base B] [--head H]` | `wz-plan summary ...` |
 | `lane_digest.py [--root R] [--rev] [--base] [--head] --check\|--lanes\|--digest ID\|--record ID\|--explain ID\|--select` | `wz-plan lane-digest ...` |
 
+`wz-plan [--root DIR] parity [-- ARGS...]` runs `lane_digest.py ARGS` and `wz-plan lane-digest
+ARGS` on the same tree and compares their stdout and exit codes (`src/parity.rs`). Without ARGS it
+compares `--lanes` and `--digests`: every unit of HEAD and its digest, the contract above. The
+run over this repository is `cargo test --release -p wz-plan --test parity -- --ignored`.
+
 `wz-plan [--root DIR]` names the checkout. The default is the top level of the checkout the
 command runs in.
 

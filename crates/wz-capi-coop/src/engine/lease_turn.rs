@@ -28,7 +28,7 @@
 //! next wakes it (`Ledger::watch_lease`).
 //!
 //! The thread that makes the turns is also the writer of the windows the session's senders pace
-//! ([`CoopEngine::pace_batches`]): a link of this engine has no writer of its own, so a sender
+//! ([`Session::pace_batches`]): a link of this engine has no writer of its own, so a sender
 //! that finds its link written within the quiet floor, or past it with nothing heard since and the
 //! batching time limit not passed, leaves its message in the open batch, and the thread writes
 //! that batch at the limit where no later sender has, as
@@ -45,9 +45,9 @@ use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
 use wz_session_core::lease::KeepAliveCheckOutcome;
 
 use super::replay::SendTo;
-use super::{CoopEngine, CoopLinks, DynSink, FaceWires, LinkActions, Timing};
+use super::{CoopLinks, DynSink, FaceWires, LinkActions, Session, Timing};
 
-/// What a turn of the keep-alives did ([`CoopEngine::lease_turn`]).
+/// What a turn of the keep-alives did ([`Session::lease_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeaseTurn {
     /// How many faces the turn sent a KeepAlive on: those whose tick ended silent.
@@ -103,7 +103,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
 }
 
 /// What a turn of the windows the session's senders pace does at each face it reaches
-/// ([`CoopEngine::pace_batches`]).
+/// ([`Session::pace_batches`]).
 #[derive(Clone, Copy)]
 enum PacedStep<'w> {
     /// Pace the face's window, the thread's wake given to it.
@@ -137,7 +137,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnPaced<'_>
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Judge the keep-alive of every link that is established, beside the read, each link of a
     /// face its own: a KeepAlive on each whose tick ended silent, as the read's step would send it,

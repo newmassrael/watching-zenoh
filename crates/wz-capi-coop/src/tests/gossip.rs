@@ -241,7 +241,7 @@ fn a_peer_that_gossips_takes_a_peers_face_with_nothing_allocated_for_gossip() {
 /// What the reads of a peer allocate from where it holds its face to a hub alone to where it
 /// holds one to a second peer of the hub too, in a world of `seed`. Under `gossip` the hub's
 /// list names the second peer and the session dials it; with none the test dials it, as a
-/// program that attaches a face does (`CoopEngine::attach_face`, which takes nothing of the
+/// program that attaches a face does (`Session::attach_face`, which takes nothing of the
 /// heap), so the two differ by what gossip itself takes: the lists the session hears and sends,
 /// the nodes and locators it keeps of them, and the dial it is named. The hub and the second
 /// peer are the world's, handed to it, their work left out of the count; the second peer dials

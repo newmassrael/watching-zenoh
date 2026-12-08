@@ -29,7 +29,7 @@ use std::rc::Rc;
 
 use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
-use wz_capi_coop::{CoopConfig, CoopEngine};
+use wz_capi_coop::{CoopConfig, Session};
 use wz_capi_port::{
     EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
@@ -85,7 +85,7 @@ impl EntropySource for Counting {
 type Queue = Rc<RefCell<VecDeque<Vec<u8>>>>;
 
 /// The engine over the harness's link and clock, with the callbacks a C program's are.
-type Engine = CoopEngine<Links, Clock>;
+type Engine = Session<Links, Clock>;
 
 /// The network the engine opens its links on: every dial reaches the one far end, whose
 /// datagrams are the harness's queue; nothing listens.

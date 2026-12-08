@@ -23,7 +23,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::declare::liveliness_get::token_reply;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
     /// get's row under the lock, and handed to its callback by the call that admission began once

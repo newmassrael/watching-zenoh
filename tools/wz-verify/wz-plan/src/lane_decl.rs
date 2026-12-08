@@ -3,6 +3,7 @@
 //! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
 //! it is read with (`wz_config.read_decl_toml`).
 
+use crate::row_table;
 use std::sync::OnceLock;
 use wz_corpus::glob_regex;
 use wz_corpus::py::{self, J};
@@ -558,33 +559,13 @@ pub fn canonical(entry: &LaneDecl) -> J {
     ])
 }
 
-/// `lane_decl.leg_packages`: the package of every row of a `LEGS=( ... )` table.
+/// `lane_decl.leg_packages`: the package of every leg of a table of legs, in key order, as
+/// [`row_table::legs`] reads it; why where the text is no table of legs.
 pub fn leg_packages(text: &str) -> Result<Vec<String>, String> {
-    static RES: OnceLock<[Re; 2]> = OnceLock::new();
-    let [table_re, join_re] = RES.get_or_init(|| {
-        [
-            Re::new(r"(?m)^LEGS=\($(.*?)^\)$", pyre::S),
-            Re::new(r"\\\n", pyre::NONE),
-        ]
-    });
-    let Some(m) = table_re.search(text) else {
-        return Err("no `LEGS=( ... )` table".into());
-    };
-    let mut out = vec![];
-    for line in py::splitlines(&join_re.sub_str(m.g(1), "")) {
-        let row = py::strip(line);
-        if !row.starts_with('"') {
-            continue;
-        }
-        let last = row.rfind('"').expect("a quote");
-        let inner = if last >= 1 { &row[1..last] } else { "" };
-        let fields: Vec<&str> = inner.split('|').collect();
-        if fields.len() < 3 || fields[0].is_empty() {
-            return Err(format!("a LEGS row of fewer than three fields: {row}"));
-        }
-        out.push(fields[0].to_string());
-    }
-    Ok(out)
+    Ok(row_table::legs(&row_table::parse(text)?)?
+        .into_iter()
+        .map(|leg| leg.package)
+        .collect())
 }
 
 #[cfg(test)]
@@ -745,9 +726,10 @@ mod tests {
             ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
             vec!["E", "M"]
         );
-        let legs = "x\nLEGS=(\n    # a comment\n    \"wz-a|hook|f1,\\\n        f2|filt\"\n    \"wz-b|lane||\"\n)\n";
+        let legs = "# legs\n\n\"wz-a:filt:1\" = \"wz-a|hook|filt|\"\n\"wz-a:filt:1 f1\" = \"\"\n\"wz-a:filt:1 f2\" = \"\"\n\"wz-b:f:0\" = \"wz-b|lane|f|\"\n";
+        // Red if the legs are read in another form than the row table's, or out of key order.
         assert_eq!(leg_packages(legs).unwrap(), vec!["wz-a", "wz-b"]);
-        assert!(leg_packages("LEGS=(\n    \"wz-a|hook\"\n)\n").is_err());
+        assert!(leg_packages("# h\n\n\"wz-a:*:0\" = \"wz-a|hook\"\n").is_err());
         assert!(leg_packages("no table\n").is_err());
     }
 

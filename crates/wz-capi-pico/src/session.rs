@@ -1007,15 +1007,16 @@ crate::abi::impl_type_facts!(
 
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
-pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, Callbacks>;
+pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callbacks>;
 
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
-/// there (`advanced` and `admin-space` bring `queryable`).
-#[cfg(feature = "queryable")]
+/// there (`advanced` and `admin-space` bring `queryable`), and a link value its texts' unused
+/// words (`link-accessors`).
+#[cfg(any(feature = "queryable", feature = "link-accessors"))]
 pub(crate) type EngineHandle = wz_capi_coop::EngineHandle<Engine>;
 
 /// The engine behind a session handle as the session holds it, for the length of one call: a door
@@ -4545,7 +4546,7 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multi-thread"))]
     let idle_wait_ms = pico_socket_timeout(&limits);
-    let assembled = wz_capi_coop::CoopEngine::assemble(
+    let assembled = wz_capi_coop::Session::assemble(
         links,
         clock,
         crate::coop_host::entropy(),
@@ -4693,10 +4694,10 @@ unsafe fn open_on_coop(
             if held_back {
                 Ok(engine)
             } else {
-                wz_capi_coop::CoopEngine::open_assembled_until(engine, until)
+                wz_capi_coop::Session::open_assembled_until(engine, until)
             }
         })
-        .map(wz_capi_coop::CoopEngine::into_drive);
+        .map(wz_capi_coop::Session::into_drive);
     let drive = match opened {
         Ok(drive) => drive,
         Err(refused) => return coop_open_refusal(&refused),
@@ -7244,11 +7245,11 @@ mod static_dispatch_tests {
     fn a_build_of_one_engine_reaches_it_as_its_own_type() {
         assert_eq!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, PicoCallbacks>>()
+            TypeId::of::<wz_capi_coop::Session<PicoLinks, SessionClockOf, PicoCallbacks>>()
         );
         assert_ne!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>(),
+            TypeId::of::<wz_capi_coop::Session<PicoLinks, SessionClockOf>>(),
             "the port's set is not the engine's"
         );
         assert_ne!(

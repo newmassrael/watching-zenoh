@@ -18,7 +18,7 @@ use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
 use super::get::settle;
 use super::sim::{each_seed, Sim};
 use super::{open, until, CatchAll, Command, Engine, Router};
-use crate::{CoopConfig, CoopEngine, CoopLinks};
+use crate::{CoopConfig, CoopLinks, Session};
 use wz_runtime_coop::ClockSource;
 
 /// What a leg's callback saw: each reply as its kind, key and payload, and whether the callback
@@ -52,7 +52,7 @@ fn ask(
 /// [`ask`], its deadline told as `told` says, of any engine: the simulated world's as well as one
 /// on the host's links.
 fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     timeout_ms: u32,
     told: DeadlineTold,
@@ -232,7 +232,7 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
 /// finds that no other link is up and ends its asker's own leg in one hold of the session, the leg
 /// being its last. The CONTROL is the snapshot's end, which says it was asked. Turned red by a
 /// snapshot that holds the session of its own to find it open before the walk, or that ends its
-/// asker's leg in a hold taken after its last leg (`CoopEngine::ask_legs`).
+/// asker's leg in a hold taken after its last leg (`Session::ask_legs`).
 #[test]
 fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
     let router = Router::start(CatchAll::None);
@@ -306,7 +306,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
 /// returns with the ended snapshot still to hand out, and its token comes back before its end. The
 /// CONTROL is the leg before the first read: open, with no end owed. Turned red by a declaration's
 /// dispatch whose hold's end of the snapshot is not handed out after it (`ended_gets` in
-/// `CoopEngine::dispatch_record`, `end_gets` after the hold): the end then waits for a later look
+/// `Session::dispatch_record`, `end_gets` after the hold): the end then waits for a later look
 /// at the face, which a face that brings nothing more makes no sooner than its life or the
 /// snapshot's deadline is due.
 #[cfg(feature = "std")]

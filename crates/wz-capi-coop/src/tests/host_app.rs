@@ -25,9 +25,9 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{app_links, client_config, config_zid, AppLinks};
-use crate::{CoopConfig, CoopEngine, EngineHold};
+use crate::{CoopConfig, EngineHold, Session};
 
-type Engine = CoopEngine<AppLinks, host::Clock>;
+type Engine = Session<AppLinks, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -182,7 +182,7 @@ fn open_on(bridge: &Arc<Bridge>, side: Side, config: CoopConfig) -> (Stepped, Ar
         &config.limits,
     ))
     .waited_by_owner();
-    let engine = CoopEngine::open(links, host::Clock, host::Entropy, config)
+    let engine = Session::open(links, host::Clock, host::Entropy, config)
         .expect("the session opens over the program's transport");
     (Stepped::new(engine), transport)
 }

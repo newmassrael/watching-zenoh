@@ -35,7 +35,9 @@ ADDITIONS: a new function, type or macro; an enumerator added to an enum the bas
 open; a member appended to a sized struct (its first member, at offset 0, is struct_size); the
 interface minor (ZEXT_INTERFACE_MINOR) raised, which zext_spi.h moves when a function or a
 field is added (its major moves when one changes meaning or goes, so a change of the major is a
-break); the revision (ZEXT_ABI_REVISION) raised, which the landing moves with every addition and
+break); a capability macro (ZEXT_FEATURE_*, Z_FEATURE_*) turned on, from 0 to 1, which a program's
+#if reads as a capability the library now has (turned off, from 1 to 0, it is a break: what the
+program asked for is gone); the revision (ZEXT_ABI_REVISION) raised, which the landing moves with every addition and
 never moves back (lowered, it is a break; a change of ZEXT_ABI_MAJOR is one, which the move of the
 major accepts as it accepts any break).
 BREAKS: everything else that differs.
@@ -1320,6 +1322,16 @@ def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
     return bool(o and n) and int(n.group(1)) > int(o.group(1))
 
 
+def capability_turned_on(kind: str, name: str, old: str, new: str) -> bool:
+    """Whether 'new' turns on a capability macro (CAPABILITY_MACRO_RE) that 'old' states off: the
+    declarations under its guards join and nothing a program compiled before reads changes. Any
+    other move of one, off from on among them, is a break."""
+    if kind != "macros" or not CAPABILITY_MACRO_RE.fullmatch(name):
+        return False
+    o, n = INT_MACRO_RE.fullmatch(old), INT_MACRO_RE.fullmatch(new)
+    return bool(o and n) and int(o.group(1)) == 0 and int(n.group(1)) == 1
+
+
 # The numbers a landing writes from the register, and the interface minor that moves with an
 # addition: no change a record declares (section Declared changes).
 NUMBER_LINE_RE = re.compile(r"(?:^|: )macro (?:ZEXT_ABI_REVISION|ZEXT_ABI_MAJOR|ZEXT_INTERFACE_MINOR)[ :]")
@@ -1379,7 +1391,8 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
             elif o[name] != n[name]:
                 line = f"{kind[:-1]} {name}: {o[name]} -> {n[name]}"
                 added = (grown(o[name], n[name], name, open_enums)
-                         or minor_raised(kind, name, o[name], n[name]))
+                         or minor_raised(kind, name, o[name], n[name])
+                         or capability_turned_on(kind, name, o[name], n[name]))
                 (adds if added else breaks).append(line)
     return adds, breaks
 
@@ -2020,6 +2033,26 @@ def cmd_selftest() -> int:
         if not ok:
             failures.append(label)
 
+    def macro_moves(name: str, old: str, new: str) -> tuple[list[str], list[str]]:
+        return classify({"macros": {name: old}}, {"macros": {name: new}}, set())
+
+    expect("a capability macro turned on is an addition, of either prefix",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 0", "= 1")
+           == (["macro ZEXT_FEATURE_LOG_SINK: = 0 -> = 1"], [])
+           and macro_moves("Z_FEATURE_QUERY", "= 0", "= 1")
+           == (["macro Z_FEATURE_QUERY: = 0 -> = 1"], []))
+    expect("a capability macro turned off is a break",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 1", "= 0")
+           == ([], ["macro ZEXT_FEATURE_LOG_SINK: = 1 -> = 0"]))
+    expect("a capability macro moved other than off to on is a break, and so is any other macro",
+           macro_moves("ZEXT_FEATURE_LOG_SINK", "= 1", "= 2")[1]
+           and macro_moves("ZEXT_FEATURE_LOG_SINK", "= 0", "= 2")[1]
+           and macro_moves("ZEXT_HAS_LOG_SINK", "= 0", "= 1")[1])
+    turned_on = ["host-peer-ext--x86-windows.json: macro ZEXT_FEATURE_LOG_SINK: = 0 -> = 1"]
+    expect("capabilities turned on are covered by a record of an addition and need one",
+           not kind_findings(turned_on, [], [{"name": "doors", "change": "addition",
+                                              "adds": [], "retires": []}])
+           and kind_findings(turned_on, [], []) != [])
     expect("an anonymous struct is keyed by its typedef on every target",
            Model(selftest_dies(None)).label(1) == "struct <z_bytes_t>"
            and Model(selftest_dies("z_bytes_t")).label(1) == "struct <z_bytes_t>")

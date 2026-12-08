@@ -266,7 +266,7 @@ fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const cor
 /// undeclaration returns after its pending queries' drops: the row is gone, so only what the
 /// hand-out owes holds the cancellation. Turned red by a hand-out that owes nothing for the end it
 /// carries past the row (`hand_out_ended_gets`), or a cancellation that joins none
-/// (`CoopEngine::cancel_gets_of` with no `join_owed`).
+/// (`Session::cancel_gets_of` with no `join_owed`).
 #[cfg(feature = "query")]
 #[test]
 fn a_cancellation_of_an_owners_gets_waits_for_an_end_handed_out_on_another_thread() {
@@ -315,7 +315,7 @@ unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
 /// A join made from inside a delivery returns at once, as D1.6's join does, though the delivery
 /// owes the very let-go it would wait for: a get's end, handed out past its row, calls the
 /// engine's join of its let-goes and the cancellation of its owner's gets, and both return. Turned
-/// red by a join that waits on a thread that delivers (`CoopEngine::join` without its
+/// red by a join that waits on a thread that delivers (`Session::join` without its
 /// `joins`), which waits for itself.
 #[cfg(feature = "query")]
 #[test]

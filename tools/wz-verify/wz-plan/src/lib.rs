@@ -10,6 +10,8 @@ pub mod error;
 pub mod lane_decl;
 pub mod lane_graph;
 pub mod ledger;
+pub mod parity;
 pub mod pyrefs;
+pub mod row_table;
 pub mod runci_plan;
 pub mod rust_items;
