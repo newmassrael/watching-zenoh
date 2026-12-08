@@ -777,6 +777,38 @@ pub const GROUP_ROW_LEN: usize =
 #[cfg(not(feature = "transport-link-raweth"))]
 pub const GROUP_ROW_LEN: usize = crate::caps::MAX_GROUP_ENDPOINT_LEN;
 
+/// Where the engine that made a row keeps what the row's link said as it came up: the place of the
+/// link's face and the generation the engine gave the link there, which a reader that holds the
+/// row with no lock of the engine's hands back to the engine, and which names nothing once the link
+/// went or another link took the place. A generation of zero ([`Self::NONE`]) names no link: a row
+/// of a link the engine keeps nothing of.
+#[cfg(feature = "row-said-at")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaidAt {
+    /// The place of the link's face in the engine's table of faces.
+    pub place: usize,
+    /// The generation the engine gave the link as it came up, never zero.
+    pub generation: usize,
+}
+
+/// See the form of a build whose rows name where their engine keeps what each link said: a build
+/// without it keeps nothing of it, and the row is no larger for it.
+#[cfg(not(feature = "row-said-at"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SaidAt {}
+
+impl SaidAt {
+    /// No link the engine keeps anything of.
+    #[cfg(feature = "row-said-at")]
+    pub const NONE: Self = Self {
+        place: 0,
+        generation: 0,
+    };
+    /// See the form of a build whose rows name it.
+    #[cfg(not(feature = "row-said-at"))]
+    pub const NONE: Self = Self {};
+}
+
 /// One link of an established face, with the face it is under: a plain value of facts and of
 /// handles, copied by its bytes, which names its texts in the table of its maker ([`RowTexts`])
 /// and holds none. A reader holding no lock of the maker's is handed it with those texts copied
@@ -817,6 +849,10 @@ pub struct FaceLinkRow {
     /// with its last link ([`FaceSnapshot::closed_whole`]); `false` in a row of a face that
     /// stands.
     pub closed_whole: bool,
+    /// Where the engine that made the row keeps what its link said as it came up, which a reader
+    /// that holds the row past the engine's lock asks it back by; of no size in a build that keeps
+    /// none (`row-said-at`).
+    pub said: SaidAt,
 }
 
 impl FaceLinkRow {
@@ -843,6 +879,7 @@ impl FaceLinkRow {
             group,
             cause: link.cause,
             closed_whole: face.closed_whole,
+            said: SaidAt::NONE,
         };
         Some((row, texts))
     }
@@ -864,6 +901,7 @@ impl FaceLinkRow {
             mtu: 0,
             group: None,
             closed_whole: face.closed_whole,
+            said: SaidAt::NONE,
         }
     }
 
@@ -1075,6 +1113,7 @@ impl FaceLinkRow {
             group: None,
             cause: crate::link::LinkCause::UNSTATED,
             closed_whole: false,
+            said: SaidAt::NONE,
         })
     }
 }
@@ -1153,6 +1192,7 @@ impl FaceLinkRow {
             group: Some(group),
             cause: crate::link::LinkCause::UNSTATED,
             closed_whole: false,
+            said: SaidAt::NONE,
         }
     }
 }

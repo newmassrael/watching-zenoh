@@ -127,6 +127,23 @@ impl<E> EngineHandle<E> {
     pub(super) const fn reaching(reach: ReachEngine<E>) -> Self {
         Self { reach }
     }
+
+    /// The two words the handle is: what a value that may keep no count of the engine keeps of
+    /// it (a pico link's), handed back to [`Self::at_row`].
+    #[cfg(feature = "link-accessors")]
+    pub const fn at(&self) -> wz_capi_port::cancellation::EngineAt {
+        self.reach.at()
+    }
+
+    /// The handle [`Self::at`] answered `at` of, which reaches its engine while that handle would.
+    ///
+    /// # Safety
+    /// `at` is what [`Self::at`] answered of a handle of an engine of type `E` in this process,
+    /// or names row zero, as a vacant handle does.
+    #[cfg(feature = "link-accessors")]
+    pub const unsafe fn at_row(at: wz_capi_port::cancellation::EngineAt) -> Self {
+        Self::reaching(ReachEngine::named(at))
+    }
 }
 
 #[cfg(any(feature = "engine-rows", test))]

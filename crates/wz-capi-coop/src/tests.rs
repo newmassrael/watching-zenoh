@@ -6111,6 +6111,12 @@ mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
+// What a link's row names of its face's record, read back while the link stands.
+#[cfg(feature = "link-accessors")]
+mod link_accessors;
+// The same over loopback, the NICs the host's stack names, each session stepped by its read task.
+#[cfg(all(feature = "link-accessors", feature = "listen", feature = "threads"))]
+mod link_accessors_host;
 // Two ends over loopback, each stepped by its read task.
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
