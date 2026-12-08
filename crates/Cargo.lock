@@ -3818,6 +3818,7 @@ dependencies = [
  "wz-runtime-zephyr",
  "wz-session-lwip",
  "wz-storage-filesystem",
+ "wz-storage-host",
  "zenoh",
  "zenoh-buffers",
  "zenoh-codec",

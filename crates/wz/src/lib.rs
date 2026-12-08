@@ -84,6 +84,11 @@ pub use wz_rest as rest;
 #[cfg(feature = "storage-backend-filesystem")]
 pub use wz_storage_filesystem as storage_filesystem;
 
+// The storage manager hosted on a session of the zenoh crate on the cooperative engine, re-exported
+// as `wz::storage_host`; the place of a storage added without a volume is `ext::storage_host`.
+#[cfg(feature = "zenoh-storage-host")]
+pub use wz_storage_host as storage_host;
+
 // §5.27 api-compat-pico — the zenoh-pico-compatible C ABI, re-exported as
 // `wz::capi_pico`. The cfg gate here is the atom's composition toggle (the
 // audit-catalog-status.sh A3 active-site); the whole wz-capi-pico crate is
@@ -282,6 +287,17 @@ pub mod ext {
     #[cfg(feature = "api-compat-rust")]
     pub mod policies {
         pub use zenoh::config::{Origin, Provenance, Resolved};
+    }
+
+    /// Where a node of the Rust API places a storage its admin space adds without naming a
+    /// volume. `Session::place_unnamed_storages` states it: the in-memory volume by default, or a
+    /// filesystem volume with each storage in the directory of its name, a name that cannot be
+    /// one refused. The storage manager's document records the storage in upstream's form
+    /// (`volume: { id, dir }`), and a storage whose add names a volume keeps it. The method is
+    /// the `storage-placement` door of the compatibility crate, which this module turns on.
+    #[cfg(feature = "zenoh-storage-host")]
+    pub mod storage_host {
+        pub use zenoh::internal::plugins::UnnamedStorageVolume;
     }
 
     /// Tell the peer of `session` everything the session holds again: its subscriptions,

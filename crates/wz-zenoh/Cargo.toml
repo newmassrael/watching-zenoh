@@ -209,6 +209,12 @@ admission-retry = ["wz-capi-coop?/admission-retry"]
 # carries the form out through its own `atomic-tx`, and a build with no engine refuses it
 # (`build.rs`).
 atomic-publish = ["wz-capi-coop?/atomic-tx"]
+# A wz-only door, not upstream's: `Session::place_unnamed_storages`, where the node places a storage
+# that a `storage-add` of the admin space adds without naming a volume (the in-memory volume, or a
+# filesystem volume in the directory of the storage's name). The storage manager's document it
+# writes stays in upstream's form. It is off by default for the reason `link-restriction` is;
+# `wz::ext::storage_host` turns it on.
+storage-placement = ["plugins"]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off

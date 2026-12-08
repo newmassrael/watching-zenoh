@@ -247,6 +247,11 @@ fn write_storage_intent(
         "plugins/{}",
         wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN
     );
+    // Where the node places a storage the intent adds without a volume.
+    #[cfg(feature = "storage-placement")]
+    let unnamed = session.unnamed_storage_volume();
+    #[cfg(not(feature = "storage-placement"))]
+    let unnamed = wz_admin::adminspace::UnnamedStorageVolume::Memory;
     let written = {
         let mut held = config.lock();
         let current = match held.get_json(&key) {
@@ -257,7 +262,7 @@ fn write_storage_intent(
         current
             .and_then(|current| {
                 intent
-                    .storage_manager_document(current)
+                    .storage_manager_document(current, &unnamed)
                     .expect("a storage intent leaves a document or a refusal")
                     .map_err(|refusal| refusal.to_string())
             })
