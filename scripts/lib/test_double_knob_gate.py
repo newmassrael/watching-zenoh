@@ -56,6 +56,10 @@ ONE rule, in the direction that makes a vacuous test loud:
   the double was called cannot tell "the code under test refused" from "the
   fixture refused" -- which is exactly what the survivor could not tell.
 
+The source is read with its comments and the bodies of its literals blanked
+(`rust_comments`): a module written inside a string, as a gate's own fixtures
+are, is data and not a test scope.
+
 A population of zero FAILS. That is the trap this whole gate is about, so it
 must not be the way it reports success.
 
@@ -109,6 +113,11 @@ general instrument on the same line as open-debt item 374.
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import rust_comments  # noqa: E402  -- after the path insert that finds it
 
 # One test scope: `#[cfg(test)]` on the line(s) before a `mod <name> {`.
 # `#[cfg(all(test, ..))]` counts too -- the shape that guards a module needing
@@ -125,7 +134,7 @@ TEST_FN_RE = re.compile(r"#\[(?:\w+::)?test\b[^\]]*\]\s*(?:(?:async|pub|unsafe)\
 # LAST field is still seen -- rustfmt writes one, but a fixture need not.
 # The indent is `[ \t]*`, never `\s*`: under re.M a `^\s*` that may cross a newline
 # is tried at the start of every line of a blank run and runs to its end each time,
-# so a run of n blank lines costs n squared. A comment blanked by `strip_comments`
+# so a run of n blank lines costs n squared. A comment whose lines the stripper keeps
 # is such a run: the test module of `router_forward.rs` holds one of 577,761
 # characters, and this pattern and ANY_FIELD_RE took 130 s and 151 s over that one
 # scope (hosted Layer C0 job 133868131936 spent 1,721 s of its 1,800). A field
@@ -197,56 +206,6 @@ def struct_fields(scope):
     return fields
 
 
-def strip_comments(text):
-    """Blank out `//` and `/* */` comments, preserving offsets and newlines.
-
-    Offsets are preserved because every downstream span (module bodies, test
-    bodies) is computed on this same string; replacing a comment with spaces
-    keeps every later index valid.
-    """
-    out = list(text)
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c == '"':
-            i += 1
-            while i < n:
-                if text[i] == "\\":
-                    i += 2
-                    continue
-                if text[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "/":
-            while i < n and text[i] != "\n":
-                out[i] = " "
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and text[i + 1] == "*":
-            depth = 0
-            while i < n:
-                if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
-                    depth += 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    continue
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    depth -= 1
-                    out[i] = out[i + 1] = " "
-                    i += 2
-                    if depth == 0:
-                        break
-                    continue
-                if text[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        i += 1
-    return "".join(out)
-
-
 def span_from_brace(text, open_idx):
     """`(start, end)` of the body whose `{` is at `open_idx`, exclusive of it."""
     depth = 0
@@ -292,7 +251,7 @@ def scan_file(path, text):
     the shape this tree keeps getting caught by: 8 is indistinguishable from 8
     of the wrong thing.
     """
-    stripped = strip_comments(text)
+    stripped = rust_comments.strip_comments(text, blank_literals=True)
     findings = []
     knobs_seen = []
     records_seen = []
@@ -564,6 +523,13 @@ mod tests {
 """
 
 
+# The vacuous module held in an ordinary and in a raw string, as a gate's fixtures are held.
+SELFTEST_IN_A_LITERAL = (
+    'const FIXTURE: &str = "' + SELFTEST_VACUOUS + '";\n'
+    'const RAW: &str = r#"' + SELFTEST_VACUOUS + '"#;\n'
+)
+
+
 def selftest():
     """Drive the gate against fixtures the OLD shape would have swallowed.
 
@@ -585,6 +551,8 @@ def selftest():
         ("config-not-record", SELFTEST_CONFIG_NOT_RECORD, {"UNWITNESSED"}, 1),
         ("record-assigned", SELFTEST_RECORD_ASSIGNED, {"UNWITNESSED"}, 1),
         ("bool-record", SELFTEST_BOOL_RECORD, set(), 1),
+        # A module written inside a string is data: a gate's own fixture is not a test.
+        ("in-a-literal", SELFTEST_IN_A_LITERAL, set(), 0),
     ]
     ok = True
     for name, src, want_kinds, want_knobs in cases:
