@@ -702,6 +702,19 @@ impl<'id, T: Transport> Session<'id, T> {
         Ok(zid)
     }
 
+    /// Lend `read` the DER of the end certificate the peer presented, which the session keeps for
+    /// its life; nothing for a peer that presented none.
+    pub fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        let (mut der, mut len) = (ptr::null(), 0);
+        // SAFETY: a live session and two places for its answer.
+        let rc = unsafe { ffi::wz_tls_session_peer_end(self.raw.as_ptr(), &mut der, &mut len) };
+        if rc == 0 && !der.is_null() {
+            // SAFETY: the session keeps the certificate's `len` bytes at `der` while it lives,
+            // and it is borrowed for the read.
+            read(unsafe { core::slice::from_raw_parts(der, len) });
+        }
+    }
+
     /// The negotiated cipher suite, once the handshake is done.
     pub fn suite(&self) -> Option<&'static CStr> {
         // SAFETY: a live session; the name is a string of the library's static suite table, or

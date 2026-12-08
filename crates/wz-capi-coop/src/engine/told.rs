@@ -109,16 +109,16 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
 
-    /// What the link whose row names `said` said of the NICs it sits on as it came up, lent to
-    /// `read` (`None` where its stack could not say): read from the record of the face at the place
-    /// `said` names while that face stands on the link the row was made for. `None`, `read` not
-    /// called, once that link went, or another link came up at the place, which names a later
-    /// count of the faces' changes (`FaceLinks::bring_up_with`), and for a row that names no link.
+    /// What the link whose row names `said` said of itself as it came up, lent to `read`: read
+    /// from the record of the face at the place `said` names while that face stands on the link
+    /// the row was made for. `None`, `read` not called, once that link went, or another link came
+    /// up at the place, which names a later count of the faces' changes
+    /// (`FaceLinks::bring_up_with`), and for a row that names no link.
     #[cfg(feature = "link-accessors")]
-    fn said_interfaces<X>(
+    fn said_link<X>(
         &self,
         said: wz_session_core::face::SaidAt,
-        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+        read: impl FnOnce(SaidLink<'_>) -> X,
     ) -> Option<X>;
 
     /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
@@ -314,10 +314,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(feature = "link-accessors")]
-    fn said_interfaces<X>(
+    fn said_link<X>(
         &self,
         said: wz_session_core::face::SaidAt,
-        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+        read: impl FnOnce(SaidLink<'_>) -> X,
     ) -> Option<X> {
         if said.generation == 0 {
             return None;
@@ -327,7 +327,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .placed()
             .find(|(index, _)| *index == said.place)?;
         let facts = place.face.facts(place.row)?;
-        (facts.row.as_ref()?.said == said).then(|| read(facts.interfaces.as_ref()))
+        (facts.row.as_ref()?.said == said).then(|| {
+            read(SaidLink {
+                interfaces: facts.interfaces.as_ref(),
+                cert_common_name: facts.cert_common_name.as_deref(),
+                priorities: facts.priorities,
+            })
+        })
     }
 
     fn face_link_saying<T>(

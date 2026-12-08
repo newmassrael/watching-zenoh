@@ -7167,10 +7167,53 @@ struct UpFacts {
     names: EndNames,
     /// The NICs the link's stack named for its own end as it came up, as its subject keeps them,
     /// copied here as the rest is: a program that holds the link's row past the session's lock
-    /// reads them back by the place the row names (`Telling::said_interfaces`), and the link is not
-    /// lent for it.
+    /// reads them back by the place the row names (`Telling::said_link`), and the link is not lent
+    /// for it.
     #[cfg(feature = "link-accessors")]
     interfaces: Option<wz_session_core::link::InterfaceNames>,
+    /// The common name of the certificate the link's peer presented, as its subject keeps it,
+    /// read back as the NICs are.
+    #[cfg(feature = "link-accessors")]
+    cert_common_name: Option<String>,
+    /// The priorities the link serves, as its handshake settled them ([`link_priorities`]),
+    /// read back as the NICs are.
+    #[cfg(feature = "link-accessors")]
+    priorities: Option<(u8, u8)>,
+}
+
+/// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
+/// `let priorities = if is_qos {`): for a session whose handshake negotiated QoS, the band it
+/// settled from the `prio=` an endpoint states (`session-extqos`), and every priority from
+/// `Control` to `Background` where it settled none; none for a session that negotiated no QoS.
+/// Each priority is its number on the wire, the first the highest.
+#[cfg(feature = "link-accessors")]
+fn link_priorities<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+) -> Option<(u8, u8)> {
+    #[cfg(feature = "session-extqos")]
+    let band = actions
+        .qos_link_metadata()
+        .priorities
+        .map(|band| (band.start().wire_byte(), band.end().wire_byte()));
+    #[cfg(not(feature = "session-extqos"))]
+    let band = None;
+    wz_session_core::qos::reported_priorities(actions.negotiated_qos(), band)
+}
+
+/// What a link said of itself as it came up, read back by where its row names it
+/// ([`Session::with_said_link`]).
+#[cfg(feature = "link-accessors")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaidLink<'a> {
+    /// The NICs its stack named for its own end; `None` where the stack could not say.
+    pub interfaces: Option<&'a wz_session_core::link::InterfaceNames>,
+    /// The common name of the end certificate its peer presented; `None` for a link with no
+    /// certificate, a peer that presented none, and a certificate whose subject names none
+    /// (`wz_session_core::link::LinkSubject::cert_common_name`).
+    pub cert_common_name: Option<&'a str>,
+    /// The first and the last of the priorities it serves, each its number on the wire, the
+    /// first the highest; `None` for a link whose session negotiated no QoS.
+    pub priorities: Option<(u8, u8)>,
 }
 
 impl UpFacts {
@@ -7219,6 +7262,12 @@ impl UpFacts {
             interfaces: actions.with_link_subject(|subject| {
                 subject.and_then(|subject| subject.interfaces.clone())
             }),
+            #[cfg(feature = "link-accessors")]
+            cert_common_name: actions.with_link_subject(|subject| {
+                subject.and_then(|subject| subject.cert_common_name.clone())
+            }),
+            #[cfg(feature = "link-accessors")]
+            priorities: link_priorities(actions),
         }
     }
 
@@ -22918,19 +22967,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
-    /// What the link whose row names `said` (`FaceLinkRow::said`) said of the NICs it sits on as it
-    /// came up, lent to `read` (`None` where its stack could not say), while the session is open
-    /// and that link stands: `None`, `read` not called, once it went or another link came up at
-    /// its place, for a row that names none, and for a closed session. The session's lock is held
-    /// while `read` runs.
+    /// What the link whose row names `said` (`FaceLinkRow::said`) said of itself as it came up,
+    /// lent to `read`, while the session is open and that link stands: `None`, `read` not
+    /// called, once it went or another link came up at its place, for a row that names none, and
+    /// for a closed session. The session's lock is held while `read` runs.
     #[cfg(feature = "link-accessors")]
-    pub fn with_said_interfaces<X>(
+    pub fn with_said_link<X>(
         &self,
         said: wz_session_core::face::SaidAt,
-        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+        read: impl FnOnce(SaidLink<'_>) -> X,
     ) -> Option<X> {
-        self.live()
-            .and_then(|core| core.0.said_interfaces(said, read))
+        self.live().and_then(|core| core.0.said_link(said, read))
     }
 
     /// The session's [`SessionApi::begin_face_history`].
@@ -24766,6 +24813,10 @@ mod up_facts_tests {
             names: EndNames::default(),
             #[cfg(feature = "link-accessors")]
             interfaces: None,
+            #[cfg(feature = "link-accessors")]
+            cert_common_name: None,
+            #[cfg(feature = "link-accessors")]
+            priorities: None,
         };
         (facts, texts)
     }

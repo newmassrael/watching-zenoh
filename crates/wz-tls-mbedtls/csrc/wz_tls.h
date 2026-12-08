@@ -185,6 +185,12 @@ int wz_tls_session_handshake(struct wz_tls_session *s);
 /** The zid of the key the peer's certificate carries, once the handshake is done. */
 int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_ZID_BYTES]);
 
+/**
+ * The DER of the end certificate the peer presented, which the session keeps for its life: its
+ * bytes at `*der`, `*len` of them, or WZ_TLS_E_NO_PEER_CERT for a peer that presented none.
+ */
+int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len);
+
 /** The negotiated cipher suite's name, or NULL before the handshake is done. */
 const char *wz_tls_session_suite(const struct wz_tls_session *s);
 

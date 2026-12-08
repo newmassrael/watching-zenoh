@@ -157,20 +157,34 @@
       }
     },
     "pico-default": {
-      "ratio_at_most": null,
-      "debt": "debt-pico-host-size-ceiling"
+      "ratio_at_most": 1.2829,
+      "debt": "debt-pico-host-size-ceiling",
+      "reading": {
+        "date": "2026-12-08",
+        "wz_text": 650297,
+        "pico_text": 506925,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
+      }
     },
     "pico-peer-all": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 1.5038,
+      "reading": {
+        "date": "2026-12-08",
+        "wz_text": 2267046,
+        "pico_text": 1507594,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2; Mbed TLS 3.6.4"
+      }
     },
     "pico-api-coop-nostd": {
-      "ratio_at_most": 1.4685,
+      "ratio_at_most": 1.2977,
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-28",
-        "wz_text": 740907,
-        "pico_text": 504559,
+        "date": "2026-12-08",
+        "wz_text": 687525,
+        "pico_text": 529817,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }

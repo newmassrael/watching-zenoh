@@ -444,6 +444,64 @@ fn a_quic_stacks_tls_keeps_the_clock_its_connections_close_at_expiry_on() {
     assert!(told.closing_at_expiry(None).expiry_clock().is_none());
 }
 
+/// The DER a channel lends of the end certificate its peer presented, if any.
+fn peer_end(channel: &RustlsChannel) -> Option<Vec<u8>> {
+    let mut lent = None;
+    channel.lend_peer_end(&mut |der| lent = Some(der.to_vec()));
+    lent
+}
+
+/// Each end lends the end certificate its peer presented, the listener the client's under mutual
+/// TLS; a listener that asked for none lends nothing, and no end lends before its handshake.
+/// Turned red by a `lend_peer_end` left at the provided form, or one that lends the root, the
+/// end's own certificate or another of the chain (`Session::lend_peer_end`).
+#[test]
+fn each_end_lends_the_end_certificate_its_peer_presented() {
+    let ca = Authority::new();
+    let roots = ca.roots();
+    let server_end = ca.server();
+    let client = open(&dialer(roots, true), Role::Client, Some(LOCALHOST));
+    let server = open(&listener(server_end.identity()), Role::Server, None);
+    assert_eq!(peer_end(&client), None, "nothing before the handshake");
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(
+        peer_end(&client).as_deref(),
+        Some(server_end.cert.der().as_ref())
+    );
+    assert_eq!(
+        peer_end(&server),
+        None,
+        "no client certificate was asked for"
+    );
+
+    let mutual = |identity| {
+        RustlsPolicy::chain(RustlsTrust {
+            identity: Some(identity),
+            roots: Some(roots),
+            mutual: true,
+            verify_name: true,
+            clock: WALL_CLOCK,
+        })
+        .expect("a mutual policy")
+    };
+    let client_end = ca.client();
+    let client = open(
+        &mutual(client_end.identity()),
+        Role::Client,
+        Some(LOCALHOST),
+    );
+    let server = open(&mutual(server_end.identity()), Role::Server, None);
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(
+        peer_end(&server).as_deref(),
+        Some(client_end.cert.der().as_ref())
+    );
+    assert_eq!(
+        peer_end(&client).as_deref(),
+        Some(server_end.cert.der().as_ref())
+    );
+}
+
 /// Under mutual TLS each end names the other by its key, and a client whose chain reaches another
 /// authority is refused by the listener; a mutual policy missing a half refuses every session,
 /// either end. Turned red by a client config that does not present its chain (`client_config`'s

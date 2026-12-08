@@ -895,12 +895,25 @@ connectivity = [
 # `interfaces` (`interceptors`) and an ABI whose link facts list them, so a build with neither
 # asks the stack nothing and holds nothing for it.
 link-interfaces = ["wz-runtime-coop/link-interfaces"]
+# The common name of the end certificate each `tls/` or `quic/` link's peer presented, kept in
+# the link's subject (`wz-runtime-coop`'s `peer-cert-names`), which a link's facts, its snapshot
+# and a rule narrowed by `cert_common_names` read; a peer whose end certificate does not read is
+# refused before its link is made, as upstream refuses it. Named by what reads it: the link
+# accessors, the traffic policy, and an ABI whose link doors answer the auth identifier.
+peer-cert-names = ["link-interfaces", "wz-runtime-coop/peer-cert-names"]
 # What a program reads of a link it holds past every lock of the session, asked back of the session
 # by where the link's row names its facts (`wz-session-core`'s `row-said-at`): the NICs the link
-# sits on, as its stack named them when it came up (`link-interfaces`), kept in the face's record
-# while that link stands and named by no row once it went or another link took its place. The
-# pico ABI's `link-accessors`; without it a row names nothing and the record keeps no NIC.
-link-accessors = ["connectivity", "link-interfaces", "wz-session-core/row-said-at"]
+# sits on, as its stack named them when it came up (`link-interfaces`), the common name of the
+# certificate a `tls/` or `quic/` link's peer presented, and the priorities its handshake settled,
+# kept in the face's record while that link stands and named by no row once it went or another
+# link took its place. The pico ABI's `link-accessors`; without it a row names nothing and the
+# record keeps none of them.
+link-accessors = [
+    "connectivity",
+    "link-interfaces",
+    "peer-cert-names",
+    "wz-session-core/row-said-at",
+]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
@@ -1141,10 +1154,14 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # transport, unless the session governs its groups (`access-acl-multicast`). The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
 # refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
-# (`link-interfaces`); a link whose stack cannot name them still matches it.
+# (`link-interfaces`); a link whose stack cannot name them still matches it. A rule narrowed by
+# `cert_common_names` reads the name each secure link's peer presented (`peer-cert-names`), so
+# a build that keeps a policy reads them: without the names such a rule would match no link and
+# hold nothing back.
 interceptors = [
     "dep:wz-router-core",
     "link-interfaces",
+    "peer-cert-names",
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",

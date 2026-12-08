@@ -185,6 +185,54 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
     );
 }
 
+/// The common names a stream names for its peer.
+fn common_names<S: StreamSocket>(stream: &S) -> Vec<String> {
+    let mut names = Vec::new();
+    stream.peer_common_name(&mut |name| names.push(name.to_owned()));
+    names
+}
+
+/// A chain dial names the server by the common name of the end certificate it presented, and a
+/// mutual listener the client by its own; a listener that asked for no client certificate names
+/// none. Turned red by `MbedChannel::lend_peer_end` left at the provided form, or by a C side
+/// that lends a certificate other than the peer's end (`wz_tls_session_peer_end`).
+#[test]
+fn each_end_names_its_peer_by_the_common_name_of_its_end_certificate() {
+    let _library = library();
+    let authority = Authority::new();
+    let server = authority.issue_named(ExtendedKeyUsagePurpose::ServerAuth, "router.example");
+    let (port, served) = serve(server_config(&server, None));
+    let stream = chain_dial(&authority, true, None)
+        .dial(at(port))
+        .expect("the chain verifies");
+    assert_eq!(common_names(&stream), ["router.example"]);
+    echo_through(&stream);
+    stream.shutdown();
+    served.join().expect("thread").expect("served");
+
+    let client = authority.issue_named(ExtendedKeyUsagePurpose::ClientAuth, "device-7");
+    let listener = chain_listener(&server, Some(&authority))
+        .listen(at(0))
+        .expect("the port opens");
+    let good = rustls_client(listener.local().port(), &authority, Some(&client));
+    let stream = accept_within(&listener, Duration::from_secs(10)).expect("the vouched client");
+    assert_eq!(common_names(&stream), ["device-7"]);
+    serve_echo(&stream);
+    good.join().expect("thread").expect("the client served");
+
+    let open = chain_listener(&server, None)
+        .listen(at(0))
+        .expect("the port opens");
+    let bare = rustls_client(open.local().port(), &authority, None);
+    let stream = accept_within(&open, Duration::from_secs(10)).expect("a verified client");
+    assert!(
+        common_names(&stream).is_empty(),
+        "no client certificate was asked for"
+    );
+    serve_echo(&stream);
+    bare.join().expect("thread").expect("the client verified");
+}
+
 #[test]
 fn a_chain_dial_checks_the_name_only_when_asked() {
     let _library = library();

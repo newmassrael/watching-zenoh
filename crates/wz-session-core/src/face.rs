@@ -162,6 +162,24 @@ impl LinkSnapshot {
             | LinkKind::Ws => None,
         }
     }
+
+    /// The priorities the link serves as upstream's link reports them, on a transport that
+    /// negotiated QoS where `is_qos` holds ([`crate::qos::reported_priorities`]).
+    pub fn reported_priorities(&self, is_qos: bool) -> Option<(u8, u8)> {
+        crate::qos::reported_priorities(is_qos, self.priorities)
+    }
+
+    /// Whether the link delivers reliably, as upstream's link reports it
+    /// (`zenoh/src/api/info.rs` @ `let reliability = if is_qos {`): on a transport that
+    /// negotiated QoS (`is_qos`), the class its handshake settled (`rel=`), else what its kind
+    /// delivers, a link of no known kind best effort; none on a transport that negotiated no QoS.
+    pub fn reported_reliable(&self, is_qos: bool) -> Option<bool> {
+        is_qos.then(|| {
+            self.reliable
+                .or_else(|| self.is_reliable())
+                .unwrap_or(false)
+        })
+    }
 }
 
 /// The group under a group member's link, in the two spellings the two upstreams report it
@@ -1585,6 +1603,42 @@ impl FaceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link reports its reliability only on a transport of QoS: the class its handshake settled,
+    /// else what its kind delivers, and best effort for a link of no known kind; on a transport of
+    /// no QoS none, whatever it settled. Turned red by a reliability reported without QoS, or by a
+    /// settled class read under its kind's.
+    #[test]
+    fn a_link_reports_its_reliability_only_on_a_transport_of_qos() {
+        let mut udp = LinkSnapshot::unicast("udp/a:1", "udp/b:2", None, 1024);
+        assert_eq!(
+            udp.kind, None,
+            "CONTROL: a link with no subject has no kind"
+        );
+        assert_eq!(
+            udp.reported_reliable(true),
+            Some(false),
+            "no kind, best effort"
+        );
+        udp.kind = Some(LinkKind::Udp);
+        assert_eq!(udp.reported_reliable(true), Some(false));
+        assert_eq!(udp.reported_reliable(false), None);
+        udp.reliable = Some(true);
+        assert_eq!(udp.reported_reliable(true), Some(true), "the settled class");
+        assert_eq!(udp.reported_reliable(false), None);
+        let mut tcp = LinkSnapshot::unicast("tcp/a:1", "tcp/b:2", None, 1024);
+        tcp.kind = Some(LinkKind::Tcp);
+        assert_eq!(tcp.reported_reliable(true), Some(true));
+        tcp.reliable = Some(false);
+        assert_eq!(
+            tcp.reported_reliable(true),
+            Some(false),
+            "the settled class"
+        );
+        tcp.priorities = Some((6, 7));
+        assert_eq!(tcp.reported_priorities(true), Some((6, 7)));
+        assert_eq!(tcp.reported_priorities(false), None);
+    }
 
     /// A face of `links` TCP links, each from `tcp/a<n>`.
     fn tcp_face(first: u8, links: usize) -> FaceSnapshot {

@@ -606,7 +606,8 @@ inputs = [
     "scripts/lib/**",
 ]
 outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
-           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
+           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**",
+           "crates/wz-capi-pico/package/manual/ko/reference/revisions.toml"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
