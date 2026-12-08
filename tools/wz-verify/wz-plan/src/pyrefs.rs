@@ -2184,9 +2184,12 @@ const TEMP_CALL: &str = "mkdtemp";
 /// `/` a string that does not leave it (no leading "/", no ".." segment). A string joined onto
 /// such a path names a file of that directory and nothing of the tree. A module that can bind a
 /// name by a computed name has none, and so has one that binds `tempfile`, `pathlib`, a name it
-/// imports of them or `str` again.
+/// imports of them or `str` again. A parameter is one where every call of its function passes it
+/// one ([`TempPaths::passed`]).
 struct TempPaths<'a> {
     t: &'a Tree,
+    /// the top-level functions code outside the module may call; None for every one
+    outside: Option<BTreeSet<String>>,
     flow: Flow<'a>,
     dynamic: bool,
     /// each name an import binds once to one of the two modules, or to a name of one
@@ -2199,7 +2202,7 @@ struct TempPaths<'a> {
 }
 
 impl<'a> TempPaths<'a> {
-    fn new(t: &'a Tree) -> Self {
+    fn new(t: &'a Tree, outside: Option<BTreeSet<String>>) -> Self {
         let walked = t.walk(t.root);
         let bindings = binding_counts(t);
         let once = |name: &str| bindings.get(name) == Some(&1);
@@ -2248,6 +2251,7 @@ impl<'a> TempPaths<'a> {
         }
         TempPaths {
             t,
+            outside,
             flow,
             dynamic,
             modules,
@@ -2350,6 +2354,9 @@ impl<'a> TempPaths<'a> {
     /// of an assignment of one.
     fn binds_path(&mut self, node: Id) -> bool {
         let t = self.t;
+        if matches!(t.kind(node), K::Arg { .. }) {
+            return self.passed(node);
+        }
         if !matches!(t.kind(node), K::Name { .. }) {
             return false;
         }
@@ -2370,6 +2377,91 @@ impl<'a> TempPaths<'a> {
             _ => false,
         }
     }
+
+    /// `_TempPaths._passed`: whether every call of the function `param` is a parameter of passes
+    /// it such a path, by its place or its name. Every call is read only of an undecorated
+    /// function its definition alone binds, in a function's scope, or in the module's where no
+    /// code outside the module may call it (`outside`), and that every name of which calls; any
+    /// other takes what a caller this reader does not see gives it (the tree's root).
+    fn passed(&mut self, param: Id) -> bool {
+        let t = self.t;
+        let K::Arg { name: wanted, .. } = t.kind(param) else {
+            return false;
+        };
+        let Some(&arguments) = self.flow.parents.get(&param) else {
+            return false;
+        };
+        let Some(&function) = self.flow.parents.get(&arguments) else {
+            return false;
+        };
+        let (
+            K::Arguments {
+                posonly,
+                args,
+                kwonly,
+                ..
+            },
+            K::FunctionDef {
+                name, decorators, ..
+            },
+        ) = (t.kind(arguments), t.kind(function))
+        else {
+            return false;
+        };
+        if !decorators.is_empty() {
+            return false;
+        }
+        let at = posonly.iter().chain(args).position(|&p| p == param);
+        if at.is_none() && !kwonly.contains(&param) {
+            return false;
+        }
+        let scope = self.flow.resolve(function, name);
+        if matches!(t.kind(scope), K::ClassDef { .. }) {
+            return false;
+        }
+        if scope == t.root && self.outside.as_ref().is_none_or(|o| o.contains(name)) {
+            return false;
+        }
+        let key = (scope, name.clone());
+        let calls = self.flow.loads.get(&key).cloned().unwrap_or_default();
+        if self.binds.get(&key).map(Vec::as_slice) != Some(&[function][..]) || calls.is_empty() {
+            return false;
+        }
+        for r in calls {
+            let Some(K::Call {
+                func,
+                args: given,
+                keywords,
+            }) = self.flow.parents.get(&r).map(|&c| t.kind(c))
+            else {
+                return false;
+            };
+            if *func != r
+                || given
+                    .iter()
+                    .any(|&a| matches!(t.kind(a), K::Starred { .. }))
+                || keywords.iter().any(
+                    |&k| !matches!(t.kind(k), K::Keyword { arg: Some(a), .. } if !a.is_empty()),
+                )
+            {
+                return false;
+            }
+            let value = match at {
+                Some(i) if i < given.len() => Some(given[i]),
+                _ => keywords.iter().find_map(|&k| match t.kind(k) {
+                    K::Keyword {
+                        arg: Some(a),
+                        value,
+                    } if a == wanted => Some(*value),
+                    _ => None,
+                }),
+            };
+            if !value.is_some_and(|v| self.path(v)) {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 /// `_py_reached`: the nodes a run reaches when its command line holds the `store_true` options
@@ -2377,10 +2469,11 @@ impl<'a> TempPaths<'a> {
 /// command line's words ([`CommandLine`]) that holds none of its alternatives (a run given
 /// [`WORD_DEST`] and a word for each word it holds), nor the `else` of one that surely holds; nor a
 /// statement of a block after one that surely ends it ([`ends_test`]) or after a test of an
-/// option given, in a run alone, or of the words that surely holds, whose body surely ends it; a function only where a reached node names it or a decorator
-/// other than a standard wrapper may keep it; a call that hands a parse a list made elsewhere
-/// ([`argv_seams`]) gives every dest where it is reached. None, the whole text, when a reached
-/// node can reach a definition by a computed name.
+/// option given, in a run alone, or of the words that surely holds, whose body surely ends it; a
+/// function only where a reached node names it or a decorator other than a standard wrapper may
+/// keep it; a call that hands a parse a list made elsewhere ([`argv_seams`]) gives every dest
+/// where it is reached. None, the whole text, when a reached node can reach a definition by a
+/// computed name.
 fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Vec<Id>> {
     let mut dests: BTreeSet<String> = opts.flags.values().cloned().collect();
     let parsed = parse_targets(t);
@@ -2674,6 +2767,13 @@ pub fn python_refs(
         })
         .collect();
     let nodes = reached.unwrap_or(walked);
+    // Who may call a top-level function but the module's own code: nobody in a run, its
+    // importers' names in a module imported, anybody in the whole text.
+    let outside: Option<BTreeSet<String>> = match (used, given) {
+        (Some(used), _) => Some(used.clone()),
+        (None, Some(_)) => Some(BTreeSet::new()),
+        (None, None) => None,
+    };
     let mut temps: Option<TempPaths> = None;
     let mut consumed: HashSet<Id> = HashSet::new();
     let mut imports: Vec<String> = Vec::new();
@@ -2760,13 +2860,20 @@ pub fn python_refs(
             } if !consumed.contains(&node) => {
                 let segs = div_segments(&t, node, &mut consumed);
                 // A path joined onto a directory the code made for itself names nothing of the tree.
-                if !segs.is_empty() && !temps.get_or_insert_with(|| TempPaths::new(&t)).path(node) {
+                if !segs.is_empty()
+                    && !temps
+                        .get_or_insert_with(|| TempPaths::new(&t, outside.clone()))
+                        .path(node)
+                {
                     found.push((segs.join("/"), line_runs(&t, node, &lines)));
                 }
             }
             K::Constant(C::Str(value)) if !bare.contains(&node) => {
                 if let Some(&j) = joined.get(&node) {
-                    if temps.get_or_insert_with(|| TempPaths::new(&t)).path(j) {
+                    if temps
+                        .get_or_insert_with(|| TempPaths::new(&t, outside.clone()))
+                        .path(j)
+                    {
                         continue;
                     }
                 }
@@ -3484,7 +3591,8 @@ pub(crate) mod tests {
         // statement that surely ends its block, a branch of
         // a test of the whole command line whose words it is not given, or a function it never
         // names; if a path joined onto a directory the code made with tempfile names a path of
-        // the tree; or if a case that may run anything is narrowed.
+        // the tree, or a parameter an importer or a caller with the tree may pass is read as one;
+        // or if a case that may run anything is narrowed.
         assert!(cases.len() >= 10, "the table lost its cases");
         let answers: BTreeSet<bool> = cases
             .iter()
@@ -3505,10 +3613,13 @@ pub(crate) mod tests {
                         python_refs(text, given.as_ref(), used.as_ref())
                     })
                 }
-                None => {
-                    let given = (!case["given"].is_null()).then(|| words(&case["given"]));
-                    python_refs(text, given.as_ref(), None)
-                }
+                None => match case.get("used").filter(|u| !u.is_null()) {
+                    Some(used) => python_refs(text, None, Some(&words(used))),
+                    None => {
+                        let given = (!case["given"].is_null()).then(|| words(&case["given"]));
+                        python_refs(text, given.as_ref(), None)
+                    }
+                },
             };
             let reads: BTreeSet<String> = refs.unwrap().found.into_iter().map(|(p, _)| p).collect();
             assert_eq!(

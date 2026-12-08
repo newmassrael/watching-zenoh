@@ -1679,13 +1679,16 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
 
 /// How long the acceptance case over this repository may read before it fails and is left
 /// running, so a reading that never ends cannot take the run's other findings with it
-/// (`wz_corpus::hold`). In a release build it read 474 units in 170 s to 181 s, as the steps it
+/// (`wz_corpus::hold`). In a release build it read 474 units in 162 s to 181 s, as the steps it
 /// prints (`Digester::spent`) say: the planner's listers, which build the gates in a copy of the
 /// tree, took 65 s to 91 s of it, the test-free views of the 156 sets of builds 37 s, and the
-/// walks of 918 analyses, which read each text of a tree once, 28 s. Twelve minutes is four times
-/// that, room for a machine shared with other runs, which has run it at half that speed; a debug
-/// build takes longer. It is under the fifteen minutes a run on a machine of the fleet may hold
-/// it alone (`alone_quiet_within` in bx.toml).
+/// walks of 918 analyses, which read each text of a tree once, 28 s to 31 s; of the walks, the
+/// reach of the 599 to 661 runs of python scripts took 14 s to 17 s and their options 1 s.
+/// Twelve minutes is four times that, room for a machine shared with other runs, which has run
+/// it at half that speed. A debug build takes three to four times as long (591 s on a lightly
+/// loaded machine), too near the limit to judge: the case is read in a release build. It is under
+/// the fifteen minutes a run on a machine of the fleet may hold it alone (`alone_quiet_within`
+/// in bx.toml).
 const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// The fixture's first commit, read by a new digester.
