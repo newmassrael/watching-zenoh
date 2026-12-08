@@ -1052,6 +1052,7 @@ fn judge(
     table_text: &str,
     guard: f64,
     on_result: &mut dyn FnMut(&Judged, bool),
+    live: &(dyn Fn(&Judged) + Sync),
     resolve: &(dyn Fn(&Path) -> String + Sync),
 ) -> Result<(Vec<Judged>, Vec<String>), String> {
     let (rows, mut found) = parse_table(table_text);
@@ -1096,6 +1097,9 @@ fn judge(
                 let result = std::fs::create_dir(&scratch)
                     .map_err(|e| format!("{}: {e}", scratch.display()))
                     .and_then(|()| run_twice(path, runner, guard, &scratch, resolve));
+                if let Ok(judged) = &result {
+                    live(judged);
+                }
                 // Each index is taken by one worker, so its slot is set once.
                 let _ = slots[i].set(result);
             });
@@ -1194,8 +1198,25 @@ fn check(cx: &Context, guard: f64) -> Report {
             result.seconds, result.path
         ));
     };
-    let (results, found) = match judge(&paths, &runner, table_text, guard, &mut progress, &resolve)
-    {
+    // Each member's line is written the moment it ends, so a run cut short still says where
+    // its time went; the report below keeps them in path order.
+    let live = |result: &Judged| {
+        eprintln!(
+            "python-selftest-determinism: {:<16} {:7.1}s  {}",
+            result.verdict.name(),
+            result.seconds,
+            result.path
+        );
+    };
+    let (results, found) = match judge(
+        &paths,
+        &runner,
+        table_text,
+        guard,
+        &mut progress,
+        &live,
+        &resolve,
+    ) {
         Ok(judged) => judged,
         Err(e) => return fail(&e),
     };
@@ -1209,6 +1230,7 @@ fn check(cx: &Context, guard: f64) -> Report {
         .iter()
         .filter(|r| r.verdict == Verdict::Nondeterministic && tabled.contains(&r.path))
         .count();
+    report.out(slowest(&results, SLOWEST));
     report.out(format!(
         "python-selftest-determinism: ran {}, same {}, different {} ({different_tabled} tabled), \
          failing {}, stalled {}",
@@ -1237,6 +1259,32 @@ fn check(cx: &Context, guard: f64) -> Report {
     }
     report.out("python-selftest-determinism: ok");
     report
+}
+
+/// How many of the slowest members the summary names.
+const SLOWEST: usize = 5;
+
+/// The summary line of the `n` members that took longest, slowest first.
+fn slowest(results: &[Judged], n: usize) -> String {
+    let mut by_time: Vec<&Judged> = results.iter().collect();
+    by_time.sort_by(|a, b| {
+        b.seconds
+            .total_cmp(&a.seconds)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let named: Vec<String> = by_time
+        .iter()
+        .take(n)
+        .map(|r| format!("{:.1}s {}", r.seconds, r.path))
+        .collect();
+    format!(
+        "python-selftest-determinism: slowest: {}",
+        if named.is_empty() {
+            "none".to_string()
+        } else {
+            named.join(", ")
+        }
+    )
 }
 
 /// The fixture selftests the gate's own selftest runs twice: what each prints, exits with or
@@ -1369,6 +1417,7 @@ fn selftest(cx: &Context) -> Report {
                 &table,
                 1.0,
                 &mut |_, _| {},
+                &|_| {},
                 &host_resolve(cx),
             )
         });
@@ -1480,6 +1529,7 @@ fn selftest(cx: &Context) -> Report {
             text,
             STALL_S,
             &mut |_, _| {},
+            &|_| {},
             &itself,
         )
         .map_or_else(|e| vec![e], |(_, found)| found)
@@ -1773,21 +1823,51 @@ mod tests {
         };
         let paths: Vec<String> = ["a.py", "b.py", "c.py"].map(String::from).to_vec();
         let mut reported = Vec::new();
+        let lived = std::sync::Mutex::new(Vec::new());
         let (results, found) = judge(
             &paths,
             &runner,
             &format!("{}\n", HEADER.join("\t")),
             STALL_S,
             &mut |result, _| reported.push(result.path.clone()),
+            &|result: &Judged| lived.lock().unwrap().push(result.path.clone()),
             &itself,
         )
         .unwrap();
         assert_eq!(reported, paths);
+        // Every member is written as it ends, whatever the order the workers ended them in.
+        let mut lived = lived.into_inner().unwrap();
+        lived.sort();
+        assert_eq!(lived, paths);
         assert_eq!(
             results.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
             ["a.py", "b.py", "c.py"]
         );
         assert!(results.iter().all(|r| r.verdict == Verdict::Same));
         assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test]
+    fn python_selftest_determinism_names_its_slowest_members() {
+        let judged = |path: &str, seconds: f64| Judged {
+            path: path.to_string(),
+            verdict: Verdict::Same,
+            seconds,
+            detail: String::new(),
+        };
+        let results = [
+            judged("a.py", 1.0),
+            judged("b.py", 30.5),
+            judged("c.py", 7.0),
+            judged("d.py", 7.0),
+        ];
+        assert_eq!(
+            slowest(&results, 3),
+            "python-selftest-determinism: slowest: 30.5s b.py, 7.0s c.py, 7.0s d.py"
+        );
+        assert_eq!(
+            slowest(&[], 3),
+            "python-selftest-determinism: slowest: none"
+        );
     }
 }
