@@ -16,8 +16,8 @@
 # it moves), 0s (a landing raises no job ceiling its size trailers do not
 # account for), 1 (schema and tool pin), 1b (no
 # pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
-# header waiting for its round on main), 1e (no caller left of a module the push removes)
-# and 2 (SSOT):
+# header waiting for its round on main), 1e (no caller left of a module the push removes),
+# 1f (the fleet's planner reads the plan the push lands) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -532,6 +532,31 @@ for sha in "${push_shas[@]}"; do
     fi
 done
 
+# ─── gate 1f — the fleet's planner reads the plan a push lands ─────
+# grades: pushed-range
+# A landing's merge runs no commit hook, so pre-commit Check 10 never sees the plan it makes: a
+# lane one branch dispatched meets there a workflow another branch changed. Read on the tip each
+# pushed ref moves to, when the push moves one of the plan's inputs, with the base gate 0m reads
+# (`runci_plan.py --check --tree`).
+for sha in "${push_shas[@]}"; do
+    plan_base=""
+    if [[ -n "$remote_sha" && "$remote_sha" != "$zero_sha" ]]; then
+        plan_base="$remote_sha"
+    elif git rev-parse --verify --quiet origin/main >/dev/null; then
+        plan_base="origin/main"
+    fi
+    if [[ -z "$plan_base" ]]; then
+        echo "pre-push: [gate 1f] no base (new ref, no origin/main);" >&2
+        echo "          the plan the push carries was NOT read." >&2
+        continue
+    fi
+    if ! python3 -I -B scripts/lib/runci_plan.py --check --tree "${plan_base}..${sha}"; then
+        echo "pre-push: [gate 1f] the fleet's planner refuses the plan the push carries (above)." >&2
+        echo "          Wire the lane into a workflow, or declare or dispatch what it asks for." >&2
+        _prepush_refuse
+    fi
+done
+
 # ─── gate 2 — SSOT integrity (validate-workspace, seconds) ──────────
 # grades: worktree
 # Fast and load-bearing: catches a bypassed typed-mutate primitive (raw
@@ -564,7 +589,7 @@ if ! python3 -I scripts/lib/validate_once.py; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e and 2 record their refusals (item 742); they are settled here, before the exit 0
+# Gates 1c, 1d, 1e, 1f and 2 record their refusals (item 742); they are settled here, before the exit 0
 # below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

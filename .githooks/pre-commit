@@ -49,9 +49,10 @@
 #
 # Checks 5 to 10 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
-# parses, that no caller is left of a python module the commit removes, and
-# that a module of scripts/lib puts its own directory on sys.path before it
-# imports a sibling. Owner decision 2026-12-05: local verification takes minutes,
+# parses, that no caller is left of a python module the commit removes, that
+# a module of scripts/lib puts its own directory on sys.path before it imports
+# a sibling, and that the fleet's planner reads the plan the commit carries.
+# Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
 # check (`abi_register --check`, a leg of hosted Layer C0; the landing's
@@ -588,6 +589,23 @@ if [[ -n "$staged_lib_py" ]]; then
         echo "  Put the line before the import and stage the module again." >&2
         exit 1
     fi
+fi
+
+# ─── Check 11: the fleet's planner reads the plan this commit carries ─
+# grades: index-content
+#
+# A lane declared in scripts/lib/lanes.toml and dispatched in run-ci.sh with no
+# workflow step to run it made the fleet's planner refuse every tree after it
+# (2026-12-07), and `runci_plan.py --check`, which names such a lane, ran only on
+# hosted CI after the landing. A commit that stages one of the plan's inputs (the
+# dispatch script, the hosted workflows, bx.toml, the lane declaration, the
+# planner's own modules) has the STAGED texts judged by the same check; any other
+# commit passes it untouched (`--tree ':'`).
+plan_rc=0
+python3 -I scripts/lib/runci_plan.py --check --tree ':' || plan_rc=$?
+if (( plan_rc )); then
+    echo "  Stage the step, the declaration or the dispatch line the planner asks for above." >&2
+    exit 1
 fi
 
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────

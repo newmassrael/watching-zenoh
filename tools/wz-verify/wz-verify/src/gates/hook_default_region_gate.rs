@@ -125,6 +125,17 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/runci_plan.py --check --tree"],
+        seconds: "not timed; six texts read from git and three workflows parsed, and no part \
+                  lister runs",
+        why: "a lane declared in lanes.toml and dispatched with no workflow step to run it made \
+              the fleet's planner refuse every tree after it, and runci_plan.py --check, which \
+              names such a lane, ran only on hosted CI after the landing; pre-commit judges a \
+              commit that stages the plan's inputs, and a landing's merge runs no commit hook; \
+              this refuses a push whose tip carries a plan the planner refuses",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -1018,7 +1029,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 8 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 9 check(s) run on every push through .githooks/pre-push, \
              12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(
