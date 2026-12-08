@@ -131,6 +131,31 @@ fn a_length_is_unsigned_leb128() {
     );
 }
 
+/// A length whose bytes lie in two slices of the payload reads whole, and one cut short is refused
+/// with the reader where it was, the bytes still there to read.
+#[test]
+fn a_length_reads_across_the_slices_of_a_payload() {
+    let mut writer = ZBytes::writer();
+    writer.append(payload(&[0xac]));
+    writer.append(payload(&[0x02, 0x07]));
+    let split = writer.finish();
+    let mut deserializer = ZDeserializer::new(&split);
+    assert_eq!(
+        deserializer.deserialize::<VarInt<usize>>().unwrap(),
+        VarInt(300)
+    );
+    assert_eq!(deserializer.deserialize::<u8>().unwrap(), 7);
+    assert!(deserializer.done());
+    let mut writer = ZBytes::writer();
+    writer.append(payload(&[0x80]));
+    writer.append(payload(&[0x80]));
+    let cut = writer.finish();
+    let mut deserializer = ZDeserializer::new(&cut);
+    assert!(deserializer.deserialize::<VarInt<usize>>().is_err());
+    assert!(!deserializer.done());
+    assert_eq!(deserializer.deserialize::<u16>().unwrap(), 0x8080);
+}
+
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn the_widest_length_takes_ten_bytes_and_a_bit_past_64_is_refused() {
