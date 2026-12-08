@@ -1586,7 +1586,10 @@ CASES: tuple[Case, ...] = (
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
     # like for like and is held to WIN as the client and peer cases are.
-    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-08 -- set from its first reading at `ef3659c8ad` (GNU ld 2.42), 650,297 against
+         # zenoh-pico's 506,925 as the same build, by `budget_for`.
+         663_400,
          # No extension of wz's is on, so none of the planes `pico-peer-all` is the control of is
          # linked, nor the port's shared callbacks and the paced transfer, which the like-for-like
          # library leaves out with more on than this one; nor the advanced plane and the
@@ -1599,10 +1602,11 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         exports=612, profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
-              "liveliness planes and the multi-threaded arm, with none of wz's extensions. No "
-              "budget, export count or ceiling reading until the first run: --measure prints them"),
+              "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
+              "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
+              "the size debt its ceiling row names"),
     # The control of wz's own planes of the pico ABI. The crate's default was their control while it
     # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
     # with every extension of this ABI on, of which a library a repository ships turns on a part.
