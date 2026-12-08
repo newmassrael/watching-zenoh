@@ -606,6 +606,15 @@ fn regen_statecharts_and_pools(root: &Path) {
     // and hints `#[inline]` only on the leaves no other document of the set calls
     // (`emit_algorithm_set`).
     codegen.emit_algorithm_set(session_core_algorithms, &algorithms, &sc_out);
+    // The serialization format's fixed-width numbers (docs/design/sce-generic-instances.md,
+    // section 5): two generic documents, each instantiated at the four unsigned widths, which
+    // `serde_codec` calls for every number of 64 bits or fewer. The generator names each unit by
+    // its generic and its argument (`serde_unsigned_byte_t1_wn6_uint16`).
+    for stem in ["serde_unsigned_byte", "serde_unsigned_value"] {
+        for width in ["uint8", "uint16", "uint32", "uint64"] {
+            codegen.emit_instance(stem, &[("W", width)], &algorithms, &sc_out);
+        }
+    }
     // The record types the algorithms above take and return, emitted beside them: an
     // algorithm names its record's schema as the sibling module `super::<schema>`.
     for stem in [

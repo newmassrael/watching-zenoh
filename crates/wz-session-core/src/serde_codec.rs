@@ -21,7 +21,10 @@
 //!
 //! - Integers (`i8..i128`, `u8..u128`, `f32`, `f64`): little-endian
 //!   fixed-width, two's-complement for signed (NOT zigzag) — mirror of
-//!   `impl_num!` (serialization.rs:309-356).
+//!   `impl_num!` (serialization.rs:309-356). Up to 64 bits the bytes are
+//!   the SCE documents' (`sources/algorithms/serde_unsigned_byte.scxml`,
+//!   `serde_unsigned_value.scxml`), each number through the unsigned
+//!   integer of its bits; `i128` and `u128` stay here.
 //! - `bool`: one byte `0` / `1` (serialization.rs:358-371).
 //! - Sequences (`[T]`, `Vec<T>`): a `VarInt` length prefix then the
 //!   elements (serialization.rs:373-441).
@@ -448,7 +451,150 @@ macro_rules! impl_num {
         }
     )*};
 }
-impl_num!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f32, f64);
+impl_num!(i128, u128);
+
+/// The serialization format's fixed-width numbers of 64 bits or fewer, as SCE algorithm documents
+/// (`sources/algorithms/serde_unsigned_byte.scxml` and `serde_unsigned_value.scxml`,
+/// docs/design/sce-generic-instances.md section 5), each instantiated at the four unsigned widths
+/// and generated into `out/wz-session-core/` by the xtask.
+mod fixed_width {
+    macro_rules! generated {
+        ($($name:ident),* $(,)?) => {
+            $(
+                #[allow(dead_code, clippy::all)]
+                pub(super) mod $name {
+                    include!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../out/wz-session-core/",
+                        stringify!($name),
+                        ".rs"
+                    ));
+                }
+            )*
+        };
+    }
+    generated!(
+        serde_unsigned_byte_t1_wn5_uint8,
+        serde_unsigned_byte_t1_wn6_uint16,
+        serde_unsigned_byte_t1_wn6_uint32,
+        serde_unsigned_byte_t1_wn6_uint64,
+        serde_unsigned_value_t1_wn5_uint8,
+        serde_unsigned_value_t1_wn6_uint16,
+        serde_unsigned_value_t1_wn6_uint32,
+        serde_unsigned_value_t1_wn6_uint64,
+    );
+}
+
+/// The most bytes a fixed-width number of the documents takes: the width of `uint64`, the bound
+/// of `serde_unsigned_value`'s `bytes`.
+const FIXED_WIDTH_MAX: usize = 8;
+
+impl ZSerializer {
+    /// Append the `n` bytes the format writes for `bits`, each answered by `byte`.
+    #[inline]
+    fn put_fixed<B: Copy>(&mut self, bits: B, n: usize, byte: fn(B, u32) -> u8) {
+        // `k` runs below a width of at most 8.
+        self.0.extend((0..n as u32).map(|k| byte(bits, k)));
+    }
+}
+
+impl ZDeserializer<'_> {
+    /// Read one fixed-width number's bits with `value`, which refuses fewer bytes than its width,
+    /// and move past its `n` bytes. The cursor stays where it was on a refusal.
+    #[inline]
+    fn take_fixed<B>(
+        &mut self,
+        n: usize,
+        value: fn(&[u8]) -> Result<B, sce_forge_runtime::algorithm::AlgorithmError>,
+    ) -> Result<B, ZDeserializeError> {
+        let rest = self.bytes.get(self.pos..).unwrap_or_default();
+        let bits =
+            value(&rest[..rest.len().min(FIXED_WIDTH_MAX)]).map_err(|_| ZDeserializeError)?;
+        self.pos += n;
+        Ok(bits)
+    }
+}
+
+/// A fixed-width number written as the unsigned integer `$bits` of the same width, through that
+/// width's instances: a signed integer as its two's complement bits, a float as its IEEE 754 bits.
+/// The reinterpretation is here; which bytes in which order is the documents'.
+macro_rules! impl_fixed {
+    ($($ty:ty => $bits:ty, $byte:ident, $value:ident, $to:expr, $from:expr;)*) => {$(
+        impl Serialize for $ty {
+            #[inline]
+            fn serialize(&self, serializer: &mut ZSerializer) {
+                const N: usize = core::mem::size_of::<$ty>();
+                let to: fn($ty) -> $bits = $to;
+                serializer.put_fixed(to(*self), N, fixed_width::$byte::$byte);
+            }
+
+            /// The bulk write: one `reserve` for the whole run instead of `len` growth checks.
+            #[inline]
+            fn serialize_n(slice: &[Self], serializer: &mut ZSerializer) {
+                const N: usize = core::mem::size_of::<$ty>();
+                let to: fn($ty) -> $bits = $to;
+                serializer.0.reserve(slice.len().saturating_mul(N));
+                for t in slice {
+                    serializer.put_fixed(to(*t), N, fixed_width::$byte::$byte);
+                }
+            }
+        }
+        impl Deserialize for $ty {
+            #[inline]
+            fn deserialize(
+                deserializer: &mut ZDeserializer<'_>,
+            ) -> Result<Self, ZDeserializeError> {
+                const N: usize = core::mem::size_of::<$ty>();
+                let from: fn($bits) -> $ty = $from;
+                deserializer
+                    .take_fixed(N, fixed_width::$value::$value)
+                    .map(from)
+            }
+
+            /// The bulk read: the run's whole byte span is bounds-checked ONCE, which is also
+            /// what makes `with_capacity(len)` safe here: a malformed length fails `read_bytes`
+            /// before a single element is allocated.
+            #[inline]
+            fn deserialize_n(
+                len: usize,
+                deserializer: &mut ZDeserializer<'_>,
+            ) -> Result<Vec<Self>, ZDeserializeError> {
+                const N: usize = core::mem::size_of::<$ty>();
+                let from: fn($bits) -> $ty = $from;
+                let span = len.checked_mul(N).ok_or(ZDeserializeError)?;
+                let bytes = deserializer.read_bytes(span)?;
+                let mut out = Vec::with_capacity(len);
+                for chunk in bytes.chunks_exact(N) {
+                    let bits = fixed_width::$value::$value(chunk).map_err(|_| ZDeserializeError)?;
+                    out.push(from(bits));
+                }
+                Ok(out)
+            }
+        }
+    )*};
+}
+impl_fixed! {
+    u8 => u8, serde_unsigned_byte_t1_wn5_uint8, serde_unsigned_value_t1_wn5_uint8,
+        |v| v, |b| b;
+    u16 => u16, serde_unsigned_byte_t1_wn6_uint16, serde_unsigned_value_t1_wn6_uint16,
+        |v| v, |b| b;
+    u32 => u32, serde_unsigned_byte_t1_wn6_uint32, serde_unsigned_value_t1_wn6_uint32,
+        |v| v, |b| b;
+    u64 => u64, serde_unsigned_byte_t1_wn6_uint64, serde_unsigned_value_t1_wn6_uint64,
+        |v| v, |b| b;
+    i8 => u8, serde_unsigned_byte_t1_wn5_uint8, serde_unsigned_value_t1_wn5_uint8,
+        |v| v as u8, |b| b as i8;
+    i16 => u16, serde_unsigned_byte_t1_wn6_uint16, serde_unsigned_value_t1_wn6_uint16,
+        |v| v as u16, |b| b as i16;
+    i32 => u32, serde_unsigned_byte_t1_wn6_uint32, serde_unsigned_value_t1_wn6_uint32,
+        |v| v as u32, |b| b as i32;
+    i64 => u64, serde_unsigned_byte_t1_wn6_uint64, serde_unsigned_value_t1_wn6_uint64,
+        |v| v as u64, |b| b as i64;
+    f32 => u32, serde_unsigned_byte_t1_wn6_uint32, serde_unsigned_value_t1_wn6_uint32,
+        f32::to_bits, f32::from_bits;
+    f64 => u64, serde_unsigned_byte_t1_wn6_uint64, serde_unsigned_value_t1_wn6_uint64,
+        f64::to_bits, f64::from_bits;
+}
 
 impl Serialize for bool {
     fn serialize(&self, serializer: &mut ZSerializer) {
@@ -1066,5 +1212,96 @@ mod tests {
         assert!(z_deserialize::<bool>(&[2]).is_err());
         // A length prefix that overruns the buffer.
         assert!(z_deserialize::<Vec<u8>>(&[5, 1, 2]).is_err());
+    }
+
+    /// Every fixed-width number of 64 bits or fewer goes through the instances of the documents:
+    /// its bytes are the little-endian bytes of its bits, and they read back to the value, at each
+    /// edge of its range.
+    #[test]
+    fn fixed_width_numbers_are_their_bits_little_endian_through_the_instances() {
+        macro_rules! edges {
+            ($($ty:ty),*) => {$(
+                for v in [<$ty>::MIN, <$ty>::MAX, <$ty>::default()] {
+                    let bytes = z_serialize(&v);
+                    assert_eq!(bytes, v.to_le_bytes().to_vec(), "{} {v}", stringify!($ty));
+                    assert_eq!(z_deserialize::<$ty>(&bytes).unwrap(), v, "{}", stringify!($ty));
+                }
+            )*};
+        }
+        edges!(u8, u16, u32, u64, i8, i16, i32, i64, f32, f64);
+        assert_eq!(z_serialize(&0x0201u16), vec![0x01, 0x02]);
+        assert_eq!(z_serialize(&-2i16), vec![0xfe, 0xff]);
+        assert_eq!(z_serialize(&1.0f32), vec![0x00, 0x00, 0x80, 0x3f]);
+        assert_eq!(z_serialize(&-0.0f64), vec![0, 0, 0, 0, 0, 0, 0, 0x80]);
+        // A NaN keeps its payload: the bits are written, not the value.
+        let nan = f64::from_bits(0x7ff8_0000_0000_0001);
+        let read = z_deserialize::<f64>(&z_serialize(&nan)).unwrap();
+        assert_eq!(read.to_bits(), nan.to_bits());
+        // The bulk paths go through the same instances.
+        let run: Vec<i16> = vec![-2, 0x0201, i16::MIN];
+        let bytes = z_serialize(&run);
+        assert_eq!(bytes, vec![3, 0xfe, 0xff, 0x01, 0x02, 0x00, 0x80]);
+        assert_eq!(z_deserialize::<Vec<i16>>(&bytes).unwrap(), run);
+    }
+
+    /// Fewer bytes than a number's width are refused by the value document, and the cursor stays
+    /// where it was, so the bytes still read as a narrower number.
+    #[test]
+    fn fixed_width_number_short_of_its_width_is_refused_and_the_cursor_stays() {
+        assert!(z_deserialize::<u8>(&[]).is_err());
+        assert!(z_deserialize::<u16>(&[1]).is_err());
+        assert!(z_deserialize::<i32>(&[1, 2, 3]).is_err());
+        assert!(z_deserialize::<f64>(&[0; 7]).is_err());
+        let mut d = ZDeserializer::new(&[1, 2, 3]);
+        assert!(d.deserialize::<u32>().is_err());
+        assert_eq!(d.deserialize::<u16>().unwrap(), 0x0201);
+        assert_eq!(d.deserialize::<u8>().unwrap(), 3);
+        assert!(d.done());
+    }
+
+    /// The byte document answers byte `k` of the bits below the width and 0 past it.
+    #[test]
+    fn fixed_width_byte_unit_answers_zero_past_the_width() {
+        use super::fixed_width::serde_unsigned_byte_t1_wn5_uint8::serde_unsigned_byte_t1_wn5_uint8 as byte8;
+        use super::fixed_width::serde_unsigned_byte_t1_wn6_uint64::serde_unsigned_byte_t1_wn6_uint64 as byte64;
+        assert_eq!(byte8(0xab, 0), 0xab);
+        assert_eq!(byte8(0xab, 1), 0);
+        assert_eq!(byte64(0x0807_0605_0403_0201, 0), 0x01);
+        assert_eq!(byte64(0x0807_0605_0403_0201, 7), 0x08);
+        assert_eq!(byte64(0x0807_0605_0403_0201, 8), 0);
+        assert_eq!(byte64(u64::MAX, u32::MAX), 0);
+    }
+
+    /// The generated units hold no allocator and no `std` (docs/design/sce-generic-instances.md,
+    /// section 4.4): what the MCU preset links.
+    #[test]
+    fn fixed_width_units_name_no_allocator_and_no_std() {
+        macro_rules! unit {
+            ($name:literal) => {
+                (
+                    $name,
+                    include_str!(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../out/wz-session-core/",
+                        $name,
+                        ".rs"
+                    )),
+                )
+            };
+        }
+        for (name, text) in [
+            unit!("serde_unsigned_byte_t1_wn5_uint8"),
+            unit!("serde_unsigned_byte_t1_wn6_uint16"),
+            unit!("serde_unsigned_byte_t1_wn6_uint32"),
+            unit!("serde_unsigned_byte_t1_wn6_uint64"),
+            unit!("serde_unsigned_value_t1_wn5_uint8"),
+            unit!("serde_unsigned_value_t1_wn6_uint16"),
+            unit!("serde_unsigned_value_t1_wn6_uint32"),
+            unit!("serde_unsigned_value_t1_wn6_uint64"),
+        ] {
+            for word in ["std::", "alloc::", "Vec<", "Box<"] {
+                assert!(!text.contains(word), "{name} names {word}");
+            }
+        }
     }
 }
