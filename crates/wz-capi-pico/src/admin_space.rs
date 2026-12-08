@@ -66,6 +66,7 @@ use alloc::sync::Arc;
 use wz_capi_port::{QblId, QueryRow};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
+use wz_session_core::json::escape_pieces;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
 use wz_session_core::locator_grammar::{split_byte, split_once_byte};
@@ -454,7 +455,7 @@ const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".l
 /// Write every `(key, document)` pico answers a query on `query` with, in pico's order, into
 /// `out` as records: the key, a zero byte, the document and a zero byte. Neither holds a zero byte
 /// of its own (a key is the zid's digits and fixed text, a document escapes every control byte,
-/// [`push_json_str`]), so the records read back by splitting at them ([`send_records`]). Only a
+/// [`escape_pieces`]), so the records read back by splitting at them ([`send_records`]). Only a
 /// key the query reaches has its document written, so a narrow query pays for the documents it
 /// asked for and no others.
 fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRows, query: &str) {
@@ -555,9 +556,9 @@ fn tree_doc(
     }
     if depth <= Depth::Session {
         put(out, "{\"zid\":");
-        push_json_str(out, &identity.zid);
+        escape_pieces(&identity.zid, out);
         put(out, ",\"whatami\":");
-        push_json_str(out, identity.mode.to_str());
+        escape_pieces(identity.mode.to_str(), out);
         put(out, ",\"transports\":");
     }
     if depth <= Depth::Transports {
@@ -590,14 +591,14 @@ fn tree_doc(
 fn link_doc(out: &mut dyn PieceOut, link: &TransportLink) {
     let (_, is_streamed, is_reliable) = pico_link_properties(link_kind(&link.protocol), 0);
     put(out, "{\"type\":");
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(
         out,
         ",\"endpoint\":{\"locator\":{\"metadata\":{},\"protocol\":",
     );
-    push_json_str(out, &link.protocol);
+    escape_pieces(&link.protocol, out);
     put(out, ",\"address\":");
-    push_json_str(out, &link.address);
+    escape_pieces(&link.address, out);
     put(
         out,
         "},\"config\":{}},\"capabilities\":{\"transport\":\"unicast\",\"flow\":",
@@ -653,9 +654,9 @@ fn peers_doc(out: &mut dyn PieceOut, faces: &dyn FaceRows) {
 /// `{"zid":..,"whatami":..}`.
 fn peer_doc(out: &mut dyn PieceOut, zid: &[u8; 16], role: WhatAmI) {
     put(out, "{\"zid\":");
-    push_json_str(out, zid_text(zid).as_str());
+    escape_pieces(zid_text(zid).as_str(), out);
     put(out, ",\"whatami\":");
-    push_json_str(out, role.to_str());
+    escape_pieces(role.to_str(), out);
     put(out, "}");
 }
 
@@ -688,45 +689,6 @@ fn queryable_key(zid: &str) -> String {
 /// A zid as `z_id_to_string` spells it, kept for the life of an admin space.
 fn zid_string(zid: &[u8; 16]) -> String {
     zid_text(zid).as_str().to_owned()
-}
-
-/// `value` as a JSON string, escaped exactly as pico's encoder escapes: the two
-/// mandatory escapes, the five short forms, `\u00xx` for any other control
-/// byte, and everything else verbatim.
-fn push_json_str(out: &mut dyn PieceOut, value: &str) {
-    put(out, "\"");
-    // The bytes between two escapes are written as one piece.
-    let mut plain = 0;
-    // Every byte escaped is ASCII, and in UTF-8 an ASCII byte is a whole character and never a
-    // part of another, so the bytes are read with no character decoded.
-    for (at, &byte) in value.as_bytes().iter().enumerate() {
-        let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\x08' => "\\b",
-            b'\x0c' => "\\f",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            byte if byte < 0x20 => {
-                const DIGITS: &[u8; 16] = b"0123456789abcdef";
-                // A control byte is below 0x20, so each nibble names one of the digits.
-                code[4] = DIGITS.get(usize::from(byte >> 4)).copied().unwrap_or(b'0');
-                code[5] = DIGITS.get(usize::from(byte & 0xf)).copied().unwrap_or(b'0');
-                core::str::from_utf8(&code).unwrap_or_default()
-            }
-            _ => continue,
-        };
-        // Each bound is a character's start or the end, so `get` never refuses here; an index
-        // would link the panic of a cut inside a character, whose message `core::fmt` writes.
-        put(out, value.get(plain..at).unwrap_or_default());
-        put(out, escape);
-        // The escaped byte is one of `value`'s, so the sum is at most its length.
-        plain = at.saturating_add(1);
-    }
-    put(out, value.get(plain..).unwrap_or_default());
-    put(out, "\"");
 }
 
 #[cfg(test)]
@@ -1012,7 +974,7 @@ mod tests {
     #[test]
     fn strings_are_escaped_as_picos_encoder_escapes() {
         let mut out = String::new();
-        push_json_str(&mut out, "a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é");
+        escape_pieces("a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é", &mut out);
         assert_eq!(out, "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é\"");
     }
 
@@ -1120,16 +1082,6 @@ mod tests {
              \"capabilities\":{\"transport\":\"unicast\",\"flow\":\"datagram\",\"is_reliable\":false}},\
              \"peers\":[{\"zid\":\"00000000000000000000000000000001\",\"whatami\":\"peer\"}]}"
         );
-    }
-
-    /// The text between two escapes is written whole when a character of more than one byte
-    /// stands beside an escape, at the start, in the middle and at the end. Turned red by a cut of
-    /// that text that drops it or keeps a byte of the escaped character.
-    #[test]
-    fn an_escape_beside_a_wide_character_keeps_both_whole() {
-        let mut out = String::new();
-        push_json_str(&mut out, "\u{e9}\"\u{fc}\n\u{20ac}");
-        assert_eq!(out, "\"\u{e9}\\\"\u{fc}\\n\u{20ac}\"");
     }
 
     #[test]

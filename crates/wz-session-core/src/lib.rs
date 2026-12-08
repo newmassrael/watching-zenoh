@@ -1262,9 +1262,8 @@ pub mod encoding;
 pub mod zid_hex;
 
 // R311y50 — the SSOT JSON string-literal escaper shared by the hand-rolled
-// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`).
-// `alloc`-only; ungated by any admin/routing cfg so every emitter reaches it.
-#[cfg(feature = "storage-profile")]
+// (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`, the C
+// library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
 
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a
