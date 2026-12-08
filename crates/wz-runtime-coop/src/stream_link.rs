@@ -830,7 +830,7 @@ impl<'a> StreamEnds<'a> {
                     .len()
                     .saturating_add(1)
                     .saturating_add(path.len())
-                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
             }),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket {
@@ -843,7 +843,7 @@ impl<'a> StreamEnds<'a> {
                     .len()
                     .saturating_add(1)
                     .saturating_add(name.len())
-                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
             }),
             #[cfg(feature = "quic")]
             Self::Quic {

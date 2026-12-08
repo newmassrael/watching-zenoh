@@ -106,11 +106,6 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
-        "crates/wz-session-core/src/transport_refusal.rs",
-        "fmt",
-        "a refusal read with its endpoint's text prints the text cut to a LocatorText row of the session's endpoints, whose length is the build's MAX_LOCATOR_LEN, so one refused for its length reads as the part of it a row holds",
-    ),
-    Site::new(
         "crates/wz-runtime-coop/src/faces.rs",
         "ENDPOINT_TEXT_ROWS",
         "a constant that sizes the rows of either role's endpoint texts, the larger of the build's two bounds; a session's config holds each role to its own count",
@@ -151,31 +146,6 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the table of waits for an outbound slot, the fewer of the build's outbound slots and its faces",
     ),
     Site::new(
-        "crates/wz-runtime-coop/src/session_drive.rs",
-        "SERIAL_PATH_LEN",
-        "a constant that sizes a serial device path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme",
-    ),
-    Site::new(
-        "crates/wz-runtime-coop/src/session_drive.rs",
-        "UNIXPIPE_PATH_LEN",
-        "a constant that sizes a unixpipe base path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme and longest suffix",
-    ),
-    Site::new(
-        "crates/wz-runtime-coop/src/session_drive.rs",
-        "UNIXSOCK_PATH_LEN",
-        "a constant that sizes a Unix-domain socket path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme",
-    ),
-    Site::new(
-        "crates/wz-runtime-coop/src/stream_link.rs",
-        "fit",
-        "a link's ends are named in rows of the build's MAX_LOCATOR_LEN, so a FIFO whose locator is longer than that row is refused where it is admitted",
-    ),
-    Site::new(
-        "crates/wz-runtime-posix/src/unixpipe.rs",
-        "PATH_BUF",
-        "a constant that sizes the buffer a FIFO's path is handed to the host in, a locator row of the build's MAX_LOCATOR_LEN and its NUL",
-    ),
-    Site::new(
         "crates/wz-session-core/src/face_plane.rs",
         "MAX_WATCHERS",
         "a constant that sizes a face plane's list of watchers from the build's listeners of transports and of links; a session's limits hold each kind to fewer",
@@ -186,11 +156,6 @@ pub const ALLOWED: &[Site] = &[
         "the connectivity hub's rows are sized by the build's listeners of transports and of links, so each plane is held to the fewer of its session's quota and the build's listeners of it, which a heap build's unbounded quota would pass",
     ),
     Site::new(
-        "crates/wz-session-core/src/link.rs",
-        "fmt",
-        "the message of a locator refused for its length names the length of the build's row it did not fit",
-    ),
-    Site::new(
         "crates/wz-session-core/src/match_set.rs",
         "SET_WORDS",
         "a constant that sizes a subscriber set's words, a bit for each row of a table of the build's MAX_SUBSCRIPTIONS",
@@ -199,16 +164,6 @@ pub const ALLOWED: &[Site] = &[
         "crates/wz-session-core/src/session_tables.rs",
         "PENDING_GET_ROWS",
         "a constant that sizes the gets' one table from the build's pending queries and liveliness snapshots; a session's limits hold each kind to fewer (TableRows::pending_queries, TableRows::pending_snapshots)",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/link.rs",
-        "BOUND",
-        "the longest locator a pair held in the link names: the length of the LocatorText row it keeps each end in, which a link's admission asks of its ends as stream_link's fit and udp_link's ends_fit do",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/app_link_table.rs",
-        "longest_locator",
-        "the row every port holds a locator it is handed in is sized by the build, a group's endpoint to MAX_GROUP_ENDPOINT_LEN and any other link's to MAX_LOCATOR_LEN (LONGEST_LOCATOR sizes the C port's row and the engine's handed text), so a locator past its kind's bound is refused before the program is asked, whichever engine names it",
     ),
     Site::new(
         "crates/wz-session-core/src/ext_listeners.rs",
