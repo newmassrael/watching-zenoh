@@ -24,7 +24,7 @@ use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, tls_material as tls, HostLinks};
 use crate::quic::{quic_tls, QuicConnection, QuicHost, QuicLinks};
-use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
+use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The place of the host's sockets with a QUIC connection beside them.
 type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<host::UdpSocket>>;
@@ -36,7 +36,7 @@ type Links = QuicLinks<
     crate::LinkCount,
 >;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// What a subscriber hears, each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
@@ -359,7 +359,7 @@ fn a_dial_to_a_quic_listener_on_its_kept_set_is_taken_at_once() {
 /// the endpoint, which takes it into the connection's stack, where no wait on the socket finds
 /// it. The second put is then heard well within the read's wait bound. CONTROL: the client's read
 /// waited on its kept set. Turned red by a pass on the kept set that waits on the socket with
-/// input in the stack (`CoopEngine::stack_due_now` unread in `CoopEngine::pass_on_kept`): the
+/// input in the stack (`Session::stack_due_now` unread in `Session::pass_on_kept`): the
 /// put is heard only when the wait ends at its bound.
 #[cfg(feature = "threads")]
 #[test]

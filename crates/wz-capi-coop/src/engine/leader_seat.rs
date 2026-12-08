@@ -120,7 +120,7 @@ impl LentSet {
 }
 
 /// No row lent, in the type of the leader's waits: a wait that lends none, the open's, takes it
-/// so that the build holds one body of the wait for both (`CoopEngine::link_wait`).
+/// so that the build holds one body of the wait for both (`Session::link_wait`).
 pub(crate) const NONE_LENT: LentRows<'static> = LentRows::of(&[]);
 
 /// The rows the reads gave back to the read in the seat since it last folded them in

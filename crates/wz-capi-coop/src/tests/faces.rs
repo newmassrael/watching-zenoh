@@ -206,7 +206,7 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
 /// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
 /// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
 /// the sample, or by a read with no read task that claims one face a pass as a team's does
-/// (`CoopEngine::team_follows`), which reads the second face first.
+/// (`Session::team_follows`), which reads the second face first.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_change_is_told_before_the_records_that_follow_it() {

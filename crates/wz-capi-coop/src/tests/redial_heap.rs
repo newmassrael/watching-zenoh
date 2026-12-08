@@ -34,7 +34,7 @@ use super::sim::{each_seed, DialEngine, DialPlan, Dials, Sim, StandIn};
 use super::{client_config, CatchAll, Command, LOOPBACK};
 use crate::arena::AllocatorMemory;
 use crate::open_source::{Counted, EndpointTextList, OpenEndpoints, OpenInput, OpenSource};
-use crate::{CoopConfig, CoopEngine, EngineHold, OpenError, OpenKeyIds, RowClaim};
+use crate::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 
 thread_local! {
     /// Whether the thread's allocations are being counted.
@@ -639,7 +639,7 @@ fn open_refusing(links: Refusals) -> Option<OpenError> {
         endpoints: vec![ONE[0].into()],
         ..client_config()
     };
-    CoopEngine::<_, _>::open_made_in(
+    Session::<_, _>::open_made_in(
         links,
         host::Clock,
         host::Entropy,
@@ -721,7 +721,7 @@ fn open_counted(source: impl OpenSource) -> u64 {
     let mut refused = None;
     let rows_before = RowClaim::rows_taken_here();
     let allocations = counted(|| {
-        refused = CoopEngine::<_, _>::open_made_in(
+        refused = Session::<_, _>::open_made_in(
             refusing(),
             host::Clock,
             host::Entropy,
@@ -804,7 +804,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
             ..client_config()
         };
         unreachable = matches!(
-            CoopEngine::<_, _>::open_made_in(
+            Session::<_, _>::open_made_in(
                 refusing(),
                 host::Clock,
                 host::Entropy,
@@ -840,7 +840,7 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
 fn an_open_takes_its_links_waits_once_for_its_wake_and_its_rooms() {
     let links = refusing();
     let (dials, waits_taken) = (links.dials.clone(), links.waits_taken.clone());
-    let refused = CoopEngine::<_, _>::open(
+    let refused = Session::<_, _>::open(
         links,
         host::Clock,
         host::Entropy,
@@ -887,7 +887,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";
-    let refused = CoopEngine::<_, _>::open(
+    let refused = Session::<_, _>::open(
         links,
         host::Clock,
         host::Entropy,
@@ -964,7 +964,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
             )
             .expect("an origin of no width of its own is judged at the open");
         let dials = Arc::new(AtomicUsize::new(0));
-        let refused = CoopEngine::<_, _>::open_made_in(
+        let refused = Session::<_, _>::open_made_in(
             Refusals {
                 inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 dials: dials.clone(),

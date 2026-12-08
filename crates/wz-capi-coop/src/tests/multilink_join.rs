@@ -746,7 +746,7 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
 /// still holds the link while the place is held, and lets it go after. The CONTROL is the join
 /// before the cut. Turned red by a loss that lets the joined link go at once under the session's
 /// lock: the row would hold no link while the place is still held. A debug build's: the hold of
-/// the place a test takes is compiled there (`CoopEngine::holding_the_send_place_of`).
+/// the place a test takes is compiled there (`Session::holding_the_send_place_of`).
 #[cfg(all(wz_joins_apart, debug_assertions))]
 #[test]
 fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
@@ -865,10 +865,10 @@ fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> Hande
 /// A publish of the all-or-none form, and one that states a retry, on a face two links carry are
 /// each heard once by the peer, carried in the form the build's locks take: a build that joins
 /// links keeps each face's own send place where the face's locks are made, and sends a stated
-/// publish under it (`CoopEngine::atomic_on_faces`, `CoopEngine::retry_on_faces`: the publish
+/// publish under it (`Session::atomic_on_faces`, `Session::retry_on_faces`: the publish
 /// tries the face's place), and only a build the locks are withheld from
 /// (`WZ_COOP_VALUE_LOCKS=off`) sends it under the session's one lock
-/// (`CoopEngine::atomic_on_links`, `CoopEngine::retry_on_links`). The CONTROL is a plain
+/// (`Session::atomic_on_links`, `Session::retry_on_links`). The CONTROL is a plain
 /// publish on the same face: it leaves on the first of the face's two links alone, which no band
 /// sets apart from the second, crosses once and is heard once. Turned red by joins that choose the
 /// one-lock form again, by a stated publish sent past the face's place, by one a face of two links

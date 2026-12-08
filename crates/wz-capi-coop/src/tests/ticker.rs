@@ -81,7 +81,7 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// (`threads` with `listen` or `group`: `KeptWaits`), a read on a quiet world
 /// waits on that set and takes nothing; where one thread makes every call (no `threads`, with
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
-/// (`CoopEngine::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
+/// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
 /// is a read that runs a due job: two takes more than the pass that found it due, one to take the
 /// job and one to put it back and look for the next. On the kept set that pass is one gathered
 /// whole, the session's due having come: its wait under one take and its entry under one more.

@@ -423,6 +423,124 @@ fn held_messages_leave_in_the_order_they_arrived_and_a_later_one_waits_behind_th
     );
 }
 
+/// A message routed to a destination whose link told of room since the destination began holding
+/// sends what the destination holds first and then leaves itself, in order, within the frame that
+/// routes it: a link that was busy for a moment holds back the messages routed in that moment, not
+/// the rest of the frame until the loop's next pass.
+#[test]
+fn a_message_routed_after_its_link_told_of_room_sends_what_is_held_and_then_itself() {
+    let rig = Rig::new(true);
+    let link = Arc::clone(&rig.link);
+    rig.fwd
+        .between_hold_and_gate(Box::new(move |_| link.make_room()));
+    forward_frame(
+        &rig.fwd,
+        SOURCE,
+        vec![
+            blocking_put(b"AAAA-1"),
+            blocking_put(b"BBBB-2"),
+            blocking_put(b"CCCC-3"),
+        ],
+    );
+    assert_eq!(
+        rig.fwd.egress_held(),
+        0,
+        "nothing is held once the frame ends"
+    );
+    assert_eq!(
+        rig.fwd.egress_released(),
+        1,
+        "the first was held and sent by the second, which was never held, nor the third"
+    );
+    assert!(
+        !rig.link.is_watched(),
+        "a destination that holds nothing asks its link for nothing"
+    );
+
+    let bytes = rig.link.bytes();
+    let at = |needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap_or_else(|| panic!("{:?} was sent", String::from_utf8_lossy(needle)))
+    };
+    assert!(
+        at(b"AAAA-1") < at(b"BBBB-2") && at(b"BBBB-2") < at(b"CCCC-3"),
+        "in the order they arrived"
+    );
+}
+
+/// The link's notice of room is taken by the one message that offers it: when the room is gone
+/// again by then, that message goes behind what is held, and so does the next one until the link
+/// tells of room again, whatever room it has; the loop's pass then sends them in order.
+#[test]
+fn a_notice_of_room_is_offered_once_and_a_link_that_has_none_again_keeps_the_order() {
+    let rig = Rig::new(true);
+    let link = Arc::clone(&rig.link);
+    rig.fwd.between_hold_and_gate(Box::new(move |fwd| {
+        link.make_room();
+        link.set_full(true);
+        // Room again as the second is held, with no notice of it.
+        let link = Arc::clone(&link);
+        fwd.between_hold_and_gate(Box::new(move |_| link.set_full(false)));
+    }));
+    forward_frame(
+        &rig.fwd,
+        SOURCE,
+        vec![
+            blocking_put(b"AAAA-1"),
+            blocking_put(b"BBBB-2"),
+            blocking_put(b"CCCC-3"),
+        ],
+    );
+    assert_eq!(
+        rig.fwd.egress_held(),
+        3,
+        "the room was gone when the second offered it, and the third found no notice"
+    );
+    assert_eq!(rig.link.sent(), rig.baseline, "nothing passed the first");
+
+    rig.fwd.on_tables().drain_egress();
+    assert_eq!(rig.fwd.egress_held(), 0);
+    let bytes = rig.link.bytes();
+    let at = |needle: &[u8]| {
+        bytes
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .unwrap_or_else(|| panic!("{:?} was sent", String::from_utf8_lossy(needle)))
+    };
+    assert!(
+        at(b"AAAA-1") < at(b"BBBB-2") && at(b"BBBB-2") < at(b"CCCC-3"),
+        "in the order they arrived"
+    );
+}
+
+/// The faces gated on a destination are released, and woken, by the message that sends what the
+/// destination held once its link told of room, routed from whichever face: the release does not
+/// wait for the loop's pass either.
+#[test]
+fn a_message_that_sends_what_was_held_releases_and_wakes_the_faces_gated_on_it() {
+    let rig = Rig::filling(true);
+    forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
+    let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
+
+    let link = Arc::clone(&rig.link);
+    rig.fwd
+        .between_hold_and_gate(Box::new(move |_| link.make_room()));
+    forward_frame(&rig.fwd, OTHER_SOURCE, vec![filler(FILL), filler(FILL + 1)]);
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the face was released and woken by the other face's message"
+    );
+    assert!(rig.fwd.read_gate(SOURCE).is_none(), "and is read again");
+    assert!(
+        rig.fwd.read_gate(OTHER_SOURCE).is_none(),
+        "as is the face its own held message gated"
+    );
+    assert_eq!(rig.fwd.egress_held(), 0, "what was held left");
+    assert_eq!(rig.link.sent(), rig.baseline + FILL + 2);
+}
+
 /// A destination that holds its credit gates the face that filled it, and only that face; the
 /// face is read again when the destination has drained.
 #[test]

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! When the session's bookkeeping is owed: the sweeps of its Router's chains and of its gets, the
-//! move of its links and the read of its matching listeners (`CoopEngine::service`).
+//! move of its links and the read of its matching listeners (`Session::service`).
 //! Each of those has a deadline or a count of changes of its own; the ledger keeps the earliest
 //! deadline and the counts as the last service left them, so a step that finds neither passed nor
 //! moved runs none of it, at the cost of one comparison of each.
@@ -46,7 +46,7 @@ pub(super) struct Ledger {
     /// would otherwise be read only once that wait ends.
     #[cfg(all(feature = "query", feature = "threads"))]
     read: Option<core::task::Waker>,
-    /// What wakes the turns of the keep-alives beside the read (`CoopEngine::lease_turn`), which
+    /// What wakes the turns of the keep-alives beside the read (`Session::lease_turn`), which
     /// end the gets whose deadline passed while every read is inside a callback, when a get asked
     /// since their last turn falls due before their next (`Ledger::lease_turn_by`).
     #[cfg(all(feature = "query", feature = "lease-beside-read"))]
