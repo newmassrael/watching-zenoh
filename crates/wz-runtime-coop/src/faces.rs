@@ -7016,6 +7016,15 @@ mod tests {
     }
 
     fn supervisor(link: TestLink, faces: usize) -> Supervised<Net> {
+        supervisor_of(link, faces)
+    }
+
+    /// [`supervisor`] of a table that holds `NP` places, for a test whose faces are more than
+    /// the default table holds in some build.
+    fn supervisor_of<const NP: usize>(
+        link: TestLink,
+        faces: usize,
+    ) -> Supervised<Net, TestFace, NP> {
         Supervised::new(
             Net,
             TestFace {
@@ -11195,10 +11204,13 @@ mod tests {
     #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn more_links_owing_than_the_waits_hold_keep_the_first() {
+        // One place past the waits, which a build of many faces holds more of than the default
+        // table has places.
+        const PAST: usize = OWING_WAITS.saturating_add(1);
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
-        let past = OWING_WAITS.saturating_add(1);
-        let mut faces = supervisor(
+        let past = PAST;
+        let mut faces = supervisor_of::<PAST>(
             Link::Placed(waited_wire(&local, WaitOn::Socket(3), true)),
             past,
         );

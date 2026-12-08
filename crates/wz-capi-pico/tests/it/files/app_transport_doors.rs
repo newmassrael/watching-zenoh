@@ -1625,8 +1625,8 @@ fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
 #[cfg(all(feature = "multicast-transport", feature = "config-limits"))]
 #[test]
 fn a_session_stated_at_the_groups_batch_up_to_the_capacity_joins_that_group() {
-    use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
     let _program = crate::programs::admit();
+    use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
     let statement = c"PICO_MULTICAST_BATCH_BYTES=8192";
     let pipe = Arc::new(Pipe::default());
     let transport = make_transport(&pipe, Side::Listening);
