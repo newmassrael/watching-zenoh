@@ -264,6 +264,12 @@ members = [
     # layer of wz-rest, above both: wz-storage cannot name the API (zenoh -> wz-capi-coop -> wz-admin
     # -> wz-storage would close a cycle) and the API carries nothing wz-only (C10).
     "wz-storage-host",
+    # The durable storage volume over a directory tree, upstream's filesystem backend's format. It
+    # names no engine, so a storage host on either engine registers it.
+    "wz-storage-filesystem",
+    # The volume a backend's name or a declared volume resolves to, the same on either engine's
+    # host of the storage manager.
+    "wz-storage-volumes",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
     # The port pickers and TLS certificates of the tests, naming no engine, so a test build of

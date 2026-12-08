@@ -6487,7 +6487,17 @@
 "wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
 "wz-storage-host:*:8338adeb plugins" = ""
 "wz-storage-host:*:8338adeb storage-aligner" = ""
+"wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+
+# The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
+# of a named backend and of a declared volume, and the volume loaded from a library at run time
+# (whose tests skip, as this table does not build the example library; Layer C1bv builds it and
+# requires it). No filter, as the host's leg above.
+"wz-storage-volumes:*:844559f9" = "wz-storage-volumes|hook||"
+"wz-storage-volumes:*:844559f9 adminspace-config-hotreload" = ""
+"wz-storage-volumes:*:844559f9 storage-backend-filesystem" = ""
+"wz-storage-volumes:*:844559f9 storage-mgr-dynamic-volume-loading" = ""
 
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,

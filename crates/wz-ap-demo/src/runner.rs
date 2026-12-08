@@ -9037,7 +9037,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     let hosted_volume_id = storage_host_volume_id(storage_dir.as_deref());
     #[cfg(feature = "storage-backend-filesystem")]
     if let Some(ref dir) = storage_dir {
-        use wz::runtime_tokio::filesystem_storage::FilesystemVolume;
+        use wz::storage_filesystem::FilesystemVolume;
         manager.register_volume("fs", Box::new(FilesystemVolume::new(dir.clone())));
         log::info!(
             "wz-ap-demo storage-host: durable filesystem volume 'fs' rooted at {dir} \
@@ -9064,7 +9064,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // `storage-add <name>@<volume_id>:<keyexpr>`, so it is logged.
     #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
     if let Some(dv) = dynamic_volume {
-        use wz::runtime_tokio::dynamic_volume::DynamicVolume;
+        use wz_storage_volumes::dynamic_volume::DynamicVolume;
         // The `capability()` call below is the Volume trait's, and it is logged
         // rather than merely read: whether the loaded volume claims Durable is the
         // one thing an operator needs to see before trusting a storage to it.
@@ -9640,7 +9640,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         // (`plugins/zenoh-backend-traits/src/config.rs` @
                         // `pub fn backend(&self) -> &str {`).
                         let backend_name = backend.as_deref().unwrap_or(volume_id.as_str());
-                        match wz::runtime_tokio::storage_manager_service::build_volume(
+                        match wz_storage_volumes::volume_build::build_volume(
                             backend_name,
                             volume_cfg,
                         ) {

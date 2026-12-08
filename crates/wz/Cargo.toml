@@ -104,6 +104,9 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", optional = true, default-feat
 # by the rest-http-bridge feature. It serves a session of the Rust API that the
 # program opens, and names no engine for it.
 wz-rest = { path = "../wz-rest", optional = true }
+# §5.24 the durable storage volume over a directory tree (storage-backend-filesystem). AP-only;
+# it names no engine, so the storage host that registers it chooses one.
+wz-storage-filesystem = { path = "../wz-storage-filesystem", optional = true }
 # §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib), on its own
 # cooperative engine (`os-host`) and not on the facade, which only re-exports it as
 # `wz::capi_pico`.
@@ -1177,11 +1180,14 @@ config-plugin-validator = []
 # ----- §5.24 storage-backend + manager (13 atomic, all reserved) -----
 storage-backend-capability = []
 storage-backend-external-db = []
-# R311y279 — storage-backend-filesystem is now a real durable backend; forward
-# to the wz-runtime-tokio cfg site (the `filesystem_storage` module) rather than
-# a no-op `= []` (the facade-forward-separate-edit dead-stub trap). AP-only: the
+# The durable volume over a directory tree, re-exported as `wz::storage_filesystem`: a crate that
+# names no engine, so a storage host on either engine registers it, and the tokio engine's storage
+# manager builds it by its backend name `fs` where that engine is in the build. AP-only: the
 # durable Volume/Storage is a std/filesystem role beyond the MCU client profile.
-storage-backend-filesystem = ["wz-runtime-tokio?/storage-backend-filesystem"]
+storage-backend-filesystem = [
+    "dep:wz-storage-filesystem",
+    "wz-runtime-tokio?/storage-backend-filesystem",
+]
 storage-backend-memory-volume = []
 storage-backend-rocksdb = []
 storage-backend-volume-trait = []
@@ -1190,7 +1196,7 @@ storage-backend-volume-trait = []
 storage-mgr-complete-flag = ["wz-runtime-tokio?/storage-mgr-complete-flag"]
 storage-mgr-config = []
 # R311y497 — storage-mgr-dynamic-volume-loading is now a real cfg gate (the
-# `dynamic_volume` dlopen host); forward to the wz-runtime-tokio cfg site rather
+# `dynamic_volume` dlopen host, wz-storage-volumes'); forward through wz-runtime-tokio rather
 # than the no-op `= []` it was (the facade-forward-separate-edit dead-stub trap).
 # AP/std/unix-only: a runtime loader is beyond every MCU and no_std profile.
 storage-mgr-dynamic-volume-loading = ["wz-runtime-tokio?/storage-mgr-dynamic-volume-loading"]
