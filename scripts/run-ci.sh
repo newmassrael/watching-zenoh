@@ -2467,6 +2467,11 @@ layer_c0_test_discipline() {
     # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
     # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
     _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # A module of scripts/lib that imports a sibling puts its own directory on sys.path
+    # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
+    # a module that leaned on it ran when called one way and failed the other. An ast read.
+    _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
+    _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
