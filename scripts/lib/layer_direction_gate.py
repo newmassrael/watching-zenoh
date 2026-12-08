@@ -128,8 +128,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-import cargo_workspaces
-import rust_comments
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cargo_workspaces  # noqa: E402
+import rust_comments  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 

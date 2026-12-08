@@ -67,8 +67,9 @@ import re
 import sys
 import tempfile
 
-import upstream_citation_anchor_gate as anchor
-import upstream_feature_census as ufc
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import upstream_citation_anchor_gate as anchor  # noqa: E402
+import upstream_feature_census as ufc  # noqa: E402
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 

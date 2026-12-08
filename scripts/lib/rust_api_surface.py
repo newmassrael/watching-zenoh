@@ -97,7 +97,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import upstream_feature_census as census  # noqa: E402
 from artifact_root import artifact  # noqa: E402

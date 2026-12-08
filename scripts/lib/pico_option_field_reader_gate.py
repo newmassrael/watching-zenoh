@@ -141,10 +141,11 @@ fixtures, each axis on its own.
   2  the source could not be read, or the population is below its floor
 """
 import os
+import pathlib
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import upstream_release_distance as urd  # noqa: E402  the live pins; the deriver the pin gates share
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
