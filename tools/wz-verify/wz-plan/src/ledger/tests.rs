@@ -256,7 +256,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     // base does not would refuse the plan.
     assert_eq!(
         lanes.compared,
-        [base.clone()],
+        std::slice::from_ref(&base),
         "the base's lane set is read as a compared tree, the tip's as the judged one"
     );
 

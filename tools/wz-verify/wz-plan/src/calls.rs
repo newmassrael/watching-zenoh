@@ -288,6 +288,9 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    /// A call as a test shows it: its subcommand, packages, manifest and directory.
+    type Shown<'a> = (&'a str, Vec<String>, Option<&'a str>, Option<&'a str>);
+
     #[test]
     fn calls_are_read_from_executed_lines() {
         let calls = cargo_calls(concat!(
@@ -297,7 +300,7 @@ mod tests {
             "go build --manifest-path \"$ROOT/deploy/x/Cargo.toml\"\n# car",
             "go test -p commented\n"
         ));
-        let got: Vec<(&str, Vec<String>, Option<&str>, Option<&str>)> = calls
+        let got: Vec<Shown<'_>> = calls
             .iter()
             .map(|c| {
                 (

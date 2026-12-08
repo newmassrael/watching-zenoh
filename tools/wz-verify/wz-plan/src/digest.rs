@@ -237,7 +237,7 @@ pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<(bool, Vec<String>
     let Some(text) = tree.text(&gate_port(gate))? else {
         return Ok(Err(format!("no gate {gate} is in {GATE_PORTS}")));
     };
-    let Some(m) = gate_reads_re().search(&text) else {
+    let Some(m) = gate_reads_re().search(text) else {
         return Ok(Err(format!(
             "the port of {gate} declares no READS this reader reads"
         )));
@@ -317,10 +317,10 @@ fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
 fn workspace_of(b: &Base, directory: &str) -> Option<String> {
     let mut best: Option<&String> = None;
     for root in b.spaces.keys() {
-        if directory == root || directory.starts_with(&format!("{root}/")) || root.is_empty() {
-            if best.is_none_or(|x| root.chars().count() > x.chars().count()) {
-                best = Some(root);
-            }
+        if (directory == root || directory.starts_with(&format!("{root}/")) || root.is_empty())
+            && best.is_none_or(|x| root.chars().count() > x.chars().count())
+        {
+            best = Some(root);
         }
     }
     best.cloned()
@@ -391,7 +391,7 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
                 .map(|k| (root.clone(), k))
                 .collect()
         } else {
-            let name = lane_graph::package_name(&b.tree.text(&found)?.unwrap_or_default());
+            let name = lane_graph::package_name(b.tree.text(&found)?.unwrap_or_default());
             let keys = match name {
                 Some(name) if !call.whole => ws.find(&name),
                 _ => ws.members.clone(),
@@ -465,7 +465,7 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
         ));
     }
     let name = lane_graph::package_name(
-        &b.tree
+        b.tree
             .text(&format!("{cwd}/Cargo.toml"))?
             .unwrap_or_default(),
     );
@@ -492,7 +492,7 @@ fn hosted(tree: &Corpus) -> Result<IndexMap<String, Hosted>, Error> {
         let Some(text) = tree.text(path)? else {
             continue;
         };
-        match yaml::safe_load(&text) {
+        match yaml::safe_load(text) {
             Ok(doc) => docs.push(if doc.truthy() { doc } else { Y::Map(vec![]) }),
             Err(err) => {
                 return Err(digest_error(format!(
@@ -705,6 +705,9 @@ fn program_environ() -> Env {
     vars.into_iter().collect()
 }
 
+/// What `python_refs` reads a text by: the text, and the modes and the names it is read for.
+type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
+
 /// The digest of one checkout's trees, with the Python module's caches.
 pub struct Digester {
     pub root: PathBuf,
@@ -712,7 +715,7 @@ pub struct Digester {
     analyses: HashMap<(String, String, String, Option<String>), Rc<Analysis>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
-    refs: HashMap<(String, Option<Vec<String>>, Option<Vec<String>>), Option<Rc<PyRefs>>>,
+    refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
     scans: lane_graph::Scans,
     /// `UNKEYED`: why each program `program_record` gave no key has none, by (path, argv, cwd).
@@ -795,7 +798,7 @@ impl Digester {
             .map(|m| (m.g(1).to_string(), m.g(2).to_string()))
             .collect();
         let (entries, _findings) =
-            lane_decl::parse(&tree.text(lane_decl::DECL_PATH)?.unwrap_or_default());
+            lane_decl::parse(tree.text(lane_decl::DECL_PATH)?.unwrap_or_default());
         let mut dirs = HashSet::new();
         for path in tree.entries().keys() {
             let parts: Vec<&str> = path.split('/').collect();
@@ -1118,7 +1121,7 @@ impl Digester {
             record_builds(got, &mut builds);
         }
         if !entry.legs.is_empty() && tree.entries().contains_key(&entry.legs) {
-            match lane_decl::leg_packages(&tree.text(&entry.legs)?.unwrap_or_default()) {
+            match lane_decl::leg_packages(tree.text(&entry.legs)?.unwrap_or_default()) {
                 Ok(names) => {
                     for name in names {
                         let got = lane_graph::resolve(&b.spaces, &name);
@@ -1304,7 +1307,7 @@ impl Digester {
                     continue;
                 }
                 let data = tree.read(&path)?.unwrap_or_default();
-                let script = py::decode_replace(&data);
+                let script = py::decode_replace(data);
                 let is_python = path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python");
                 let sub = if kind == "code" {
                     "code"
@@ -1353,7 +1356,7 @@ impl Digester {
                 };
                 r.names_read.insert(key, names.clone());
                 r.scripts.insert(path.clone(), listed_oid(tree, path)?);
-                let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
+                let text = py::decode_replace(tree.read(path)?.unwrap_or_default());
                 queue.push((
                     text,
                     py::dirname(path),
@@ -1395,7 +1398,7 @@ impl Digester {
             return Ok(None);
         }
         let data = tree.read(path)?.unwrap_or_default();
-        let text = py::decode_replace(&data);
+        let text = py::decode_replace(data);
         let mut r = Reach::default();
         r.scripts.insert(path.to_string(), listed_oid(tree, path)?);
         if path == WZ_VERIFY {
@@ -1514,7 +1517,7 @@ impl Digester {
             links.extend(graph_links);
         }
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
-        let channel = channel_re().search(&toolchain).map(|m| m.g(1).to_string());
+        let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
         let machine = match reader {
             Some(read) => read(channel.as_deref()),
             None => self.machine_reader(channel.as_deref()),
@@ -1618,12 +1621,12 @@ impl Digester {
     fn env(&mut self, b: &Base, entry: &LaneDecl, reader: Option<EnvReader>) -> Result<J, Error> {
         let tree = &b.tree;
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
-        let channel = channel_re().search(&toolchain).map(|m| m.g(1).to_string());
+        let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
         let bx = tree.text(BX_TOML)?.unwrap_or_default();
-        let tools = tools_re().findall(&bx).join("\n");
+        let tools = tools_re().findall(bx).join("\n");
         let upstream_text = tree.text(UPSTREAM)?.unwrap_or_default();
         let upstream = upstream_re()
-            .search(&upstream_text)
+            .search(upstream_text)
             .map(|m| m.whole().to_string());
         let mut machine = match reader {
             Some(read) => read(channel.as_deref()),

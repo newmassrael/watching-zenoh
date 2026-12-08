@@ -301,7 +301,7 @@ fn check(corpus: &Corpus) -> Result<Report, String> {
     // earlier one's block.
     let mut jobs: Vec<(String, &str)> = Vec::new();
     for (base, text) in &workflows {
-        for block in split(&CI_JOB, *text).into_iter().skip(1) {
+        for block in split(&CI_JOB, text).into_iter().skip(1) {
             let name = format!("{base}:{}", block.split(':').next().unwrap_or(block));
             match jobs.iter_mut().find(|(n, _)| *n == name) {
                 Some(job) => job.1 = block,
