@@ -15,7 +15,8 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
 // src/serialization.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). A number's bytes, a
 // LEB128 length and a bool are written and read by the session core's rules of the format
-// (`wz_session_core::serde_format`) in place of `to_le_bytes` and the `leb128` crate, a
+// (`wz_session_core::serde_format`) in place of `to_le_bytes` and the `leb128` crate, a run of
+// numbers is written and read in blocks by those rules in place of transmuting the slice, a
 // sequence whose length is more than the bytes left is read without reserving that length first,
 // a dropped `ZReadIter` stops at an element that fails at the end of the payload, and upstream's
 // tests are replaced by `serialization/tests.rs`.
@@ -31,19 +32,22 @@ use std::{
 };
 
 use wz_session_core::serde_format::{
-    bool_byte, bool_of, put_varint, take_varint, FixedWidth, Full, Sink, Source,
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Sink,
+    Source,
 };
 use zenoh::bytes::{ZBytes, ZBytesReader, ZBytesWriter};
 
 // The serializer's storage as a sink of the format's rules. A private adapter, not an impl on
-// `ZSerializer` or `ZBytesWriter`, so the public surface stays upstream's.
+// `ZSerializer` or `ZBytesWriter`, so the public surface stays upstream's. Its refusal is what
+// `ZBytesWriter` declares as a `std::io::Write`, which this file unwraps where upstream's does.
 struct Writer<'w>(&'w mut ZBytesWriter);
 
 impl Sink for Writer<'_> {
+    type Refusal = std::io::Error;
+
     #[inline]
-    fn put(&mut self, bytes: &[u8]) -> Result<(), Full> {
-        // `ZBytes` grows into a `Vec`, which takes every write.
-        self.0.write_all(bytes).map_err(|_| Full)
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)
     }
 }
 
@@ -51,24 +55,34 @@ impl Sink for Writer<'_> {
 struct Reader<'r, 'a>(&'r mut ZBytesReader<'a>);
 
 impl Source for Reader<'_, '_> {
+    fn remaining(&self) -> usize {
+        self.0.remaining()
+    }
+
     fn peek(&mut self, buf: &mut [u8]) -> usize {
         let n = buf.len().min(self.0.remaining());
         if self.0.read_exact(&mut buf[..n]).is_err() {
             return 0;
         }
-        // Back over the `n` bytes just read, which the reader holds.
-        let _ = self.0.seek(SeekFrom::Current(-(n as i64)));
+        let back = self.0.seek(SeekFrom::Current(-(n as i64)));
+        debug_assert!(
+            back.is_ok(),
+            "a reader seeks back over the bytes it has just read"
+        );
         n
     }
 
     fn advance(&mut self, n: usize) {
-        let _ = self.0.seek(SeekFrom::Current(n as i64));
+        let moved = self.0.seek(SeekFrom::Current(n as i64));
+        debug_assert!(
+            moved.is_ok(),
+            "a reader moves past the bytes a peek has shown"
+        );
     }
-}
 
-// Write a value of the format's rules: `ZBytes` refuses no write, so there is no refusal to answer.
-fn put<T: FixedWidth>(value: T, serializer: &mut ZSerializer) {
-    let _ = value.put(&mut Writer(&mut serializer.0));
+    fn take(&mut self, buf: &mut [u8]) -> bool {
+        buf.len() <= self.0.remaining() && self.0.read_exact(buf).is_ok()
+    }
 }
 
 /// Error occurring in deserialization.
@@ -382,47 +396,28 @@ macro_rules! impl_num {
     ($($ty:ty),* $(,)?) => {$(
         impl Serialize for $ty {
             fn serialize(&self, serializer: &mut ZSerializer) {
-                put(*self, serializer);
+                put_fixed(*self, &mut Writer(&mut serializer.0)).unwrap();
             }
-            // On a little-endian target a run's memory is the bytes the rules write for each
-            // element, so the run is copied whole, as upstream does; the tests hold the two equal.
+            // The run's bytes by the format's rules, gathered in blocks: what upstream writes by
+            // transmuting the slice on a little-endian target, on any target.
             fn serialize_n(slice: &[Self], serializer: &mut ZSerializer) where Self: Sized {
-                if cfg!(target_endian = "little") || std::mem::size_of::<Self>() == 1 {
-                    // SAFETY: transmuting numeric types to their little endian bytes is safe
-                    serializer.0.write_all(unsafe { slice.align_to().1 }).unwrap();
-                } else {
-                    default_serialize_n(slice, serializer)
-                }
+                put_run(slice, &mut Writer(&mut serializer.0)).unwrap();
             }
         }
         impl Deserialize for $ty {
             fn deserialize(deserializer: &mut ZDeserializer) -> Result<Self, ZDeserializeError> {
-                let mut buf = [0; { std::mem::size_of::<Self>() }];
-                deserializer.0.read_exact(&mut buf).or(Err(ZDeserializeError))?;
-                <$ty as FixedWidth>::read(&buf).ok_or(ZDeserializeError)
+                take_fixed(&mut Reader(&mut deserializer.0)).ok_or(ZDeserializeError)
             }
             fn deserialize_n(in_place: &mut [Self], deserializer: &mut ZDeserializer) -> Result<(), ZDeserializeError> {
-                let size = std::mem::size_of::<Self>();
-                if cfg!(target_endian = "little") || size == 1 {
-                    // SAFETY: transmuting numeric types to their little endian bytes is safe
-                    let buf = unsafe {in_place.align_to_mut().1};
-                    deserializer.0.read_exact(buf).or(Err(ZDeserializeError))?;
-                    Ok(())
-                } else {
-                    default_deserialize_n(in_place, deserializer)
-                }
+                take_run(&mut Reader(&mut deserializer.0), in_place).ok_or(ZDeserializeError)
             }
             fn deserialize_n_uninit<'a>(in_place: &'a mut [MaybeUninit<Self>], deserializer: &mut ZDeserializer) -> Result<&'a mut [Self], ZDeserializeError> {
-                if cfg!(target_endian = "little") ||  std::mem::size_of::<Self>() == 1 {
-                    // need to initialize the slice because of std::io::Read interface
-                    in_place.fill(MaybeUninit::new(Self::default()));
-                    // SAFETY: all members of the slices have been initialized
-                    let initialized = unsafe { &mut *(in_place as *mut [MaybeUninit<Self>] as *mut [Self]) };
-                    Self::deserialize_n(initialized, deserializer)?;
-                    Ok(initialized)
-                } else {
-                    default_deserialize_n_uninit(in_place, deserializer)
-                }
+                // A run is read into initialized memory, so the slice is filled first.
+                in_place.fill(MaybeUninit::new(Self::default()));
+                // SAFETY: all members of the slices have been initialized
+                let initialized = unsafe { &mut *(in_place as *mut [MaybeUninit<Self>] as *mut [Self]) };
+                Self::deserialize_n(initialized, deserializer)?;
+                Ok(initialized)
             }
         }
     )*};
@@ -639,7 +634,7 @@ impl_tuple!(
 pub struct VarInt<T>(pub T);
 impl Serialize for VarInt<usize> {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        let _ = put_varint(&mut Writer(&mut serializer.0), self.0 as u64);
+        put_varint(&mut Writer(&mut serializer.0), self.0 as u64).unwrap();
     }
 }
 impl Deserialize for VarInt<usize> {

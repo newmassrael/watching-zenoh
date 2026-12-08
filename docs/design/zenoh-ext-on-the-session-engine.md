@@ -224,7 +224,7 @@ items are typed in `ZBytes` (`zenoh-ext/src/serialization.rs:132`, `:249`, `:320
 type implements upstream's traits against `ZSerializer`. The session core's codec writes the same
 format into a `Vec<u8>` without the standard library, for an application of the session core; its
 traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here. The rules
-under both are one: a number's bytes, a length and a `bool` are written and read by
+under both are one: a number's bytes, a run of them, a length and a `bool` are written and read by
 `wz_session_core::serde_format`, the SCE documents of the format, into `ZBytes` through a private
 sink over `ZBytesWriter` and from it through a private source over `ZBytesReader`, so no public
 item of upstream's gains an implementation.

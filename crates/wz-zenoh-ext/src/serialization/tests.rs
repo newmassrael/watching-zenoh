@@ -156,6 +156,32 @@ fn a_length_reads_across_the_slices_of_a_payload() {
     assert_eq!(deserializer.deserialize::<u16>().unwrap(), 0x8080);
 }
 
+/// A run longer than a block is each value's little-endian bytes one after the other, as
+/// upstream's copy of the slice gives them, and it reads back from a payload cut into slices that
+/// fall across values and blocks; a run the payload is short of is refused.
+#[test]
+fn a_run_of_numbers_is_their_bytes_and_reads_across_slices() {
+    let run: Vec<u32> = (0..1000u32).map(|i| i.wrapping_mul(0x9e37_79b9)).collect();
+    let mut expected = vec![0xe8, 0x07];
+    for v in &run {
+        expected.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(bytes_of(&run), expected);
+    let doubles: Vec<f64> = (0..100).map(|i| f64::from(i) / -7.0).collect();
+    let mut expected_doubles = vec![100];
+    for v in &doubles {
+        expected_doubles.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(bytes_of(&doubles), expected_doubles);
+    let mut writer = ZBytes::writer();
+    for piece in expected.chunks(7) {
+        writer.append(payload(piece));
+    }
+    let split = writer.finish();
+    assert_eq!(z_deserialize::<Vec<u32>>(&split).unwrap(), run);
+    assert!(z_deserialize::<Vec<u32>>(&payload(&expected[..expected.len() - 1])).is_err());
+}
+
 #[cfg(target_pointer_width = "64")]
 #[test]
 fn the_widest_length_takes_ten_bytes_and_a_bit_past_64_is_refused() {
