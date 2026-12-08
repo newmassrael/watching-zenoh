@@ -1372,8 +1372,8 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
 /// its sources, by path, that has one). The change selects no opaque unit, each unit it selects
 /// moves only through those sources, and a unit of static gates does not move. The case makes
 /// its change from the tree it reads, so it holds whatever commit is checked out. It reads every
-/// lane of the tree twice, so it runs by name:
-/// `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
+/// lane of the tree twice, so it runs by name in a release build:
+/// `cargo test --release -p wz-plan digest_a_test_only_change -- --ignored`.
 #[test]
 #[ignore = "reads every lane of this repository twice"]
 fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
@@ -1566,8 +1566,9 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
 
 /// How long the acceptance case over this repository may read before it fails and is left
 /// running, so a reading that never ends cannot take the run's other findings with it
-/// (`wz_corpus::hold`). It is under the fifteen minutes a run on a machine of the fleet may hold
-/// it alone (`alone_quiet_within` in bx.toml) and over twice the time its run writes.
+/// (`wz_corpus::hold`). Its run in a release build read 473 units in 326 s, and twelve minutes is
+/// over twice that; a debug build takes longer than the limit. It is under the fifteen minutes a
+/// run on a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
 const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// The fixture's first commit, read by a new digester.
