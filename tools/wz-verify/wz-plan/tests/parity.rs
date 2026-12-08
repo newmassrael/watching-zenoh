@@ -12,9 +12,10 @@ use std::time::Duration;
 use wz_plan::parity::DEFAULT_RUNS;
 
 /// How long one run of both sides may take before it fails and is left running, so a run that
-/// never ends cannot take the other's finding with it (`wz_corpus::hold`). It is under the
-/// fifteen minutes a run on a machine of the fleet may hold it alone (`alone_quiet_within` in
-/// bx.toml).
+/// never ends cannot take the other's finding with it (`wz_corpus::hold`). In a release build each
+/// of the two runs over 474 units took under 115 s, and twelve minutes is over six times that,
+/// room for a machine shared with other runs. It is under the fifteen minutes a run on a machine
+/// of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
 const RUN_LIMIT: Duration = Duration::from_secs(720);
 
 /// The checkout this crate is in.
