@@ -229,6 +229,75 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
 `mutation.yml` (Layer Cmut) is a night of the table too, named "Mutation", dispatched as the
 others are and owed by a candidate as they are; its schedule (`41 4 * * *`) went with the move.
 
+
+### 2.6 A push run judges a range of commits (proposed)
+
+Measured 2026-12-08 14:00Z over `ci.yml`'s runs on `main`:
+
+| | |
+|---|---|
+| landings (first-parent commits of `main`) | 247 on 2026-12-07, 157 on 2026-12-08 to 14:00Z |
+| push runs made on 2026-12-08 | 100: 84 ended `cancelled` with no job, 10 ran, 6 in flight or waiting |
+| runs that ran | all 10 ended `failure`, 5 of their 6 jobs red each time |
+| last green push run | 43677168173 on d43d73683, 2026-11-15 |
+| a run that ran, end to end | 40 to 170 min; its jobs ran 4 to 16 min each and waited 5 to 54 min for a runner |
+
+A `cancelled` run with no job is not a lost verdict. The group (`cancel-in-progress: false`)
+keeps one run in flight and one waiting, and a push replaces the waiting one: greedy batching with
+one run in flight, the policy a post-submit builder of a busy repository uses (a build's
+"blamelist" in buildbot, `GREEDY_BATCHING` in the LUCI scheduler). Each run that ran judged every
+commit since the run before it that ran. What is missing is that nothing says so: a list of 84
+`cancelled` runs reads as no verdict, and a red is not narrowed to the commits that could have
+caused it. Ranges do not make `main` green; they make the first red range of a lane findable.
+
+Decisions proposed:
+
+1. **The range is derived, not recorded.** A push run that ran judges `(H', H]`: `H` its head,
+   `H'` the head of the push run on `main` before it that ran (a run that ended `cancelled`
+   with no job was replaced waiting, the rule `night_dispatch.newest_ran` reads). The replaced
+   commits are the first-parent commits of that range; a record of them would be a second copy of
+   what git and the run list already hold, free to disagree with them.
+2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
+   dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
+   sets on its commit. A replaced run costs a run record and one skipped job of each
+   `workflow_run` listener, which is accepted.
+3. **Every run that starts ends; no forced full run by count.** No started run is cancelled (the
+   group never cancels in flight, the stall watch only a run that never got a job), so each
+   commit of `main` is in exactly one range once the run after it ends. A range holds what lands
+   during one run: about 11 commits at 11 landings an hour and an hour a run.
+4. **A reader names the ranges**, `scripts/lib/hosted_ranges.py`: for each push run of `main` that
+   ran, its range (count, first and last commit) and each job's verdict; and `nightly-verdict`'s
+   job prints the run's own range in its summary. This replaces reading run conclusions at the
+   start of a round.
+5. **A red range is narrowed by digest, not by running.** Within the range only a commit that moves
+   the red lane's digest (`lane_digest.py`, the plan store) can have made it red; those commits
+   are listed without running anything (`hosted_ranges.py --culprits <run>`) and, when more than
+   one, judged in the fleet at each (`verify-once.sh`), not on hosted runners.
+6. **Shorter runs, smaller ranges: runners for the push first.** The larger part of a run's time is
+   waiting for one of the account's twenty runners, which the push shares with the nights, the
+   platform run (23 jobs) and a candidate's five runs. `soft_job_gate.py` holds a push to six
+   runners at once (`PUSH_JOBS`); it would hold a night to the other fourteen the same way
+   (`max-parallel` of a matrix, `needs` between layers), so that a push job never waits behind
+   a night. Whether a candidate's runs go through the one-night-at-a-time rule too, or all at once
+   as now, is the owner's trade: a release verdict sooner, or the push's runners.
+7. **Hosted receipts by lane digest, later and only once measured.** A lane a push run already
+   judged green on hosted runners at the same digest need not run again: a receipt
+   (lane, digest, runner image `ImageOS`/`ImageVersion`) written as a cache entry by a green
+   push run of `main` only, read by exact key before the lane's step. D and E lanes only, never S;
+   a red is never written; only hosted's own greens count, never the fleet's, so the hosted
+   judgement stays the second, independent one. A runner image change and the cache's own
+   eviction (an entry unread for 7 days) are the full re-judgement, not a count of commits.
+   Before it: the digest's own time on a hosted runner, measured, has to be well under the
+   lanes' it saves, and the receipts need a class and room in `.github/cache-classes.json`.
+
+**Cost.** Push runs cost what one run in flight costs, whatever the landing rate: about 10 to 20
+runs a day at six jobs of 4 to 16 minutes, under 2,000 runner-minutes; a replaced run costs
+nothing. Decisions 1 to 5 add one reader and a step of a job that already runs; 6 moves no cost,
+only order; 7 lowers it.
+
+**Order.** 1 to 5 first (reading only, no change to what runs), then 6, then 7 after its
+measurement.
+
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
