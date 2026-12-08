@@ -673,6 +673,17 @@ mod tests {
             original_default("tls-empty-roots-refused", Original::ZenohC),
             None
         );
+        // zenoh-pico's client opens again after a loss, scouting as its open did; zenoh's dials
+        // only the endpoints its config connects to, and zenoh-c's open is zenoh's.
+        assert_eq!(
+            original_default("lookup-after-loss", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(original_default("lookup-after-loss", Original::Zenoh), None);
+        assert_eq!(
+            original_default("lookup-after-loss", Original::ZenohC),
+            None
+        );
         // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
         // them before the timeout, and zenoh-c's get is zenoh's.
         assert_eq!(
@@ -748,6 +759,9 @@ mod tests {
                 .select_interest_answer(own_or_build(original, InterestAnswer::STATED))
                 .expect("inside the domain");
             build
+                .select_lookup_after_loss(own_or_build(original, LookupAfterLoss::STATED))
+                .expect("inside the domain");
+            build
                 .select_listen_in_background(own_or_build(original, ListenInBackground::STATED))
                 .expect("inside the domain");
             build
@@ -805,6 +819,7 @@ mod tests {
                     "scout-wildcard-ask",
                     "interest-future",
                     "interest-answer",
+                    "lookup-after-loss",
                     "listen-in-background",
                     "accept-pending-close",
                     "tls-material-at-link",
