@@ -1229,6 +1229,17 @@
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
 
+# The publish through the gate of the next leg, in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`),
+# where every face is sent under the session's lock and the all-or-none promise is made under it:
+# the next leg builds each face's own send place, so without these rows no build compiles this one.
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6" = "wz-capi-coop|hook|tests::atomic_tx::through_the_gate::|"
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 access-qos-overwrite" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 access-quota" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 connectivity" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 listen" = ""
+
 # The same publish on a build whose links carry an egress gate (`interceptors`, here under
 # `access-qos-overwrite`): a face the access rules refuse takes no part and the others are sent
 # it, and a Push the QoS overwrite governs is promised and sent as the gate leaves it.
