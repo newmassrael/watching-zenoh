@@ -1024,11 +1024,11 @@ Where the two originals disagree on the wire, each preset writes and reads its o
 form, chosen in one place (`WireDialect` in `crates/wz-session-core/src/wire_dialect.rs`, set by
 the ABI's open): no row above, since no preset departs from its original. A Query's consolidation
 byte is the case that matters for interoperation. zenoh numbers `Auto` 0 and `None`, `Monotonic`,
-`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs:37-42` and `:55-61`, @
+`Latest` 1 to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @
 `ConsolidationMode::Latest => 3,`); zenoh-pico writes its API enum as it is, `NONE` 0 to
-`LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c:407-417`
+`LATEST` 2, and leaves the field out for `AUTO` (`vendor/zenoh-pico/src/protocol/codec/message.c`
 @ `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`,
-`vendor/zenoh-pico/include/zenoh-pico/api/constants.h:184-188` @
+`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
 `Z_CONSOLIDATION_MODE_LATEST = 2,`). The pico preset writes and reads pico's numbers and the
 zenoh and zenoh-c presets zenoh's, so a pico-preset node and a zenoh peer read one another's
 consolidation exactly as stock zenoh-pico and zenoh do: one mode off, `Latest` asked by pico read

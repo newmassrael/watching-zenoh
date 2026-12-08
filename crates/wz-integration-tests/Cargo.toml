@@ -138,6 +138,9 @@ wz-codecs = { path = "../wz-codecs", features = ["codec-serial"] }
 # crates already depend on it. No prose in this tree records a decision to keep
 # it out; the omission is one.
 wz-capi-dissect = { path = "../wz-capi-dissect" }
+# zenoh's JSON5 document read into wz's typed form and its topology verdicts (`zenoh_config`), which
+# the legs that render a stock zenohd config and judge it read.
+wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
 # The usrpwd and pubkey methods the zenohd interop legs dial with (`UsrPwdMethod::initiator`,
 # `PubKeyMethod::initiator`), which the runtime does not re-export.
 wz-auth = { path = "../wz-auth" }
@@ -237,10 +240,12 @@ wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
 # engine these legs judge is this line's and the client crates', not a facade feature's. It is the
 # cooperative engine, and a build that turned the tokio one on beside it would run that one
 # instead: Layer E7m reads `zenoh::FEATURES` to hold it. The legs whose wz end is a peer of it state
-# a put's source info (`unstable`) with an id of their choosing (`internal`).
+# a put's source info (`unstable`) with an id of their choosing (`internal`), and those whose wz
+# end is a member of a multicast group join it over the udp link (`transport_udp`).
 zenoh = { path = "../wz-zenoh", default-features = false, features = [
     "engine-coop",
     "transport_tcp",
+    "transport_udp",
     "unstable",
     "internal",
 ] }

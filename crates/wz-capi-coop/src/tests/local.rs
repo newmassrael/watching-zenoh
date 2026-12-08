@@ -5,12 +5,16 @@
 //! a put reaches them inside the call, after it has gone out on the link, by the destination it is
 //! made with and the origin each subscriber admits; and a write filter or a matching listener that
 //! counts the session's own entities counts them. With the policy off, as upstream's, the session
-//! delivers nothing to them and counts none of them.
+//! delivers nothing to them and counts none of them. The tests that listen on a key are a build's
+//! with `key-matching-listener`: one without it refuses such a listener as not built
+//! (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{EntityRow, FanoutError, FilterPlane, FilteredPut, SubscriberSink, WireKey};
+#[cfg(feature = "key-matching-listener")]
+use wz_capi_port::FilteredPut;
+use wz_capi_port::{EntityRow, FanoutError, FilterPlane, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -114,6 +118,60 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     );
 }
 
+/// A put lends the session's own subscribers its key, its payload and its options: the put
+/// allocates nothing whether a subscriber of the session hears it or none does, to the session
+/// alone and to the session and its peers. A subscriber that keeps the sample copies it itself,
+/// as it keeps a peer's. CONTROL: the subscriber is handed each put once. Turned red by a loopback
+/// leg that makes an owned sample of the put before any subscriber is asked
+/// (`PublishOptions::loopback_record`).
+#[test]
+fn a_put_to_the_sessions_own_subscribers_allocates_nothing() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let counted = |destination: Locality| {
+        let opts = PublishOptions::put().with_locality(destination);
+        let publish = || {
+            engine
+                .publish_on_wire_all("demo/n/k", &WireKey::literal(), b"payload", &opts)
+                .expect("the publish is accepted");
+        };
+        // What the first put of a key sets up once is no put's own.
+        publish();
+        super::redial_heap::counted(publish)
+    };
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put no subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that no subscriber of the session hears allocated"
+    );
+    let (_, heard) = subscribe(&engine, "demo/n/**", Locality::Any);
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        2,
+        "CONTROL: it heard both puts"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        4,
+        "CONTROL: it heard every put"
+    );
+}
+
 /// With the session's `local-subscriber` policy off, as zenoh-pico's default build, a put reaches
 /// no subscriber of the session whatever its destination and their origin, and still reaches the
 /// router. CONTROL: the same build under the policy on delivers it
@@ -146,6 +204,7 @@ fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
 /// the same build under the policy on counts them
 /// (`a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked`). Turned red by a
 /// count or a give-way read off the build rather than the session's policy.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() {
     let router = Router::start(CatchAll::None);
@@ -205,6 +264,7 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
 /// ending a matching listener's call untold on a verdict's walk (`Walk::Verdict` in
 /// `CoopEngine::call_pinned`), a pin that stops after the first listener, or one that tells a
 /// listener twice.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
     let router = Router::start(CatchAll::None);
@@ -255,6 +315,7 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
 /// A matching listener and a subscriber are numbered in spaces of their own, so the two may hold
 /// the same number: retracting the listener that holds the subscriber's number leaves the
 /// subscriber's callback where it was.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
     let router = Router::start(CatchAll::None);
@@ -292,7 +353,12 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 /// A write filter and a matching listener that count the session's own subscribers match
 /// once one is declared and no more once it is retracted, with no peer subscribing at all; the
 /// ones that do not count them match nothing, and a plain put that a subscriber of the session
-/// wants gives way to the general publish.
+/// wants gives way to the general publish, as its filter's word says with nothing taken. A
+/// subscriber that admits only a peer's put matches the listener on the key and leaves the
+/// entity's filter shut. Turned red by a word that does not keep the session's own subscribers'
+/// want (`Core::wanted_here`), and by a listener on a key that reads the session's own by the
+/// origin they admit (`SessionTables::local_matches`).
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -365,10 +431,16 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
         engine.write_filter_active(blind_filter),
         "CONTROL: a filter that does not count it still suppresses"
     );
+    let takes = engine.takes.core.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         engine.put_plain_filtered(counting_filter, b"v", &params),
         FilteredPut::NotPlain,
         "a put the session's own subscriber wants is the general publish's"
+    );
+    assert_eq!(
+        engine.takes.core.load(std::sync::atomic::Ordering::SeqCst),
+        takes,
+        "its filter's word answers it, nothing taken"
     );
 
     engine.undeclare_entity(id);
@@ -376,10 +448,27 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     assert!(engine.write_filter_active(counting_filter));
     assert!(heard(&blind).is_empty());
 
-    // A subscriber that admits only a peer's put is no match for one of the session's own.
+    // A subscriber that admits only a peer's put hears none of the session's own, so the
+    // entity's filter, which reads what its put would reach, stays shut, as zenoh-pico's counts
+    // a local subscriber only where its origin admits the session
+    // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (_z_locality_allows_local(sub->_allowed_origin) &&`).
+    // A listener on the key reads the session's own subscribers whatever their origin, as
+    // zenoh's matching status does (`zenoh/src/api/session.rs` @ `fn matching_status_local(`),
+    // so it matches again.
     let (_, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
-    assert_eq!(heard(&counting), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
+    assert_eq!(
+        heard(&counting),
+        [true, false, true],
+        "a listener on the key counts the session's own subscriber of any origin"
+    );
+    assert!(
+        heard(&blind).is_empty(),
+        "one that does not count the session's own hears nothing"
+    );
+    assert!(
+        engine.write_filter_active(counting_filter),
+        "the entity's filter counts only a subscriber its put reaches"
+    );
 }
 
 /// A write filter whose entity sends to its own session alone is opened by no peer's subscriber,
@@ -906,7 +995,6 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
-    use wz_capi_port::SessionApi;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
@@ -1489,13 +1577,14 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::link::RxBytes;
     use wz_shm_host::shm_buffer::IssuedBuffer;
+    /// What the subscriber kept of each sample: its bytes, and the share of a buffer it took.
+    type Kept = Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
-    let kept: Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>> = Arc::default();
+    let kept: Arc<Kept> = Arc::default();
     let into = kept.clone();
     engine
         .declare_entity_on_wire(
@@ -1516,7 +1605,7 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
     issued.write(b"own");
     let issued = Arc::new(issued);
     let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    let heard = |kept: &Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>| -> Vec<Vec<u8>> {
+    let heard = |kept: &Kept| -> Vec<Vec<u8>> {
         kept.lock()
             .unwrap()
             .iter()

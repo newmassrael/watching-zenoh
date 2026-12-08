@@ -24,7 +24,8 @@
 //!   reference count is the pin's `Arc<CurrentInterest>` made explicit. The client's final is
 //!   sent when the last copy has been answered, has died with its face, or has timed out.
 //! - THE TIMEOUT: `routing.interests.timeout`, 10 s by default. zenoh-pico's CURRENT interest
-//!   carries no timeout of its own (`vendor/zenoh-pico/src/net/liveliness.c:348`), so without the
+//!   carries no timeout of its own (`vendor/zenoh-pico/src/net/liveliness.c` @
+//!   `// Current interest in pico don't support timeout`), so without the
 //!   sweep a foreign client waits for ever on a gateway that has gone silent.
 //! - THE END: a client's `Interest(Final)`, or its departure, is passed on to every gateway
 //!   still holding a `CurrentFuture` copy, under the id that gateway was given.
@@ -34,7 +35,8 @@
 //!   Query whose source lies south of this node, which is owed to every gateway
 //!   ([`gateways_owed`](OnTables::gateways_owed)), leaves out a gateway that finalized exactly
 //!   its key and declared nothing matching it (the pin's `subscriber_interest_finalized` and
-//!   `queryable_interest_finalized`, `zenoh/src/net/routing/hat/peer/pubsub.rs`).
+//!   `queryable_interest_finalized`, `zenoh/src/net/routing/hat/peer/pubsub.rs` @
+//!   `.is_some_and(|ctx| ctx.subscriber_interest_finalized);`).
 //!
 //! It acts for a node whose north hat is the peer hat or the client hat, for a client face and,
 //! on a client node, for a face of a south peer region: the client hat sends every interest of

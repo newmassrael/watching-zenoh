@@ -56,26 +56,17 @@ mod tests {
         }
     }
 
-    /// The wired gates whose ports do not yet declare what a run of them reads, by name: what a
-    /// lane captures of a run of one is keyed by nothing it reads, so it is run again by every
-    /// plan. The list only shrinks; each gate leaves it with the declaration its runs over this
-    /// repository are held to (`over_this_repository`).
-    const NOT_YET_DECLARED: &[&str] = &[
-        "census_shard_plan",
-        "coverage_floor_gate",
-        "mutation_ratchet_gate",
-        "reduced_docs_gate",
-    ];
-
+    /// A wired gate whose port declared nothing would leave what a lane captures of its run
+    /// keyed by nothing it reads, run again by every plan; each declares, and its runs over this
+    /// repository are held to the declaration (`over_this_repository`).
     #[test]
-    fn every_wired_gate_declares_what_a_run_reads_but_those_not_yet_declared() {
+    fn every_wired_gate_declares_what_a_run_reads() {
         let undeclared: Vec<&str> = ALL
             .iter()
             .filter(|gate| gate.wired() && gate.reads().is_none())
             .map(|gate| gate.name())
             .collect();
-        // Red when a gate is wired without READS, or when one listed declares and stays listed.
-        assert_eq!(undeclared, NOT_YET_DECLARED);
+        assert_eq!(undeclared, Vec::<&str>::new());
     }
 
     /// A declaration as the plan reads it: the graph, the paths, the variables, what is outside.

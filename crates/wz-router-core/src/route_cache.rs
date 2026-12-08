@@ -889,7 +889,7 @@ mod tests {
         memo.get_or_compute(drafted, &(), "demo/a", || true, || 7);
         {
             let draft = memo.draft.as_ref().expect("a draft's memo");
-            let at = draft.at.lock().unwrap();
+            let at = draft.at.lock();
             let (_, kept) = at.as_ref().expect("the draft kept the route asked");
             assert_eq!(keys(kept), want, "what the draft keeps");
         }

@@ -249,8 +249,8 @@ mod tests {
         assert_eq!(none.code, 2);
         assert_eq!(
             none.stderr,
-            "usage: policy_read_gate.py [-h] [--check] [--selftest]\n\
-             policy_read_gate.py: error: state --check or --selftest\n"
+            "usage: wz-verify policy_read_gate [-h] [--check] [--selftest]\n\
+             wz-verify policy_read_gate: error: state --check or --selftest\n"
         );
         assert_eq!(policy.main(&cx, &["--list".to_string()]).code, 2);
         let bogus = policy.main(&cx, &["--bogus".to_string(), "x".to_string()]);

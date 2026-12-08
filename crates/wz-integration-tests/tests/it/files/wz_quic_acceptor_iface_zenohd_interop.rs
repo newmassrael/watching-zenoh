@@ -88,11 +88,11 @@
 
 use std::time::Duration;
 
+use wz_host_test_support::localhost_cert_key_pem;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, spawn_on_ephemeral_port, spawn_zenohd_quic_dialer,
     wait_for_substring, wz_ap_demo_binary,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 /// Removes the throwaway cert / key / dialer-config files on drop, so an early
 /// panic (before the normal teardown) does not leak them — the same hygiene guard

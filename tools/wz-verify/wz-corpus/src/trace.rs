@@ -32,6 +32,10 @@ pub const WORKING_DIRECTORY: &str = "the working directory";
 /// What a reader reads when it asks for the time.
 pub const CLOCK: &str = "the clock";
 
+/// What a reader reads when it reads the process's standard input: what the caller pipes to it,
+/// which no digest of the tree holds.
+pub const STDIN: &str = "the standard input";
+
 /// One thing a run read.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Read {

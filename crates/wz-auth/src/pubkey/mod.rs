@@ -231,8 +231,9 @@ impl PubKeyMethod {
     /// responder key, `Some(set)` requires membership — EXCEPT that a
     /// `Some(empty)` admits any key, because zenoh's initiator check is guarded by
     /// `!lookup.is_empty()` where its responder check is not
-    /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs:414-418`
-    /// versus `:566-570`, zenoh 1.5.0). Carrying that asymmetry rather than
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @
+    /// `if !lookup.is_empty() && !lookup.contains(&init_ack.bob_pubkey) {` versus
+    /// `if !lookup.contains(&init_syn.alice_pubkey) {`). Carrying that asymmetry rather than
     /// reusing the responder rule is what lets a wz responder complete a handshake
     /// a stock zenohd DIALS: zenohd's own lookup is `Some(empty)`.
     ///

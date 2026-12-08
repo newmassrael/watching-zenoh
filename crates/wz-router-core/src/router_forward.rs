@@ -870,8 +870,9 @@ impl<L: RouterLocks> MeshHat<L> {
 /// @ `.remote_subs`, inserted and removed by `id`). A client's
 /// `UndeclareSubscriber` names the id and nothing else: zenoh-pico in client
 /// mode sends `_z_make_undecl_subscriber(sub->_entity_id, NULL)`
-/// (`vendor/zenoh-pico/src/net/primitives.c`), so a keyexpr-keyed store had no
-/// way to resolve it and a pico subscriber that undeclared kept being routed to.
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `declaration = _z_make_undecl_subscriber(sub->_entity_id, NULL);`), so a keyexpr-keyed
+/// store had no way to resolve it and a pico subscriber that undeclared kept being routed to.
 ///
 /// R2909 — the shared [`ClientSubStore`], versioned because the client leg
 /// of the data route is cached against it.
@@ -5589,10 +5590,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     ///
     /// `timestamping` is the `timestamping.enabled` map a host read out of its config document
     /// (upstream's `config.timestamping().enabled().get(whatami)`,
-    /// `zenoh/src/net/runtime/mod.rs:147`). It is taken WHOLE rather than as the resolved boolean
-    /// because the gate is evaluated here against `node_mode`, the role both nets are seeded
-    /// with: a host that resolved the boolean itself would assert the role a second time, and
-    /// the two assertions could drift.
+    /// `zenoh/src/net/runtime/mod.rs` @
+    /// `config.timestamping().enabled().get(whatami)`). It is taken WHOLE rather than as the
+    /// resolved boolean because the gate is evaluated here against `node_mode`, the role both nets
+    /// are seeded with: a host that resolved the boolean itself would assert the role a second
+    /// time, and the two assertions could drift.
     pub fn for_node_with_clock(
         node_mode: WhatAmI,
         self_zid: Zid,
@@ -13557,18 +13559,18 @@ impl<
         }
         // What the session's own subscribers are handed: the key the router names, and the one
         // the session does (the same one when it has no namespace).
-        let own = options.loopback_sample(&wire, payload);
+        let own = options.loopback_record(&wire, payload);
         let own_relative = self
             .fwd
             .local_namespace_is_set()
-            .then(|| options.loopback_sample(keyexpr, payload));
+            .then(|| options.loopback_record(keyexpr, payload));
         self.route_local_push(
             egress,
             &push,
             &wire,
             options.allowed_destination,
-            &own.record(),
-            &own_relative.as_ref().unwrap_or(&own).record(),
+            &own,
+            own_relative.as_ref().unwrap_or(&own),
         );
         Ok(())
     }
@@ -13630,26 +13632,26 @@ impl<
         }
         // What the session's own subscribers are handed: the chunk where it can be viewed, the
         // copy of its bytes the options describe where it cannot.
-        let mut own = options.loopback_sample(&wire, payload.bytes());
-        let mut own_relative = self
-            .fwd
-            .local_namespace_is_set()
-            .then(|| options.loopback_sample(keyexpr, payload.bytes()));
-        if options.allowed_destination.allows_local() {
-            if let Some(view) = payload.receiver_view() {
-                own.payload = view.clone();
-                if let Some(relative) = own_relative.as_mut() {
-                    relative.payload = view;
-                }
-            }
-        }
+        let view = if options.allowed_destination.allows_local() {
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let own = match &view {
+            Some(view) => options.loopback_record_shared(&wire, view),
+            None => options.loopback_record(&wire, payload.bytes()),
+        };
+        let own_relative = self.fwd.local_namespace_is_set().then(|| match &view {
+            Some(view) => options.loopback_record_shared(keyexpr, view),
+            None => options.loopback_record(keyexpr, payload.bytes()),
+        });
         self.route_local_push(
             egress,
             &push,
             &wire,
             options.allowed_destination,
-            &own.record(),
-            &own_relative.as_ref().unwrap_or(&own).record(),
+            &own,
+            own_relative.as_ref().unwrap_or(&own),
         );
         Ok(())
     }
@@ -15616,7 +15618,8 @@ impl<
     /// face-up, so a peer that connects AFTER a declaration was learned only
     /// ever hears about it by ASKING -- and a zenoh-pico peer in PEER mode over
     /// unicast, whose remote is not a router, never asks: `_z_add_interest`
-    /// (`vendor/zenoh-pico/src/net/primitives.c`) writes on the wire only for a
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `uint32_t _z_add_interest(`)
+    /// writes on the wire only for a
     /// client, a router peer, or multicast, and satisfies every other case from
     /// the declarations the remote PUSHED (`_z_interest_replay_declare`, which
     /// sits outside that condition). pico assumes the far side pushes, because
@@ -27780,7 +27783,8 @@ mod tests {
     /// feature. `timestamping: { enabled: false }` is an ordinary operator
     /// choice — the publishers already stamp, so the router must not re-stamp —
     /// and a real zenohd honours it (`config.timestamping().enabled().get(whatami)`,
-    /// `zenoh/src/net/runtime/mod.rs:147`). wz's reader parsed the key into
+    /// `zenoh/src/net/runtime/mod.rs` @
+    /// `config.timestamping().enabled().get(whatami)`). wz's reader parsed the key into
     /// `ZenohNodeConfig::timestamping` and every construction path here then
     /// passed `TimestampingEnabled::default()` literally, so the wz router
     /// stamped anyway and a pico subscriber printed `with timestamp:` for a
@@ -30184,7 +30188,8 @@ mod tests {
     ///
     /// This is the mode a REAL foreign liveliness subscriber sends: zenoh-pico's
     /// `z_sub_liveliness -h` emits `KEYEXPRS|TOKENS|RESTRICTED|CURRENT|FUTURE`
-    /// (`vendor/zenoh-pico/src/net/liveliness.c:196-205`, the `history` ternary),
+    /// (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `uint8_t mode = history ? (_Z_INTEREST_FLAG_CURRENT | _Z_INTEREST_FLAG_FUTURE)`),
     /// while `-h` omitted drops to FUTURE-only. So C+F is not a corner: it is the
     /// only shape the `history = true` subscriber ever puts on the wire.
     #[cfg(feature = "routing-token-tables")]

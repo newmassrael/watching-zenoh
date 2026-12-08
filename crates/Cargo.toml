@@ -218,6 +218,10 @@ members = [
     # `conformance/suite/` and held to their formats. It links nothing of the engine.
     "wz-conformance-suite",
     "wz-runtime-core",
+    # The keyexpr wildcard matcher, beneath the session core and reading no build configuration,
+    # so the upstream key expression crate a procedural macro compiles for the host needs no
+    # session core.
+    "wz-keyexpr-match",
     "wz-session-core",
     # The server layer above the core, one crate per concern, each built on the core and never
     # named by it (`scripts/lib/layer_direction_gate.py`): the auth methods, the storage plane and

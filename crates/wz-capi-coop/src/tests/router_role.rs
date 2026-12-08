@@ -120,8 +120,8 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
 /// of the router's yet: the filter is declared after C's subscriber, and the write is made before
 /// the session serves its own entry, which asks the router. That the filter still reads nothing
 /// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
-/// in the router role (`CoopEngine::holds_back_in` without the router's early answer: C hears
-/// nothing), as the router routes each write by its own tables.
+/// in the router role (`Core::publish_verdicts` without the router's case: C hears nothing), as
+/// the router routes each write by its own tables.
 #[test]
 fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     each_seed(|seed| {
@@ -1212,7 +1212,7 @@ fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_c
 mod routed_queries {
     use super::*;
 
-    use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback, SessionApi};
+    use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
     use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::AnswerParts;
@@ -2390,7 +2390,7 @@ mod routed_entities {
 mod routed_faces {
     use super::*;
 
-    use wz_capi_port::{PeerLists, SessionApi};
+    use wz_capi_port::PeerLists;
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 
     /// What a watch was told of each face, in order: the kind, the peer's zid and its role in
@@ -2777,7 +2777,6 @@ mod routed_namespace {
 mod routed_shared_memory {
     use super::*;
 
-    use wz_capi_port::SessionApi;
     use wz_session_core::link::RxBytes;
     #[cfg(all(feature = "query", feature = "queryable"))]
     use wz_session_core::query_options::QueryOptions;

@@ -39,11 +39,24 @@ use wz_corpus::argparse::{Arg, Args, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the outcomes --check or --rows names",
+    ],
+};
 
 const TABLE: &str = "deploy/mutation_ratchet.json";
 /// The cargo workspace cargo-mutants copies; its outcomes name files relative to it.
@@ -1533,6 +1546,10 @@ impl Gate for MutationRatchet {
         true
     }
 
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--declared"]
     }
@@ -1560,6 +1577,34 @@ impl Gate for MutationRatchet {
 
     fn cli(&self) -> Cli {
         CLI
+    }
+
+    /// Layer Cmut's reads of the table, and the workflow's.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[
+            &["--tool-version"],
+            &["--parts"],
+            &["--parts-json"],
+            &[
+                "--argv",
+                "session-core-sequence",
+                "--output",
+                "target/cmut/session-core-sequence/out",
+                "--jobs",
+                "2",
+            ],
+        ]
+    }
+
+    /// Layer Cmut's judgement of the outcomes cargo-mutants wrote, and the rows they measure.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let outcomes = lane_file(scratch, "outcomes.json", r#"{"outcomes": []}"#);
+        vec![
+            LaneRun::of(&["--check", &outcomes, "--expect", "session-core-sequence"]),
+            LaneRun::of(&["--rows", &outcomes]),
+        ]
     }
 }
 

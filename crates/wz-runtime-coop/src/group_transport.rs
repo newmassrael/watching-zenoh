@@ -1117,8 +1117,9 @@ impl GroupJoiner for NoGroups {
 /// over links that do not keep each datagram by the address it was sent to
 /// ([`GroupJoiner::tells_groups_apart`]). Upstream's multicast link binds each group's socket on
 /// the family's unspecified address and the group's port, and refuses no group on another's port
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs:305-313`); the refusal is this crate's, kept
-/// where the joiner already holds each group's port.
+/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+/// `// Bind the socket: let's bind to the unspecified address so we can join and read`); the
+/// refusal is this crate's, kept where the joiner already holds each group's port.
 ///
 /// A table of `N` places, one for each group the session joins at most, each the endpoint's text
 /// and its port: its holder names the bound, and a first join past it is refused before the group

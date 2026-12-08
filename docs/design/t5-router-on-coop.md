@@ -134,9 +134,12 @@ what the router holds for a destination with no room (`EgressBudget`) is not rea
 lets it go (`RouterInbound::read_gate`); on this engine `CoopEngine::gate_face` holds the face back,
 its walk serving the face's own time (`ReadInput::Serve`) and taking none of its input. zenoh holds
 the source back by blocking: a message that may not be dropped waits for the destination's pipeline
-up to `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs:901`, `:910`; 5 s by
-default, `commons/zenoh-config/src/defaults.rs:298`) on the thread that read it, inside the source
-link's read loop (`io/zenoh-transport/src/unicast/universal/link.rs:519-528`), so the source link is
+up to `wait_before_close` (`io/zenoh-transport/src/common/pipeline.rs` @
+`(self.status.waits.wait_before_close, None)`, `:910`; 5 s by
+default, `commons/zenoh-config/src/defaults.rs` @
+`wait_before_close: 5000000,`) on the thread that read it, inside the source
+link's read loop (`io/zenoh-transport/src/unicast/universal/link.rs` @
+`tokio::select! {`), so the source link is
 not read meanwhile. Its lease is judged apart from the read: a task of its own marks the link timed
 out when no batch was read for a lease (`link.rs:549-570`), and the read loop closes the link once
 it looks again (`:531`). The router core bounds the hold as the blocked send is bounded: a

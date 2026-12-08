@@ -55,7 +55,7 @@ use crate::api::{
 pub type EngineHold = std::sync::Arc<wz_capi_port::PortEngine>;
 /// What holds the engine of this build's sessions: the port's object on the tokio engine, the
 /// cooperative engine's own holder on the other. One type a build, as a build runs one engine.
-#[cfg(wz_engine_coop)]
+#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
 pub type EngineHold = super::coop_engine::Hold;
 
 /// The engine a session runs on and the node clock its publications are stamped with, as an
@@ -92,7 +92,7 @@ impl SessionHost {
                 clock: router.node.node_hlc(),
                 timestamps,
             }),
-            #[cfg(wz_engine_coop)]
+            #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
             Engine::Coop(coop) => Ok(Self {
                 engine: coop.engine_hold().clone(),
                 timestamps,
@@ -117,7 +117,7 @@ impl SessionHost {
         {
             self.clock.view()
         }
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             self.engine.node_clock().view()
         }

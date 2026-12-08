@@ -903,7 +903,8 @@ fn declare_admin_space(
 }
 
 /// Declare the session's own admin space on the session `engine` holds, as zenoh declares it at
-/// every open (`zenoh/src/api/admin.rs:164-191`): its queryable of `@/<zid>/session/**` and its
+/// every open (`zenoh/src/api/admin.rs` @
+/// `pub(crate) fn init(session: WeakSession) {`): its queryable of `@/<zid>/session/**` and its
 /// advanced publisher's, each complete and answering queries of this session alone, over the
 /// faces the session holds as it is asked. Upstream lets a declaration it could not make go
 /// unsaid, and so does this: the session opens without it. Held weakly, as
@@ -942,7 +943,8 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
         );
     }
     // Each transport and link that comes or goes is put or deleted on the session alone, as
-    // upstream's session publishes its transport and link events (`zenoh/src/api/admin.rs:193-301`):
+    // upstream's session publishes its transport and link events (`zenoh/src/api/admin.rs` @
+    // `// Subscribe to transport events and publish them to the adminspace`):
     // only where the session's own subscribers are delivered its puts.
     #[cfg(feature = "local-subscriber")]
     {

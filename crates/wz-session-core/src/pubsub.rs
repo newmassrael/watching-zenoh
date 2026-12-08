@@ -10071,7 +10071,6 @@ mod tests {
     #[test]
     fn a_concrete_key_walks_only_the_wildcard_subscriptions() {
         use crate::bounded::Static;
-        use crate::keyexpr_match::INTERSECT_WALKS;
 
         struct Noop;
         impl SampleSink for Noop {
@@ -10081,7 +10080,7 @@ mod tests {
         if caps::MAX_SUBSCRIPTIONS < 3 {
             return;
         }
-        let walks = || INTERSECT_WALKS.with(|count| count.get());
+        let walks = crate::keyexpr_match::intersect_walks;
         let key = |keyexpr: &'static str| {
             SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };

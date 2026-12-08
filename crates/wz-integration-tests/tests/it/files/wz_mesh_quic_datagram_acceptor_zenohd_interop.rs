@@ -154,12 +154,12 @@
 
 use std::time::Duration;
 
+use wz_host_test_support::localhost_cert_key_pem;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, spawn_on_ephemeral_port, spawn_publishing_zpub,
     spawn_subscribed_zsub, spawn_zenohd_dialer_on_ephemeral_tcp, wait_for_substring,
     wz_ap_demo_binary, zenoh_pico_cli_binary, zenohd_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 const KEYEXPR: &str = "demo/key";
 /// The payload wz's `--publish` peer emits each app tick (runner.rs

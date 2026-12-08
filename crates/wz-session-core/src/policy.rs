@@ -25,8 +25,8 @@
 //! A `SessionPolicy` is a snapshot. A creator (a runtime, a session, a link, an entity) resolves
 //! the snapshot of its scope once, starting from the build defaults, and hands it to the machines
 //! it creates; a machine reads its policies through the snapshot's accessors and never from the
-//! build. `scripts/lib/policy_read_gate.py` refuses a read of the build defaults anywhere but at a
-//! creator it lists.
+//! build. The gate `policy_read_gate` (`scripts/wz-verify.sh`) refuses a read of the build defaults
+//! anywhere but at a creator it lists.
 //!
 //! A policy is a value and not a cargo feature (C3): features unify across a dependency graph and
 //! can only add code, and a policy changes behaviour. So one binary can hold every value its

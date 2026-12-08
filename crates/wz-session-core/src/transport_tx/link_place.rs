@@ -314,7 +314,7 @@ impl LinkLend {
     /// its slot is asked for that and its frame's header, a link that sizes its slots by the ask
     /// being asked for no more.
     #[cfg(not(feature = "tx-lend-only"))]
-    pub fn expect(&mut self, worst_case: usize) {
+    pub fn size_next_frame(&mut self, worst_case: usize) {
         // The header byte, the widest sequence number and an `ext_qos`.
         self.frame_want = worst_case.saturating_add(1 + 10 + 2);
     }

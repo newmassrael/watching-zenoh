@@ -76,7 +76,7 @@
 //!
 //! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
 //! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
-//! (`coop_peer_to_pico_sub`). The peer declares its publisher, waits until the publisher matches
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
 //! pico's subscriber, and publishes the sweep once: all 53 ids AND
 //! the 6 named constants. The leg completes when every (payload, MIME) pair has been observed
 //! with none disagreeing.
@@ -88,7 +88,7 @@ use wz_session_core::sample::EncodingHint;
 use zenoh::bytes::Encoding;
 use zenoh::Wait;
 
-use super::coop_peer_to_pico_sub::{peer_and_pico_subscriber, publisher_matching};
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
 const PUBLISH_KEYEXPR: &str = "demo/enc";
 const SUB_KEYEXPR: &str = "demo/**";

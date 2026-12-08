@@ -159,7 +159,7 @@ yet are built by step T0, before any engine code moves.
 | 7 | the WebSocket, serial, unixpipe and raw Ethernet links | the runtime's pipelines | drivers of the cooperative runtime (`wz-runtime-coop/Cargo.toml:271`, `:263`, `:277`, `:285`) that pico already selects (`wz-capi-pico/Cargo.toml:1421`, `:1428`, `:1379`) | `wz-capi-c` forwards `transport_ws`, `transport_serial`, `transport_unixpipe` to the tokio engine only (`Cargo.toml:291`, `:305`, `:306`) |
 | 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo`'s switchboard runs on the tokio one (`src/runner.rs`); its app machine `wz-ap-demo-app` names the session core alone |
 
-### 1.4 What retires with the engine (5)
+### 1.4 What retires with the engine (6)
 
 - `rx-busy-poll` (`wz-capi-core/Cargo.toml:603`), read from `WZ_CAPI_RX_BUSY_POLL_US` at
   `src/drive.rs:5247`. Named by `wz-capi-c` (`Cargo.toml:451`) and by pico's opt-in
@@ -171,6 +171,11 @@ yet are built by step T0, before any engine code moves.
   (`docs/parallel-faces-design.md:56`).
 - `wz-session-core`'s `fixed-by-engine-tokio`, the policies that engine runs one way. It is named by
   pico's `engine-tokio` (`wz-capi-pico/Cargo.toml:179`).
+- `wz-session-core`'s `scout_static`, the static-locator synthesis under `scouting-static`, which only
+  the tokio engine's static open reads. The cooperative engine walks the open plan's endpoints by
+  its dial set (`wz-capi-coop/src/open_plan.rs` @ `fn dial_set(role: WhatAmI) -> DialSet {`), a
+  walk upstream gates by no switch, so the atom's evidence moves there and `wz-runtime-coop`'s
+  re-export of the module goes with it.
 
 The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:142-144`, and P3
 at `:241-256`).
@@ -189,7 +194,7 @@ ratchet counts them (A6); the tables above do not.
 
 ### 1.6 Counts
 
-- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
+- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 6 knobs that retire (1.4).
 - Features that reach the tokio crates:
   - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it
@@ -1258,7 +1263,8 @@ upstream at the pinned version; nothing of it was run.
 - **The two buffers are a stream socket's.** The tcp link reads them from the endpoint's config
   (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
   each a `u32`, and a value that is none refuses the link. The tls link reads the same two in both of
-  its configs (`io/zenoh-links/zenoh-link-tls/src/utils.rs`). No other link names them.
+  its configs (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+  `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`). No other link names them.
 - **They are set on the socket before it connects or binds**, after the device and before the DSCP
   (`io/zenoh-link-commons/src/tcp.rs` @ `fn socket_with_config(&self, addr: &SocketAddr) -> ZResult<TcpSocket> {`),
   by the dial and by the listener alike (`new_link`, `new_listener`). The listener sets its
@@ -1453,7 +1459,8 @@ uses. Every other row starts now.
 tokio run prefixes what the session sends and nothing else (`crates/wz-ap-demo/src/runner.rs` @
 `opened.actions.set_namespace(prefix);`). The cooperative run hands it to the zenoh crate's
 `namespace`, which also strips it from what the session hears and drops what a node sends
-outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs`). The
+outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs` @
+`pub(crate) struct ENamespace {`). The
 cooperative run is the preset's behaviour; a leg whose verdict depends on the difference judges
 the tokio run wrong, and demo-legs-coop reads it so.
 

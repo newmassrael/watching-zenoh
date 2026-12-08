@@ -67,7 +67,7 @@ use zenoh::sample::SourceInfo;
 use zenoh::session::{EntityGlobalId, ZenohId};
 use zenoh::Wait;
 
-use super::coop_peer_to_pico_sub::{peer_and_pico_subscriber, publisher_matching};
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
 const PUBLISH_KEYEXPR: &str = "demo/del";
 const SUB_KEYEXPR: &str = "demo/**";

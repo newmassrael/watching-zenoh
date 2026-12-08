@@ -504,6 +504,7 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
 #     is worse than prose that admits what it is.
 #: package -> the features of its `OFF_AXIS` row that are test-only
 TEST_ONLY_FEATURE: dict[str, frozenset[str]] = {
+    "wz-keyexpr-match": frozenset({"walk-count"}),
     "wz-quic": frozenset({"conformance"}),
     "wz-tls-record": frozenset({"fixtures"}),
 }
@@ -759,7 +760,9 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
 # session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
 # Nor is `program-driver`, the open that hands its session to a driver of the program's, which
-# the cooperative engine alone carries and a build that runs the tokio engine refuses by name.
+# the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
+# nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
+# which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -770,6 +773,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "advanced-host",
             "atomic-publish",
             "declaration-watch",
+            "engine-coop",
             "link-restriction",
             "open-policies",
             "program-driver",

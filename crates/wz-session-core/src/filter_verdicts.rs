@@ -9,8 +9,9 @@
 //! A word a row ([`FilterVerdicts`]), written only under the session's lock by the one walk over
 //! the filters' table ([`FilterVerdicts::publish`]), which the session runs before it lets the
 //! lock go whenever what a verdict is read off moved: the peers' declarations, the session's own
-//! entities, the filters themselves. A put that holds the session reads the verdict the walk
-//! wrote, too, so the answer a held put reads and the one a taken put reads are one answer.
+//! entities, the filters themselves. Beside the verdict the word keeps what makes a plain put of
+//! the row not plain on this session, so a put reads its whole way in the one word, before it
+//! takes anything ([`FilterVerdicts::way`]).
 //! Each word names the generation of the row it was written for, so a word read through a handle
 //! of a row since let go of answers nothing.
 //!
@@ -25,6 +26,7 @@ use core::sync::atomic::Ordering;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::KeyBacking;
+use crate::locality::Locality;
 use crate::session_tables::{WriteFilterHandle, WriteFilterRow, FILTER_ROWS};
 
 /// A write filter's row and its handle, whatever the policy keeps its key in.
@@ -37,6 +39,48 @@ const GENERATION: u32 = 0xFFFF_0000;
 const PUBLISHED: u32 = 1;
 /// The row's filter holds what it filters back.
 const HOLDS_BACK: u32 = 1 << 1;
+/// Every write of the row's entity is addressed to one node, which the plain way, written to every
+/// face, never reaches alone.
+const NODE: u32 = 1 << 2;
+/// The row keeps no plain way: a write that brings nothing of its own is sent the general way.
+const NO_WAY: u32 = 1 << 3;
+/// The row's plain way admits the session's own subscribers.
+const WAY_LOCAL: u32 = 1 << 4;
+/// One of the session's own subscribers wants what the row's key carries: a plain put that may
+/// reach the session is the general publish's, which hands it there.
+const WANTED_HERE: u32 = 1 << 5;
+
+/// What a hold reads of a write filter's row off the rest of the session
+/// ([`FilterVerdicts::publish`]); the row's own facts the walk reads itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowVerdict {
+    /// The filter holds what it filters back on this session.
+    pub holds_back: bool,
+    /// One of the session's own subscribers wants what the row's key carries.
+    pub wanted_here: bool,
+}
+
+/// What a put through a write filter brings of its own ([`FilterVerdicts::way`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutBrings {
+    /// Its options: it is the general publish's whatever the row keeps.
+    Options,
+    /// The facts of a plain put, of which the way reads the destination.
+    Facts(Locality),
+    /// Nothing: a plain put sent by the way its row keeps.
+    Nothing,
+}
+
+/// A put through a write filter as the filter's word answers it ([`FilterVerdicts::way`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutWay {
+    /// The filter holds it back: nothing is sent.
+    HeldBack,
+    /// It is not plain on this session: the general publish sends it.
+    NotPlain,
+    /// It goes as it came.
+    Goes,
+}
 
 /// The generation half of `filter`'s word.
 fn generation_of(filter: WriteFilterHandle) -> u32 {
@@ -99,18 +143,29 @@ impl FilterVerdicts {
         }
     }
 
-    /// Write the verdict of every row of `rows`, the filters' rows in slot order
-    /// (`SessionTables::kept_write_filter_rows`), `holds_back` reading it off the row, and no
-    /// verdict where a row was let go of. Under the session's lock, before it is let go of, so a
-    /// reader that finds the session held by a later holder reads at least what this wrote.
+    /// Write the word of every row of `rows`, the filters' rows in slot order
+    /// (`SessionTables::kept_write_filter_rows`), `read` reading what the rest of the session
+    /// says of the row, and no word where a row was let go of. Under the session's lock, before
+    /// it is let go of, so a reader that finds the session held by a later holder reads at least
+    /// what this wrote.
     pub fn publish<'r, Key: KeyBacking + 'r>(
         &self,
         rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
-        mut holds_back: impl FnMut(&WriteFilterRow<Key>) -> bool,
+        mut read: impl FnMut(&WriteFilterRow<Key>) -> RowVerdict,
     ) {
         publish_rows(&self.words, rows, |filter, row| {
-            let held = if holds_back(row) { HOLDS_BACK } else { 0 };
-            generation_of(filter) | PUBLISHED | held
+            let verdict = read(row);
+            let mut word = generation_of(filter) | PUBLISHED | way_bits(row);
+            if verdict.holds_back {
+                word |= HOLDS_BACK;
+            }
+            if verdict.wanted_here {
+                word |= WANTED_HERE;
+            }
+            if row.node().is_some() {
+                word |= NODE;
+            }
+            word
         });
     }
 
@@ -118,6 +173,48 @@ impl FilterVerdicts {
     /// where nothing was written for that row.
     pub fn holds_back(&self, filter: WriteFilterHandle) -> Option<bool> {
         word_of(&self.words, filter, PUBLISHED).map(|word| word & HOLDS_BACK != 0)
+    }
+
+    /// How a put through the write filter `filter` that `brings` what it says goes, as last
+    /// written: held back, not plain on this session (a plain put of a row addressed to one node,
+    /// a bare put of a row that keeps no way, a plain put a subscriber of the session wants), or
+    /// as it came. `None` where nothing was written for that row.
+    pub fn way(&self, filter: WriteFilterHandle, brings: PutBrings) -> Option<PutWay> {
+        let word = word_of(&self.words, filter, PUBLISHED)?;
+        if word & HOLDS_BACK != 0 {
+            return Some(PutWay::HeldBack);
+        }
+        let local = match brings {
+            PutBrings::Options => return Some(PutWay::Goes),
+            PutBrings::Facts(destination) => destination.allows_local(),
+            PutBrings::Nothing if word & NO_WAY != 0 => return Some(PutWay::NotPlain),
+            PutBrings::Nothing => word & WAY_LOCAL != 0,
+        };
+        let plain = word & NODE == 0 && !(local && word & WANTED_HERE != 0);
+        Some(if plain {
+            PutWay::Goes
+        } else {
+            PutWay::NotPlain
+        })
+    }
+}
+
+/// The bits of a row's word its plain way sets: none kept, or whether the one kept admits the
+/// session's own subscribers.
+fn way_bits<Key: KeyBacking>(row: &WriteFilterRow<Key>) -> u32 {
+    #[cfg(feature = "alloc")]
+    {
+        match row.plain() {
+            Some(way) if way.params.destination.allows_local() => WAY_LOCAL,
+            Some(_) => 0,
+            None => NO_WAY,
+        }
+    }
+    // A build without a heap keeps no plain way.
+    #[cfg(not(feature = "alloc"))]
+    {
+        let _ = row;
+        NO_WAY
     }
 }
 
@@ -127,7 +224,6 @@ pub use ways::FilterWays;
 #[cfg(feature = "alloc")]
 mod ways {
     use super::*;
-    use crate::locality::Locality;
     use crate::publish_options::PlainPutParams;
     use crate::qos::Priority;
     use crate::sample::QosLevel;

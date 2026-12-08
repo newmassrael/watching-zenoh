@@ -207,11 +207,11 @@ impl RemoteSubscribers<crate::bounded::Heap> {
     /// The counter that moves after every change to what this peer has declared as subscribers,
     /// to be read without this table's lock; see [`crate::declare::DeclEpoch`].
     pub fn epoch(&self) -> crate::declare::DeclEpoch {
-        const TABLED: super::remote::Tabled = match KIND.tabled() {
-            Some(at) => at,
-            None => panic!("a table dispatches the subscribers"),
-        };
-        self.0.epoch(TABLED)
+        const _: () = assert!(
+            matches!(KIND.tabled(), Some(super::remote::Tabled::Subscriber)),
+            "a table dispatches the subscribers"
+        );
+        self.0.epoch(super::remote::Tabled::Subscriber)
     }
 }
 

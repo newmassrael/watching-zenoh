@@ -640,7 +640,7 @@ struct PlaceState {
 /// The chain goes on only with the message it was cut from: the digest of that message's bytes
 /// is kept with it and asked of the message its sender comes back with. A sender may come back
 /// with other bytes under the same name, as one that names its message afresh on each pass does
-/// once the way it names a key moved (a plan taken at a send epoch, an advanced publisher's next
+/// once the way it names a key moved (a plan taken or forgotten, an advanced publisher's next
 /// number); the kept chain is then cut and the message sent as a chain of its own.
 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
 #[derive(Debug, Clone, Copy)]

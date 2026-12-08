@@ -6,8 +6,9 @@
 //! read and from the callbacks the read calls.
 //!
 //! Upstream zenoh writes a link's KeepAlive from the link's transmit task, a task of its own
-//! (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message: TransportMessage =
-//! KeepAlive.into();`), while its receive task hands each record to the callbacks itself: a callback
+//! (`io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `let message: TransportMessage = KeepAlive.into();`), while its receive task hands each record
+//! to the callbacks itself: a callback
 //! that blocks stops the receive and leaves the keep-alives going, so the peers keep the session.
 //! zenoh-pico runs its read, its lease and its keep-alive on one executor, so a callback that
 //! blocks stops all three; a session that leaves this setting off keeps that contract.

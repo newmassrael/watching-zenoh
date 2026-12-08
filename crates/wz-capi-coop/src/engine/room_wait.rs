@@ -326,14 +326,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The line of the face at place `at`, as a test reads it (`LinkRooms::line_of`).
-    #[cfg(all(test, wz_behind_waiters))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
     pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {
         self.rooms.line_of(at)
     }
 
     /// A send's place in the line of the face at place `at`, as a test stands one there: counted
     /// in until it is dropped, as the wait of a send whose thread does not move.
-    #[cfg(all(test, wz_behind_waiters))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
     pub(crate) fn waits_in_line(&self, at: usize) -> WaitingOnSet<'_, L::Waits> {
         let mut set = DroppedOn::none(0);
         set.insert(at);
@@ -379,7 +379,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
     /// link keeping a chain for it where `keeps_chain`, as a test of a stalled link asks it
     /// (`tests::congestion::stalled_link`, built with `tx-held-wait`).
-    #[cfg(all(test, wz_behind_waiters, feature = "tx-held-wait"))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters, feature = "tx-held-wait"))]
     pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
         self.passes_over(at, Some(again), || keeps_chain)
     }
