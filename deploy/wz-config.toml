@@ -5456,6 +5456,58 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds how many locators connect/endpoints lists; wz bounds it to size the locator table of a node."
 
 [[limit]]
+id = "LINK_INTERFACES"
+kconfig = "WZ_LIMIT_LINK_INTERFACES"
+kind = "bound"
+driven = "local"
+on_heap = "quota"
+default = 4
+storage = "both"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+wire = "none"
+help = '''
+The network interfaces one link names as the ones its local address sits on,
+read from the stack once when the link is made (link-interfaces). A fixed
+image holds this many names in each link; on the heap the list is refused
+past it. A link whose stack names more is reported as on interfaces it could
+not tell, never on a part of them.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the interfaces a link names: a link's facts hold them in a vector on the heap, filled from the host's interface table with no count of their own."
+cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
+
+[[limit]]
+id = "LINK_INTERFACE_NAME_BYTES"
+kconfig = "WZ_LIMIT_LINK_INTERFACE_NAME_BYTES"
+kind = "bound"
+driven = "local"
+on_heap = "quota"
+default = 40
+storage = "both"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+wire = "none"
+help = '''
+The longest network interface name, in bytes, a link keeps among the
+interfaces it names (link-interfaces). The default holds a Windows adapter's
+identifier, a GUID in braces of 38 bytes, and every Linux interface name. A
+link whose stack names a longer one is reported as on interfaces it could not
+tell, never with the name cut short.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds an interface name: a link's facts hold each name as an owned string of the length the host's interface table gives it."
+cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
+
+[[limit]]
 id = "MAX_PEER_NODES"
 kconfig = "WZ_LIMIT_MAX_PEER_NODES"
 kind = "bound"

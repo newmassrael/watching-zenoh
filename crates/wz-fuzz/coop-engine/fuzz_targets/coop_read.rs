@@ -192,6 +192,7 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),

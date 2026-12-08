@@ -1011,7 +1011,7 @@ impl LinkProto {
     /// (`BoxedLinkDriver::link_subject`): its kind, which says whether it is streamed and how
     /// reliable. The NICs its address sits on are not resolved, so they read as undetermined and
     /// not as none: an answer a link that does not ask the platform cannot give.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::{LinkKind, LinkSubject};
         static UDP: LinkSubject = LinkSubject {
@@ -2086,6 +2086,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         let _ = in_flight;
+    }
+
+    /// The most every link the stack makes from now on keeps of the interfaces its stack names:
+    /// `bounds`, what the process's runtime lends, at most the build's, told before the session
+    /// dials. A link whose set is past them tells none, as one past the build's does. A stack
+    /// told nothing holds its links to the build's ([`InterfaceBounds::BUILD`]). The default
+    /// ignores it, as a stack whose links name no interface does.
+    ///
+    /// [`InterfaceBounds::BUILD`]: wz_session_core::link::InterfaceBounds::BUILD
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        let _ = bounds;
     }
 
     /// Whether a dial over the stack from now on reads the address its endpoint writes with wz's

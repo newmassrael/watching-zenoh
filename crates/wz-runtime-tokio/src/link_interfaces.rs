@@ -14,7 +14,7 @@ pub use wz_host_net::link_interfaces::*;
 
 use std::net::SocketAddr;
 
-use wz_session_core::link::{KeptLinkEnds, LinkKind, LinkSubject};
+use wz_session_core::link::{InterfaceBounds, InterfaceNames, KeptLinkEnds, LinkKind, LinkSubject};
 
 /// R311y473 — the ends of an IP-addressed link, which the `{src,dst}` LOCATOR PAIR of
 /// the adminspace's per-link view (zenoh `link_to_json`,
@@ -66,7 +66,14 @@ pub fn addressless_link_ends(kind: LinkKind, local: &str, peer: &str) -> KeptLin
 /// empty one — the caller could not determine the NICs, which is not the same
 /// statement as "there are none".
 pub fn ip_link_subject(kind: LinkKind, local: Option<SocketAddr>) -> LinkSubject {
-    LinkSubject::ip(kind, local.and_then(|addr| interface_names_for(addr.ip())))
+    LinkSubject::ip(kind, local.and_then(|addr| names_on(addr.ip())))
+}
+
+/// The NICs the host's table names for `address`, as a link's subject keeps them: held to the
+/// build's bounds, so a set past them is not determined (`InterfaceNames::listed`).
+fn names_on(address: std::net::IpAddr) -> Option<InterfaceNames> {
+    let names = interface_names_for(address)?;
+    InterfaceNames::listed(InterfaceBounds::BUILD, names.iter().map(String::as_str))
 }
 
 /// The §5.16 subject of a UDP multicast GROUP link, from the `#iface=` the group was joined on.
@@ -83,7 +90,7 @@ pub fn ip_link_subject(kind: LinkKind, local: Option<SocketAddr>) -> LinkSubject
 ///   the set is INDETERMINATE (`None`), not empty: a rule narrowed by `interfaces` still applies,
 ///   which is the fail-closed reading of "could not determine".
 pub fn multicast_link_subject(iface: Option<&str>) -> LinkSubject {
-    LinkSubject::group(LinkKind::Udp, iface, interface_names_for)
+    LinkSubject::group(LinkKind::Udp, iface, InterfaceBounds::BUILD, names_on)
 }
 
 /// The §5.16 subject of a link that has no IP address at all — a unix stream
@@ -112,9 +119,10 @@ pub fn multicast_link_subject(iface: Option<&str>) -> LinkSubject {
 /// A helper that assumed one of those four made the other three UNEXPRESSIBLE,
 /// which is why the vsock divergence could not be fixed at its own call site
 /// without fixing this. Each caller now STATES its answer and can be read
-/// against the upstream link it mirrors.
-pub fn addressless_link_subject(kind: LinkKind, interfaces: Vec<String>) -> LinkSubject {
-    LinkSubject::addressless(kind, interfaces)
+/// against the upstream link it mirrors. `None` only for names past the bounds a
+/// link keeps (`InterfaceNames::one`), which leave the set not determined.
+pub fn addressless_link_subject(kind: LinkKind, interfaces: Option<InterfaceNames>) -> LinkSubject {
+    LinkSubject::ip(kind, interfaces)
 }
 
 #[cfg(all(test, unix))]
@@ -128,7 +136,10 @@ mod tests {
     fn a_group_link_is_on_the_interface_it_was_joined_on() {
         let named = multicast_link_subject(Some("eth7"));
         assert_eq!(named.kind, Some(LinkKind::Udp));
-        assert_eq!(named.interfaces, Some(vec!["eth7".to_owned()]));
+        assert_eq!(
+            named.interfaces,
+            InterfaceNames::one(InterfaceBounds::BUILD, "eth7")
+        );
 
         let unspecified = multicast_link_subject(None);
         assert_eq!(unspecified.kind, Some(LinkKind::Udp));
@@ -140,7 +151,7 @@ mod tests {
         let by_address = multicast_link_subject(Some("127.0.0.1"));
         assert_eq!(
             by_address.interfaces,
-            interface_names_for(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            names_on(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             "an address is resolved to the NIC that holds it, as any link's local address is"
         );
     }

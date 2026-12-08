@@ -260,6 +260,10 @@ struct SerialShape<N: CountKind> {
     owner_waits: bool,
     tx_slots: usize,
     tx_capacity: usize,
+    /// The most every link keeps of the interfaces its stack names
+    /// ([`SessionLinks::hold_interfaces_to`]).
+    #[cfg(feature = "link-interfaces")]
+    interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -279,6 +283,8 @@ impl<N: CountKind> Default for SerialShape<N> {
             owner_waits: false,
             tx_slots: 0,
             tx_capacity: 0,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -309,6 +315,8 @@ impl<N: CountKind> SerialShape<N> {
         N::Flag: HoldsSocket<LineLease<D, N::Shared>>,
     {
         let owner_waits = self.owner_waits;
+        #[cfg(feature = "link-interfaces")]
+        let interfaces = self.interfaces;
         // A line's ends are its device's name, which every row of the build holds.
         let placed = T::place(&self.cells, true, |place| {
             let link = StreamFlow::erased_in(
@@ -322,6 +330,8 @@ impl<N: CountKind> SerialShape<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(interfaces);
             link
         })?;
         Ok(T::opened(placed))
@@ -734,6 +744,8 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
                 owner_waits: self.shape.owner_waits,
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
+                #[cfg(feature = "link-interfaces")]
+                interfaces: self.shape.interfaces,
             },
         }
     }
@@ -871,6 +883,13 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.links.dial_in_flight(in_flight);
+    }
+
+    // The stack's own links and those of the stack it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
     }
 
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
@@ -1681,12 +1700,11 @@ mod tests {
     fn a_serial_link_states_its_device_as_its_nic() {
         let open = TestOpen::new();
         let link = made(&open);
-        assert_eq!(
-            link.sink()
-                .link_subject()
-                .and_then(|subject| subject.interfaces.clone()),
-            Some(Vec::from([alloc::string::String::from("ttyTEST0")]))
-        );
+        assert!(link
+            .sink()
+            .link_subject()
+            .and_then(|subject| subject.interfaces.as_ref())
+            .is_some_and(|names| names.iter().eq(["ttyTEST0"])));
         let pins = SerialFraming::new(SerialLocator {
             line: SerialLine::Pins { tx: 1, rx: 2 },
             baudrate: 115_200,
@@ -1696,7 +1714,11 @@ mod tests {
                 release_on_close: true,
             },
         });
-        assert!(pins.interfaces().is_empty(), "a pin pair has no device");
+        assert_eq!(
+            pins.interfaces(),
+            Some(wz_session_core::link::InterfaceNames::NONE),
+            "a pin pair has no device"
+        );
     }
 
     /// A batch is sealed as the frame the session core writes, over its slot from the first byte,

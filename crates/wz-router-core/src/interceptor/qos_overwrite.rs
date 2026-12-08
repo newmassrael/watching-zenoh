@@ -475,7 +475,10 @@ mod tests {
         let on = |nic: &str| Face {
             zid: None,
             link: Some(LinkSubject {
-                interfaces: Some(vec![nic.to_owned()]),
+                interfaces: wz_session_core::link::InterfaceNames::one(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    nic,
+                ),
                 ..LinkSubject::default()
             }),
             key: Some("a/x".to_owned()),

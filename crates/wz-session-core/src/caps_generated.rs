@@ -142,6 +142,9 @@ pub(super) const MAX_GOSSIP_LOCATORS: usize = limit(option_env!("WZ_LIMIT_MAX_GO
 pub(super) const MAX_SCOUT_INTERFACES: usize =
     limit(option_env!("WZ_LIMIT_MAX_SCOUT_INTERFACES"), 10);
 pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STATIC_CONNECT"), 8);
+pub(super) const LINK_INTERFACES: usize = limit(option_env!("WZ_LIMIT_LINK_INTERFACES"), 4);
+pub(super) const LINK_INTERFACE_NAME_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_LINK_INTERFACE_NAME_BYTES"), 40);
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
 pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
 pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);
