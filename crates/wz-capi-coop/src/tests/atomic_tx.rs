@@ -345,6 +345,9 @@ mod through_the_gate {
         use wz_session_core::qos::Priority;
         use wz_session_core::sink::SampleRef;
 
+        /// Each sample a client heard, by its key, with the band it was heard on.
+        type Bands = Vec<(String, Option<Priority>)>;
+
         /// A policy that gives a put on a key under `lab/qos/`, on egress, the real-time band.
         fn real_time_out() -> InterceptorConfig {
             InterceptorConfig::default().with_qos_overwrite(vec![QosOverwriteRule {
@@ -366,14 +369,11 @@ mod through_the_gate {
         /// The band of each sample a client hears, past the puts that found it ready, of an
         /// all-or-none put on `lab/qos/a` and then one on `lab/open/a` from a listener stating
         /// `policy`, once it heard the second.
-        fn bands_heard(
-            seed: u64,
-            policy: Option<InterceptorConfig>,
-        ) -> Vec<(String, Option<Priority>)> {
+        fn bands_heard(seed: u64, policy: Option<InterceptorConfig>) -> Bands {
             let sim = Sim::new(seed);
             let (listener, endpoint) = listener(&sim, policy);
             let client = client(&sim, &listener, &endpoint, (FIRST, 3), 1);
-            let heard: Arc<Mutex<Vec<(String, Option<Priority>)>>> = Arc::default();
+            let heard: Arc<Mutex<Bands>> = Arc::default();
             let into = heard.clone();
             client
                 .declare_entity_on_wire(

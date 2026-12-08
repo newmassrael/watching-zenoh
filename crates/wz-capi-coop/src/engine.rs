@@ -17591,7 +17591,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'s self,
         core: LiveCore<'s, L, C, Abi>,
         put: &Publication<'_>,
-        retry: Option<AdmissionRetry>,
+        retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
         tx: LinkTxOf<'_, C, L>,
     ) -> Result<Option<usize>, FanoutError> {
         use wz_session_core::atomic_tx::LegRoom;

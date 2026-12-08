@@ -141,13 +141,11 @@ pub(super) fn passes<H>(
             AllOrNone::Abort => {
                 // Given back before the wait, so that the room is free for others meanwhile.
                 drop(held);
-                match retry {
-                    Some(retry) if passes_left > 0 => {
-                        passes_left -= 1;
-                        wait(retry.delay_ms);
-                    }
-                    _ => return Ok(None),
-                }
+                let (Some(retry), Some(left)) = (retry, passes_left.checked_sub(1)) else {
+                    return Ok(None);
+                };
+                passes_left = left;
+                wait(retry.delay_ms);
             }
         }
     }
