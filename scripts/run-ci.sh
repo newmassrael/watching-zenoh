@@ -20975,14 +20975,26 @@ layer_e_ap_demo_round_trip() {
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
-        # same peers.
-        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+        # same peers. Those forms are counted: the number the sweep selects is derived by the one
+        # reader of the `--skip` list below (`layer_e_oracle_scope_gate.py --selected`), which
+        # refuses a family it selects none of, and the sweep must pass exactly that many, so a
+        # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
+        # libtest names each test it runs only when it is not quiet, so the sweep is not.
+        local coop_legs out coop_ran
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
+        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            | tee /dev/stderr )" || return 1
+        coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
+        if [[ "$coop_ran" != "$coop_legs" ]]; then
+            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            return 1
+        fi
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
