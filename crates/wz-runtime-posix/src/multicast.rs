@@ -23,6 +23,8 @@
 //! never waited for, since the wait is the engine's, which steps its groups at their tick.
 
 #[cfg(feature = "host-multicast")]
+use alloc::sync::Arc;
+#[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
 #[cfg(feature = "host-multicast")]
 use core::ffi::c_int;
@@ -30,6 +32,8 @@ use core::fmt;
 #[cfg(feature = "host-multicast")]
 use core::mem::ManuallyDrop;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+#[cfg(feature = "host-multicast")]
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::group_transport::GroupInterface;
 #[cfg(feature = "host-multicast")]
@@ -1319,6 +1323,35 @@ pub struct HostGroupTransport<S: MulticastSocket> {
     group: SocketAddr,
     /// The receive half, `None` once taken out of the transport.
     receive: Option<HostGroupReceive<S>>,
+    /// The group's carrier, which the receive half holds too, wherever it is taken.
+    carrier: Carrier,
+}
+
+/// Whether a group's link still carries: the one state its send half and its receive half answer
+/// by, shared by the two wherever the receive half is taken (`SplitGroup::split_receive`), so a
+/// send the socket refused for good ends the group for the reader that steps it. An interface that
+/// went away leaves the joined socket silent on a POSIX kernel and refuses the next send
+/// (`ENODEV`, `ENETUNREACH`); upstream's link ends at a failed write as at a failed read
+/// (`io/zenoh-transport/src/multicast/link.rs` @ `tracing::debug!("TX task failed: {}", e);`).
+#[cfg(feature = "host-multicast")]
+#[derive(Clone)]
+struct Carrier(Arc<AtomicBool>);
+
+#[cfg(feature = "host-multicast")]
+impl Carrier {
+    /// The carrier of a group just joined.
+    fn up() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+
+    // Relaxed: the state orders nothing else; a step that reads it a step late ends the group then.
+    fn is_up(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn fail(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
 }
 
 /// The receive half of a group joined on the host's sockets: the joined socket, the buffer each
@@ -1341,9 +1374,9 @@ pub struct HostGroupReceive<S: MulticastSocket> {
     lent: Option<(usize, SocketAddr)>,
     /// The datagram asked to be kept ([`GroupTransport::keep`]), lent again by the next receive.
     kept: Option<(usize, SocketAddr)>,
-    /// Whether the joined socket failed a receive: what the host reports of an interface that went
-    /// away, and the end of the group's link.
-    failed: bool,
+    /// The group's carrier, which a failed receive of the joined socket ends, as a send its
+    /// transport's socket refused for good does.
+    carrier: Carrier,
     /// Whether a receive that passes no flag waits on the joined socket, up to its receive timeout:
     /// made so when the half is taken out of its transport, where a reader waits in it.
     waits: bool,
@@ -1395,17 +1428,33 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         // receive still drops what reaches it.
         read.drop_sent_by(own);
         let own = Some(own);
+        let receive = HostGroupReceive::of(Some(read), own, group, rx, destinations);
+        Self::of_halves(Some(write), group, receive)
+    }
+
+    /// The transport that sends from `write` to `group` beside `receive`, sharing its carrier.
+    fn of_halves(write: Option<S>, group: SocketAddr, receive: HostGroupReceive<S>) -> Self {
         Self {
-            write: Some(write),
+            write,
             group,
-            receive: Some(HostGroupReceive::of(
-                Some(read),
-                own,
-                group,
-                rx,
-                destinations,
-            )),
+            carrier: receive.carrier.clone(),
+            receive: Some(receive),
         }
+    }
+
+    /// A refused send of its socket, read by the one table of refused datagram sends: one that
+    /// loses the datagram alone (no room, too long) leaves the group as it was, and any other ends
+    /// its link; `true` when it did.
+    fn refused(&self, error: &S::Error) -> bool {
+        let ends = !S::found_no_room(error) && S::lost_datagram(error).is_none();
+        if ends {
+            wz_session_core::diag_warn!(
+                "group {}: its socket refused a send for good, which ends the link: {error:?}",
+                AddrText(self.group)
+            );
+            self.carrier.fail();
+        }
+        ends
     }
 
     /// How many datagrams the reader dropped as sent to no group of this link's: none in a build
@@ -1456,7 +1505,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             rx: ManuallyDrop::new(rx),
             lent: None,
             kept: None,
-            failed: false,
+            carrier: Carrier::up(),
             waits: false,
             armed_ms: None,
         }
@@ -1516,7 +1565,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                         "group {}: its socket failed a receive: {e:?}",
                         AddrText(self.group)
                     );
-                    self.failed = true;
+                    self.carrier.fail();
                     return false;
                 }
             }
@@ -1555,7 +1604,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                     "group {}: its socket failed a receive: {e:?}",
                     AddrText(self.group)
                 );
-                self.failed = true;
+                self.carrier.fail();
                 ReadyRead::Unread
             }
         }
@@ -1592,7 +1641,7 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                         "group {}: its socket failed a receive: {e:?}",
                         AddrText(self.group)
                     );
-                    self.failed = true;
+                    self.carrier.fail();
                     return false;
                 }
             }
@@ -1673,13 +1722,16 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
 
     /// A host has no carrier to read here; what ends a group is its joined socket failing.
     fn carrier_up(&self) -> bool {
-        !self.receive.as_ref().is_some_and(|receive| receive.failed)
+        self.carrier.is_up()
     }
 
     fn send_to_group(&mut self, datagram: &[u8]) {
-        // Best-effort, as a multicast send is: the next beacon or retransmission is the retry.
+        // Best-effort, as a multicast send is: the next beacon or retransmission is the retry. A
+        // send refused for good ends the link all the same.
         if let Some(socket) = &self.write {
-            let _ = socket.send_to(self.group, datagram);
+            if let Err(e) = socket.send_to(self.group, datagram) {
+                let _ = self.refused(&e);
+            }
         }
     }
 
@@ -1691,10 +1743,12 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
             Ok(()) => GroupSend::Sent,
             Err(e) if S::found_no_room(&e) => GroupSend::Full,
             Err(e) => {
-                wz_session_core::diag_warn!(
-                    "group {}: its socket failed a send: {e:?}",
-                    AddrText(self.group)
-                );
+                if !self.refused(&e) {
+                    wz_session_core::diag_warn!(
+                        "group {}: its socket failed a send: {e:?}",
+                        AddrText(self.group)
+                    );
+                }
                 GroupSend::Failed
             }
         }
@@ -1796,7 +1850,7 @@ wz_runtime_coop::with_heap_link_seams! {
         }
 
         fn failed(&self) -> bool {
-            self.failed
+            !self.carrier.is_up()
         }
 
         fn awaits_input(&self) -> bool {
@@ -3054,6 +3108,48 @@ mod tests {
         assert!(!full(PosixNetError::Recv(libc::EAGAIN)));
     }
 
+    /// A send the group's socket refuses for good ends the group's link, by `try_send_to_group`
+    /// (a data emit) and by `send_to_group` (a beacon) alike; a datagram refused as longer than
+    /// the socket sends is lost alone (the CONTROL), the carrier stays up and the next one goes.
+    /// The refusal for good is a send to the broadcast address from a socket that did not ask to
+    /// broadcast (`EACCES`), standing in for a send out of an interface that went away. Turned
+    /// red by a transport whose refused sends leave its carrier up, or one that ends the link at a
+    /// refusal the table reads as the datagram's loss alone.
+    #[test]
+    fn a_send_the_groups_socket_refuses_for_good_ends_its_link() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let open = || {
+            let read = PosixUdpSocket::bind(loopback).expect("a joined socket");
+            let write = PosixUdpSocket::bind(loopback).expect("a send socket");
+            let to = read.local();
+            (HostGroupTransport::new(read, write, to, None), to)
+        };
+        let (mut emits, to) = open();
+        assert_eq!(
+            emits.try_send_to_group(&alloc::vec![0u8; 65_508]),
+            GroupSend::Failed
+        );
+        assert!(
+            emits.carrier_up(),
+            "CONTROL: a datagram too long is lost alone"
+        );
+        assert_eq!(emits.try_send_to_group(b"next"), GroupSend::Sent);
+        emits.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
+        assert_eq!(emits.try_send_to_group(b"refused"), GroupSend::Failed);
+        assert!(
+            !emits.carrier_up(),
+            "a data emit refused for good ends the link"
+        );
+
+        let (mut beacons, to) = open();
+        beacons.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
+        beacons.send_to_group(b"refused");
+        assert!(
+            !beacons.carrier_up(),
+            "a beacon refused for good ends the link"
+        );
+    }
+
     // A wait made from outside the loop is a seam of the heap profile alone: a build that unifies
     // the slot profile in has neither the waits nor these two tests.
     wz_runtime_coop::with_heap_link_seams! {
@@ -3072,17 +3168,17 @@ mod tests {
             let write = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .expect("a send socket");
             write.make_nonblocking().expect("non-blocking");
-            let mut transport = HostGroupTransport {
-                write: Some(write),
-                group: peer.local(),
-                receive: Some(HostGroupReceive::of(
+            let mut transport = HostGroupTransport::of_halves(
+                Some(write),
+                peer.local(),
+                HostGroupReceive::of(
                     None,
                     None,
                     peer.local(),
                     GroupRx::lent_or_own(None, Vec::new),
                     Destinations::unjudged(),
-                )),
-            };
+                ),
+            );
             let outside = transport.room_wait().expect("a wait from outside");
             assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Sent);
             let mut got = [0u8; 16];
@@ -3171,6 +3267,29 @@ mod tests {
             half.close();
             assert!(half.input_wait().is_none(), "a closed half has left the group");
             assert!(!half.recv_with(&mut |_, _| panic!("a closed half received")));
+        }
+
+        /// The receive half taken out of a group answers by the group's one carrier: a send the
+        /// group's socket refuses for good ends the half's link too, for the reader that steps it,
+        /// though the joined socket failed nothing. The CONTROL is the half before that send.
+        /// Turned red by a half that keeps a carrier of its own (`HostGroupTransport::of_halves`
+        /// not sharing it).
+        #[test]
+        fn a_send_refused_for_good_ends_the_receive_half_taken_out_of_the_group() {
+            let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+            let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+            let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+            let to = read.local();
+            let mut group = HostGroupTransport::new(read, write, to, None);
+            let half = group.split_receive().expect("the receive half");
+            assert!(half.carrier_up() && !half.failed(), "CONTROL: the half carries");
+            group.group = SocketAddr::from((Ipv4Addr::BROADCAST, to.port()));
+            group.send_to_group(b"refused");
+            assert!(!group.carrier_up(), "the send ends the group's link");
+            assert!(
+                half.failed() && !half.carrier_up(),
+                "the half reads the group's one carrier"
+            );
         }
 
         /// A receive half taken out of its group waits in its receive for a member's datagram, past
@@ -3300,17 +3419,17 @@ mod tests {
                 PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("a peer");
             let other = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                 .expect("another link's socket");
-            let mut transport = HostGroupTransport {
-                write: None,
-                group: to,
-                receive: Some(HostGroupReceive::of(
+            let mut transport = HostGroupTransport::of_halves(
+                None,
+                to,
+                HostGroupReceive::of(
                     Some(read),
                     None,
                     to,
                     GroupRx::lent_or_own(None, || alloc::vec![0; 64]),
                     Destinations::unjudged(),
-                )),
-            };
+                ),
+            );
             let waits = crate::net::PosixWaits;
             let ready = LinkWait::input(transport.input_wait().expect("a wait from outside"));
             let started = Instant::now();
