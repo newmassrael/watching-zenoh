@@ -245,7 +245,8 @@ Read from the code at `21811c6dc2` (W5 as main has it since `1e2335e479`); nothi
 measure.
 
 **W5's path a message (R).** The seat's wait is `WindowsWaits::waited`
-(`crates/wz-runtime-posix/src/windows/mod.rs`) into `Port::wait_for` (`windows/posted.rs`): the port's state lock, then, with no other thread dequeuing, one
+(`crates/wz-runtime-posix/src/windows/mod.rs`) into `Port::wait_for` (`windows/posted.rs`): the port's state
+lock, then, with no other thread dequeuing, one
 `CompletionPort::dequeue` (`windows/completion.rs`, `GetQueuedCompletionStatusEx` of up to `DEQUEUED` entries,
 the one entry that waits), the lock again, `mark_taken` (the slot READY; LANDED where a completion in place is
 not skipped) and `turn.notify_all`. The pass reads through `Posted::read`: the slot forgotten, the standing
@@ -327,8 +328,41 @@ trace reads; "arm" the build that measures a cure directly.
 | `multicast/off/thr/8`, `/64`, `/1024`, `multicast/on/thr/1024` (`cpu_ns_per_msg`) | subscriber | a datagram 2 (`NtRemoveIoCompletionEx` 1, `NtDeviceIoControlFile` 1) against 2 (`NtDeviceIoControlFile` 1, `NtWaitForSingleObject` 1) | the cell that isolates H3: the port's dequeue and completion against P's event wait | L |
 | `multicast/*/rtt/*` (`rtt_p50_us`, `/off/1024` and `/on/8` `rtt_p99_us`, `/on/8` `pong_cpu_ns_per_rtt`) | pong, ping | a round trip 4 (the dequeue 1; `sendto`, the post that takes the own answer in place, the post that pends: `NtDeviceIoControlFile` 3) against 4; a second `NtRemoveIoCompletionEx` a round trip means the own answer was not taken in place (H1) | as the subscriber's, on both sides | L |
 
-W-M0 below reads, with no new run, each side's kernel and user time a message from the run of section 1: a
-subscriber's or pong's excess that is user time alone is H4 before any trace.
+**W-M0, read from the run of section 1 (no new run).** Each side's user and kernel seconds
+(`cpu_user_s_*`, `cpu_sys_s_*`: `GetProcessTimes` of the ended program) over its own messages, the median of
+the 3 repetitions, W over P; the server side is the pong and the subscriber. Windows charges those times in
+whole clock ticks (the figures are multiples of 1/64 s), so a side's figure is good to about 1 percent over the
+2 to 3 s of a round-trip side and 2 to 3 percent over the 0.5 to 1 s of a subscriber. The ping's user time is
+mostly its main thread's spin on the answer (`perf_probe.c`, as upstream's `z_ping` waits) and is not read.
+
+| cell | pong kernel | pong user | ping kernel |
+|---|---:|---:|---:|
+| `tcp/off/rtt/8`, `/64`, `/1024` | 1.00, 1.09, 1.04 | 1.13, 1.01, 0.95 | 1.20, 1.23, 1.18 |
+| `tcp/on/rtt/8`, `/64`, `/1024` | 1.00, 1.24, 1.06 | 1.03, 0.95, 1.02 | 1.02, 1.01, 0.83 |
+| `multicast/off/rtt/8`, `/64`, `/1024` | 0.92, 0.98, 0.95 | 1.08, 1.01, 1.14 | 1.09, 1.22, 1.44 |
+| `multicast/on/rtt/8`, `/64`, `/1024` | 1.06, 1.08, 0.94 | 0.99, 1.01, 0.81 | 1.13, 1.41, 0.93 |
+
+| cell | subscriber kernel | subscriber user |
+|---|---:|---:|
+| `multicast/off/thr/8`, `/64`, `/1024` | 1.00, 1.11, 1.38 | 0.87, 1.21, 0.72 |
+| `multicast/on/thr/1024` | 1.10 | 1.39 |
+
+What it says:
+
+1. **The tcp round trip's kernel excess is the ping's, with batching off.** The ping's kernel time is 1.18 to
+   1.23 of P's and the pong's 1.00 to 1.09, though both seats make the same receive a round trip (the dequeue
+   and the post). With batching on, which changes no receive, the ping's is level (1.01 to 1.02 at 8 and 64 B):
+   W's ping falls from 121 to 96 us of kernel time a round trip (the process's life over its round trips) where
+   P's falls from 101 to 94. What the ping does and the pong does not is put from the program's thread while
+   its seat finishes the pass (the pong answers in its seat): C2 (b), which C1 carries, or the put's send with
+   batching off. So H2 and H3 are not where the tcp rows are lost on this reading; the Z arm is expected to
+   move none of them and is run as the control that says so, beside the C1 arm. W-M1's services a round trip
+   of the ping, off against on (a lock's sleep and wake, `NtWaitForAlertByThreadId` and
+   `NtAlertThreadByThreadId`), say which of the two.
+2. **The group's round trip has the same shape:** the ping's kernel time 1.09 to 1.44 (0.93 at `on/1024`),
+   the pong's 0.92 to 1.08.
+3. **The subscriber's split has no direction** across the sizes at the tick's grain (kernel 1.00 to 1.38, user
+   0.72 to 1.39): W-M0 does not tell H3 from H4 for the group; W-M2 does.
 
 **Size.** L: a mode of the same slot in `windows/posted.rs` (the event, the post with its low bit) and of
 `WindowsWaits::waited` (one socket and the wake), the wake's event in `Port::post_wake`; Windows only, no
@@ -351,9 +385,7 @@ the `rss_kib` rows now win; written only on H2 with Z short.
 `<run-args>` and `<dir>` are `docs/pico-perf-matrix.md` section 6's, with the plan of the package of
 section 1 or of the newest preset package of main.
 
-- **W-M0, the split a message, from the run of section 1** (no new run): each side's `cpu_user_s_*` and
-  `cpu_sys_s_*` over its own messages, W against P, for the subscriber of `multicast/off/thr/*` and
-  `multicast/on/thr/1024` and both sides of `tcp/off/rtt/*` and `multicast/off/rtt/*` (3.3).
+- **W-M0, the split a message, from the run of section 1**: read in 3.3, no new run.
 - **W-M1, the entries a message** (elevated shell; W0a), one call a cell: `tcp on thr 8`, `tcp off thr 8`,
   `tcp off rtt 8`, `tcp on rtt 8`, `multicast off rtt 8`, `multicast off thr 8`, `multicast on thr 1024` (3.3
   for what each line decides):
