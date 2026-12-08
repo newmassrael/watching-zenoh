@@ -491,6 +491,9 @@ router-node = [
     "wz-open-plan/routing-router-hat",
     "wz-capi-core?/router-node",
     "wz-capi-coop?/router",
+    # Each link of the node announces the bound its partition gives the peer on its Open, as
+    # upstream's runtime has its transport do from `gateway/south` whatever its features.
+    "wz-capi-coop?/south-bound",
 ]
 # The `tls/` link, dial and accept. A session reads the certificate material of
 # `transport/link/tls` (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, each a
