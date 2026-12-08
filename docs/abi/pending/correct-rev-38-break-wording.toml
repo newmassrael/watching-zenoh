@@ -1,0 +1,24 @@
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+A break, approved by coordinator 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535
+
+The program's transport table zext_transport_t ends with a member uint32_t reserved, zero, after
+datagram_facts: it holds the four bytes a 64-bit target left as padding at the table's end, so
+every byte of the table is a member (64 bytes on a 64-bit target, as before, and 36 on a 32-bit
+one, where it was 32). zext_transport_new refuses a table whose reserved is not 0 with
+ZEXT_ERR_UNSUPPORTED, as it refuses a set byte past this library's table. The struct
+zext_datagram_meta_t is declared outside the app-transport guard, as every other type of
+zext/transport.h is: a program sees the type on every arm, and the doors that take it stay
+behind the guard.
+'''
+change = "correction"
+corrects = 38
+reason = '''
+coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
+'''
+approved_by = "coordinator 2026-12-08"
