@@ -272,9 +272,7 @@ impl Instruments {
             }
         }
         let placed = placed(slots).ok_or(OpenRefused::NoMemory)?;
-        if placed.layout.size() > bytes
-            || !block.as_ptr().addr().is_multiple_of(placed.layout.align())
-        {
+        if placed.layout.size() > bytes || block.as_ptr().align_offset(placed.layout.align()) != 0 {
             return Err(OpenRefused::BlockTooSmall);
         }
         let (generation, before) = loop {
@@ -510,8 +508,7 @@ pub fn open_on_host_pages() -> Result<(), OpenRefused> {
     let block = if bytes == 0 {
         // Nothing to lay: no page is reserved for no byte, and the opening is handed an address
         // aligned as the layout asks, through which nothing is read or written.
-        NonNull::new(core::ptr::without_provenance_mut::<u8>(layout.align()))
-            .ok_or(OpenRefused::BlockTooSmall)?
+        NonNull::new(layout.align() as *mut u8).ok_or(OpenRefused::BlockTooSmall)?
     } else {
         wz_host_sync::pages::reserve(bytes).ok_or(OpenRefused::NoMemory)?
     };
