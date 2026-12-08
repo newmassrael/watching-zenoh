@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction, SessionApi};
+use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -39,7 +39,8 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         DeclPlane::Tokens,
     ] {
         assert_eq!(
-            engine.declare_decl_watch(
+            wz_capi_port::SessionApi::declare_decl_watch(
+                &*engine,
                 plane,
                 DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&sink))
