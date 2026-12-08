@@ -207,10 +207,12 @@ poll before the read.
   (`LinkWaits::hold_links`), one slot for each handle its links may hold at once (its links, its
   listeners, two a group), as one run of the process's slot arena; a session that closes leaves
   its run vacant and the next open takes the vacant run of the fewest slots that fit, as the
-  engine's row table keeps its rows. A socket the port holds takes a free slot of its session's
-  run and gives it back when it goes; holding, posting, dequeuing and letting go take nothing of
-  the heap, and a socket past the kept slots is refused and waited on by a look, never given a
-  slot of the heap.
+  engine's row table keeps its rows. A run is made of pages of its own (`wz_host_sync::pages`),
+  which start on a page and so on the slot's 256-byte alignment: the process's heap is never asked
+  for an alignment past its own, which its allocator would honour at every call it is built into.
+  A socket the port holds takes a free slot of its session's run and gives it back when it goes;
+  holding, posting, dequeuing and letting go take nothing of the heap, and a socket past the kept
+  slots is refused and waited on by a look, never given a slot of the heap.
 - **A slot is given again only once nothing of it is owed.** Each packet that will name a slot
   (a posted operation that will complete to a port, a mark the port posts for it) is counted on
   the slot before it is posted, and paid as it is dequeued, as its post fails, or as a completion

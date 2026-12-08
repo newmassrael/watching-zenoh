@@ -6,10 +6,10 @@
 //! (docs/win-budget/win-io-structure.md sections 1 and 4).
 //!
 //! A session's waits keep, as the session opens, a slot for each handle its links may hold at once
-//! ([`Port::keep_slots`], `LinkWaits::hold_links`): a run of slots ([`Run`]) made then, or one a
-//! closed session left, which is never given back to the heap, so nothing of the heap is taken
-//! after the open and a slot's memory stands for as long as the process. A socket takes a slot of
-//! its session's run as the port associates it, once: when the session places its link
+//! ([`Port::keep_slots`], `LinkWaits::hold_links`): a run of slots ([`Run`]) made then on pages of
+//! its own, or one a closed session left, which is never given back, so nothing of the heap is
+//! taken after the open and a slot's memory stands for as long as the process. A socket takes a
+//! slot of its session's run as the port associates it, once: when the session places its link
 //! (`LinkWaits::attach`), or when a wait first names it (a listener, a group's joined socket). The
 //! slot holds what the system writes while an operation stands (the `OVERLAPPED`, the flags, a
 //! datagram's source, an `AcceptEx`'s addresses), and the completion key the socket is associated
@@ -44,7 +44,6 @@
 //! thread takes is lost to the other.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::mem::{size_of, ManuallyDrop};
 use core::net::SocketAddr;
@@ -94,6 +93,11 @@ const GENERATION: usize = (1 << GENERATION_BITS) - 1;
 // is the wake's, all of whose bits are set.
 const _: () = assert!(core::mem::align_of::<Slot>() == 1 << GENERATION_BITS);
 const _: () = assert!(size_of::<Slot>() % (1 << GENERATION_BITS) == 0);
+
+// A run's slots start on a page, so each lies on the slot's alignment, and the run's head after
+// them on its own.
+const _: () = assert!(wz_host_sync::pages::ALIGN % core::mem::align_of::<Slot>() == 0);
+const _: () = assert!(size_of::<Slot>() % core::mem::align_of::<Run>() == 0);
 
 /// How many chains the index of the held sockets by handle has ([`BUCKETS`]): a spread of the
 /// handles, not a bound on them.
@@ -179,30 +183,42 @@ struct Run {
 }
 
 impl Run {
-    /// A run of `count` free slots, of the heap, kept for the process's life; the bytes asked for
-    /// where the heap has none.
+    /// A run of `count` free slots, the run's head after them, on pages of their own kept for the
+    /// process's life; the bytes asked for where the system maps none. Pages, not the heap: a page
+    /// already lies on the slot's alignment, which the process's allocator would otherwise have to
+    /// honour, past its own, at every allocation it makes.
     fn made(count: usize) -> Result<&'static Self, LinksRefused> {
-        let bytes = count.saturating_mul(size_of::<Slot>());
-        let mut slots: Vec<Slot> = Vec::new();
-        slots
-            .try_reserve_exact(count)
-            .map_err(|_| LinksRefused::NoMemory { bytes })?;
-        let mut head: Vec<Run> = Vec::new();
-        head.try_reserve_exact(1)
-            .map_err(|_| LinksRefused::NoMemory {
-                bytes: size_of::<Run>(),
-            })?;
-        slots.extend((0..count).map(|_| Slot::free()));
-        let slots: &'static [Slot] = slots.leak();
-        head.push(Run {
-            slots,
-            port: AtomicPtr::new(ptr::null_mut()),
-            free: AtomicPtr::new(ptr::null_mut()),
-            busy: AtomicUsize::new(0),
-            next_vacant: AtomicPtr::new(ptr::null_mut()),
-        });
-        let runs: &'static [Run] = head.leak();
-        let run = runs.first().ok_or(LinksRefused::NoMemory { bytes })?;
+        let Some(bytes) = count
+            .checked_mul(size_of::<Slot>())
+            .and_then(|slots| slots.checked_add(size_of::<Run>()))
+        else {
+            return Err(LinksRefused::NoMemory { bytes: usize::MAX });
+        };
+        let head_at = bytes - size_of::<Run>();
+        let base = wz_host_sync::pages::reserve(bytes).ok_or(LinksRefused::NoMemory { bytes })?;
+        let first = base.as_ptr().cast::<Slot>();
+        for place in 0..count {
+            // SAFETY: the block holds `count` slots from its start, which lies on a page and so on
+            // the slot's alignment; each is written once, here, before anything reads it.
+            unsafe { first.add(place).write(Slot::free()) };
+        }
+        // SAFETY: the `count` slots were written above, and the block is never given back.
+        let slots: &'static [Slot] = unsafe { core::slice::from_raw_parts(first, count) };
+        // SAFETY: `head_at` is past the slots, on the run's alignment (a multiple of the slot's
+        // size), with the run's bytes left in the block before its end.
+        let head = unsafe { base.as_ptr().add(head_at) }.cast::<Run>();
+        // SAFETY: as above; written once, before anything reads it.
+        unsafe {
+            head.write(Run {
+                slots,
+                port: AtomicPtr::new(ptr::null_mut()),
+                free: AtomicPtr::new(ptr::null_mut()),
+                busy: AtomicUsize::new(0),
+                next_vacant: AtomicPtr::new(ptr::null_mut()),
+            });
+        }
+        // SAFETY: written above, and never given back.
+        let run: &'static Run = unsafe { &*head };
         let mut next: *const Slot = ptr::null();
         for slot in slots.iter().rev() {
             slot.run
@@ -1215,7 +1231,7 @@ impl Port {
 
     /// Keep a slot for each of `links` handles the session's waits may hold at once: a run a closed
     /// session left, of as many slots or more, or one made now. Asked once, as the session opens;
-    /// a later ask keeps what the first kept. The bytes asked for where the heap has none, and
+    /// a later ask keeps what the first kept. The bytes asked for where the system maps none, and
     /// nothing kept: the port then holds no socket, and its waits look at each.
     pub(crate) fn keep_slots(self: &Arc<Self>, links: usize) -> Result<(), LinksRefused> {
         if links == 0 || !self.run.load(Ordering::Acquire).is_null() {
@@ -1889,6 +1905,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
     use std::time::{Duration, Instant};
+    use std::vec::Vec;
 
     std::thread_local! {
         /// Whether the thread's allocations are being counted.
@@ -1952,7 +1969,7 @@ mod tests {
     /// A port that keeps `slots` slots.
     fn port_keeping(slots: usize) -> Arc<Port> {
         let port = Port::made().expect("a port");
-        port.keep_slots(slots).expect("the heap has room");
+        port.keep_slots(slots).expect("the system has the pages");
         port
     }
 
@@ -2119,14 +2136,70 @@ mod tests {
         }
     }
 
+    /// A run's slots each lie on the generation's boundary, so no generation reaches into its
+    /// slot's address, and each starts free, its handles the invalid one, chained free in order
+    /// and naming its run. Turned red by a run laid off the slot's alignment, or by slots left as
+    /// the system's fresh pages hand them (a socket of zero, which is a handle).
+    #[test]
+    fn a_runs_slots_lie_on_the_generations_boundary_and_start_free() {
+        let run = Run::made(3).expect("the system has the pages");
+        assert_eq!(run.slots.len(), 3);
+        let mut next = run.free.load(Ordering::Relaxed);
+        for slot in run.slots {
+            assert_eq!(
+                ptr::from_ref(slot) as usize & GENERATION,
+                0,
+                "a slot on the generation's boundary"
+            );
+            assert_eq!(slot.socket.load(Ordering::Relaxed), ws::INVALID_SOCKET);
+            assert_eq!(slot.taken.load(Ordering::Relaxed), ws::INVALID_SOCKET);
+            assert_eq!(slot.life.load(Ordering::Relaxed), FREE);
+            assert!(
+                ptr::eq(slot.run.load(Ordering::Relaxed), run),
+                "the slot names its run"
+            );
+            assert!(ptr::eq(next, slot), "the free chain in the run's order");
+            next = slot.next_free.load(Ordering::Relaxed);
+        }
+        assert!(next.is_null(), "the chain ends at the last slot");
+        assert_eq!(run.busy.load(Ordering::Relaxed), 0);
+    }
+
+    /// A run is made of nothing of the heap. CONTROL: the run is made. Turned red by a run made of
+    /// the heap, whose allocator would then honour the slot's alignment past its own.
+    #[test]
+    fn a_run_is_made_of_nothing_of_the_heap() {
+        let mut made = None;
+        let allocations = counted(|| made = Some(Run::made(4)));
+        assert!(matches!(made, Some(Ok(_))), "CONTROL: the run is made");
+        assert_eq!(allocations, 0, "a run takes nothing of the heap");
+    }
+
+    /// A run whose bytes overflow the address space, or that the system cannot map, is refused
+    /// with the bytes it asked for, and nothing is kept. Turned red by a size that wraps (a run
+    /// laid over a block too small for its slots) or a refusal that names other bytes.
+    #[test]
+    fn a_run_past_what_the_system_maps_is_refused() {
+        assert_eq!(
+            Run::made(usize::MAX).err(),
+            Some(LinksRefused::NoMemory { bytes: usize::MAX })
+        );
+        let count = usize::MAX / size_of::<Slot>() - 1;
+        let bytes = count * size_of::<Slot>() + size_of::<Run>();
+        assert_eq!(
+            Run::made(count).err(),
+            Some(LinksRefused::NoMemory { bytes })
+        );
+    }
+
     /// The runs no session holds are taken by the fewest slots that fit what is asked, and none
     /// fits an ask past them all. Turned red by a take that keeps a run fewer than asked, or one
     /// that takes a larger run where a smaller fits.
     #[test]
     fn a_vacant_run_is_taken_by_the_fewest_slots_that_fit() {
         let mut vacant = Vacant { first: ptr::null() };
-        let small = Run::made(2).expect("the heap has room");
-        let large = Run::made(8).expect("the heap has room");
+        let small = Run::made(2).expect("the system has the pages");
+        let large = Run::made(8).expect("the system has the pages");
         large.vacate(&mut vacant);
         small.vacate(&mut vacant);
         assert!(Port::vacant_run(&mut vacant, 9).is_none(), "none of nine");
