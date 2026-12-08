@@ -270,7 +270,9 @@ class Program:
     and is linked with an Mbed TLS crypto library (`Library.crypto`). `iface_lo`: how many times its
     text writes the group interface `#iface=lo`, which a host with no interface of that name builds
     as its own loopback's name (`with_loopback`). `arms`: the threading arms it plays in, True
-    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`)."""
+    zenoh-pico's multi-threaded one (`Z_FEATURE_MULTI_THREAD 1`). `needs_off`: the other switches its
+    text gates its code on being off (`gate_needs_off`); against a header that states one of them on
+    it compiles to the stub `main` its gate leaves (`played_by_header`)."""
 
     path: str
     body: str | None = "z_open"
@@ -282,6 +284,7 @@ class Program:
     crypto: bool = False
     iface_lo: int = 0
     arms: tuple[bool, ...] = (True,)
+    needs_off: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -326,6 +329,10 @@ def win(name: str, **kw) -> Program:
 # `Z_FEATURE_MULTI_THREAD`, and what a verdict line calls each.
 BOTH_ARMS = (True, False)
 ARM_WORDS = {True: "multi-threaded", False: "single-threaded"}
+
+# The switch the peer tests' gates need off: they are written for a build that does not deliver a
+# session's own puts to its own subscribers.
+NO_LOCAL_DELIVERY = ("Z_FEATURE_LOCAL_SUBSCRIBER",)
 
 # The API tests that need no network have no stub arm, so they import no particular call. They play in
 # both threading arms, as upstream's build of each runs them (its CMake's tests, which its CI job
@@ -474,7 +481,8 @@ PROGRAM_LIST = (
        test("z_condvar_wait_until_test", body="z_condvar_wait_until"),
        test("z_test_fragment_tx", iface_lo=1), test("z_test_fragment_rx", iface_lo=1), test("z_perf_tx", iface_lo=1),
        test("z_perf_rx", iface_lo=1),
-       test("z_test_peer_unicast", task_calls=True), test("z_test_peer_multicast", task_calls=True, iface_lo=4),
+       test("z_test_peer_unicast", task_calls=True, needs_off=NO_LOCAL_DELIVERY),
+       test("z_test_peer_multicast", task_calls=True, iface_lo=4, needs_off=NO_LOCAL_DELIVERY),
        test("z_tls_config_test", tls=True, crypto=True, corrections=tls_guard("#if Z_FEATURE_LINK_TLS == 1\n"))]
     + [Program(f"tests/cpp/{n}.cpp", body=body) for n, body in CXX_TESTS.items()]
     + [example(c11, n) for n in C11_EXAMPLES]
@@ -1921,6 +1929,21 @@ def scenario_findings(sc: Scenario) -> list[str]:
     return findings
 
 
+GATE_OFF_RE = re.compile(r"\b(Z_FEATURE_[A-Z0-9_]+)\s*==\s*0\b")
+DIRECTIVE_IF_RE = re.compile(r"^\s*#\s*(?:el)?if\b")
+
+
+def gate_needs_off(text: str) -> set[str]:
+    """The switches a program's text gates code on being off: each `Z_FEATURE_X == 0` of an `#if` or
+    `#elif`, its continued lines joined, but the threading switch, which `Program.arms` answers."""
+    out: set[str] = set()
+    for line in text.replace("\\\n", " ").splitlines():
+        if DIRECTIVE_IF_RE.match(line):
+            out |= set(GATE_OFF_RE.findall(line))
+    out.discard(pwp.THREAD_MACRO)
+    return out
+
+
 def table_findings(pico: pathlib.Path) -> list[str]:
     """Where the program table and the scenarios disagree with the vendored tree or with each
     other."""
@@ -1941,6 +1964,12 @@ def table_findings(pico: pathlib.Path) -> list[str]:
     for path in sorted(PROGRAMS):
         if subjects.get(path, 0) != 1:
             findings.append(f"{path} is the subject of {subjects.get(path, 0)} scenarios, not one")
+        src = pico / path
+        if src.is_file():
+            gated = gate_needs_off(src.read_text(encoding="utf-8"))
+            if gated != set(PROGRAMS[path].needs_off):
+                findings.append(f"{path} gates code on {', '.join(sorted(gated)) or 'no switch'} off, and the "
+                                f"table says {', '.join(sorted(PROGRAMS[path].needs_off)) or 'none'}")
     return findings + script_findings(pico)
 
 
@@ -1973,6 +2002,8 @@ class Library:
     crypto: Crypto | None = None
     # Its threading arm, as its header states it (`header_multi_thread`).
     multi: bool = True
+    # The pico switches its header states on (`wz_config.pico_flag_states`).
+    on: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -2118,36 +2149,8 @@ class Windows:
     def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
         src = prepared(program, work, self.loopback() if program.iface_lo else None)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
-        includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
-                    + list(crypto.includes))
-        if program.set in ("c11", "c99"):
-            includes.append(MSVC_POSIX)
         exe = work / f"{program.name}.exe"
-        # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
-        # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
-        # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
-        # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it,
-        # and the harness units beside it as C11, each in a cl of its own language (cl takes one
-        # standard a call, D8016), so neither is compiled with the other's meaning; one link joins them.
-        common = ["/MD", "/utf-8"] + [f'/I"{d}"' for d in includes]
-        c_words = ["/experimental:c11atomics"]
-        units = [f'"{u}"' for u in units_of(program, lib)]
-        links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
-        if not program.cxx:
-            words = common + c_words + [f'"{src}"'] + units + links
-            calls = [(program.name, " ".join(words), pwp.C_STD)]
-        else:
-            # Each object is written in `work`, where cl runs, under its source's stem.
-            objects = []
-            calls = []
-            for lang, std, words, sources in (("cxx", CXX_STD, ["/EHsc", "/TP"], [src]),
-                                              ("c", pwp.C_STD, c_words + ["/TC"], units_of(program, lib))):
-                if not sources:
-                    continue
-                args = common + words + ["/c"] + [f'"{s}"' for s in sources]
-                calls.append((f"{program.name}-{lang}", " ".join(args), std))
-                objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
-            calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+        calls = cl_calls(program, lib, crypto, src, exe, work)
         said = ""
         for name, args, std in calls:
             ok, said = self.cl(work, name, args, std)
@@ -2164,6 +2167,48 @@ class Windows:
         if not self.run_in_vs(work, "imports", [f'dumpbin /nologo /imports "{exe}" > "{listing}"']):
             return None
         return dumpbin_imports(listing.read_text(encoding="utf-8", errors="replace"))
+
+
+def cl_calls(program: Program, lib: Library, crypto: Crypto, src: pathlib.Path, exe: pathlib.Path,
+             work: pathlib.Path) -> list[tuple[str, str, str]]:
+    """The `cl` calls that build `program` from `src` against `lib` into `exe`, each its name, its
+    arguments and its one standard (`pwp.cl_script`), in the order they run in `work`."""
+    includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
+                + list(crypto.includes))
+    if program.set in ("c11", "c99"):
+        includes.append(MSVC_POSIX)
+    # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
+    # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
+    # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
+    # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it,
+    # and the harness units beside it as C11, each in a cl of its own language (cl takes one
+    # standard a call, D8016), so neither is compiled with the other's meaning; one link joins them.
+    runtime = ["/MD", "/utf-8"]
+    common = runtime + [f'/I"{d}"' for d in includes]
+    c_words = ["/experimental:c11atomics"]
+    units = [f'"{u}"' for u in units_of(program, lib)]
+    links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
+    if not program.cxx:
+        words = common + c_words + [f'"{src}"'] + units + links
+        return [(program.name, " ".join(words), pwp.C_STD)]
+    # `tests/cpp` takes the library as the imported target of its installed package, whose include
+    # directories CMake gives as system ones, `/external:I` at `/external:W0`: a warning raised
+    # inside the library's headers is not the program's. zenoh-pico's C headers raise one in C++
+    # that cl makes an error by default (C4576, a C compound literal), so compiled with `/I` the
+    # program does not build against zenoh-pico itself.
+    cxx_words = runtime + ["/external:W0"] + [f'/external:I"{d}"' for d in lib.includes] + ["/EHsc", "/TP"]
+    # Each object is written in `work`, where cl runs, under its source's stem.
+    objects = []
+    calls = []
+    for lang, std, words, sources in (("cxx", CXX_STD, cxx_words, [src]),
+                                      ("c", pwp.C_STD, common + c_words + ["/TC"], units_of(program, lib))):
+        if not sources:
+            continue
+        args = words + ["/c"] + [f'"{s}"' for s in sources]
+        calls.append((f"{program.name}-{lang}", " ".join(args), std))
+        objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
+    calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+    return calls
 
 
 def prepared(program: Program, work: pathlib.Path, adapter: str | None = None) -> pathlib.Path:
@@ -2214,6 +2259,7 @@ def packaged_library(top: pathlib.Path, manifest: dict, name: str) -> tuple[Libr
             raise Refusal(f"{name} has no {path.relative_to(top).as_posix()}")
     lib.tls = header_tls(header.read_text(encoding="utf-8"))
     lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{name}'s config.h")
+    lib.on = frozenset(wz_config.pico_flag_states(header.read_text(encoding="utf-8"))[0])
     return lib, features, arch
 
 
@@ -2260,7 +2306,8 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
     (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     link = ["-L", str(libdir), f"-l{pwp.LIBRARY}", f"-Wl,-rpath,{libdir}"]
     return (Library(LIBRARY, f"{said} without std ({target})", [arm], link, [], header_tls(header),
-                    multi=header_multi_thread(header, f"the config.h of {said}")), features)
+                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    on=frozenset(wz_config.pico_flag_states(header)[0])), features)
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -3671,7 +3718,10 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             target = host_triple()
             subject, features = host_library(args.host_library, scratch)
             network = linux_network()
-        scenarios = selected(host_name, sets, only, subject.multi)
+        scenarios, gated = played_by_header(selected(host_name, sets, only, subject.multi), subject.on)
+        for sc, off in gated:
+            say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
+                f"needs {', '.join(off)} off, and the library's header states {'it' if len(off) == 1 else 'them'} on")
         say(f"pico-upstream on {host.name} {host.width}: {subject.label} is zenoh-pico's "
             f"{ARM_WORDS[subject.multi]} arm; {len(scenarios)} scenario(s) of that arm play")
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
@@ -3698,6 +3748,22 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         tally = runner.tally(scenarios)
         say_tally(host, subject, scenarios, tally, args.no_control)
         return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+def played_by_header(scenarios: list[Scenario | ScriptCase], on: frozenset[str]) \
+        -> tuple[list[Scenario | ScriptCase], list[tuple[Scenario | ScriptCase, list[str]]]]:
+    """The scenarios a library whose header states the switches `on` on plays, and those it does not,
+    each with the switches its programs' gates need off that the header states on: built against that
+    header such a program is the stub `main` its gate leaves, which calls nothing of the library."""
+    kept: list[Scenario | ScriptCase] = []
+    left: list[tuple[Scenario | ScriptCase, list[str]]] = []
+    for sc in scenarios:
+        off = sorted({switch for path in programs_of([sc]) for switch in PROGRAMS[path].needs_off} & on)
+        if off:
+            left.append((sc, off))
+        else:
+            kept.append(sc)
+    return kept, left
 
 
 def programs_of(scenarios: list[Scenario | ScriptCase]) -> set[str]:
@@ -3995,6 +4061,29 @@ def selftest() -> int:
     expect("the C++ test is compiled as C++, in the tests set",
            PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"].cxx and set_of("tests/cpp/z_cpp_clone_test.cpp") == "tests"
            and not PROGRAMS["tests/z_client_test.c"].cxx)
+    expect("a gate's off switches are read from #if and #elif, continued lines joined, but the threading one",
+           gate_needs_off("#if Z_FEATURE_A == 1 && \\\n    Z_FEATURE_LOCAL_SUBSCRIBER == 0\n#elif Z_FEATURE_B==0\n"
+                          "#if Z_FEATURE_MULTI_THREAD == 0\nint x = Z_FEATURE_C == 0;\n")
+           == {"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_B"})
+    peer, sub = SCENARIO_BY_ID["tests/z_test_peer_unicast"], SCENARIO_BY_ID["c11/z_sub"]
+    kept, left = played_by_header([peer, sub], frozenset({"Z_FEATURE_LOCAL_SUBSCRIBER", "Z_FEATURE_QUERY"}))
+    expect("a header that states on a switch a program's gate needs off does not play it, and says which",
+           kept == [sub] and left == [(peer, ["Z_FEATURE_LOCAL_SUBSCRIBER"])], (kept, left))
+    expect("a header that states none of them on plays every scenario",
+           played_by_header([peer, sub], frozenset({"Z_FEATURE_QUERY"})) == ([peer, sub], []))
+    inc, work = pathlib.Path("inc"), pathlib.Path("work")
+    lib_w = Library(LIBRARY, "w", [inc], ["w.lib"], [])
+    cxx_calls = cl_calls(PROGRAMS["tests/cpp/z_cpp_clone_test.cpp"], lib_w, Crypto([], []), pathlib.Path("t.cpp"),
+                         work / "t.exe", work)
+    c_calls = cl_calls(PROGRAMS["tests/z_client_test.c"], lib_w, Crypto([], []), pathlib.Path("c.c"), work / "c.exe",
+                       work)
+    expect("a C++ program takes the library's headers as system ones at no warning level, as CMake does an "
+           "imported target's", len(cxx_calls) == 3 and f'/external:I"{inc}"' in cxx_calls[0][1]
+           and "/external:W0" in cxx_calls[0][1] and f'/I"{inc}"' not in cxx_calls[0][1] and cxx_calls[0][2] == CXX_STD,
+           cxx_calls)
+    expect("its C units, and a C program, take the library's headers as their own",
+           len(c_calls) == 1 and all(f'/I"{inc}"' in args and "/external:" not in args
+                                     for _, args, _ in (cxx_calls[1], c_calls[0])), (cxx_calls, c_calls))
     expect("a set the host does not run is refused", refused(lambda: selected("linux", ["windows"], None)))
     expect("an unknown id is refused", refused(lambda: selected("linux", None, ["c11/z_nothing"])))
     expect("an id narrows to its one scenario",
