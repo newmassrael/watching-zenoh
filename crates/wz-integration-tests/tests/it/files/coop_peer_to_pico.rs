@@ -3,7 +3,8 @@
 
 //! What the legs whose wz end is a peer of a zenoh-pico client share: a wz peer on the zenoh API
 //! over the cooperative engine, listening on a loopback TCP port, and a zenoh-pico example program
-//! dialled into it as a client, whose lines say what pico decoded.
+//! dialled into it as a client, whose lines say what pico decoded. The programs are started by
+//! [`pico_program`], which the legs on a multicast group share (`coop_group_to_pico`).
 //!
 //! The wz end sends only once what it sends to matches pico's entity ([`publisher_matching`],
 //! [`querier_matching`]): a message sent before the peer has read pico's declaration reaches no
@@ -21,34 +22,35 @@ use zenoh::pubsub::Publisher;
 use zenoh::query::Querier;
 use zenoh::{Config, Session, Wait};
 
-/// The line `z_sub_attachment.c` and `z_queryable.c` print once their entity is declared (the
-/// line each prints before the call is not).
+/// The line pico's example programs that keep running (`z_sub_attachment.c`, `z_queryable.c`,
+/// `z_sub.c`, `z_pub.c`, `z_info.c`) print once what they declare is declared (the line each
+/// prints before the call is not).
 pub(super) const DECLARED: &str = "Press CTRL-C to quit...";
 
 /// The line `z_get.c` prints once its session opened, before it sends its one query.
 pub(super) const QUERYING: &str = "Sending Query";
 
-/// How many times a pico client is started before the leg is named failed: its one-shot open
+/// How many times a pico program is started before the leg is named failed: its one-shot open
 /// can miss on a loaded host, which is a retry and not a verdict.
 const OPEN_ATTEMPTS: usize = 6;
 
-/// How long one pico client is given to dial, open and say it is ready.
+/// How long one pico program is given to open and say it is ready.
 const READY_WAIT: Duration = Duration::from_secs(8);
 
-/// A zenoh-pico example program run as a client, and what it printed.
-pub(super) struct PicoClient {
+/// A zenoh-pico example program, and what it printed.
+pub(super) struct PicoProgram {
     program: &'static str,
     child: ChildGuard,
     stdout: File,
 }
 
-impl PicoClient {
-    /// Everything the client printed so far.
+impl PicoProgram {
+    /// Everything the program printed so far.
     pub(super) fn captured(&mut self) -> String {
         read_captured(&mut self.stdout)
     }
 
-    /// What the client printed once `done` holds of it, or, after `stall`, why the leg
+    /// What the program printed once `done` holds of it, or, after `stall`, why the leg
     /// stalled, naming `what` it waited for and the lines it had.
     pub(super) fn printed(
         &mut self,
@@ -74,8 +76,8 @@ impl PicoClient {
     }
 }
 
-impl PicoClient {
-    /// Whether the client exited within `stall`: a one-shot program that ends once it has sent
+impl PicoProgram {
+    /// Whether the program exited within `stall`: a one-shot program that ends once it has sent
     /// what it was asked to.
     pub(super) fn ended(&mut self, stall: Duration) -> bool {
         let until = Instant::now() + stall;
@@ -91,7 +93,7 @@ impl PicoClient {
     }
 }
 
-impl Drop for PicoClient {
+impl Drop for PicoProgram {
     fn drop(&mut self) {
         let _ = self.child.child_mut().kill();
         let _ = self.child.child_mut().wait();
@@ -127,7 +129,7 @@ pub(super) fn pico_client(
     key: &str,
     endpoint: &str,
     ready: &str,
-) -> PicoClient {
+) -> PicoProgram {
     pico_client_with(program, key, endpoint, &[], ready)
 }
 
@@ -138,42 +140,48 @@ pub(super) fn pico_client_with(
     endpoint: &str,
     more: &[&str],
     ready: &str,
-) -> PicoClient {
+) -> PicoProgram {
+    let mut args = vec!["-k", key, "-e", endpoint, "-m", "client"];
+    args.extend_from_slice(more);
+    pico_program(program, &args, ready)
+}
+
+/// The pico example `program` run with `args`, started again until it prints `ready`.
+pub(super) fn pico_program(program: &'static str, args: &[&str], ready: &str) -> PicoProgram {
     let binary = zenoh_pico_cli_binary(program);
     for attempt in 1..=OPEN_ATTEMPTS {
-        let stdout = tempfile::tempfile().expect("tempfile for the pico client's stdout");
+        let stdout = tempfile::tempfile().expect("tempfile for the pico program's stdout");
         let writer = stdout
             .try_clone()
-            .expect("dup the pico client's stdout handle");
-        let mut client = PicoClient {
+            .expect("dup the pico program's stdout handle");
+        let mut started = PicoProgram {
             program,
             child: ChildGuard::wrap(
                 program,
                 Command::new("stdbuf")
                     .args(["-oL", "-eL"])
                     .arg(&binary)
-                    .args(["-k", key, "-e", endpoint, "-m", "client"])
-                    .args(more)
+                    .args(args)
                     .stdout(Stdio::from(writer))
                     .stderr(Stdio::inherit())
                     .spawn()
-                    .expect("spawn the pico client via stdbuf"),
+                    .expect("spawn the pico program via stdbuf"),
             ),
             stdout,
         };
-        match client.printed(READY_WAIT, "to say it is ready", |captured| {
+        match started.printed(READY_WAIT, "to say it is ready", |captured| {
             captured.contains(ready)
         }) {
-            Ok(_) => return client,
+            Ok(_) => return started,
             Err(why) => eprintln!("attempt {attempt}/{OPEN_ATTEMPTS}: {why}"),
         }
     }
-    panic!("no pico {program} client was ready through the wz peer in {OPEN_ATTEMPTS} attempts");
+    panic!("no pico {program} was ready in {OPEN_ATTEMPTS} attempts");
 }
 
 /// A wz peer listening on loopback and a pico `z_sub_attachment` client subscribed on
 /// `sub_key` through it.
-pub(super) fn peer_and_pico_subscriber(sub_key: &str) -> (Session, PicoClient) {
+pub(super) fn peer_and_pico_subscriber(sub_key: &str) -> (Session, PicoProgram) {
     let (peer, endpoint) = listening_peer();
     let subscriber = pico_client("z_sub_attachment", sub_key, &endpoint, DECLARED);
     (peer, subscriber)
