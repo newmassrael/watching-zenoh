@@ -18102,7 +18102,7 @@ layer_c1bzr_reduced_docs_resolve() {
     _runci_leg doc_feature_sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
     _runci_leg reduced_docs_gate.selftest -- bash scripts/wz-verify.sh reduced_docs_gate --selftest
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
-        bash scripts/wz-verify.sh reduced_docs_gate measure --out "$out" \
+        python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
         --shard "$shard" --shards "$shards" "${only[@]}"
     if [[ "$shards" != 1 || ${#only[@]} -gt 0 ]]; then
         _runci_legs_close || return 1
@@ -24561,7 +24561,7 @@ layer_z_zenohd_interop() {
     # installed answer beside it. Read off the ambient env it would merely happen
     # to agree whenever the caller had exported the same override, which is a
     # coincidence where the comment in `upstream_anchors` claims a guarantee.
-    WZ_ZENOHD_BIN="$zenohd" bash scripts/wz-verify.sh upstream_feature_census --upstream
+    WZ_ZENOHD_BIN="$zenohd" python3 scripts/lib/upstream_feature_census.py --upstream
     local census_rc=$?
     if [[ $census_rc -eq 2 ]]; then
         echo "  Z FAIL: the capability-feature census could not READ its input," \
