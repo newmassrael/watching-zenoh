@@ -287,6 +287,18 @@ fn a_clients_put_to_the_peer_it_dials_allocates_nothing() {
             put(&client, &key);
             std::thread::sleep(GAP);
         }
+        // CONTROL: a block the test takes itself in a counted window is counted, so a count of 0
+        // below is the allocator's reading and not a window no allocation reaches.
+        COUNTING.store(true, Ordering::SeqCst);
+        let block = std::hint::black_box(Vec::<u8>::with_capacity(16));
+        COUNTING.store(false, Ordering::SeqCst);
+        drop(block);
+        assert_eq!(
+            COUNTED.swap(0, Ordering::SeqCst),
+            1,
+            "CONTROL: the test's own block counted"
+        );
+        TAKEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
         let before = HEARD.load(Ordering::SeqCst);
         COUNTING.store(true, Ordering::SeqCst);
         for _ in 0..ROUNDS {
