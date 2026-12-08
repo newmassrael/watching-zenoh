@@ -819,18 +819,31 @@ jobs:
   # minute each, plus the compile of each file); cold on a hosted runner it is longer, and the
   # first run is the measurement.
   #
-  # THE BUDGET, from measured runs (2026-11-08). Four hosted runs finished with a verdict, three
-  # green and one red on a test of `regions` (the job ran to the end either way), and the job
-  # took 2,091 s, 2,187 s, 2,130 s and about 2,060 s of wall-clock: 34 to 36.5 minutes, whole
-  # file of `regions` included (the cold first run is among them). The ceiling was 150 minutes,
-  # a number nobody had measured, and a ceiling that far off cancels nothing before a person
-  # would have noticed a run that doubled. It is 60 minutes now: the slowest run uses 61% of it,
-  # between the floor and the 90% alarm of `job-budget-margin.sh`, and a run that doubles trips
-  # the alarm. The two numbers are one fact (`job_budget_binding.py`), so move that and move this.
+  # THE BUDGET. Measured whole (2026-11-08) the job took 34 to 36.5 minutes; by run 48069693628
+  # it no longer fit its 60: about 2 minutes of setup, 2.5 of the clone, 46 of the measurement
+  # (the compile and about 2,550 s of rows) and 8 of the examples' build before it was cancelled
+  # at 3,613 s, with scenarios still to run. So the lane is a matrix, as the fleet runs it
+  # (`z8_upstream_suite.py parts`): the rows of `docs/z8-expected.tsv` dealt into six shards by
+  # their measured seconds (`WZ_Z8_SHARD` of `WZ_Z8_SHARDS`, the part `shard-K-of-N`), and the
+  # scenarios of `docs/z8-examples-expected.tsv` in a job of their own (`z8-examples`, the part
+  # `examples`). Six is the fleet's count, the fewest whose heaviest shard is `regions` (543 s)
+  # alone. PREDICTION, for the first run to judge: each shard 15 to 25 of its 40 minutes (the
+  # setup, the clone and the compile are every shard's, the rows a sixth), the examples 20 to 30
+  # of theirs; the margin step prints each, and the numbers move with `job_budget_binding`.
+  #
+  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_Z8_SHARDS-1]
+  # (`scripts/lib/shard_matrix_binding.py`): a shard left out is rows no job runs.
   z8-upstream:
-    name: upstream's tests against the patched graph (Layer Z8)
+    name: upstream's tests against the patched graph (Layer Z8, shard ${{ matrix.shard }})
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      WZ_Z8_SHARDS: "6"
+      WZ_Z8_SHARD: ${{ matrix.shard }}
     steps:
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
@@ -905,14 +918,81 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: z8-suite-report
+          name: z8-suite-report-${{ matrix.shard }}
           path: target/z8-suite/report
           retention-days: 7
           if-no-files-found: ignore
 
       - name: Budget margin — this job's own clock
         if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
+
+  # The examples bridge of Layer Z8: upstream's example programs of the pinned tag, built over the
+  # patched family and run as the scenarios of `docs/z8-examples-expected.tsv` say (the part
+  # `examples` of `z8_upstream_suite.py parts`). It is the matrix's other half: the shards run the
+  # rows of the tests' table and no scenario, so this job is where the scenarios run. Its cache and
+  # its memory limit are the shards' for the same reasons (the `shm` examples `mlock` their pool).
+  # PREDICTION, from run 48069693628: about 2 minutes of setup, 2.5 of the clone, 8 of the build
+  # and 8 to 20 s a scenario for the 40 of them, so 20 to 30 of its 40 minutes.
+  z8-examples:
+    name: upstream's examples against the patched graph (Layer Z8, examples)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      WZ_Z8_PART: examples
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer Z8 — upstream's examples against the patched graph
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          sudo prlimit --pid $$ --memlock=unlimited:unlimited
+          ulimit -l
+          bash scripts/run-ci.sh --layer Z8
+
+      - name: Keep the per-scenario logs of the examples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: z8-examples-report
+          path: target/z8-examples/report
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2400 90 20 '${{ job.status }}'
 
   # ─────────────────────────────────────────────────────────────────
   # R2165 — the PASSIVE-DISSECTION job, peeled off `feature-gates` when that
