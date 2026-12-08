@@ -16427,6 +16427,19 @@ mod tests {
                 Vec::<(String, String)>::new(),
                 "a peer answers no successor route"
             );
+            // The node holds router tables, so it answers a document for each of their planes.
+            let planes = answers(&peer, &format!("@/{zid}/peer/zext/limits/**"));
+            for plane in ["subscriber", "queryable", "interest"] {
+                let key = format!("@/{zid}/peer/zext/limits/{plane}");
+                let (_, body) = planes
+                    .iter()
+                    .find(|(answered, _)| *answered == key)
+                    .unwrap_or_else(|| panic!("the peer's {plane} plane: {planes:?}"));
+                assert!(
+                    body.starts_with(r#"{"limit":"#) && body.ends_with(r#","refused":0}"#),
+                    "{key}: {body}"
+                );
+            }
         }
 
         /// A router node that listens on a multicast group joins it at the open, and says the
