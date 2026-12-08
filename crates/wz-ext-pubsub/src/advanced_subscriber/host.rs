@@ -79,16 +79,17 @@ use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::text_out::FixedText;
 
+use super::held::{Held, HeldRuns, Kept};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
     GetParameters,
 };
-use super::ring::{Incoming, RecordRing};
 use super::state::{
     key_only, Delivery, HoldBack, HostOut, Miss, OnSample, PendingSpan, RecoveryRequest,
-    SampleMissListener, SourceTag, State, HANDED,
+    SampleMissListener, SourceTag, State,
 };
+use super::walked::WalkedSample;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -188,11 +189,11 @@ struct Shared<E: SubscriberHost> {
     column_life: UnsafeCell<ColumnLife>,
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
-    /// The ring the machine holds samples back in, in the span beside it or in one its host lent
-    /// ([`LentCore::holding_back_in`]): a key a get is asked on, and an entry kept for its turn,
-    /// is read there, where it lies, with the state let go of ([`ask_kept`],
+    /// The hold-back the machine holds samples back in, in the span beside it or in one its host
+    /// lent ([`LentCore::holding_back_in`]): a key a get is asked on, and an entry kept for its
+    /// turn, is read there by its token, where it lies, with the state let go of ([`ask_kept`],
     /// [`walk_reentered`]). Written once, with the machine.
-    ring: RingAt,
+    held: HeldAt,
     /// The periodic job of each row of the machine's table of sources, where the machine asks for
     /// one per source ([`PeriodicJobs::PerSource`]): sized by the table, so meeting a source takes
     /// no memory for its job.
@@ -221,16 +222,16 @@ unsafe impl Send for LossesAt {}
 // SAFETY: as `Send`.
 unsafe impl Sync for LossesAt {}
 
-/// The address of the ring a subscriber's machine holds samples back in, read by its walks with
-/// the state let go of.
+/// The hold-back a subscriber's machine holds samples back in, read by its walks with the state
+/// let go of.
 #[derive(Clone, Copy)]
-struct RingAt(NonNull<[u8]>);
+struct HeldAt(Option<Held>);
 
-// SAFETY: an address, written once before any walk reads it; what is read at it is read by the
-// column's walks, one at a time (`ask_kept`, `walk_reentered`).
-unsafe impl Send for RingAt {}
+// SAFETY: a handle, written once before any walk reads it; what is read and written through it is
+// reached by the column's walks, one at a time (`ask_kept`, `walk_reentered`).
+unsafe impl Send for HeldAt {}
 // SAFETY: as `Send`.
-unsafe impl Sync for RingAt {}
+unsafe impl Sync for HeldAt {}
 
 /// The periodic job of one row of a subscriber's table of sources ([`Shared::source_jobs`]).
 struct SourceJob {
@@ -295,8 +296,8 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).engine).write(engine);
             let span = NonNull::new_unchecked(UnsafeCell::raw_get(addr_of_mut!((*at).span)));
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
-            let ring = state(machine, span).ring();
-            addr_of_mut!((*at).ring).write(RingAt(ring));
+            let held = state(machine, span).held();
+            addr_of_mut!((*at).held).write(HeldAt(held));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             addr_of_mut!((*at).scope).write(scope);
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
@@ -369,9 +370,9 @@ impl<E: SubscriberHost> Shared<E> {
         }
     }
 
-    /// The ring the machine holds samples back in, by its address.
-    fn span(&self) -> NonNull<[u8]> {
-        self.ring.0
+    /// The hold-back the machine holds samples back in.
+    fn held(&self) -> Option<Held> {
+        self.held.0
     }
 
     /// Hand `sample` to the application's callback.
@@ -821,8 +822,8 @@ impl<E: SubscriberHost> LentCore<E> {
         }
     }
 
-    /// The core, its subscriber holding samples back in `hold_back`'s span, with what its ring
-    /// does with a sample it has no room for, rather than in the span the core keeps. The span is
+    /// The core, its subscriber holding samples back in `hold_back`'s span, with what it does
+    /// with a sample it has no chunks free for, rather than in the span the core keeps. The span is
     /// read until the core is given back, as the core is ([`HoldBack::lent`]).
     pub fn holding_back_in(self, hold_back: HoldBack) -> Self {
         Self {
@@ -1677,7 +1678,9 @@ fn walk_late_publisher(
         AdvPublisherSource::Sequenced { zid, eid } => {
             EntityGlobalId::new(zid, *eid).map(AskOn::Source)
         }
-        _ => state.keep_key(token.keyexpr).map(AskOn::Key),
+        _ => state
+            .keep_key(token.keyexpr)
+            .map(|kept| AskOn::Key(kept.into_word())),
     };
     let Some(on) = on else {
         // A get no key could be kept for is over before it starts.
@@ -1690,8 +1693,10 @@ fn walk_late_publisher(
         range: None,
     });
     if !asked {
-        if let AskOn::Key(at) = on {
-            state.let_go_record(at);
+        if let AskOn::Key(word) = on {
+            // SAFETY: the word was made of the token the key was kept by just above, and the host
+            // kept no ask that carries it.
+            state.let_go_kept(unsafe { Kept::of_word(word) });
         }
         finish.take_back(state);
     }
@@ -1756,7 +1761,6 @@ const AFTER_ASKS: usize = caps::MAX_ADVANCED_SOURCES + 2;
 const AFTER_ENTRIES: usize = caps::MAX_ADVANCED_SOURCES + 1;
 
 /// What a walk of the machine leaves to do once it let go of the state, in the order left.
-#[derive(Clone, Copy)]
 enum After {
     /// A get to ask: asked with the state let go of, as a get may be answered, and end, inside
     /// its own asking, which walks the column again.
@@ -1767,19 +1771,25 @@ enum After {
 }
 
 /// An entry walked from inside a walk, as kept for its turn: what is lent with it copied into a
-/// record of the machine's ring, kept apart from every chain ([`HANDED`]) until it is walked.
-#[derive(Clone, Copy)]
+/// record of the machine's hold-back apart from every chain, held by its token until it is walked.
 enum Reentered {
-    Sample(usize),
-    Side(Side, usize),
+    /// The record, and what it was lent as.
+    Lent(Kept, KeptAs),
+    GetEnd(u64),
+    Tick(Job),
+}
+
+/// What an entry kept for its turn was lent as ([`Reentered::Lent`]).
+#[derive(Clone, Copy)]
+enum KeptAs {
+    Sample,
+    Side(Side),
+    /// A token, its key the record.
     Token {
         kind: LivelinessSampleKind,
         token_id: u64,
-        at: usize,
     },
-    Reply(usize),
-    GetEnd(u64),
-    Tick(Job),
+    Reply,
 }
 
 /// What a subscriber's walks leave to do, first in first out, in places of the subscriber's own,
@@ -1798,7 +1808,7 @@ impl Afters {
     /// None, and no walk under way.
     const fn new() -> Self {
         Self {
-            items: [None; AFTER_ASKS + AFTER_ENTRIES],
+            items: [const { None }; AFTER_ASKS + AFTER_ENTRIES],
             first: 0,
             len: 0,
             asks: 0,
@@ -1807,20 +1817,20 @@ impl Afters {
         }
     }
 
-    /// Keep `after` last: `false` past its kind's bound, which keeps it not.
-    fn push(&mut self, after: After) -> bool {
+    /// Keep `after` last: handed back past its kind's bound, which keeps it not.
+    fn push(&mut self, after: After) -> Result<(), After> {
         let (count, bound) = match after {
             After::Ask(_) => (&mut self.asks, AFTER_ASKS),
             After::Entry(_) => (&mut self.entries, AFTER_ENTRIES),
         };
         if *count >= bound {
-            return false;
+            return Err(after);
         }
         *count += 1;
         let at = (self.first + self.len) % self.items.len();
         self.items[at] = Some(after);
         self.len += 1;
-        true
+        Ok(())
     }
 
     /// The first thing kept, taken out.
@@ -1924,36 +1934,39 @@ fn walk_entry<E: SubscriberHost>(
     }
 }
 
+/// The bytes a key, or a side sample, kept for its turn is read from in one slice when its chunks
+/// hold it in several: the longest key, and a heartbeat's number past it.
+const KEPT_VIEW_BYTES: usize = caps::MAX_KEYEXPR_BYTES + 16;
+
 /// Keep `entry`, walked from inside the walk that holds the state, for its turn: what is lent
-/// with it copied into a record of the ring apart from every chain. An entry the subscriber has no
-/// place or no room for is counted lost on it.
+/// with it copied into a record of the hold-back apart from every chain, held by its token. An
+/// entry the subscriber has no place or too few chunks free for is counted lost on it.
 ///
 /// # Safety
-/// In the column's turn, inside a call the walk holding the state made, between two of the ring's
-/// writes: the ring's own head is read afresh by that walk's next write, and a record placed here
-/// takes only room no record holds.
+/// In the column's turn, inside a call the walk holding the state made, between two of the
+/// hold-back's operations, none of which calls out: a record kept here takes only chunks no chain
+/// and no token holds.
 unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>) {
-    let placed = |sample: &SampleRef<'_>| {
-        // SAFETY: the caller's.
-        unsafe { RecordRing::over_raw(shared.span()) }?.place(HANDED, sample)
+    let keep = |sample: &WalkedSample<'_>, of: KeptAs| {
+        let mut held = shared.held()?;
+        held.keep(sample).map(|kept| Reentered::Lent(kept, of))
     };
     let kept = match entry {
-        Entry::Sample(sample) => placed(sample).map(Reentered::Sample),
-        Entry::Side(side, sample) => placed(sample).map(|at| Reentered::Side(side, at)),
-        Entry::Token(token) => placed(&key_only(token.keyexpr)).map(|at| Reentered::Token {
-            kind: token.kind,
-            token_id: token.token_id,
-            at,
-        }),
+        Entry::Sample(sample) => keep(&WalkedSample::of(sample), KeptAs::Sample),
+        Entry::Side(side, sample) => keep(&WalkedSample::of(sample), KeptAs::Side(side)),
+        Entry::Token(token) => keep(
+            &WalkedSample::of(&key_only(token.keyexpr)),
+            KeptAs::Token {
+                kind: token.kind,
+                token_id: token.token_id,
+            },
+        ),
         Entry::Reply { reply, .. } => {
             // An error reply recovers nothing, and is no loss.
-            let Some(parts) = Incoming::of_reply(reply) else {
+            let Some(sample) = WalkedSample::of_reply(reply) else {
                 return;
             };
-            // SAFETY: as `placed`'s.
-            unsafe { RecordRing::over_raw(shared.span()) }
-                .and_then(|mut ring| ring.place_parts(HANDED, &parts))
-                .map(Reentered::Reply)
+            keep(&sample, KeptAs::Reply)
         }
         Entry::GetEnd { tag } => Some(Reentered::GetEnd(tag)),
         Entry::Tick(job) => Some(Reentered::Tick(job)),
@@ -1963,76 +1976,124 @@ unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>
         return;
     };
     // SAFETY: the caller's.
-    if unsafe { shared.with_afters(|afters| afters.push(After::Entry(kept))) } {
+    let Err(refused) = (unsafe { shared.with_afters(|afters| afters.push(After::Entry(kept))) })
+    else {
         return;
-    }
-    if let Some(at) = kept.record() {
-        // SAFETY: as `placed`'s: the record was placed above and is reached by nothing else.
-        if let Some(mut ring) = unsafe { RecordRing::over_raw(shared.span()) } {
-            ring.let_go(at);
-        }
+    };
+    if let (After::Entry(Reentered::Lent(kept, _)), Some(mut held)) = (refused, shared.held()) {
+        held.let_go(kept);
     }
     shared.count_losses(1);
 }
 
-impl Reentered {
-    /// The record of the ring that holds what was lent with the entry; none for an entry that
-    /// lends nothing.
-    fn record(self) -> Option<usize> {
-        match self {
-            Self::Sample(at) | Self::Side(_, at) | Self::Token { at, .. } | Self::Reply(at) => {
-                Some(at)
-            }
-            Self::GetEnd(_) | Self::Tick(_) => None,
-        }
-    }
-}
-
 /// Walk `entry`, kept for its turn by [`keep_reentered`], at the engine's time `now` of the walk
-/// that takes it up, read where its record lies, which is let go of after.
+/// that takes it up, read where its record lies by its token, which is let go of after.
 ///
 /// # Safety
 /// In the column's turn, no walk holding the state; `entry` was kept by a walk of this column.
 unsafe fn walk_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Reentered, now: u64) {
-    let Some(at) = entry.record() else {
-        let entry = match entry {
-            Reentered::GetEnd(tag) => Entry::GetEnd { tag },
-            Reentered::Tick(job) => Entry::Tick(job),
-            _ => return,
-        };
-        // SAFETY: the caller's.
-        unsafe { step(shared, |state| walk_entry(shared, state, entry, now)) };
+    let (kept, of) = match entry {
+        Reentered::Lent(kept, of) => (kept, of),
+        Reentered::GetEnd(tag) => {
+            // SAFETY: the caller's.
+            unsafe {
+                step(shared, |state| {
+                    walk_entry(shared, state, Entry::GetEnd { tag }, now)
+                })
+            };
+            return;
+        }
+        Reentered::Tick(job) => {
+            // SAFETY: the caller's.
+            unsafe {
+                step(shared, |state| {
+                    walk_entry(shared, state, Entry::Tick(job), now)
+                })
+            };
+            return;
+        }
+    };
+    let Some(mut held) = shared.held() else {
         return;
     };
-    // SAFETY: the record was placed apart from every chain and stands until it is let go of below:
-    // what the machine writes meanwhile takes only room no record holds.
-    if let Some(view) = unsafe { super::ring::record_view(shared.span(), at) } {
-        let record = view.record();
-        let walk = |state: &mut State| match entry {
-            Reentered::Sample(_) => walk_entry(shared, state, Entry::Sample(&record), now),
-            Reentered::Side(side, _) => walk_entry(shared, state, Entry::Side(side, &record), now),
-            Reentered::Token { kind, token_id, .. } => {
-                let token = LivelinessSample {
-                    kind,
-                    keyexpr: record.keyexpr,
-                    token_id,
-                };
-                walk_entry(shared, state, Entry::Token(&token), now);
-            }
-            Reentered::Reply(_) => {
-                // As a reply walked in its own turn ([`walk_entry`]).
-                if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), record.keyexpr)
-                {
-                    let _ = state.handle_recovered(&record, now);
-                }
-            }
-            Reentered::GetEnd(_) | Reentered::Tick(_) => {}
-        };
-        // SAFETY: the caller's.
-        unsafe { step(shared, walk) };
+    if let Some(runs) = held.read(&kept) {
+        // SAFETY: the caller's; the record is the token's alone, so what the walk takes and gives
+        // meanwhile is other chunks.
+        unsafe { walk_kept(shared, &runs.sample(), of, now) };
     }
-    // SAFETY: the caller's: no walk holds the state.
-    unsafe { (*shared.state.get()).let_go_record(at) };
+    held.let_go(kept);
+}
+
+/// Walk `sample`, kept for its turn as `of`, through the machine of `shared` at the engine's time
+/// `now`: a sample or a reply admitted where its chunks hold it, a side sample and a token's key
+/// read in one slice. A side sample longer than [`KEPT_VIEW_BYTES`] in several chunks is not
+/// walked, as no heartbeat is.
+///
+/// # Safety
+/// As [`walk_reentered`]'s.
+// Out of line: the one frame that reads a kept key or side sample in one slice.
+#[inline(never)]
+unsafe fn walk_kept<E: SubscriberHost>(
+    shared: &Shared<E>,
+    sample: &WalkedSample<'_>,
+    of: KeptAs,
+    now: u64,
+) {
+    let mut bytes = [0u8; KEPT_VIEW_BYTES];
+    match of {
+        KeptAs::Sample => {
+            let walk = |state: &mut State| {
+                if let Some(request) = state.handle_walked(sample, true, now) {
+                    ask_recovery(state, request);
+                }
+            };
+            // SAFETY: the caller's.
+            unsafe { step(shared, walk) };
+        }
+        KeptAs::Reply => {
+            // As a reply walked in its own turn ([`walk_entry`]).
+            let base = shared.base();
+            if sample
+                .keyexpr_in(&mut bytes)
+                .is_some_and(|key| wz_session_core::keyexpr_match::keyexpr_intersects(base, key))
+            {
+                let walk = |state: &mut State| {
+                    let _ = state.handle_walked(sample, false, now);
+                };
+                // SAFETY: the caller's.
+                unsafe { step(shared, walk) };
+            }
+        }
+        KeptAs::Side(side) => {
+            let view = match sample.flat() {
+                Some(view) => view,
+                None if sample.whole_len() <= bytes.len() => sample.copy_whole(&mut bytes),
+                None => return,
+            };
+            // SAFETY: the caller's.
+            unsafe {
+                step(shared, |state| {
+                    walk_entry(shared, state, Entry::Side(side, &view), now)
+                })
+            };
+        }
+        KeptAs::Token { kind, token_id } => {
+            let Some(keyexpr) = sample.keyexpr_in(&mut bytes) else {
+                return;
+            };
+            let token = LivelinessSample {
+                kind,
+                keyexpr,
+                token_id,
+            };
+            // SAFETY: the caller's.
+            unsafe {
+                step(shared, |state| {
+                    walk_entry(shared, state, Entry::Token(&token), now)
+                })
+            };
+        }
+    }
 }
 
 /// Ask `ask`, which a walk of the machine handed its host, with the state let go of.
@@ -2054,21 +2115,29 @@ unsafe fn ask_kept<E: SubscriberHost>(shared: &Shared<E>, ask: Ask) {
             &parameters,
             finish,
         ),
-        AskOn::Key(at) => {
-            // SAFETY: the key is kept apart from every chain until it is let go of below.
-            match unsafe { super::ring::record_view(shared.span(), at) } {
-                Some(view) => {
-                    self::ask(
-                        shared,
-                        GetOn::Token(view.record().keyexpr),
-                        &parameters,
-                        finish,
-                    );
+        AskOn::Key(word) => {
+            // SAFETY: the caller's: the word was made of the token the machine kept the key by,
+            // and the ask that carries it is taken up once, here.
+            let kept = unsafe { Kept::of_word(word) };
+            let Some(mut held) = shared.held() else {
+                finish_get(shared, finish);
+                return;
+            };
+            {
+                let runs = held.read(&kept);
+                let sample = runs.as_ref().map(HeldRuns::sample);
+                let mut bytes = [0u8; caps::MAX_KEYEXPR_BYTES];
+                match sample
+                    .as_ref()
+                    .and_then(|sample| sample.keyexpr_in(&mut bytes))
+                {
+                    Some(key) => self::ask(shared, GetOn::Token(key), &parameters, finish),
+                    None => finish_get(shared, finish),
                 }
-                None => finish_get(shared, finish),
             }
-            // SAFETY: the caller's: the walks the get made inside its asking let go of the state.
-            unsafe { (*shared.state.get()).let_go_record(at) };
+            // The walks the get made inside its asking let go of the state, and took and gave
+            // other chunks than the key's.
+            held.let_go(kept);
         }
     }
 }
@@ -2151,7 +2220,8 @@ unsafe fn out_job<E: SubscriberHost>(at: *const (), job: JobOut) -> bool {
 unsafe fn out_ask<E: SubscriberHost>(at: *const (), ask: Ask) -> bool {
     // SAFETY: the caller's: in the column's turn.
     unsafe {
-        held::<E>(at.cast_mut().cast::<c_void>()).with_afters(|afters| afters.push(After::Ask(ask)))
+        held::<E>(at.cast_mut().cast::<c_void>())
+            .with_afters(|afters| afters.push(After::Ask(ask)).is_ok())
     }
 }
 

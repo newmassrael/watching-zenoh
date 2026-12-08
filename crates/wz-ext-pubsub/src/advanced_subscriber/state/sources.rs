@@ -150,11 +150,9 @@ struct Row<K, V> {
     met: u64,
 }
 
-/// A row [`Sources::entry_met`] answers: its slot, its tag, whether it was made for the call, and
-/// its state.
+/// A row [`Sources::entry_met`] answers: its tag, whether it was made for the call, and its state.
 #[cfg(feature = "advanced-recovery")]
 pub(super) struct Met<'a, V> {
-    pub(super) slot: usize,
     pub(super) tag: SourceTag,
     pub(super) made: bool,
     pub(super) value: &'a mut V,
@@ -285,12 +283,7 @@ impl<K: PartialEq + Clone, V> Sources<K, V> {
         )?;
         let tag = SourceTag::at(&self.generations, slot);
         let value = &mut self.rows.get_mut(slot)?.as_mut()?.value;
-        Some(Met {
-            slot,
-            tag,
-            made,
-            value,
-        })
+        Some(Met { tag, made, value })
     }
 
     /// The tag of the row in `slot`, which a get asked for the source it holds carries.

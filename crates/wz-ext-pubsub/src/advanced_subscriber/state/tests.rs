@@ -1149,16 +1149,14 @@ fn recovery_completing_mid_history_defers_flush() {
     let SourceRow::Sequenced(row) = row else {
         panic!("a sequenced source's row");
     };
-    // SAFETY: the state's own span, and no other ring over it stands meanwhile.
-    let ring = unsafe { RecordRing::over_raw(state.pending) };
+    let mut held = state.held.expect("the state's own hold-back");
     assert!(
-        ring.is_some_and(|mut ring| ring.hold_in(
+        held.hold_in(
             &mut row.held,
-            owner(slot),
             Order::Sn,
-            &sequenced(1, 0xA1).record()
-        )),
-        "the ring holds sn 1"
+            &WalkedSample::of(&sequenced(1, 0xA1).record())
+        ),
+        "the hold-back holds sn 1"
     );
     let tag = state.sources.tag(slot);
 
@@ -1237,13 +1235,15 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
-/// What the machine hands its callback, recorded as whether it was lent and its payload byte.
+/// What the machine hands its callback, recorded as whether it was read where it lies (lent, or
+/// walked from where it is held) and its payload's first byte, read with no copy of the sample.
 #[cfg(feature = "advanced-recovery")]
 fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
     Box::new(move |delivery: Delivery<'_>| {
-        let lent = matches!(delivery, Delivery::Lent(_));
-        let byte = delivery.view().payload[0];
-        record.lock().unwrap().push((lent, byte));
+        let lent = !matches!(delivery, Delivery::Held(_));
+        let mut byte = [0u8; 1];
+        delivery.walked().payload.copy_into(&mut byte);
+        record.lock().unwrap().push((lent, byte[0]));
     })
 }
 
@@ -1601,7 +1601,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload[0]);
+        d.lock().unwrap().push(s.with_view(|view| view.payload[0]));
     }));
     let mut miss_handlers = MissHandlers::default();
     #[cfg(feature = "advanced-history")]
@@ -1609,10 +1609,10 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut on_job: OnJob = None;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
-        // SAFETY: the test's span, over which no other ring stands while the outlet does.
-        let ring = unsafe { RecordRing::over_raw(PendingSpan::at(NonNull::from(&mut span))) };
+        // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back.
+        let held = unsafe { Held::lay(PendingSpan::at(NonNull::from(&mut span))) };
         let mut out = Outlet {
-            ring,
+            held,
             overflow: Overflow::EvictOldest,
             on_sample: &mut on_sample,
             miss_handlers: &mut miss_handlers,
@@ -1629,13 +1629,8 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
             let chain = if in_drained { &mut drained } else { &mut other };
             assert!(
-                out.hold(
-                    chain,
-                    owner(0),
-                    Order::Sn,
-                    &Delivery::Lent(&sample.record())
-                ),
-                "the ring has room"
+                out.hold(chain, Order::Sn, &Delivery::Lent(&sample.record())),
+                "the span has chunks free"
             );
         }
         let mut seen = Vec::new();
@@ -1774,16 +1769,6 @@ unsafe fn over_lent<'p>(
     state
 }
 
-/// Whether `inner` lies wholly inside `outer`.
-#[cfg(feature = "engine-host")]
-fn lies_in(inner: NonNull<[u8]>, outer: NonNull<[u8]>) -> bool {
-    let (start, base) = (
-        inner.cast::<u8>().as_ptr() as usize,
-        outer.cast::<u8>().as_ptr() as usize,
-    );
-    start >= base && start + inner.len() <= base + outer.len()
-}
-
 /// A machine over a span its host lends holds samples back in that span, and a sample its ring
 /// has no room for under `Overflow::EvictOldest` gives up the wait: what the source holds goes on,
 /// its hole a miss, and then it. The span takes two samples of up to 32 bytes, each sample here
@@ -1801,7 +1786,12 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
     let state = unsafe { over_lent(&mut place, span, Overflow::EvictOldest, &delivered, &misses) };
-    assert!(lies_in(state.ring(), span), "the ring is in the lent bytes");
+    assert!(
+        state
+            .held
+            .is_some_and(|held| state.holds_at(held.table_address())),
+        "the hold-back's table is in the lent bytes"
+    );
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
     assert!(
@@ -2021,26 +2011,26 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is its ring, whole: the build's span is a ring of the build's bytes on the
-/// span's alignment, and a span sized for some samples is the ring those samples take. Turned red
-/// by a span that sets bytes aside beside its ring, or one sized short of the ring it names.
+/// A hold-back span is its table and its chunks, whole: the build's span is the build's bytes on
+/// the span's alignment, and a span sized for some samples is the table and the chunks those
+/// samples take. Turned red by a span that sets bytes aside beside them, or one sized short.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_ring_alone() {
+fn a_hold_back_span_is_its_table_alone() {
     let mut inline = Box::new(PendingSpan::empty());
     let span = PendingSpan::at(NonNull::from(&mut *inline));
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
     assert_eq!(Some(span.len()), span_aligned(built));
     assert_eq!(
         State::inline_span_records(),
-        crate::advanced_subscriber::ring::most_records(span.len())
+        crate::advanced_subscriber::held::most_records(span.len())
     );
     for (samples, sample_bytes) in [(1, 0), (2, 32), (16, 200)] {
-        let ring = crate::advanced_subscriber::ring::span_for(samples, sample_bytes)
-            .expect("a ring of the samples");
+        let held = crate::advanced_subscriber::held::span_for(samples, sample_bytes)
+            .expect("a table of the samples");
         assert_eq!(
             hold_back_bytes(samples, sample_bytes),
-            span_aligned(ring),
+            span_aligned(held),
             "the span of {samples} samples of {sample_bytes} bytes"
         );
     }

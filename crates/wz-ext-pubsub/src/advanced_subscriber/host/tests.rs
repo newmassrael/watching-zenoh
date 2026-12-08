@@ -931,7 +931,7 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
         &engine(script),
         "demo/data",
         options,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(first_byte(&s)),
         move |miss| m.lock().unwrap().push(miss.nb()),
     )
     .expect("the subscriber declares on the scripted engine");
@@ -1343,7 +1343,7 @@ fn undeclaring(
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload[0];
+            let v = first_byte(&s);
             d.lock().unwrap().push(v);
             if v != at {
                 return;
@@ -1520,7 +1520,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload[0];
+            let v = first_byte(&s);
             d.lock().unwrap().push(v);
             if v == 11 {
                 // Inside the recovered sample's call until the test has seen the teardown wait.
@@ -2851,7 +2851,7 @@ fn shared_on_key(
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload[0])
+        d.lock().unwrap().push(first_byte(&s))
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = base;
@@ -3413,7 +3413,7 @@ unsafe fn seen_sample(context: *mut core::ffi::c_void, sample: Delivery<'_>) {
     let seen = unsafe { &*context.cast_const().cast::<Seen>() };
     seen.samples.fetch_add(1, Ordering::SeqCst);
     seen.last
-        .store(u64::from(sample.view().payload[0]), Ordering::SeqCst);
+        .store(u64::from(first_byte(&sample)), Ordering::SeqCst);
 }
 
 /// # Safety
@@ -3590,7 +3590,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                d.lock().unwrap().push(s.view().payload[0])
+                d.lock().unwrap().push(first_byte(&s))
             })),
             scope: None,
         },
@@ -3598,11 +3598,13 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     )
     .expect("the subscriber declares in the lent core");
     // SAFETY: the declaration wrote the part in the core, which stands until it goes back.
-    let ring = unsafe { &*core.0.as_ptr() }.span();
-    let (start, base) = (ring.cast::<u8>().as_ptr() as usize, words.as_ptr() as usize);
+    let held = unsafe { &*core.0.as_ptr() }
+        .held()
+        .expect("a hold-back laid");
+    let (start, base) = (held.table_address(), words.as_ptr() as usize);
     assert!(
-        start >= base && start + ring.len() <= base + bytes,
-        "the ring is in the lent bytes"
+        start >= base && start < base + bytes,
+        "the hold-back's table is in the lent bytes"
     );
 
     let mut callback = script.callback(0);
@@ -3620,6 +3622,13 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     drop(callback);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// The first byte of the payload `sample` carries, read where it lies, with no copy of the sample.
+fn first_byte(sample: &Delivery<'_>) -> u8 {
+    let mut byte = [0u8; 1];
+    sample.walked().payload.copy_into(&mut byte);
+    byte[0]
 }
 
 /// The core `lent_core` a host lends a subscriber, given back into `given`, with `words` lent it
@@ -3704,7 +3713,7 @@ fn lent_recording(
     let subscriber = declared_in_lent(
         script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(first_byte(&s)),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     (subscriber, delivered, misses)
@@ -3864,7 +3873,7 @@ fn putting_from_its_callback(
         script,
         lent,
         move |sample: Delivery<'_>| {
-            let value = sample.view().payload[0];
+            let value = first_byte(&sample);
             d.lock().unwrap().push(value);
             if value == at {
                 let mut session = s.lock().unwrap();
@@ -3982,8 +3991,9 @@ fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
 
 /// The afters of a subscriber hand back what was kept in the order kept, round their places more
 /// than once, and bound each kind apart: a get past its bound is refused while an entry still
-/// finds a place, and the reverse. Turned red by a place taken round the ring wrong (`Afters::push`),
-/// which hands a kept thing out of order or loses one, or a bound counted across both kinds.
+/// finds a place, and the reverse, each refused one handed back. Turned red by a place taken round
+/// the ring wrong (`Afters::push`), which hands a kept thing out of order or loses one, a bound
+/// counted across both kinds, or a refusal that drops what it refused.
 #[test]
 fn afters_keep_their_order_round_their_places_and_bound_each_kind() {
     use super::{After, Afters, Reentered, AFTER_ASKS, AFTER_ENTRIES};
@@ -4006,22 +4016,27 @@ fn afters_keep_their_order_round_their_places_and_bound_each_kind() {
     for round in 0..3 {
         for _ in 0..AFTER_ASKS {
             assert!(
-                afters.push(ask(next_in)),
+                afters.push(ask(next_in)).is_ok(),
                 "round {round}: an ask in its bound"
             );
             next_in += 1;
         }
-        assert!(
-            !afters.push(ask(u64::MAX)),
-            "an ask past its bound is refused"
+        assert_eq!(
+            afters.push(ask(u64::MAX)).map_err(tag_of),
+            Err(u64::MAX),
+            "an ask past its bound is refused and handed back"
         );
         for _ in 0..AFTER_ENTRIES {
-            assert!(afters.push(entry(next_in)), "an entry keeps its own places");
+            assert!(
+                afters.push(entry(next_in)).is_ok(),
+                "an entry keeps its own places"
+            );
             next_in += 1;
         }
-        assert!(
-            !afters.push(entry(u64::MAX)),
-            "an entry past its bound is refused"
+        assert_eq!(
+            afters.push(entry(u64::MAX)).map_err(tag_of),
+            Err(u64::MAX),
+            "an entry past its bound is refused and handed back"
         );
         // Half out, so the next round's places turn round the end of the ring.
         for _ in 0..(AFTER_ASKS + AFTER_ENTRIES) / 2 {
@@ -4107,7 +4122,8 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
         &script,
         lent,
         move |s: Delivery<'_>| {
-            let payload = s.view().payload;
+            let mut payload = [0u8; 3];
+            s.walked().payload.copy_into(&mut payload);
             let sn = u16::from_le_bytes([payload[1], payload[2]]);
             d.lock().unwrap().push((payload[0], sn));
         },

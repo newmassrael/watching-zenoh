@@ -55,7 +55,7 @@ use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
-    SubscriberCore, SubscriberDetection,
+    SubscriberCore, SubscriberDetection, WalkedSample,
 };
 use wz_session_core::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
@@ -1414,7 +1414,31 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
     let kept = unsafe {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
-    crate::pubsub::hand_sample(&kept.sample.closure, &sample.view());
+    let walked = sample.walked();
+    match walked.flat() {
+        Some(view) => crate::pubsub::hand_sample(&kept.sample.closure, &view),
+        None => hand_walked(&kept.sample.closure, &walked),
+    }
+}
+
+/// Hand `sample`, a part of which lies across several of the subscriber's chunks, to `closure`
+/// from a copy of it laid whole in one block of the payload pools, held for the call: a C sample
+/// is read in one slice a part. Not handed when the pools have no room for the copy.
+// Out of line: only a sample the subscriber held back across chunks takes the copy.
+#[inline(never)]
+fn hand_walked(closure: &CClosure, sample: &WalkedSample<'_>) {
+    let parts = sample.parts();
+    let mut starts = [core::ptr::null::<u8>(); 4];
+    let Some(block) = crate::bytes::Block::kept_parts(&parts, &mut starts) else {
+        return;
+    };
+    // SAFETY: `kept_parts` wrote every part one after another from the first's start, the whole
+    // sample's bytes, in `block`, which is held until the call returns and written by nothing
+    // meanwhile.
+    let [first, ..] = starts;
+    let whole = unsafe { core::slice::from_raw_parts(first, sample.whole_len()) };
+    crate::pubsub::hand_sample(closure, &sample.laid(whole));
+    drop(block);
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the
