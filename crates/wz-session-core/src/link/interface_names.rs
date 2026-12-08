@@ -163,14 +163,24 @@ impl fmt::Debug for InterfaceNames {
 mod tests {
     use super::*;
 
-    /// Two interfaces of names of at most five bytes, where the build holds that many.
-    fn two_short() -> Option<InterfaceBounds> {
+    /// Two interfaces of names of at most five bytes. A build whose limits hold fewer fails these
+    /// tests by name rather than passing them unrun.
+    fn two_short() -> InterfaceBounds {
         let bounds = InterfaceBounds {
             count: 2,
             name_bytes: 5,
         };
         let build = InterfaceBounds::BUILD;
-        (build.count >= bounds.count && build.name_bytes >= bounds.name_bytes).then_some(bounds)
+        assert!(
+            build.count >= bounds.count && build.name_bytes >= bounds.name_bytes,
+            "the build holds {} interface name(s) of {} byte(s), under the {} of {} these tests \
+             read (LINK_INTERFACES, LINK_INTERFACE_NAME_BYTES)",
+            build.count,
+            build.name_bytes,
+            bounds.count,
+            bounds.name_bytes
+        );
+        bounds
     }
 
     /// The names are held in place, so keeping and copying them takes nothing from the heap: a
@@ -199,7 +209,7 @@ mod tests {
     /// table holds an entry per address names an interface once per entry.
     #[test]
     fn each_name_is_kept_once_in_the_order_first_named() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::collect(bounds, |each| {
             each("eth0");
             each("lo");
@@ -217,7 +227,7 @@ mod tests {
     /// stack that says none.
     #[test]
     fn a_stack_that_cannot_say_is_told_apart_from_one_that_says_none() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         assert_eq!(InterfaceNames::collect(bounds, |_| false), None);
         let none = InterfaceNames::collect(bounds, |_| true).expect("a definite answer");
         assert!(none.is_empty());
@@ -228,7 +238,7 @@ mod tests {
     /// untold rather than the part of it that fit.
     #[test]
     fn a_set_past_the_bounds_is_untold_not_cut_short() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let three = InterfaceNames::collect(bounds, |each| {
             each("eth0");
             each("eth1");
@@ -254,7 +264,7 @@ mod tests {
     #[test]
     fn a_set_held_to_lower_bounds_is_no_longer_told() {
         use crate::link::{LinkKind, LinkSubject};
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::listed(bounds, ["eth0", "lo"]).expect("inside the bounds");
         assert!(names.within(bounds));
         let one = InterfaceBounds { count: 1, ..bounds };
@@ -281,7 +291,7 @@ mod tests {
     /// A copy names what the original names, in its order.
     #[test]
     fn a_copy_names_the_same_interfaces() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::collect(bounds, |each| {
             each("lo");
             each("eth0");

@@ -1211,7 +1211,12 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # `apfull_storage_plane_pico_interop.rs`: `storage-backend-filesystem wz->pico` (two),
 # `storage-backend-memory-volume wz->pico partial` and `adminspace-config-hotreload wz->pico
 # partial`. Counted from the diff, not yet measured.
-FOREIGN_ADJUDICATOR_LINKS = 1109
+# 1109 -> 1111, RISING by two: the batch leg of `wz_negotiated_axes_zenohd_interop.rs`, where a
+# zenohd stating the smaller batch is the one whose InitAck sets wz's send budget
+# (`codec-init-body zenohd->wz`) and reassembles the chain wz cut to it
+# (`transport-fragmentation wz->zenohd`): 1 test x 2 atoms = 2; its twin declares `none`.
+# Counted from the diff, not yet measured.
+FOREIGN_ADJUDICATOR_LINKS = 1111
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #

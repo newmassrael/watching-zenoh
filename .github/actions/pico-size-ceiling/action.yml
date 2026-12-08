@@ -28,6 +28,10 @@ inputs:
 runs:
   using: composite
   steps:
+    # The plan and the judge read the package's build with the pinned Kconfig interpreter.
+    - name: The pinned Kconfig interpreter
+      uses: ./.github/actions/kconfig-interpreter
+
     - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row
       shell: bash
       env:

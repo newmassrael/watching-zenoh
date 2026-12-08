@@ -2893,6 +2893,10 @@ layer_c0_test_discipline() {
     # `--test` names on run-ci.sh's non-comment lines.
     _runci_leg lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --selftest
     _runci_leg lane_reach_gate --after lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --check
+    # A script a wired gate keeps changes only with its port: an edit lanes made
+    # to the script alone left the port, the gate that runs, on the old rule.
+    _runci_leg retired_script_gate.selftest -- bash scripts/wz-verify.sh retired_script_gate --selftest
+    _runci_leg retired_script_gate --after retired_script_gate.selftest -- bash scripts/wz-verify.sh retired_script_gate --check
     # R311y606 — the PYTHON-FLOOR lint, FIRST because every check below it is
     # a python script and their answers are only as portable as the interpreter
     # that runs them. R311y605 landed `import tomllib` (stdlib from 3.11) in
@@ -25780,11 +25784,13 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
-    local z_capi_coop
-    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+    local z_capi_coop_words
+    z_capi_coop_words="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    local -a z_capi_coop
+    read -r -a z_capi_coop <<<"$z_capi_coop_words"
+    wz_test_args wz-capi-c listener_auth_zenohd_interop
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${z_capi_coop[@]}" "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator
     # standing wz up in place of a zenoh node already HAS the config file, and
@@ -25870,9 +25876,10 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # now DERIVED rather than left to prose — `scripts/lib/lane_reach_gate.py`,
     # Layer C0.
     #
-    # SEVEN legs: the SN-ring axis (adopt / keep-default), the PATCH axis
-    # (1 / 0), the REQUEST-ID ring (adopt / keep-below) and QOS (offered /
-    # refused by the router), each pair being an arm and its control. The ring
+    # NINE legs: the SN-ring axis (adopt / keep-default), the PATCH axis
+    # (1 / 0), the REQUEST-ID ring (adopt / keep-below), QOS (offered /
+    # refused by the router) and the BATCH (stated smaller by the router /
+    # by wz), each pair being an arm and its control. The ring
     # value is configured on the ROUTER, so the number reaches wz only through
     # the InitAck and "wz adopts it" is a question rather than a restatement of
     # wz's own advertisement; the patch pair varies what WZ announces, and a
@@ -25889,7 +25896,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Prereqs are the ones this lane already guards above: zenohd and the
     # zenoh-pico z_sub CLI.
     wz_test_args wz-integration-tests wz_negotiated_axes_zenohd_interop
-    _runci_guarded_test Z 7 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+    _runci_guarded_test Z 9 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # R2226 (open-debt item 575) — TWO legs: a genuine zenohd stalled past its

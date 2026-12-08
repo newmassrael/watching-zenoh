@@ -86,7 +86,10 @@ const SLASH_SUFFIX: [&str; 5] = [".rs", ".c", ".h", ".cpp", ".hpp"];
 
 /// The prose whose names are claims about this tree: its own tooling, by prefix and the
 /// suffixes it is read under (none: every file under the prefix).
-/// The Rust verifier (the gates' ports): never a carrier of a name it reads.
+/// The Rust verifier (the gates' ports): a carrier of a name only where an item of a module defines
+/// it, at the start of a line. Its fixtures and pinned data spell the names of the tree it reads in
+/// code position, indented inside their literals, so a use there carries nothing; but a gate whose
+/// script is retired keeps its constants here alone, and the prose naming one names a real thing.
 const VERIFIER: &str = "tools/wz-verify/";
 
 const TOOLING: [(&str, &[&str]); 5] = [
@@ -472,20 +475,26 @@ impl<'a> Tree<'a> {
             &format!(r"\b{}(?:_[A-Za-z0-9]+)*\b", pyre::escape(name)),
             pyre::NONE,
         );
+        let definition = Re::new(
+            &format!(
+                r"^(?:pub(?:\([a-z]+\))?\s+)?(?:const|static|fn|struct|enum|type)\s+{}\b",
+                pyre::escape(name)
+            ),
+            pyre::NONE,
+        );
         let mut hits = BTreeSet::new();
         for rel in self.grep_files(name) {
-            // The verifier is a reader of the tree, as the script's pinned data
-            // is: its ports' fixtures spell names in code position and carry
-            // none of them.
-            if rel.starts_with(VERIFIER) {
-                continue;
-            }
+            let carrier = if rel.starts_with(VERIFIER) {
+                &definition
+            } else {
+                &pattern
+            };
             let read = self.read(&rel);
             for (i, line) in read.lines.iter().enumerate() {
                 if read.prose.contains(&(i + 1)) {
                     continue;
                 }
-                if pattern.search(line).is_some() {
+                if carrier.search(line).is_some() {
                     hits.insert(rel.clone());
                     if first_only {
                         return hits;
@@ -936,6 +945,35 @@ def rule(line):
             false,
         ),
         ("upstream-pin-outlived", vec![], false),
+        (
+            "verifier-defined",
+            vec![
+                ("scripts/lib/g.py", PORTED_CLAIM),
+                (
+                    "tools/wz-verify/wz-verify/src/gates/g.rs",
+                    "pub const SELFTEST_ONLY_PORTED: usize = 1;\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "verifier-use-only",
+            vec![
+                ("scripts/lib/g.py", PORTED_CLAIM),
+                (
+                    "tools/wz-verify/wz-verify/src/gates/g.rs",
+                    concat!(
+                        "const FIXTURE: &str = \"\n",
+                        "    pub const SELFTEST_ONLY_PORTED: usize = 1;\n",
+                        "\";\n",
+                        "fn f() -> usize {\n",
+                        "    SELFTEST_ONLY_PORTED\n",
+                        "}\n",
+                    ),
+                ),
+            ],
+            false,
+        ),
         ("upstream-empty", vec![("scripts/lib/g.py", NAMES_RULE)], false),
         (
             "out-of-scope-prose",
@@ -955,6 +993,14 @@ def rule(line):
     out.sort_by(|a, b| a.0.cmp(b.0));
     out
 }
+
+/// Prose naming a constant only a port of the verifier may define.
+const PORTED_CLAIM: &str = r##""""A gate whose prose names `SELFTEST_ONLY_PORTED`, which its port keeps."""
+
+
+def rule(line):
+    return line.startswith("#")
+"##;
 
 /// Written into every fixture but the one about an empty upstream population.
 const BASE_UPSTREAM: (&str, &str) = (
@@ -1020,7 +1066,7 @@ fn fixture_absent(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// The sentence each red fixture is about.
-const FIXTURE_REASON: [(&str, &str); 11] = [
+const FIXTURE_REASON: [(&str, &str); 12] = [
     ("claim", "SELFTEST_ONLY_ALPHA"),
     ("cmake-comment-only", "CONFIG_WZ_SELFTEST_ONLY_ROWS"),
     ("empty", "no code span in any tooling prose"),
@@ -1030,6 +1076,7 @@ const FIXTURE_REASON: [(&str, &str); 11] = [
     ("upstream-empty", "no upstream-family name"),
     ("upstream-pin-outlived", "Z_SELFTEST_GHOST"),
     ("upstream-unpinned", "Z_SELFTEST_MISSING"),
+    ("verifier-use-only", "SELFTEST_ONLY_PORTED"),
     (
         "foreign-owner-absent",
         "occurs nowhere in this tree outside prose",
@@ -1199,7 +1246,7 @@ mod tests {
     fn prose_named_identifier_gate_every_fixture_holds() {
         let report = selftest();
         assert_eq!(report.code, 0, "{}\n{}", report.stdout, report.stderr);
-        assert_eq!(report.stdout.lines().count(), 17);
+        assert_eq!(report.stdout.lines().count(), 19);
         assert!(report.stdout.lines().all(|l| l.ends_with(" ok")));
         assert!(report
             .stdout
