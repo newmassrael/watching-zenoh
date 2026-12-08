@@ -16,9 +16,9 @@
 #
 # The command (a `cargo test`, or a test binary run by itself, behind any wrapper
 # such as `env`, `sudo` or `valgrind`) runs in `crates/` twice: once listing its
-# tests and once running them, both as `scripts/lib/test_legs.py argv` writes them.
+# tests and once running them, both as `scripts/lib/test_legs.py --argv` writes them.
 # The names the run printed must be the names the listing gave, none failed, at
-# least one listed and one passed (`test_legs.py verdict`). Inside a layer of
+# least one listed and one passed (`test_legs.py --verdict`). Inside a layer of
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
 # the layer's record, which `run_layer` holds them to when the layer ends; outside
 # one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
@@ -49,11 +49,11 @@ _runci_guarded_test() {
         sets="$work/sets"
     fi
     while IFS= read -r -d '' word; do list_argv+=("$word"); done \
-        < <("$py" -I "$tool" argv list -- "$@")
+        < <("$py" -I "$tool" --argv list -- "$@")
     while IFS= read -r -d '' word; do run_argv+=("$word"); done \
-        < <("$py" -I "$tool" argv run -- "$@")
+        < <("$py" -I "$tool" --argv run -- "$@")
     if (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
-        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py argv)"
+        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py --argv)"
         rm -rf "$work"
         return 1
     fi
@@ -64,7 +64,7 @@ _runci_guarded_test() {
         return 1
     fi
     (cd "$_wz_gt_root/crates" && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
-    "$py" -I "$tool" verdict --list "$work/list" --run "$work/run" --rc "$rc" --label "$label" \
+    "$py" -I "$tool" --verdict --list "$work/list" --run "$work/run" --rc "$rc" --label "$label" \
         --layer "$layer" --sets "$sets" --ran "$work/ran" -- "$@" || rc=1
     [[ -f "$work/ran" ]] && read -r _RUNCI_GUARDED_RAN <"$work/ran"
     rm -rf "$work"

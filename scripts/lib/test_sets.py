@@ -1039,13 +1039,15 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
-    findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
-    for line in findings:
-        print(f"test-sets: FAIL {line}")
-    if findings:
-        return 1
-    print("test-sets: PASS -- no count guard, and the records are in their form")
-    return 0
+    if args.check:
+        findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        if findings:
+            return 1
+        print("test-sets: PASS -- no count guard, and the records are in their form")
+        return 0
+    return 2
 
 
 if __name__ == "__main__":

@@ -1631,7 +1631,7 @@ run_layer() {
         # record: no lane reads the records, whose every landing would otherwise move the lane's
         # digest, nor runs the module that does (scripts/lib/test_legs.py, its docstring).
         local closed=0
-        python3 -I scripts/lib/test_legs.py close --layer "$name" --sets "$_RUNCI_TEST_SETS" || closed=$?
+        python3 -I scripts/lib/test_legs.py --close --layer "$name" --sets "$_RUNCI_TEST_SETS" || closed=$?
         _runci_test_sets_end
         if (( closed )); then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (the rows its legs ran could not be" \

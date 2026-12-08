@@ -12,10 +12,10 @@ read them, or ran a module that names them, would run again after each for nothi
 inside a lane is here, and names none of them; the records, their judgement against what a layer
 ran, the landing's fold and the static check are the test_sets module's, run outside the lanes.
 
-## The verdict of a leg (`verdict`)
+## The verdict of a leg (`--verdict`)
 
 The harness says what a command selects. `_runci_guarded_test <label> <command>`
-(`scripts/lib/guarded-test.sh`) runs the command twice, as `argv` writes it: once listing
+(`scripts/lib/guarded-test.sh`) runs the command twice, as `--argv` writes it: once listing
 (`--list` among libtest's arguments) and once running, both with `--format pretty`, so the names
 are printed whatever a `-q` after the `--` asked (libtest's `get_format` lets an explicit format
 win), and without cargo's own `-q`, which hides the `Running <target>` line that says which
@@ -30,27 +30,30 @@ A name is `<package>|<target>|<test path>`: the package the command names (`-p`,
 or the directory of `--manifest-path`), else the binary's crate; the target as cargo prints it
 (`src/lib.rs`, `tests/x.rs`, `doc`); the test path as libtest lists it.
 
-## What a layer ran (`close`)
+## What a layer ran (`--close`)
 
-When a layer ends, `close` prints a row `<label> :: <name>` for each name its legs ran
+When a layer ends, `--close` prints a row `<label> :: <name>` for each name its legs ran
 (`test-sets ran: <layer> <row>`) and a line that closes the block with the count and digest of
 its rows (`test-sets closed: <layer> <count> <digest>`), so a reader of a log that kept only part
 of the block knows it. It judges nothing.
 
 Usage:
-    test_legs.py argv list|run -- ARGV...
-    test_legs.py verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
-    test_legs.py close --layer Y --sets DIR
+    test_legs.py --argv list|run -- ARGV...
+    test_legs.py --verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
+    test_legs.py --close --layer Y --sets DIR
     test_legs.py --selftest
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import pathlib
 import re
 import sys
+import tempfile
 
 SEP = " :: "
 RAN = "test-sets ran"
@@ -438,6 +441,27 @@ def selftest() -> int:
                                   + rows_digest({f"C1x one{SEP}p|src/lib.rs|a", f"C1x two{SEP}p|tests/t.rs|c"})],
            block)
 
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        head = "     Running unittests src/lib.rs (target/debug/deps/a-0123456789abcdef)\n"
+        (base / "list").write_text(head + "m::x: test\n", encoding="utf-8")
+        (base / "run").write_text(head + "test m::x ... ok\ntest result: ok. 1 passed; 0 failed\n",
+                                  encoding="utf-8")
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            rcs = [main(["--argv", "list", "--", "cargo", "test", "-p", "a", "-q"]),
+                   main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
+                         "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
+                         "--ran", str(base / "ran"), "--", "cargo", "test", "-p", "a"]),
+                   main(["--close", "--layer", "C9", "--sets", str(base / "sets")])]
+        out = said.getvalue()
+        expect("the three modes a lane runs: the command, the verdict and the rows the layer ran",
+               rcs == [0, 0, 0]
+               and out.startswith("cargo\0test\0-p\0a\0--\0--format\0pretty\0--list\0")
+               and "  L1: 1 test(s) listed, run and passed\n" in out
+               and f"{RAN}: C9 L1{SEP}a|src/lib.rs|m::x\n" in out
+               and (base / "ran").read_text(encoding="utf-8") == "1\n", (rcs, out))
+
     print(f"  test-legs selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -454,28 +478,46 @@ def split_command(argv: list[str]) -> tuple[list[str], list[str]]:
     return argv[:at], argv[at + 1:]
 
 
-def main_argv(argv: list[str]) -> int:
+def main(argv: list[str]) -> int:
     opts, command = split_command(argv)
-    if len(opts) != 1 or opts[0] not in ("list", "run") or not command:
-        print("test-legs: argv takes list|run -- ARGV...", file=sys.stderr)
-        return 2
-    words = leg_argv(command, opts[0] == "list")
-    sys.stdout.write("".join(f"{w}\0" for w in words))
-    return 0
-
-
-def main_verdict(argv: list[str]) -> int:
-    opts, command = split_command(argv)
-    p = argparse.ArgumentParser(prog="test_legs.py verdict")
-    p.add_argument("--list", type=pathlib.Path, required=True)
-    p.add_argument("--run", type=pathlib.Path, required=True)
-    p.add_argument("--rc", type=int, required=True)
-    p.add_argument("--label", required=True)
-    p.add_argument("--layer", required=True)
-    p.add_argument("--sets", type=pathlib.Path, required=True)
+    p = argparse.ArgumentParser(prog="test_legs.py", description=(__doc__ or "").splitlines()[0])
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--argv", choices=["list", "run"],
+                      help="print, NUL-separated, the command after -- as a leg lists or runs it")
+    mode.add_argument("--verdict", action="store_true",
+                      help="judge a leg's listing and run, and leave its names in --sets")
+    mode.add_argument("--close", action="store_true",
+                      help="print the rows a layer's legs ran, from --sets")
+    mode.add_argument("--selftest", action="store_true")
+    p.add_argument("--list", type=pathlib.Path)
+    p.add_argument("--run", type=pathlib.Path)
+    p.add_argument("--rc", type=int)
+    p.add_argument("--label")
+    p.add_argument("--layer")
+    p.add_argument("--sets", type=pathlib.Path)
     p.add_argument("--ran", type=pathlib.Path,
-                   help="write the number of the tests the leg ran as listed here")
+                   help="with --verdict: write the number of the tests the leg ran as listed here")
     args = p.parse_args(opts)
+    if args.selftest:
+        return selftest()
+    if args.argv:
+        if not command:
+            print("test-legs: --argv takes list|run -- ARGV...", file=sys.stderr)
+            return 2
+        sys.stdout.write("".join(f"{w}\0" for w in leg_argv(command, args.argv == "list")))
+        return 0
+    if args.close:
+        if not args.layer or args.sets is None:
+            print("test-legs: --close takes --layer Y --sets DIR", file=sys.stderr)
+            return 2
+        legs = read_legs(args.sets / args.layer)
+        if legs:
+            sys.stdout.write(ran_lines(args.layer, legs))
+        return 0
+    if None in (args.list, args.run, args.rc, args.label, args.layer, args.sets) or not command:
+        print("test-legs: --verdict takes --list --run --rc --label --layer --sets -- ARGV...",
+              file=sys.stderr)
+        return 2
     findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
                             args.run.read_text(encoding="utf-8", errors="replace"), args.rc, command)
     write_leg(leg_file(args.sets, args.layer, args.label, command), args.label, names)
@@ -486,28 +528,6 @@ def main_verdict(argv: list[str]) -> int:
     if not findings:
         print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
     return 1 if findings else 0
-
-
-def main_close(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="test_legs.py close")
-    p.add_argument("--layer", required=True)
-    p.add_argument("--sets", type=pathlib.Path, required=True)
-    args = p.parse_args(argv)
-    legs = read_legs(args.sets / args.layer)
-    if legs:
-        sys.stdout.write(ran_lines(args.layer, legs))
-    return 0
-
-
-def main(argv: list[str]) -> int:
-    sub = {"argv": main_argv, "verdict": main_verdict, "close": main_close}
-    if argv[:1] and argv[0] in sub:
-        return sub[argv[0]](argv[1:])
-    if argv == ["--selftest"]:
-        return selftest()
-    print("test-legs: give argv, verdict, close or --selftest (see the module's docstring)",
-          file=sys.stderr)
-    return 2
 
 
 if __name__ == "__main__":
