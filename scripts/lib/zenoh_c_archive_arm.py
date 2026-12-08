@@ -342,6 +342,10 @@ CAPABILITY_FEATURES = frozenset({
     # The traffic policy held to a session's multicast groups too: a behaviour of the
     # interceptors on a group, no door and no type, so no footprint moves.
     "access-acl-multicast",
+    # Each link's auth identifier and priorities, which zenoh-c's link doors answer: the two
+    # doors exist in every build and answer as for a link of neither without it, so neither a door
+    # nor a type moves and no footprint moves. On in the default as zenoh-c answers both.
+    "link-accessors",
     # A Close(EXPIRED) sent to a peer whose lease expired before its link is let go, as zenoh-pico's
     # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
     # Off in the default and in every arm, as zenoh's receive task sends nothing there.
