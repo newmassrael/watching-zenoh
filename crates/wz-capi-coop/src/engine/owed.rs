@@ -7,9 +7,12 @@
 //! write now is held here, the read of that link stops at the record that left it owing, and the
 //! link is waited on for its room alone until all of it left (`CoopEngine::send_answers_owed`).
 //!
-//! The store is fixed when the session opens: `MAX_PENDING_REPLIES` replies, each a payload of at
-//! most `MAX_REPLY_PAYLOAD_BYTES` and its head, and one refused Final for each face, as a face's
-//! read stops at the first it owes. A reply past it is refused to its callback and counted
+//! The store is fixed when the session opens: the bytes of one reply of the largest the session
+//! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
+//! `MAX_PENDING_REPLIES` replies held one after another, and one refused Final for each face, as a
+//! face's read stops at the first it owes. A read that stops holds what is left of one callback's
+//! replies, so one reply of any size the session allows is always held where nothing else is, and
+//! smaller ones share the same bytes. A reply past it is refused to its callback and counted
 //! ([`OwedAnswers::unheld`]); a refused Final past it is counted ([`OwedAnswers::unqueued`]) and,
 //! while the queue is full, no link's read takes another record.
 
@@ -25,25 +28,19 @@ use wz_session_core::session_actions::WrittenReply;
 /// the rest of the message's fields and their extensions' headers.
 const REPLY_HEAD_BYTES: usize = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
 
-/// The most bytes one held reply takes, as its link is handed it.
+/// The most bytes one held reply takes, as its link is handed it, and the bytes every reply held
+/// shares.
 pub(super) const HELD_REPLY_BYTES: usize = caps::MAX_REPLY_PAYLOAD_BYTES + REPLY_HEAD_BYTES;
 
 /// The most refused Finals held at once: one for each face, whose read stops at the first.
 const REFUSED_FINALS: usize = caps::MAX_FACES;
 
-/// What one held reply is beside its bytes: where it goes, the order it was held in, and what its
-/// writer said of it.
+/// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
+/// length among it.
 #[derive(Clone, Copy)]
 struct HeldHead {
     to: UnsentFinal,
-    order: u32,
     written: WrittenReply,
-}
-
-/// One place of a held reply.
-struct HeldSlot {
-    head: Option<HeldHead>,
-    bytes: [u8; HELD_REPLY_BYTES],
 }
 
 /// What one owed answer is, as its sender is handed it (`OwedAnswers::send_first_at`).
@@ -65,10 +62,15 @@ pub(super) enum Sent {
     Gone,
 }
 
-/// The answers held, behind their lock.
+/// The answers held, behind their lock. The replies are held in the order they came, the first
+/// `count` heads naming them and their bytes laid end to end in that order from the start of
+/// `bytes`, `used` of it; a reply let go of moves those after it down, so the free bytes are
+/// always the tail.
 struct Held {
-    replies: [HeldSlot; caps::MAX_PENDING_REPLIES],
-    next: u32,
+    heads: [Option<HeldHead>; caps::MAX_PENDING_REPLIES],
+    count: usize,
+    bytes: [u8; HELD_REPLY_BYTES],
+    used: usize,
     refused: [Option<UnsentFinal>; REFUSED_FINALS],
     unheld: u64,
     unqueued: u64,
@@ -78,19 +80,47 @@ struct Held {
 impl Held {
     /// Whether anything is held.
     fn any(&self) -> bool {
-        self.replies.iter().any(|slot| slot.head.is_some())
-            || self.refused.iter().any(Option::is_some)
+        self.count > 0 || self.refused.iter().any(Option::is_some)
     }
 
-    /// The index of the oldest reply held for place `at`.
-    fn oldest_at(&self, at: usize) -> Option<usize> {
-        self.replies
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| slot.head.map(|head| (index, head)))
-            .filter(|(_, head)| head.to.place() == at)
-            .min_by_key(|(_, head)| head.order)
-            .map(|(index, _)| index)
+    /// The heads of the replies held, in the order they came.
+    fn held(&self) -> impl Iterator<Item = &HeldHead> {
+        self.heads.iter().take(self.count).flatten()
+    }
+
+    /// The index of the oldest reply held for place `at`, and where its bytes start.
+    fn oldest_at(&self, at: usize) -> Option<(usize, usize)> {
+        let mut start = 0usize;
+        for (index, head) in self.held().enumerate() {
+            if head.to.place() == at {
+                return Some((index, start));
+            }
+            start = start.saturating_add(head.written.len);
+        }
+        None
+    }
+
+    /// Let go of the reply `index` names, whose bytes start at `start`: those after it move down
+    /// over it, so the replies keep their order and the free bytes stay the tail.
+    fn release(&mut self, index: usize, start: usize) {
+        let Some(len) = self
+            .heads
+            .get(index)
+            .copied()
+            .flatten()
+            .map(|head| head.written.len)
+        else {
+            return;
+        };
+        let end = start.saturating_add(len).min(self.used);
+        self.bytes.copy_within(end..self.used, start);
+        self.used = self.used.saturating_sub(end.saturating_sub(start));
+        self.heads
+            .copy_within(index.saturating_add(1)..self.count, index);
+        self.count = self.count.saturating_sub(1);
+        if let Some(last) = self.heads.get_mut(self.count) {
+            *last = None;
+        }
     }
 }
 
@@ -117,13 +147,10 @@ impl OwedAnswers {
                 core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).held)),
                 |place: &mut MaybeUninit<Held>| {
                     let held = place.as_mut_ptr();
-                    let replies = addr_of_mut!((*held).replies).cast::<HeldSlot>();
-                    for index in 0..caps::MAX_PENDING_REPLIES {
-                        let slot = replies.add(index);
-                        addr_of_mut!((*slot).head).write(None);
-                        addr_of_mut!((*slot).bytes).write_bytes(0, 1);
-                    }
-                    addr_of_mut!((*held).next).write(0);
+                    addr_of_mut!((*held).heads).write([None; caps::MAX_PENDING_REPLIES]);
+                    addr_of_mut!((*held).count).write(0);
+                    addr_of_mut!((*held).bytes).write_bytes(0, 1);
+                    addr_of_mut!((*held).used).write(0);
                     addr_of_mut!((*held).refused).write([None; REFUSED_FINALS]);
                     addr_of_mut!((*held).unheld).write(0);
                     addr_of_mut!((*held).unqueued).write(0);
@@ -147,30 +174,28 @@ impl OwedAnswers {
         answer
     }
 
-    /// Hold a reply to the query `to` names, which `write` writes into the place it is handed:
-    /// whether it is held. Refused and counted ([`Self::unheld`]) where every place is taken or
-    /// `write` wrote nothing (the reply does not fit a place, or is not written from its parts).
+    /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
+    /// handed: whether it is held. Refused and counted ([`Self::unheld`]) where every head is
+    /// taken or `write` wrote nothing (the reply does not fit the bytes left, or is not written
+    /// from its parts).
     pub(super) fn hold(
         &self,
         to: UnsentFinal,
         write: impl FnOnce(&mut [u8]) -> Option<WrittenReply>,
     ) -> bool {
         self.with(|held| {
-            let order = held.next;
-            let written = held
-                .replies
-                .iter_mut()
-                .find(|slot| slot.head.is_none())
-                .and_then(|slot| {
-                    let written = write(&mut slot.bytes)?;
-                    slot.head = Some(HeldHead { to, order, written });
-                    Some(())
-                });
-            if written.is_none() {
+            let (count, used) = (held.count, held.used);
+            let written = match (held.heads.get(count), held.bytes.get_mut(used..)) {
+                (Some(None), Some(free)) => write(free).filter(|written| written.len <= free.len()),
+                _ => None,
+            };
+            let (Some(written), Some(head)) = (written, held.heads.get_mut(count)) else {
                 held.unheld = held.unheld.saturating_add(1);
                 return false;
-            }
-            held.next = order.wrapping_add(1);
+            };
+            *head = Some(HeldHead { to, written });
+            held.count = count.saturating_add(1);
+            held.used = used.saturating_add(written.len);
             true
         })
     }
@@ -195,13 +220,7 @@ impl OwedAnswers {
     /// Whether a reply of the query `of` names is held: its Final, and a reply made after them,
     /// leave after it.
     pub(super) fn holds_for(&self, of: &UnsentFinal) -> bool {
-        self.any()
-            && self.with(|held| {
-                held.replies
-                    .iter()
-                    .filter_map(|slot| slot.head)
-                    .any(|head| head.to.same_query(of))
-            })
+        self.any() && self.with(|held| held.held().any(|head| head.to.same_query(of)))
     }
 
     /// Whether an answer to place `at` is held, or the queue of refused Finals is full: what
@@ -221,10 +240,7 @@ impl OwedAnswers {
             return None;
         }
         self.with(|held| {
-            let replies = held
-                .replies
-                .iter()
-                .filter_map(|slot| slot.head.map(|head| head.to));
+            let replies = held.held().map(|head| head.to);
             let refused = held.refused.iter().flatten().copied();
             replies
                 .chain(refused)
@@ -241,11 +257,7 @@ impl OwedAnswers {
             return None;
         }
         self.with(|held| match held.oldest_at(at) {
-            Some(index) => held
-                .replies
-                .get(index)
-                .and_then(|slot| slot.head)
-                .map(|head| head.to),
+            Some((index, _)) => held.heads.get(index).copied().flatten().map(|head| head.to),
             None => held
                 .refused
                 .iter()
@@ -269,13 +281,18 @@ impl OwedAnswers {
     ) -> Option<Sent> {
         self.with(|held| {
             let sent = match held.oldest_at(at) {
-                Some(index) => {
-                    let slot = held.replies.get_mut(index)?;
-                    let head = slot.head.filter(|head| head.to.same_query(of))?;
-                    let bytes = slot.bytes.get(..head.written.len).unwrap_or_default();
+                Some((index, start)) => {
+                    let head = held
+                        .heads
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .filter(|head| head.to.same_query(of))?;
+                    let end = start.saturating_add(head.written.len);
+                    let bytes = held.bytes.get(start..end).unwrap_or_default();
                     let sent = send(Owed::Reply(&head.written, bytes));
                     if sent != Sent::NoRoom {
-                        slot.head = None;
+                        held.release(index, start);
                     }
                     sent
                 }
@@ -432,9 +449,59 @@ mod tests {
         assert_eq!(owed.expired(), 1, "sent past its wait, counted");
     }
 
-    /// A reply past the places, or one its writer could not write, is refused and counted, and a
+    /// Replies share the store's bytes in the order held: one let go of from the middle moves
+    /// those after it down whole, and the bytes it took are held again; a reply past the bytes
+    /// left is refused and counted though a head is free. The CONTROL is a reply of every byte of
+    /// the store, held alone. Turned red by bytes of a reply read from where another lay, by the
+    /// bytes let go of not held again, or by a reply held past the bytes left.
+    #[test]
+    fn replies_share_the_bytes_of_one_and_move_down_when_one_leaves() {
+        let owed = store();
+        let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+        assert!(owed.hold(to, reply(HELD_REPLY_BYTES, 0x11)), "CONTROL");
+        assert!(!owed.hold(to, reply(1, 0x12)), "no byte left");
+        assert_eq!(owed.unheld(), 1);
+        let owed = store();
+        let (first, other) = (to, UnsentFinal::of(1, 9, 4, QosLevel::DEFAULT));
+        assert!(owed.hold(first, reply(2, 0xa1)));
+        assert!(owed.hold(other, reply(3, 0xb1)));
+        assert!(owed.hold(first, reply(4, 0xa2)));
+        assert!(
+            !owed.hold(first, reply(HELD_REPLY_BYTES - 8, 0xa3)),
+            "one byte past those left"
+        );
+        assert_eq!(owed.unheld(), 1);
+        assert_eq!(
+            owed.send_first_at(4, &other, false, |_| Sent::Took),
+            Some(Sent::Took),
+            "the middle reply leaves"
+        );
+        let mut seen = alloc::vec::Vec::new();
+        for _ in 0..2 {
+            let sent = owed.send_first_at(3, &first, false, |answer| {
+                if let Owed::Reply(written, bytes) = answer {
+                    seen.push((written.len, bytes.to_vec()));
+                }
+                Sent::NoRoom
+            });
+            assert_eq!(sent, Some(Sent::NoRoom));
+            let _ = owed.send_first_at(3, &first, false, |_| Sent::Took);
+        }
+        assert_eq!(
+            seen,
+            [(2, alloc::vec![0xa1; 2]), (4, alloc::vec![0xa2; 4])],
+            "each reply's own bytes, in the order held"
+        );
+        assert!(!owed.any());
+        assert!(
+            owed.hold(first, reply(HELD_REPLY_BYTES, 0xa4)),
+            "every byte let go of is held again"
+        );
+    }
+
+    /// A reply past the heads, or one its writer could not write, is refused and counted, and a
     /// refused Final past its places is counted while a full queue stops every read. Turned red by
-    /// a hold that takes a place twice, or a refusal that is not counted.
+    /// a hold that takes a head twice, or a refusal that is not counted.
     #[test]
     fn answers_past_the_store_are_refused_and_counted() {
         let owed = store();
@@ -442,12 +509,12 @@ mod tests {
         for index in 0..caps::MAX_PENDING_REPLIES {
             assert!(owed.hold(to, reply(1, 0)), "place {index}");
         }
-        assert!(!owed.hold(to, reply(1, 0)), "every place taken");
+        assert!(!owed.hold(to, reply(1, 0)), "every head taken");
         assert_eq!(owed.unheld(), 1);
         let owed = store();
         assert!(
             !owed.hold(to, reply(HELD_REPLY_BYTES + 1, 0)),
-            "past a place"
+            "past the bytes"
         );
         assert!(!owed.any(), "nothing is held of it");
         assert_eq!(owed.unheld(), 1);

@@ -327,7 +327,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many replies of the session's reader were refused to their callbacks for want of a
-    /// place to hold them while their link had no room (`owed::OwedAnswers::unheld`).
+    /// head or the bytes to hold them while their link had no room (`owed::OwedAnswers::unheld`).
     #[cfg(all(test, feature = "std", wz_finals_kept))]
     pub(crate) fn replies_unheld(&self) -> u64 {
         self.answers_owed.unheld()
