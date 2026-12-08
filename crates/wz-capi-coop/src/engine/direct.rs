@@ -11071,7 +11071,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = self.dispatch_declare(&mut held, records, record);
         drop(held);
         if let Some(news) = news {
-            self.hand_peer_token(news, false);
+            self.hand_peer_token(news, super::registry::face_leg(records.face.at()), false);
         }
         ended
     }

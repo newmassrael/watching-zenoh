@@ -386,26 +386,29 @@ impl Departed {
 
     /// The next token a face whose link was lost owes the liveliness subscribers, its row unbound
     /// and its `Delete` written into `news`, for a read that hands it to them one row at a time
-    /// with the session let go of: whether there was one. They go in the order of the sets `faces`
-    /// walks (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none
-    /// retracts no more.
+    /// with the session let go of: the leg of the face it came over ([`face_leg`]), none once no
+    /// face owes one. They go in the order of the sets `faces` walks
+    /// (`FaceSets::each_retracting`), each face's in ascending id. A face left owing none retracts
+    /// no more.
     #[cfg(feature = "liveliness")]
     pub(super) fn take_lost_token(
         &mut self,
         matching: &MatchingRead,
         faces: &mut dyn FaceSets,
         news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> bool {
+    ) -> Option<u64> {
         self.retractions_changed();
-        let mut taken = false;
-        faces.each_retracting(&mut |set| {
-            taken = set.peer.tokens_mut().take_lost(&mut *news);
-            if !taken {
+        let mut taken = None;
+        faces.each_retracting(&mut |at, set| {
+            if set.peer.tokens_mut().take_lost(&mut *news) {
+                taken = Some(face_leg(at));
+                false
+            } else {
                 set.retracting = false;
+                true
             }
-            !taken
         });
-        if taken {
+        if taken.is_some() {
             matching.wrote();
         }
         taken
@@ -959,10 +962,10 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
     }
 
     #[cfg(feature = "liveliness")]
-    fn each_retracting(&mut self, each: &mut dyn FnMut(&mut FaceRow) -> bool) {
+    fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool) {
         for at in 0..self.places() {
             if let Some(place) = self.get_mut(at).filter(|place| place.row.retracting) {
-                if !each(&mut place.row) {
+                if !each(at, &mut place.row) {
                     return;
                 }
             }
@@ -1031,10 +1034,10 @@ pub(super) trait FaceSets {
     fn retracting(&self) -> bool;
 
     /// Each set that owes the liveliness subscribers the retraction of a lost link's tokens, a
-    /// held face's or one its departed face's place keeps, in the order of the places, to write,
-    /// until `each` answers `false`. A build without liveliness owes none.
+    /// held face's or one its departed face's place keeps, in the order of the places, to write
+    /// with its place, until `each` answers `false`. A build without liveliness owes none.
     #[cfg(feature = "liveliness")]
-    fn each_retracting(&mut self, each: &mut dyn FnMut(&mut FaceRow) -> bool);
+    fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool);
 }
 
 /// The sets of the faces held beside the one a call acts on, which the matching verdicts of that
@@ -1169,6 +1172,19 @@ pub(super) struct HistoryCursor {
 /// its own tokens, which no face owns: a get's leg to it outlives every link.
 #[cfg(any(feature = "local-queryable", feature = "liveliness-to-self"))]
 pub(super) const LOCAL_FACE: FaceId = u64::MAX;
+
+/// The leg a liveliness subscriber is told a peer's token through
+/// (`wz_capi_port::PortLiveliness::hand_through`): the place of the face the token came over, so
+/// two faces' tokens under one id reach it as two. A later face takes a place again only once every
+/// token of the face before it there was told gone, so a leg never pairs two faces' tokens.
+#[cfg(feature = "liveliness")]
+pub(super) const fn face_leg(at: usize) -> u64 {
+    at as u64
+}
+
+/// The leg the session's own tokens are told through, which no face's place is.
+#[cfg(feature = "liveliness-to-self")]
+pub(super) const OWN_TOKENS_LEG: u64 = u64::MAX;
 
 /// What the application's tables hold on this engine: the heap profile's registrations, but for
 /// the session's own subscribers and queryables, which are rows of the session's one table set,
@@ -2668,7 +2684,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
     faces: &'a dyn FaceSets,
     id: u64,
     cursor: HistoryCursor,
-) -> Option<(HistoryCursor, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, u64, &'a str)> {
     let mut face = match cursor.face {
         Some(face) => face,
         None => faces.next_id(None)?,
@@ -2685,8 +2701,9 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
             |(_, row)| row.links(),
         );
     loop {
+        let held = faces.held(face);
         let admitted = faces
-            .set(faces.held(face))
+            .set(held)
             .filter(|set| links.admits(super::link_sets::face_link(set)));
         if let Some(set) = admitted {
             if let Some((token, key)) =
@@ -2698,7 +2715,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
                     face: Some(face),
                     after: Some(token),
                 };
-                return Some((next, token, key));
+                return Some((next, face_leg(held.at()), token, key));
             }
         }
         face = faces.next_id(Some(face))?;
@@ -2734,7 +2751,7 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
     id: u64,
     cursor: HistoryCursor,
     with_own: bool,
-) -> Option<(HistoryCursor, u64, &'a str)> {
+) -> Option<(HistoryCursor, u64, u64, &'a str)> {
     if cursor.face != Some(LOCAL_FACE) {
         if let Some(next) = next_history_token(app, faces, id, cursor) {
             return Some(next);
@@ -2754,7 +2771,7 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
         face: Some(LOCAL_FACE),
         after: Some(token),
     };
-    Some((next, token, key))
+    Some((next, OWN_TOKENS_LEG, token, key))
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -3230,14 +3247,14 @@ pub(super) mod test_faces {
         }
 
         #[cfg(feature = "liveliness")]
-        fn each_retracting(&mut self, each: &mut dyn FnMut(&mut FaceRow) -> bool) {
-            for (id, set) in self.ids.iter().zip(self.sets.iter_mut()) {
+        fn each_retracting(&mut self, each: &mut dyn FnMut(usize, &mut FaceRow) -> bool) {
+            for (at, (id, set)) in self.ids.iter().zip(self.sets.iter_mut()).enumerate() {
                 if id.is_none() {
                     continue;
                 }
                 // SAFETY: a held place holds a whole set.
                 let set = unsafe { set.assume_init_mut() };
-                if set.retracting && !each(set) {
+                if set.retracting && !each(at, set) {
                     return;
                 }
             }
@@ -3982,11 +3999,12 @@ mod tests {
         // read, and the subscriber's sink is told nothing.
         {
             let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-            while held.state.departed.take_lost_token(
-                &held.state.matching,
-                &mut held.state.faces,
-                &mut news,
-            ) {
+            while held
+                .state
+                .departed
+                .take_lost_token(&held.state.matching, &mut held.state.faces, &mut news)
+                .is_some()
+            {
                 let sample = news.sample();
                 assert!(
                     sample.kind == LivelinessSampleKind::Delete,

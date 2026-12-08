@@ -515,6 +515,7 @@ mod tests {
             while state
                 .departed
                 .take_lost_token(&state.matching, &mut state.faces, &mut news)
+                .is_some()
             {
                 let sample = news.sample();
                 assert!(
