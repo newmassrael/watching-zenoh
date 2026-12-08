@@ -6610,8 +6610,8 @@
 
 # ── the Rust doors of four default-off policy switches and of the open's policies ──
 #
-# `link-restriction`, `targeted-query`, `admission-retry` and `atomic-publish` of the
-# `zenoh` crate are wz's own additions, so no upstream arm grades them
+# `link-restriction`, `targeted-query`, `admission-retry`, `atomic-publish` and
+# `declaration-watch` of the `zenoh` crate are wz's own additions, so no upstream arm grades them
 # (`WZ_EXTENSION` in `feature_public_surface_census.py` holds each to this table), and so
 # is `open-policies`, the door of the open's own layer of policies. Their tests sit in the
 # crate's session and config test modules and run in a build that turns the features on;
@@ -6620,6 +6620,7 @@
 "zenoh:*:bd4b4d4f" = "zenoh|hook||"
 "zenoh:*:bd4b4d4f admission-retry" = ""
 "zenoh:*:bd4b4d4f atomic-publish" = ""
+"zenoh:*:bd4b4d4f declaration-watch" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
@@ -6848,10 +6849,12 @@
 # The session's tests module on the cooperative engine (`engine-coop`), which a build that also
 # names `engine-tokio` does not run, so the leg builds without the default features; the tokens
 # are the tests' own build: the group's `udp/` links, the configuration's key ids and the
-# `unstable` and `internal` surfaces they read. The default build runs the module on the tokio
-# engine; the filter is the module, so a test added there runs on both. 173 tests, 5 s of tests.
+# `unstable` and `internal` surfaces they read, and the declaration watch, whose tests sit in the
+# module. The default build runs the module on the tokio engine; the filter is the module, so a
+# test added there runs on both. 173 tests, 5 s of tests.
 "zenoh:api::session::tests:::393d45d5" = "zenoh|hook|api::session::tests::|"
 "zenoh:api::session::tests:::393d45d5 -default" = ""
+"zenoh:api::session::tests:::393d45d5 declaration-watch" = ""
 "zenoh:api::session::tests:::393d45d5 engine-coop" = ""
 "zenoh:api::session::tests:::393d45d5 internal" = ""
 "zenoh:api::session::tests:::393d45d5 shared-key-ids" = ""

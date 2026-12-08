@@ -1302,6 +1302,10 @@ zenoh-ext-advanced = ["zenoh-engine-coop", "dep:zenoh-ext", "zenoh-ext/unstable"
 # Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
 # crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]
+# The zenoh crate's declaration watch (`wz::ext::declaration_watch`), wz's own door: what the peers
+# of a session's links declare and retract, a declaration at a time. It selects no crate of the
+# family by itself.
+zenoh-declaration-watch = ["zenoh?/declaration-watch"]
 # Upstream's `transport_tls` and `transport_quic` on that crate: its `tls/` and `quic/` links on
 # whichever engine it runs, their material read from the one `transport/link/tls` block. Each
 # selects no crate of the family by itself, so a program's TLS key turns them on beside the

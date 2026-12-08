@@ -279,6 +279,21 @@ pub mod ext {
         pub use zenoh::config::{Origin, Provenance, Resolved};
     }
 
+    /// What the peers of a session's links declare and retract, a declaration at a time with the
+    /// id each was declared under, its key and the peer, through the Rust API
+    /// (`Session::declare_declaration_watch`). The C doors are the declaration listeners of the C
+    /// ABIs, over the same watch of the engine.
+    #[cfg(all(
+        feature = "zenoh-declaration-watch",
+        any(feature = "api-compat-rust", feature = "zenoh-engine-coop")
+    ))]
+    pub mod declaration_watch {
+        pub use crate::zenoh_family::zenoh::declaration_watch::{
+            DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
+            DeclarationWatchUndeclaration,
+        };
+    }
+
     /// Tell the peer of `session` everything the session holds again: its subscriptions,
     /// queryables, tokens and interests, as the session tells a peer whose link has just come up.
     /// Nothing the session holds changes; each entity keeps its id and its route. For a program

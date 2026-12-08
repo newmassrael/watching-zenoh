@@ -821,6 +821,26 @@ impl CoopSession {
         SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
     }
 
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Self::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn declare_decl_watch(
+        &self,
+        kind: crate::api::declaration_watch::DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<crate::api::declaration_watch::DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        port_glue::declare_decl_watch(self.drive.engine_ref(), kind, key, callback, notifier)
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn undeclare_decl_watch(&self, row: u64) {
+        port_glue::undeclare_decl_watch(self.drive.engine_ref(), row)
+    }
+
     /// Whether anything `kind` counts matches `key` among the declarations `destination`
     /// admits, read now.
     pub(super) fn matching_status(
