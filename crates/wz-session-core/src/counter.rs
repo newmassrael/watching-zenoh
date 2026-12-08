@@ -94,7 +94,7 @@ impl Gauge {
 #[cfg(test)]
 mod tests {
     use super::{Counter, Gauge};
-    use std::sync::Arc;
+    use std::{sync::Arc, vec::Vec};
 
     /// A gauge that is added to and subtracted from by many threads in equal measure reads where it
     /// started, and each call answers the value it left.
