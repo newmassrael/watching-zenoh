@@ -2802,8 +2802,8 @@ impl GetBounds {
 /// history caches (`MAX_HISTORY_QUERYABLES`) and the share of them the caches take now, and a
 /// matching listener's to `MAX_MATCHING_LISTENERS`.
 // Kept inverted, as the gets' bounds are, so tables of all zero bytes are bound by nothing but the
-// table's own rows and, on a policy that enforces it, each kind's build bound, until the session's
-// open holds them to its limits.
+// table's own rows until the session's open holds them to its limits: the open's rows are each
+// kind's one bound, under the build's by the limit's domain.
 #[derive(Clone, Copy, Debug)]
 struct SubscriberBounds {
     inverted_samples: usize,
@@ -2846,18 +2846,18 @@ impl SubscriberBounds {
         (!self.inverted_history, !self.inverted_share)
     }
 
-    /// The bound of the rows of `kind`, and that kind's build bound.
-    fn of_kind(self, kind: ListenerKind) -> (usize, usize) {
+    /// The bound of the rows of `kind`.
+    fn of_kind(self, kind: ListenerKind) -> usize {
         match kind {
-            ListenerKind::Samples => (!self.inverted_samples, caps::MAX_SUBSCRIPTIONS),
-            ListenerKind::Tokens => (!self.inverted_tokens, caps::MAX_LIVELINESS_SUBSCRIPTIONS),
-            ListenerKind::Token => (!self.inverted_own, caps::MAX_LOCAL_TOKENS),
-            ListenerKind::Queries => (!self.inverted_queries, caps::MAX_QUERYABLES),
-            ListenerKind::Matching => (!self.inverted_matching, caps::MAX_MATCHING_LISTENERS),
+            ListenerKind::Samples => !self.inverted_samples,
+            ListenerKind::Tokens => !self.inverted_tokens,
+            ListenerKind::Token => !self.inverted_own,
+            ListenerKind::Queries => !self.inverted_queries,
+            ListenerKind::Matching => !self.inverted_matching,
             // An aggregate stands for one subscriber at least, so its rows are no more than the
             // subscribers' and are held to their bound.
             #[cfg(feature = "declaration-aggregation")]
-            ListenerKind::Aggregate => (!self.inverted_samples, caps::MAX_SUBSCRIPTIONS),
+            ListenerKind::Aggregate => !self.inverted_samples,
         }
     }
 }
@@ -4441,9 +4441,10 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Tables of no rows, each holding at most the build's bound. On the lent and the region
-    /// policies tables made so are lent no rows and refuse every declaration; the arena or the
-    /// region a session holds lends its tables theirs by a walk of their description
+    /// Tables of no rows, each bound by its own rows alone until the session's open holds them to
+    /// the rows its limits resolved ([`Self::limit_to`]). On the lent and the region policies
+    /// tables made so are lent no rows and refuse every declaration; the arena or the region a
+    /// session holds lends its tables theirs by a walk of their description
     /// ([`SessionTables::places`]).
     pub fn new() -> Self {
         Self::of(
@@ -4622,9 +4623,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether a row of `kind` is under its own bound in the one table of entities: the rows of
-    /// its kind it holds are fewer than the bound the session's open gave, and, on a policy that
-    /// enforces one, than the kind's build bound. Tables that keep no row of a kind besides the
-    /// subscribers' hold subscribers alone, under the table's own rows.
+    /// its kind it holds are fewer than the bound the session's open gave. Tables that keep no row
+    /// of a kind besides the subscribers' hold subscribers alone, under the table's own rows.
     fn subscriber_kind_has_room(&self, kind: ListenerKind, cache: bool) -> bool {
         if !Self::keeps(kind) {
             return false;
@@ -4632,12 +4632,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if !Self::OTHER_ROWS {
             return true;
         }
-        let (bound, built) = self.subscriber_bounds.of_kind(kind);
-        let bound = if P::ENFORCES_CAPACITY {
-            bound.min(built)
-        } else {
-            bound
-        };
+        let bound = self.subscriber_bounds.of_kind(kind);
         if kind == ListenerKind::Queries {
             return self.queryables_have_room(bound, cache);
         }

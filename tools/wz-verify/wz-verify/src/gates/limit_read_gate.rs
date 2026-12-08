@@ -106,11 +106,6 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the process's places for cancellation tokens from the build's engine rows and the gets each session's tables hold at most; the places are reserved for the process, apart from any session's limits",
     ),
     Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "of_kind",
-        "a kind's build bound is its share of the one table's rows (SUBSCRIBER_ROWS is the sum of the four), which holds a table no open has limited yet, one of zero bytes in a region before the open's limit_to; an open's TableRows bound is under it and is the one read once given (subscriber_kind_has_room takes the smaller)",
-    ),
-    Site::new(
         "crates/wz-session-core/src/reply_hold.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
