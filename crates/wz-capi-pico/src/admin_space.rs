@@ -335,7 +335,7 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let faces = EngineRows(&*engine);
+        let faces = EngineRows(&engine);
         let write =
             |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {
