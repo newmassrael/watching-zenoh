@@ -115,7 +115,10 @@ impl<'a> RunRef<'a> {
             let end = start.saturating_add(slice.len());
             let (from, to) = (at.max(start), at.saturating_add(bytes.len()).min(end));
             if from < to {
-                same &= slice.get(from - start..to - start) == bytes.get(from - at..to - at);
+                // `from` lies at or past both `start` and `at`, and `to` past `from`.
+                let in_slice = from.wrapping_sub(start)..to.wrapping_sub(start);
+                let in_bytes = from.wrapping_sub(at)..to.wrapping_sub(at);
+                same &= slice.get(in_slice) == bytes.get(in_bytes);
             }
             start = end;
         });
