@@ -814,20 +814,20 @@
 "wz-capi-coop:engine::atomic:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:engine::atomic:::dcea87c0 listen" = ""
 
-# The same tables on use beside the planes no on-use row above names: the ring of the advanced
-# publishers' caches, taken zeroed at its first use (`engine::cache_ring::`, `advanced`), a
+# The same tables on use beside the planes no on-use row above names: the table of the advanced
+# publishers' caches, whose chunks it takes at its first use (`engine::cache_table::`, `advanced`), a
 # group's face that counts every member's aliases (`engine::registry::counted::`,
 # `multicast-declarations`), and the plans of a session that joins groups and of one that
 # listens on a `udp/` port, each sized with no row laid out (`tests::arena::`, `group` and
 # `udp-listen`). One build for the three rows, the lane's; each filter is its module path.
 # 1, 4 and 49 passed in 19 s, 69 s and 20 s through bx on a 32-core host (2026-12-03).
-"wz-capi-coop:engine::cache_ring:::b791bf90" = "wz-capi-coop|lane|engine::cache_ring::|"
-"wz-capi-coop:engine::cache_ring:::b791bf90 advanced" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 app-transport" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 group" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 multicast-declarations" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 tables-on-use" = ""
-"wz-capi-coop:engine::cache_ring:::b791bf90 udp-listen" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90" = "wz-capi-coop|lane|engine::cache_table::|"
+"wz-capi-coop:engine::cache_table:::b791bf90 advanced" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 app-transport" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 group" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 multicast-declarations" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 tables-on-use" = ""
+"wz-capi-coop:engine::cache_table:::b791bf90 udp-listen" = ""
 
 # The declaration watch (`decl_watch`, compiled with `remote-declaration-watch` or
 # `declarations-synced-event`): the router's declarations told to the watches of their kind,

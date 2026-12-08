@@ -196,7 +196,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
-| `crates/wz-capi-coop/src/engine/cache_ring.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/cache_table.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
@@ -1082,6 +1082,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
 | `crates/wz-session-core/src/byte_run.rs` | S2 | |
+| `crates/wz-session-core/src/cache_chunk.rs` | S3 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
 | `crates/wz-session-core/src/capacity.rs` | S3 | |
 | `crates/wz-session-core/src/caps.rs` | S3 | |
