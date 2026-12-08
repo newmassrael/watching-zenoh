@@ -4905,7 +4905,7 @@ impl<W: LinkWaits> LinkRooms<W> {
 
     /// The line of the face at place `at`, as a test reads it: the counts of its first and second
     /// generations and whether the second is served; zeros where no face holds the place.
-    #[cfg(all(test, wz_behind_waiters))]
+    #[cfg(all(test, feature = "std", wz_behind_waiters))]
     pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {
         lock(&self.rooms)
             .place(at)
@@ -22691,6 +22691,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// counts.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         feature = "query",
         feature = "queryable",

@@ -7048,6 +7048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and whether a drop of the claims did; `None` where the slot was held as the test began.
     #[cfg(all(
         test,
+        feature = "std",
         wz_leaders,
         feature = "listen",
         feature = "query",
