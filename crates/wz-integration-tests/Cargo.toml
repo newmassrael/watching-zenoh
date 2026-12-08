@@ -151,9 +151,22 @@ wz-auth = { path = "../wz-auth" }
 # reach `wz_session_core::serial_link::{encode_frame, decode_frame,
 # SerialFrameReader}` (the wz serial framing logic under test).
 # The storage plane's types (`StoredData`, `HistoryStorage`, `StorageState`, the replication
-# digest), named by the storage tests; their features come from the runtime's storage-* below,
-# which turn the same-named wz-storage features on.
-wz-storage = { path = "../wz-storage" }
+# digest), named by the storage tests, with the features each of those tests reads: the
+# History::All backend, the mount prefix, the wildcard updates and the replica exchange.
+wz-storage = { path = "../wz-storage", features = [
+    "storage-history",
+    "storage-mgr-strip-prefix",
+    "storage-mgr-wildcard-updates",
+    "storage-aligner",
+] }
+# The storage tests host their storages on a session of the zenoh API over the cooperative
+# engine: a storage, the manager of several, and a replica's digest and alignment drivers.
+wz-storage-host = { path = "../wz-storage-host", features = [
+    "storage-aligner",
+    "storage-backend-filesystem",
+] }
+# The wall clock a replica's own entry is stamped with (`wz_zenohd_storage_replication.rs`).
+wz-node-time = { path = "../wz-node-time" }
 # The volume a document's `backend: "fs"` resolves to, the durable volume over a directory tree,
 # which the filesystem tests host a storage on (`wz_storage_filesystem_serves_pico_zget.rs`,
 # `wz_fs_backend_shares_a_directory_with_upstream.rs`): built by the backend's name, as a host
