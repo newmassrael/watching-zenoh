@@ -141,6 +141,11 @@ wz-capi-dissect = { path = "../wz-capi-dissect" }
 # zenoh's JSON5 document read into wz's typed form and its topology verdicts (`zenoh_config`), which
 # the legs that render a stock zenohd config and judge it read.
 wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
+# The census of children waited on without a bound (`src/bounded.rs`) reads the sources by their
+# syntax, so a zenoh builder's `.wait()` is told apart from a child's, and names each call by its
+# line, which `span-locations` gives outside a procedural macro.
+proc-macro2 = { version = "1.0.101", features = ["span-locations"] }
+syn = { version = "2.0.110", features = ["full", "visit"] }
 # The usrpwd and pubkey methods the zenohd interop legs dial with (`UsrPwdMethod::initiator`,
 # `PubKeyMethod::initiator`), which the runtime does not re-export.
 wz-auth = { path = "../wz-auth" }
