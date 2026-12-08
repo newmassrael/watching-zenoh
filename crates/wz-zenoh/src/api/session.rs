@@ -1982,15 +1982,10 @@ impl Engine {
                             reply,
                         ));
                         let mut leg = || shared.face_leg(&reply);
-                        Ok(shared.liveliness_get_on_links(
-                            key,
-                            wire,
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
-                            links,
-                            fan,
-                            &mut leg,
-                        ))
+                        let opts = wz_capi_core::runtime::session::LivelinessGetOptions::default()
+                            .with_timeout_ms(timeout_ms)
+                            .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply);
+                        Ok(shared.liveliness_get_on_links(key, wire, opts, links, fan, &mut leg))
                     }),
                 )
             }
