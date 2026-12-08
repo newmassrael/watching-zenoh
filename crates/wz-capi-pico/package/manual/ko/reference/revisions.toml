@@ -271,3 +271,12 @@ pico C ABI 라이브러리의 호스트 프로그램용 빌드(`host-peer-all` �
 
 프로그램의 전송 표 zext_transport_t 는 datagram_facts 뒤의 멤버 uint32_t reserved(0)로 끝납니다. 이 멤버는 64비트 대상이 표 끝에 패딩으로 남기던 4 바이트를 차지하므로, 표의 모든 바이트가 멤버입니다(64비트 대상에서는 이전과 같이 64 바이트, 32비트 대상에서는 32 바이트에서 36 바이트가 됨). zext_transport_new 는 이 라이브러리의 표 너머에 설정된 바이트가 있는 표를 거부하듯, reserved 가 0 이 아닌 표를 ZEXT_ERR_UNSUPPORTED 로 거부합니다. 구조체 zext_datagram_meta_t 는 zext/transport.h 의 다른 모든 타입처럼 app-transport 가드 밖에서 선언됩니다. 프로그램은 모든 빌드에서 이 타입을 보며, 이 타입을 받는 확장 함수는 계속 가드 안에서만 선언됩니다.
 '''
+
+[[entry]]
+id = "revision-39"
+source = "d8f3cf7744b0702f"
+text = '''
+zenoh-pico 가 스텁으로 두는 링크 접근자가 링크의 사실로 답합니다(link-accessors 기능). z_link_interfaces 는 링크가 올라올 때 링크의 스택이 밝힌 NIC 를, 그 링크가 서 있는 동안 세션에 되물어 답하고, 링크가 사라진 뒤에는 null 배열을 답합니다. z_link_group 은 멤버의 그룹을, z_link_reliability 는 유니캐스트 링크의 신뢰성을 답합니다. 확장 함수도 배치도 바뀌지 않습니다. 기능이 꺼져 있으면 각 접근자는 zenoh-pico 의 스텁처럼 답합니다.
+
+프로필 host-peer-ext, host-peer-ext-admin, host-peer-ext-admin-st 로 빌드한 라이브러리는 pico ABI 의 기능 세 개와, 그 세 번째가 가져오는 기능 하나를 더 갖춥니다. config-e2e(config 문서가 밝히는 종단 간 보호, zext_sample_get_e2e_verdict 와 zext_session_get_stream_supervisor), log-sink(라이브러리의 로그를 프로그램이 설정한 싱크로 넘김, zext_log_set_callback 과 zext_log_set_level), session-groups(한 세션이 여러 그룹에 참여, zext_config_group 과 zext_group_options_default), 그리고 multicast-beside-unicast 입니다. 이들의 기능 매크로 ZEXT_FEATURE_CONFIG_E2E, ZEXT_FEATURE_LOG_SINK, ZEXT_FEATURE_SESSION_GROUPS, ZEXT_FEATURE_MULTICAST_BESIDE_UNICAST 는 0 이던 것이 1 이 되고, 그 아래의 확장 함수가 선언됩니다. 라이브러리의 시그니처, 타입, 배치는 바뀌지 않습니다.
+'''
