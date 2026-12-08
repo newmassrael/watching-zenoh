@@ -1264,9 +1264,9 @@ pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
     driven: None,
     range: Some((0, 4294967295)),
     storage: Storage::Quota,
-    scope: &[Scope::Message],
+    scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: None,
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 

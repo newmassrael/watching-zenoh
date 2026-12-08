@@ -208,12 +208,6 @@ const _: () = assert!(
 );
 pub(super) const SERIALIZE_QUOTA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
-// Read by ext-pubsub-serde-codec alone: a build without it states no value but the default.
-#[cfg(not(feature = "ext-pubsub-serde-codec"))]
-const _: () = assert!(
-    SERIALIZE_QUOTA_BYTES == 0,
-    "SERIALIZE_QUOTA_BYTES is stated for a build without ext-pubsub-serde-codec, which reads it nowhere"
-);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);

@@ -1128,13 +1128,12 @@ config WZ_LIMIT_SERIALIZE_QUOTA_BYTES
 	range 0 4294967295
 	default 0
 	help
-	  The most bytes the storage of one message's serialized values takes under the
-	  quota its session's limits state (`Quota::held_to`): a value written there by
-	  `serialize_into` whose encoding would pass what is left is refused whole, before
-	  a byte of it is written, and counted. 0 states no quota, so every write fits, as
-	  in upstream's codec, whose `z_serialize` fails on no value; every preset states
-	  none. A build that serializes values a peer or the program does not bound states
-	  one.
+	  The most bytes the storage of one serializer takes under the quota the process's
+	  runtime limits state (`Quota::held_to`): a value a serializer writes whose
+	  encoding would pass what is left is refused whole, before a byte of it is
+	  written. 0 states no quota, so every write fits, as in upstream's codecs, whose
+	  serializers fail on no value; every preset states none. A process that
+	  serializes values a peer or the program does not bound states one.
 
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"

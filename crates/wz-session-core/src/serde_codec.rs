@@ -108,8 +108,8 @@ use core::convert::Infallible;
 
 use crate::counter::Counter;
 use crate::serde_format::{
-    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint,
-    FixedWidth, Measure, Quota, QuotaExceeded, Sink, Source,
+    bool_byte, bool_of, past_the_quota, put_fixed, put_run, put_varint, take_fixed, take_run,
+    take_varint, FixedWidth, Measure, Quota, QuotaExceeded, Sink, Source,
 };
 
 /// Error returned when deserialization fails (truncated input, an
@@ -202,44 +202,69 @@ pub trait Deserialize: Sized {
 }
 
 /// Serializer accumulating bytes into a `Vec<u8>` (the wz analogue of
-/// zenoh-ext's `ZSerializer(ZBytesWriter)`): storage that takes every write, so its writes cannot
-/// fail.
-#[derive(Debug, Default)]
-pub struct ZSerializer(Vec<u8>);
+/// zenoh-ext's `ZSerializer(ZBytesWriter)`), under the process's quota ([`Quota::of_process`]): a
+/// value past it is refused whole by [`Self::try_serialize`], and [`Self::serialize`], whose
+/// signature is upstream's and refuses nothing, panics naming it.
+#[derive(Debug)]
+pub struct ZSerializer(Quota<Vec<u8>>);
+
+impl Default for ZSerializer {
+    fn default() -> Self {
+        Self(Quota::of_process(Vec::new()))
+    }
+}
 
 impl ZSerializer {
-    /// Create an empty serializer.
+    /// Create an empty serializer, under the process's quota as it holds it now.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Serialize one object into the buffer.
+    ///
+    /// # Panics
+    /// Where its encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`), which
+    /// [`Self::try_serialize`] answers as an error.
     pub fn serialize<T: Serialize>(&mut self, t: T) {
-        let Ok(()) = t.serialize(self);
+        if let Err(QuotaExceeded::Past { quota }) = self.try_serialize(t) {
+            past_the_quota(quota, "ZSerializer::try_serialize");
+        }
+    }
+
+    /// Serialize one object into the buffer, or refuse it whole, writing nothing of it, where its
+    /// encoding passes the process's quota ([`serialize_into`]).
+    pub fn try_serialize<T: Serialize>(&mut self, t: T) -> Result<(), QuotaExceeded<Infallible>> {
+        serialize_into(&t, &mut self.0)
     }
 
     /// Serialize an exact-size iterator as a `VarInt` count followed by
     /// each element — the format `BTreeSet` / `BTreeMap` use, and the
     /// twin of zenoh-ext `ZSerializer::serialize_iter`.
+    ///
+    /// # Panics
+    /// Where the run passes the process's quota (`SERIALIZE_QUOTA_BYTES`): an iterator is read
+    /// once, so it is not measured before it is written.
     pub fn serialize_iter<T: Serialize, I: IntoIterator<Item = T>>(&mut self, iter: I)
     where
         I::IntoIter: ExactSizeIterator,
     {
-        let Ok(()) = serialize_iter(self, iter);
+        if let Err(QuotaExceeded::Past { quota }) = serialize_iter(&mut self.0, iter) {
+            past_the_quota(quota, "ZSerializer::try_serialize of a collection");
+        }
     }
 
     /// Finish serialization, returning the accumulated bytes.
     pub fn finish(self) -> Vec<u8> {
-        self.0
+        self.0.into_inner()
     }
 }
 
-/// The serializer's storage is a `Vec<u8>`, which takes every write.
+/// The serializer's storage is a `Vec<u8>` under the process's quota.
 impl Sink for ZSerializer {
-    type Refusal = Infallible;
+    type Refusal = QuotaExceeded<Infallible>;
 
     #[inline]
-    fn put(&mut self, bytes: &[u8]) -> Result<(), Infallible> {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
         self.0.put(bytes)
     }
 
@@ -366,6 +391,10 @@ impl<T: Deserialize> Drop for ZReadIter<'_, '_, T> {
 
 /// Serialize `t` into a fresh `Vec<u8>` per the Zenoh Serialization
 /// Format. Byte-identical to zenoh-ext `z_serialize(t).to_bytes()`.
+///
+/// # Panics
+/// Where its encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`), which
+/// [`ZSerializer::try_serialize`] answers as an error.
 pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Vec<u8> {
     let mut serializer = ZSerializer::new();
     serializer.serialize(t);
@@ -376,8 +405,8 @@ pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Vec<u8> {
 /// the storage is held to: the value is measured under the quota before a byte of it is written, so
 /// a refusal ([`QuotaExceeded::Past`]) leaves the storage as it was, and it is counted
 /// ([`serialize_refusals`]). What the storage under the quota refuses is answered as its own
-/// ([`QuotaExceeded::Inner`]). A session's quota is [`Quota::held_to`]; [`z_serialize`] writes into
-/// storage that refuses nothing, so it has no refusal to answer.
+/// ([`QuotaExceeded::Inner`]). The process's quota is [`Quota::held_to`]; [`z_serialize`]
+/// writes into storage that refuses nothing, so it has no refusal to answer.
 pub fn serialize_into<T: Serialize + ?Sized, W: Sink>(
     t: &T,
     sink: &mut Quota<W>,
@@ -1353,9 +1382,37 @@ mod tests {
         assert_eq!(unbounded.into_inner(), encoded);
         // Every preset states none: the build's quota refuses nothing.
         assert_eq!(crate::caps::SERIALIZE_QUOTA_BYTES, 0);
-        let mut door = Quota::held_to(Vec::<u8>::new(), &crate::limits::SessionLimits::BUILD);
+        let mut door = Quota::held_to(Vec::<u8>::new(), &crate::process_limits::ProcessRows::BUILD);
         assert_eq!(serialize_into(&value, &mut door), Ok(()));
         assert_eq!(door.into_inner(), encoded);
+    }
+
+    /// A serializer under a quota refuses a value past it whole through `try_serialize`, the
+    /// bytes before it kept, and one made with nothing stated is under none. Turned red by a
+    /// `try_serialize` that writes into the storage without its quota.
+    #[test]
+    fn a_serializer_refuses_a_value_past_its_quota_whole() {
+        let mut serializer = ZSerializer(Quota::new(Vec::new(), 5));
+        assert_eq!(serializer.try_serialize(1u32), Ok(()));
+        assert_eq!(
+            serializer.try_serialize(1u16),
+            Err(QuotaExceeded::Past { quota: 5 })
+        );
+        serializer.serialize(7u8);
+        assert_eq!(serializer.finish(), [1, 0, 0, 0, 7]);
+        assert_eq!(
+            ZSerializer::new().0.quota(),
+            None,
+            "every preset states no quota"
+        );
+    }
+
+    /// `serialize`, whose signature refuses nothing, panics on a value past the quota, naming it.
+    #[test]
+    #[should_panic(expected = "SERIALIZE_QUOTA_BYTES, the process's quota of 1 bytes")]
+    fn serialize_past_the_quota_panics_naming_it() {
+        let mut serializer = ZSerializer(Quota::new(Vec::new(), 1));
+        serializer.serialize(1u32);
     }
 
     /// A value within the quota that the storage under it refuses is answered as that storage's

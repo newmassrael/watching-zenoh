@@ -3,8 +3,8 @@
 
 //! What the limits of a runtime give the machines a process holds apart from any session.
 //!
-//! A C ABI's supervisor of checkpoints is the process's, and its reception supervisors and message
-//! catalogs are made by doors that hold no session. Their limits are the runtime's
+//! A C ABI's supervisor of checkpoints is the process's, and its reception supervisors, message
+//! catalogs and serializers are made by doors that hold no session. Their limits are the runtime's
 //! ([`RuntimeLimits`]): the process resolves one snapshot of them and hands it to each such machine
 //! it makes. The build's value of each limit is the ceiling: it sizes what the build reserves (the
 //! supervisor's checkpoints), and a value a later stage states is lent under it
@@ -21,6 +21,22 @@ use crate::policy_document::{Origin, ResolvedLimits};
 #[cfg(feature = "process-runtime")]
 pub mod snapshot;
 
+/// The rows the process's machines are lent, read without taking them: the process's snapshot
+/// where the build holds one (`process-runtime`), and the build's values where it holds none, which
+/// nothing can then state otherwise. A serializer reads its quota here when it is made: it is a
+/// value a program makes and finishes, not a machine that runs on, so making one does not take the
+/// process's limits, which an open may still state.
+pub fn held_rows() -> ProcessRows {
+    #[cfg(feature = "process-runtime")]
+    {
+        snapshot::held()
+    }
+    #[cfg(not(feature = "process-runtime"))]
+    {
+        ProcessRows::BUILD
+    }
+}
+
 /// How many rows each machine of the process holds, lent from a runtime's limits under the build's
 /// values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +47,9 @@ pub struct ProcessRows {
     pub message_catalog_entries: usize,
     /// The streams one reception supervisor holds at most (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: usize,
+    /// The bytes one serializer's storage takes at most, `0` for no quota
+    /// (`SERIALIZE_QUOTA_BYTES`): a quota, sizing nothing, so it is the runtime's value as stated.
+    pub serialize_quota_bytes: usize,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -59,6 +78,7 @@ impl ProcessRows {
             supervision_checkpoints: 0,
             message_catalog_entries: 0,
             e2e_supervised_streams: 0,
+            serialize_quota_bytes: 0,
         },
     };
 
@@ -90,6 +110,7 @@ impl ProcessRows {
             supervision_checkpoints,
             message_catalog_entries,
             e2e_supervised_streams,
+            serialize_quota_bytes: limits.serialize_quota_bytes(),
         })
     }
 }
@@ -105,6 +126,8 @@ pub struct ProcessStatement {
     pub message_catalog_entries: Option<usize>,
     /// The streams of one reception supervisor, where stated (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: Option<usize>,
+    /// The quota of one serializer's storage, where stated (`SERIALIZE_QUOTA_BYTES`).
+    pub serialize_quota_bytes: Option<usize>,
 }
 
 impl ProcessStatement {
@@ -125,6 +148,8 @@ impl ProcessStatement {
                 .then_some(rows.message_catalog_entries),
             e2e_supervised_streams: stated("E2E_SUPERVISED_STREAMS")
                 .then_some(rows.e2e_supervised_streams),
+            serialize_quota_bytes: stated("SERIALIZE_QUOTA_BYTES")
+                .then_some(rows.serialize_quota_bytes),
         })
     }
 
@@ -133,6 +158,7 @@ impl ProcessStatement {
         self.supervision_checkpoints.is_none()
             && self.message_catalog_entries.is_none()
             && self.e2e_supervised_streams.is_none()
+            && self.serialize_quota_bytes.is_none()
     }
 
     /// Whether `rows` holds every row it states.
@@ -144,6 +170,7 @@ impl ProcessStatement {
         agrees(self.supervision_checkpoints, rows.supervision_checkpoints)
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
+            && agrees(self.serialize_quota_bytes, rows.serialize_quota_bytes)
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -158,6 +185,9 @@ impl ProcessStatement {
             e2e_supervised_streams: self
                 .e2e_supervised_streams
                 .unwrap_or(rows.e2e_supervised_streams),
+            serialize_quota_bytes: self
+                .serialize_quota_bytes
+                .unwrap_or(rows.serialize_quota_bytes),
         }
     }
 }
@@ -188,12 +218,39 @@ mod tests {
                 supervision_checkpoints: caps::SUPERVISION_CHECKPOINTS,
                 message_catalog_entries: caps::MESSAGE_CATALOG_ENTRIES,
                 e2e_supervised_streams: caps::E2E_SUPERVISED_STREAMS,
+                serialize_quota_bytes: caps::SERIALIZE_QUOTA_BYTES,
             }
         );
         assert_eq!(
             ProcessRows::of(&RuntimeLimits::defaults()),
             Ok(ProcessRows::BUILD)
         );
+    }
+
+    /// A serializer's quota is the runtime's value as stated, lent under no ceiling, and a
+    /// statement of it is held to as a row is. Turned red by rows that read the build's quota.
+    #[test]
+    fn a_serialize_quota_is_the_runtimes_value_as_stated() {
+        let mut limits = RuntimeLimits::defaults();
+        if limits.select_serialize_quota_bytes(64).is_err() {
+            return;
+        }
+        let rows = ProcessRows::of(&limits).expect("a quota lends no rows");
+        assert_eq!(rows.serialize_quota_bytes, 64);
+        let statement = ProcessStatement {
+            serialize_quota_bytes: Some(64),
+            ..ProcessStatement::default()
+        };
+        assert!(!statement.is_empty());
+        assert!(!statement.agrees_with(&ProcessRows::BUILD));
+        assert_eq!(
+            statement.over(ProcessRows::BUILD),
+            ProcessRows {
+                serialize_quota_bytes: 64,
+                ..ProcessRows::BUILD
+            }
+        );
+        assert!(statement.agrees_with(&rows));
     }
 
     /// A value under the build's is the machine's rows, each limit apart from the others.

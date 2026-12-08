@@ -5,12 +5,13 @@
 //! of them, of a `VarInt` and of a `bool`, written into a [`Sink`] and read from a [`Source`] by
 //! the SCE documents `sources/algorithms/serde_*.scxml` (docs/design/sce-generic-instances.md).
 //!
-//! The codec of this crate ([`crate::serde_codec`]) writes into a `Vec<u8>`, zenoh-ext's into
-//! `ZBytes`, and an image without an allocator into storage it lends ([`Lent`]): each is a sink,
-//! and the rules are one. What a storage refuses is in its type ([`Sink::Refusal`]): storage that
+//! The codec of this crate (`crate::serde_codec`) writes into a `Vec<u8>`, zenoh-ext's into
+//! `ZBytes`, each C ABI's serializer into its writer, and an image without an allocator into
+//! storage it lends ([`Lent`]): each is a sink, and the rules are one. What a storage refuses is in its type ([`Sink::Refusal`]): storage that
 //! grows refuses nothing (`Infallible`), lent storage refuses a write past its end ([`Full`]), and
 //! a quota is a storage of its own over another ([`Quota`]).
 
+#[cfg(any(feature = "alloc", test))]
 use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::fmt;
@@ -95,6 +96,7 @@ pub trait Sink {
 }
 
 /// Storage that grows: it takes every write.
+#[cfg(any(feature = "alloc", test))]
 impl Sink for Vec<u8> {
     type Refusal = Infallible;
 
@@ -162,6 +164,12 @@ impl Measure {
     pub fn bytes(&self) -> usize {
         self.bytes
     }
+
+    /// Count `n` bytes given in a form of the storage measured, not as a run of bytes (a payload
+    /// appended by its slices).
+    pub fn take(&mut self, n: usize) {
+        self.bytes = self.bytes.saturating_add(n);
+    }
 }
 
 impl Sink for Measure {
@@ -225,13 +233,36 @@ impl<S> Quota<S> {
         }
     }
 
-    /// `inner` under the quota `limits` states (`SERIALIZE_QUOTA_BYTES`); unbounded where it
-    /// states none, as every preset's build does.
-    pub fn held_to(inner: S, limits: &crate::limits::SessionLimits) -> Self {
-        match limits.serialize_quota_bytes() {
+    /// `inner` under the quota the process's runtime limits state (`SERIALIZE_QUOTA_BYTES`, as
+    /// `rows` hold it); unbounded where they state none, as every preset's build does.
+    pub fn held_to(inner: S, rows: &crate::process_limits::ProcessRows) -> Self {
+        match rows.serialize_quota_bytes {
             0 => Self::unbounded(inner),
             quota => Self::new(inner, quota),
         }
+    }
+
+    /// `inner` under the quota of the process's runtime limits as it holds them now
+    /// (`process_limits::held_rows`): the one quota every serializer is made under.
+    pub fn of_process(inner: S) -> Self {
+        Self::held_to(inner, &crate::process_limits::held_rows())
+    }
+
+    /// Take `n` bytes under the quota through `write`, which writes them into the storage in a
+    /// form of its own (a payload's slices kept as slices): refused whole, `write` not called,
+    /// where they would pass the quota, and as `write` refuses, which then writes nothing.
+    pub fn take_with<R>(
+        &mut self,
+        n: usize,
+        write: impl FnOnce(&mut S) -> Result<(), R>,
+    ) -> Result<(), QuotaExceeded<R>> {
+        let taken = self.taken.saturating_add(n);
+        if let Some(quota) = self.quota.filter(|quota| taken > *quota) {
+            return Err(QuotaExceeded::Past { quota });
+        }
+        write(&mut self.inner).map_err(QuotaExceeded::Inner)?;
+        self.taken = taken;
+        Ok(())
     }
 
     /// The quota, in bytes; none for an unbounded one.
@@ -259,13 +290,7 @@ impl<S: Sink> Sink for Quota<S> {
     type Refusal = QuotaExceeded<S::Refusal>;
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
-        let taken = self.taken.saturating_add(bytes.len());
-        if let Some(quota) = self.quota.filter(|quota| taken > *quota) {
-            return Err(QuotaExceeded::Past { quota });
-        }
-        self.inner.put(bytes).map_err(QuotaExceeded::Inner)?;
-        self.taken = taken;
-        Ok(())
+        self.take_with(bytes.len(), |inner| inner.put(bytes))
     }
 
     /// No more than the quota leaves is reserved: a run's length is the payload's word, and the
@@ -275,6 +300,19 @@ impl<S: Sink> Sink for Quota<S> {
         self.inner
             .reserve(self.room().map_or(n, |room| n.min(room)));
     }
+}
+
+/// What a serializer whose signature refuses nothing, upstream's, does with a value past the
+/// process's quota: it panics, naming the limit, its value and the form of the serializer that
+/// answers the refusal instead (`fallible`), as `Vec::push` aborts where `Vec::try_reserve`
+/// answers.
+#[cold]
+#[track_caller]
+pub fn past_the_quota(quota: usize, fallible: &str) -> ! {
+    panic!(
+        "a value passes SERIALIZE_QUOTA_BYTES, the process's quota of {quota} bytes a serializer \
+         takes: {fallible} answers it as an error"
+    )
 }
 
 /// Where the format's bytes are read from.
@@ -614,16 +652,47 @@ mod tests {
         assert_eq!(put_run(&[0u64; 100], &mut unbounded), Ok(()));
         assert_eq!(unbounded.get_ref().bytes(), 800);
         // Every preset states no quota.
-        let build = crate::limits::SessionLimits::BUILD;
+        let build = crate::process_limits::ProcessRows::BUILD;
         assert_eq!(Quota::held_to(Vec::<u8>::new(), &build).quota(), None);
     }
 
-    /// Storage is held to the quota its session's limits state, not to the build's.
+    /// A write in a form of the storage's own is held to the quota as a put is: refused whole past
+    /// it, the storage not reached, and answered as the storage's own refusal within it.
+    #[test]
+    fn a_write_of_the_storages_own_form_is_held_to_the_quota() {
+        let mut sink = Quota::new(Vec::<u8>::new(), 4);
+        assert_eq!(
+            sink.take_with(3, |inner| inner.put(&[1, 2, 3])),
+            Ok::<(), QuotaExceeded<Infallible>>(())
+        );
+        let mut reached = false;
+        assert_eq!(
+            sink.take_with(2, |_| {
+                reached = true;
+                Ok::<(), ()>(())
+            }),
+            Err(QuotaExceeded::Past { quota: 4 })
+        );
+        assert!(
+            !reached,
+            "a write past the quota does not reach the storage"
+        );
+        assert_eq!(
+            sink.take_with(1, |_| Err("full")),
+            Err(QuotaExceeded::Inner("full"))
+        );
+        assert_eq!(sink.room(), Some(1), "a refused write takes nothing");
+        assert_eq!(sink.into_inner(), [1, 2, 3]);
+    }
+
+    /// Storage is held to the quota the process's runtime limits state, not to the build's.
     #[test]
     fn storage_is_held_to_the_quota_its_limits_state() {
-        let mut stated = crate::limits::SessionLimits::BUILD;
-        match stated.select_serialize_quota_bytes(5) {
+        let mut limits = crate::limits::RuntimeLimits::defaults();
+        match limits.select_serialize_quota_bytes(5) {
             Ok(()) => {
+                let stated =
+                    crate::process_limits::ProcessRows::of(&limits).expect("a quota lends no rows");
                 let mut sink = Quota::held_to(Vec::<u8>::new(), &stated);
                 assert_eq!(sink.quota(), Some(5));
                 assert_eq!(put_fixed(1u32, &mut sink), Ok(()));
@@ -634,7 +703,7 @@ mod tests {
             }
             // A build whose domains keep only its own values states none.
             Err(_) => assert_eq!(
-                stated.serialize_quota_bytes(),
+                limits.serialize_quota_bytes(),
                 crate::caps::SERIALIZE_QUOTA_BYTES
             ),
         }
