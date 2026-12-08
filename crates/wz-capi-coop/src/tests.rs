@@ -1795,6 +1795,7 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
@@ -5073,7 +5074,7 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
 /// declaration again, under the id it was declared with, and answers the count of links; an
 /// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
 /// declaration the router reads. Turned red by a redeclare that tells nothing
-/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+/// (`Replays::reannounce`), one under another id, or one that tells a retracted row.
 #[test]
 fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     use wz_capi_port::RedeclareRefusal;
@@ -6370,8 +6371,13 @@ mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(feature = "threads")]
 mod routed_ping;
-// What a session tells its links of the policies of its links.
-#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
+// What a session tells its links of the policies of its links, and of the interfaces its process
+// lends a link.
+#[cfg(any(
+    feature = "dial-in-flight",
+    feature = "dial-address-reader",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose

@@ -514,6 +514,24 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     }
 }
 
+/// The entries a session's open lends the fixed-memory queue: one for each reply of the build's
+/// `MAX_MULTICAST_REPLIES`.
+#[cfg(all(
+    feature = "session-slot",
+    feature = "alloc",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    )
+))]
+pub type ReplyEntries = wz_session_core::bounded::BoundedVec<
+    OwnedSend,
+    { wz_session_core::caps::MAX_MULTICAST_REPLIES },
+    wz_session_core::bounded::Lent,
+>;
+
 /// Fixed-memory step S9c -- the multicast reply backing of the `session-slot`
 /// profile: a queue of at most `MAX_MULTICAST_REPLIES` replies, which REFUSES the reply it
 /// has no room for and COUNTS it, as the heap form above does with the same bound. The session
@@ -561,13 +579,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
     )
 ))]
 pub struct MulticastReplyQueue {
-    items: RefCell<
-        wz_session_core::bounded::BoundedVec<
-            OwnedSend,
-            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
-            wz_session_core::bounded::Lent,
-        >,
-    >,
+    items: RefCell<ReplyEntries>,
     dropped: core::cell::Cell<u32>,
     /// The most replies the queue holds (`MAX_MULTICAST_REPLIES`), never more than its entries:
     /// what the creator of the session resolved ([`Self::limit_to`]), the build's value until it
@@ -602,7 +614,7 @@ unsafe impl Sync for MulticastReplyQueue {}
 ))]
 impl MulticastReplyQueue {
     /// The entries a session's open reserves for the queue: the build's `MAX_MULTICAST_REPLIES`.
-    pub const ENTRIES: usize = wz_session_core::caps::MAX_MULTICAST_REPLIES;
+    pub const ENTRIES: usize = ReplyEntries::ROWS;
 
     /// The bytes the open reserves for [`Self::ENTRIES`] entries, as its arena lends them: what
     /// the session's statement of its memory counts for the queue. `None` past the address space.
@@ -613,13 +625,7 @@ impl MulticastReplyQueue {
     /// An empty queue over `entries`, the rows the session's open reserved for its replies,
     /// held to the build's `MAX_MULTICAST_REPLIES`: a reply past the entries lent, or past the
     /// quota, is refused and counted.
-    pub fn over(
-        entries: wz_session_core::bounded::BoundedVec<
-            OwnedSend,
-            { wz_session_core::caps::MAX_MULTICAST_REPLIES },
-            wz_session_core::bounded::Lent,
-        >,
-    ) -> Self {
+    pub fn over(entries: ReplyEntries) -> Self {
         Self {
             items: RefCell::new(entries),
             dropped: core::cell::Cell::new(0),

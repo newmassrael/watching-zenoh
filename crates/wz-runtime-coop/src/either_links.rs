@@ -842,6 +842,19 @@ where
         }
     }
 
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        match self {
+            Self::Left(links) => links.hold_interfaces_to(bounds),
+            Self::Right(links) => links.hold_interfaces_to(bounds),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.hold_interfaces_to(bounds);
+                both.program.hold_interfaces_to(bounds);
+            }
+        }
+    }
+
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {
         match self {

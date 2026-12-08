@@ -169,6 +169,10 @@ pub(crate) struct WrappedShape<N: CountKind> {
     pub(crate) owner_waits: bool,
     pub(crate) tx_slots: usize,
     pub(crate) tx_capacity: usize,
+    /// The most every link keeps of the interfaces its stack names
+    /// (`SessionLinks::hold_interfaces_to`).
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -206,6 +210,8 @@ impl<N: CountKind> Default for WrappedShape<N> {
             owner_waits: false,
             tx_slots: 0,
             tx_capacity: 0,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -230,6 +236,8 @@ impl<N: CountKind> WrappedShape<N> {
             owner_waits: self.owner_waits,
             tx_slots: self.tx_slots,
             tx_capacity: self.tx_capacity,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: self.interfaces,
         }
     }
 
@@ -251,6 +259,8 @@ impl<N: CountKind> WrappedShape<N> {
             if self.owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(self.interfaces);
             link
         })?;
         Ok(T::opened(placed))

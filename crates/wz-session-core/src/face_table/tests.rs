@@ -204,6 +204,47 @@ fn the_dial_roles_place_is_kept_until_the_table_goes() {
     );
 }
 
+/// The first free place past the dial role's is where a face taken beside it goes: the dial role's
+/// place is never handed out, even free, a held place is passed over, a place let go is handed out
+/// again, and a table every place of which is held hands out none. Turned red by a search that
+/// starts at the dial role's place or hands out a held one (`FaceTable::first_free_place`).
+#[test]
+fn the_first_free_place_past_the_dial_roles_is_handed_out() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3>::over(store);
+    assert_eq!(
+        table.first_free_place(),
+        Some(1),
+        "the dial role's place is not handed out, even free"
+    );
+    assert_eq!(
+        put(&mut table, 0, FaceKind::Dial, 10, &dropped),
+        (true, true)
+    );
+    assert_eq!(
+        put(&mut table, 1, FaceKind::Taken, 11, &dropped),
+        (true, true)
+    );
+    assert_eq!(
+        table.first_free_place(),
+        Some(2),
+        "a held place is passed over"
+    );
+    assert_eq!(
+        put(&mut table, 2, FaceKind::Taken, 12, &dropped),
+        (true, true)
+    );
+    assert_eq!(table.first_free_place(), None, "every place is held");
+    assert!(table.let_go(1));
+    assert_eq!(
+        table.first_free_place(),
+        Some(1),
+        "a place let go is handed out again"
+    );
+}
+
 /// A table every place of which is held refuses a take at each place, past them too, and runs no
 /// maker, so the parts a maker would have moved in stay the caller's. The CONTROL is the same take
 /// once a place is free. Turned red by a take that runs its maker for a held place
@@ -663,6 +704,54 @@ fn a_peers_changes_are_told_in_order_and_a_gone_peer_waits_for_its_departure() {
     assert!(
         !table.depart_peer(1, a, &*plane),
         "a key of a peer that went names nothing"
+    );
+}
+
+/// Every peer of a face whose session ended goes: where something can watch the faces, each
+/// departure is held untold and its row kept until it is told; where nothing can, each row is
+/// freed at once. Another face's peers stay. Turned red by a peer left standing, a departure not
+/// held where something watches, or a row kept where nothing does (`FaceTable::peers_went`).
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+#[test]
+fn a_faces_peers_all_go_held_untold_where_watched_and_freed_where_not() {
+    use crate::face_plane::{FacePlane, UntoldChange};
+    use crate::plane_lock::StdLocks;
+    // SAFETY: the box's place is valid for writes of the plane, which stays there.
+    let plane: alloc::boxed::Box<FacePlane<StdLocks>> =
+        crate::plane_lock::boxed_at(|at| unsafe { FacePlane::init_at(at) });
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 3>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(1, facts(1)).expect("a free row");
+    let b = table.add_peer(1, facts(2)).expect("a free row");
+    let c = table.add_peer(2, facts(3)).expect("a free row");
+    table.peers_went(1, &*plane);
+    assert!(
+        table.peers_of(1).next().is_none(),
+        "every peer of the face went"
+    );
+    assert!(table.peer(a).is_none() && table.peer(b).is_none());
+    assert_eq!(
+        table.peer(c).map(|facts| facts.addr.port()),
+        Some(3),
+        "another face's peer stays"
+    );
+    assert!(
+        matches!(table.take_peer_untold(a), Some((UntoldChange::Went(()), _))),
+        "a departure held untold where something watches"
+    );
+    assert!(matches!(
+        table.take_peer_untold(b),
+        Some((UntoldChange::Went(()), _))
+    ));
+    table.peers_went(2, &());
+    assert!(table.peers_of(2).next().is_none());
+    assert!(
+        table.take_peer_untold(c).is_none(),
+        "where nothing can watch, the row is freed at once"
     );
 }
 

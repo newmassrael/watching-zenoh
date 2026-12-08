@@ -753,19 +753,14 @@ pub trait ByteBacking: fmt::Debug {
 }
 
 /// The operations a row needs of the key a [`Storage`] policy keeps ([`Storage::Key`]): it reads
-/// as its text, and a clone of it is the same key for another row.
-pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> {
+/// as its text, a clone of it is the same key for another row, and two keys are equal exactly when
+/// their texts are: where the policy's keys are shared ones, by being one key.
+pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> + PartialEq {
     /// The bytes the key is a view of, as the policy holds them.
     type Bytes: ByteBacking;
 
     /// The key's text.
     fn as_str(&self) -> &str;
-
-    /// The key whose text `bytes` are.
-    ///
-    /// # Safety
-    /// `bytes` hold a whole `str`: the policy made them from one.
-    unsafe fn of_text(bytes: Self::Bytes) -> Self;
 
     /// The key of the session's key arena this is, when the policy keeps its keys there: what a
     /// holder that reads the key past the call may hold a count of
@@ -787,27 +782,56 @@ pub enum KeyUnkept {
     NoRoom,
 }
 
+/// What a policy finds of a text before any key of it is made ([`KeyMaker::lookup`]): what a find
+/// of the text's row compares each row's key with, and the key a new row of the text holds when
+/// the policy keeps one already.
+pub trait KeyFound<K> {
+    /// Whether `key`, a row's, is a key of the text looked up.
+    fn holds(&self, key: &K) -> bool;
+
+    /// Whether no row holds the text: the policy's keys are shared ones and none is of it.
+    fn held_by_none(&self) -> bool;
+
+    /// The key the policy keeps of the text already, for a new row to hold; `None` where one is
+    /// to be made.
+    fn into_kept(self) -> Option<K>;
+}
+
+/// The text itself, as a policy whose keys are each their own copy of their text looks it up:
+/// a row of it holds that text, and a new row makes its own copy.
+impl<K: KeyBacking> KeyFound<K> for &str {
+    fn holds(&self, key: &K) -> bool {
+        KeyBacking::as_str(key) == *self
+    }
+
+    fn held_by_none(&self) -> bool {
+        false
+    }
+
+    fn into_kept(self) -> Option<K> {
+        None
+    }
+}
+
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
 pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
-    /// `bytes` as a row keeps them, or why they are not kept: nothing is ever cut short. The one
-    /// entry of what the policy keeps: a key is its text's bytes so kept ([`Self::key`]), and
-    /// bytes no one reads as text are kept as they are, under the same bounds.
+    /// `bytes` no one reads as text (a schema) as a row keeps them, or why they are not kept:
+    /// nothing is ever cut short. Never a key: a key is made by [`Self::key`] alone, under the
+    /// same bounds.
     fn bytes(&self, bytes: &[u8]) -> Result<K::Bytes, KeyUnkept>;
 
-    /// `text` as a row keeps it as a key, or why it is not kept: its bytes, kept as
-    /// [`Self::bytes`] keeps them, read as the text they were made from.
-    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
-        let bytes = self.bytes(text.as_bytes())?;
-        // SAFETY: the bytes are `text`'s, a whole `str`.
-        Ok(unsafe { K::of_text(bytes) })
-    }
+    /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
+    /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
+    /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
+    /// made of bytes kept for something else.
+    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
-    /// [`Self::key`], sharing the key a holder of the same text keeps already where the policy's
-    /// keys are shared ones: a row of the session's own declarations takes no second block for a
-    /// text its session holds. The policies whose key is its own text keep it again.
-    fn shared(&self, text: &str) -> Result<K, KeyUnkept> {
-        self.key(text)
-    }
+    /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
+    /// each row's key as the policy's keys are compared, and by nothing else.
+    type Found<'t>: KeyFound<K>;
+
+    /// What a row of `text` holds, found and not made: taking no room and refusing nothing.
+    fn lookup<'t>(&self, text: &'t str) -> Self::Found<'t>;
 }
 
 /// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
@@ -835,11 +859,6 @@ impl KeyBacking for String {
     fn as_str(&self) -> &str {
         String::as_str(self)
     }
-
-    unsafe fn of_text(bytes: Vec<u8>) -> Self {
-        // SAFETY: the caller's: the bytes are a whole `str`'s.
-        unsafe { String::from_utf8_unchecked(bytes) }
-    }
 }
 
 impl<const N: usize> KeyBacking for heapless::String<N> {
@@ -848,17 +867,22 @@ impl<const N: usize> KeyBacking for heapless::String<N> {
     fn as_str(&self) -> &str {
         heapless::String::as_str(self)
     }
-
-    unsafe fn of_text(bytes: heapless::Vec<u8, N>) -> Self {
-        // SAFETY: the caller's: the bytes are a whole `str`'s.
-        unsafe { heapless::String::from_utf8_unchecked(bytes) }
-    }
 }
 
 #[cfg(feature = "alloc")]
 impl KeyMaker<String> for InlineKeys {
     fn bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, KeyUnkept> {
         Ok(bytes.to_vec())
+    }
+
+    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
+        Ok(String::from(text))
+    }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
     }
 }
 
@@ -867,6 +891,18 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         let mut held = heapless::Vec::new();
         push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
+    }
+
+    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
+        let mut held = heapless::String::new();
+        held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
+        Ok(held)
+    }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
     }
 }
 
@@ -1681,6 +1717,9 @@ pub struct PinnedCalls<T, const N: usize> {
 }
 
 impl<T, const N: usize> PinnedCalls<T, N> {
+    /// The calls the room holds, read off its type: what a bound derived from the storage reads.
+    pub const ROWS: usize = N;
+
     /// No calls, with nothing of the rows written.
     #[inline(always)]
     pub fn new() -> Self {
@@ -1853,6 +1892,10 @@ impl<T, const N: usize> BoundedVec<T, N, Profile> {
 }
 
 impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
+    /// The rows the list is sized for, read off its type: what a bound derived from the storage
+    /// reads.
+    pub const ROWS: usize = N;
+
     /// The declared logical capacity `N`. Advisory on `Heap` (AP may exceed
     /// it); the hard limit `push` enforces on [`Static`]; on [`Lent`] the ceiling of the rows the
     /// table was lent, which `push` enforces.
@@ -2368,6 +2411,9 @@ pub trait VecColumn<T> {
     /// its span ([`Described::SET_COLUMN`]).
     const LINE_AT: usize;
 
+    /// The rows the column is lent at most: what a description of it lends it.
+    const ROWS: usize;
+
     /// A column of no rows.
     fn empty() -> Self;
 
@@ -2408,6 +2454,7 @@ impl<T, const N: usize, P: SeqsGrow> VecColumn<T> for BoundedVec<T, N, P> {
     where
         Self: 'a;
     const LINE_AT: usize = core::mem::offset_of!(Self, inner);
+    const ROWS: usize = N;
 
     fn empty() -> Self {
         Self::default()
@@ -2466,6 +2513,7 @@ impl<T, const N: usize> VecColumn<T> for SpanVec<T, N> {
     where
         Self: 'a;
     const LINE_AT: usize = core::mem::offset_of!(Self, span);
+    const ROWS: usize = N;
 
     fn empty() -> Self {
         Self {

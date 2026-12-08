@@ -109,7 +109,7 @@
 //!
 //! A session holds the dial role's face, a face for each group it joins and as many faces besides
 //! as `max_faces` admits, each a link it attaches or accepts, one still in its handshake among them
-//! (`Core::accept_face` counts it against `max_faces`): the plan lends a set of a face's tables for
+//! (`AddedFaces::take_face` counts it against `max_faces`): the plan lends a set of a face's tables for
 //! each of those and no more. The dial role's face is lent its set and its link's buffers only
 //! when the session dials (`dials`): one that only listens or only joins groups never gives that
 //! face a link or a peer, so the face holds a set of no rows and the session one link fewer. One

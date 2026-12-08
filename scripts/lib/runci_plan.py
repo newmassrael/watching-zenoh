@@ -104,6 +104,10 @@ states the lane's dependence on it.
     has no skip), which the runner image or an apt step of that job provides.
     No tree file states those per lane, so they are written here, each with
     the lane's own failure sentence.
+  * `tools: ["kconfiglib"]`: a lane whose function runs
+    `scripts/provision-kconfiglib.sh` (`KCONFIG_PROVISIONER`), or that runs it
+    by another way (`LANE_TOOLS`). The tool's entry in bx.toml carries the
+    system package making its venv takes, so the lane asks no package itself.
 
 The packages a job's apt steps install are NOT read as requirements. Measured
 2026-11-07: read that way, 177 of 180 units asked for packages, and every
@@ -289,12 +293,19 @@ RO_TREE_SANDBOX = "scripts/lib/read-only-tree.sh"
 # The offline build of Layer C1ob (`offline_build.py --build`): a bwrap user, network and pid
 # namespace with no sudo fallback, which is what the netns sandbox capability tests.
 OFFLINE_BUILD_SANDBOX = "scripts/lib/offline_build.py --build"
-# The pinned Kconfig interpreter's provisioner, and what a lane that runs it asks: the venv it
-# installs kconfiglib into, which Ubuntu's python3 lacks (`ensurepip is not available`, measured
-# on a build machine 2026-10-30). Read off the lane's function, a line that runs it and is no
-# comment, so a lane that starts provisioning asks for the package in the same edit.
+# The pinned Kconfig interpreter's provisioner, and what a lane that runs it asks: the bx tool the
+# same script installs (`[tools.kconfiglib]` of bx.toml). The lane makes its own venv in its
+# checkout and does not import the tool's copy; it asks the tool because the tool's entry carries
+# what making a venv takes, `python3-venv` (Ubuntu's python3 lacks `ensurepip`, measured on a
+# build machine 2026-10-30), so a machine that holds the tool made a venv with this script and
+# can again, and a machine that lacks it is not given the lane. A store tool is keyed by its
+# version and install inputs, so asking it ties the lane to no machine (a class-D lane may ask
+# it, `lanes_gate.py`), where a system package would. Read off the lane's function, a line that
+# runs it and is no comment, so a lane that starts provisioning asks for the tool in the same edit;
+# `--check` holds the tool's entry to the packages (`asked_tool_findings`).
 KCONFIG_PROVISIONER = re.compile(r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib\.sh\b", re.M)
-KCONFIG_PACKAGES = ("python3-venv",)
+KCONFIG_TOOL = "kconfiglib"
+KCONFIG_TOOL_PACKAGES = ("python3-venv",)
 
 # Programs a lane fails without because its HOSTED JOB arms it, so no arming in run-ci.sh says so
 # and the census cannot (see the docstring). Each entry quotes the lane's failure sentence.
@@ -362,9 +373,7 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "C1bnl": ["c++", "cmake", "curl"],
 }
 
-# Packages a lane refuses to run without that are no program and that its function does not say:
-# a lane whose function runs the Kconfig provisioner asks its venv by `KCONFIG_PROVISIONER`, and
-# the lanes below that provision it by another way name the package here.
+# Packages a lane refuses to run without that are no program and that its function does not say.
 LANE_PACKAGES: dict[str, list[str]] = {
     # C1ob: bindgen loads libclang while librocksdb-sys's build script runs, and the bundle
     # `ap-demo` fails there without it (`deploy/offline-build.json`, tool `libclang`).
@@ -372,15 +381,24 @@ LANE_PACKAGES: dict[str, list[str]] = {
     # C1p32: `cc -m32` builds and links the i686 target only with the compiler's 32-bit mode and
     # C library.
     "C1p32": ["gcc-multilib"],
-    # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
-    # resolves (`scripts/lib/verify_plan.py`), which they provision as E does; the C programs of
-    # Vtsan and Vasan build the pico headers through zenoh-pico-sys, whose bindgen loads libclang.
-    "Vcov": ["python3-venv"],
-    "Vtsan": ["libclang-dev", "python3-venv"],
-    "Vasan": ["libclang-dev", "python3-venv"],
+    # Vtsan, Vasan: their C programs build the pico headers through zenoh-pico-sys, whose bindgen
+    # loads libclang.
+    "Vtsan": ["libclang-dev"],
+    "Vasan": ["libclang-dev"],
     # C1bnl: that engine is built with its five codecs and links them (`CODECS` in
     # `scripts/lib/rocksdb_engine.py`), as the hosted job's package list provides them.
     "C1bnl": ["libbz2-dev", "liblz4-dev", "libsnappy-dev", "libzstd-dev", "zlib1g-dev"],
+}
+
+# Tools of bx.toml (`[tools.<name>]`) a lane asks by name that its function does not say: a lane
+# whose function runs the Kconfig provisioner asks its tool by `KCONFIG_PROVISIONER`, and the
+# lanes below run it by another way.
+LANE_TOOLS: dict[str, list[str]] = {
+    # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
+    # resolves (`scripts/lib/verify_plan.py`), which `scripts/verify.sh` provisions for them.
+    "Vcov": [KCONFIG_TOOL],
+    "Vtsan": [KCONFIG_TOOL],
+    "Vasan": [KCONFIG_TOOL],
 }
 
 
@@ -472,27 +490,30 @@ class Asks:
     needs: list[str] = field(default_factory=list)
     packages: list[str] = field(default_factory=list)
     capabilities: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
 
 
 def lane_asks(text: str, commands: dict[str, list[str]],
-              packages_by_lane: dict[str, list[str]] | None = None) -> dict[str, Asks]:
-    """What each lane asks of a machine, read from its function, the census and the two tables."""
+              packages_by_lane: dict[str, list[str]] | None = None,
+              tools_by_lane: dict[str, list[str]] | None = None) -> dict[str, Asks]:
+    """What each lane asks of a machine, read from its function, the census and the tables."""
     out: dict[str, Asks] = {}
     for lane, body in lane_bodies(text).items():
         needs = set(commands.get(lane, []))
         packages: set[str] = set((packages_by_lane or {}).get(lane, []))
+        tools: set[str] = set((tools_by_lane or {}).get(lane, []))
         for flag in census.armings(body):
             progs, pkgs = census.requirements(flag)
             needs.update(progs)
             packages.update(pkgs)
+        if KCONFIG_PROVISIONER.search(body):
+            tools.add(KCONFIG_TOOL)
         # The read-only checkout of Layer Ero (`RO_TREE_SANDBOX`) is a bwrap user namespace on
         # a machine without sudo, a subset of what the netns sandbox capability tests, so a
         # machine that passes that test can mount it.
-        if KCONFIG_PROVISIONER.search(body):
-            packages.update(KCONFIG_PACKAGES)
         sandboxed = SANDBOX in body or RO_TREE_SANDBOX in body or OFFLINE_BUILD_SANDBOX in body
         caps = [SANDBOX_CAPABILITY] if sandboxed else []
-        out[lane] = Asks(sorted(needs), sorted(packages), caps)
+        out[lane] = Asks(sorted(needs), sorted(packages), caps, sorted(tools))
     return out
 
 
@@ -568,14 +589,42 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
     return merged
 
 
-def tool_needed_by(bx: str, tool: str) -> list[str] | None:
-    """The `needed_by` strings of `[tools.<tool>]` in the text of bx.toml, `None` when it has no
-    such table. bx's own reader takes every value on one line, so the one line is read here too."""
+def tool_list(bx: str, tool: str, key: str) -> list[str] | None:
+    """The strings of the list `key` of `[tools.<tool>]` in the text of bx.toml, `None` when it
+    has no such table. bx's own reader takes every value on one line, so the one line is read here
+    too."""
     table = re.search(rf"(?ms)^\[tools\.{re.escape(tool)}\]\n(.*?)(?=^\[|\Z)", bx)
     if table is None:
         return None
-    line = re.search(r"(?m)^needed_by\s*=\s*\[(.*)\]\s*$", table.group(1))
+    line = re.search(rf"(?m)^{re.escape(key)}\s*=\s*\[(.*)\]\s*$", table.group(1))
     return re.findall(r'"([^"]*)"', line.group(1)) if line else []
+
+
+def tool_needed_by(bx: str, tool: str) -> list[str] | None:
+    """The `needed_by` strings of `[tools.<tool>]` (`tool_list`)."""
+    return tool_list(bx, tool, "needed_by")
+
+
+def asked_tool_findings(units: list[dict], bx: str) -> list[str]:
+    """Where a unit's `tools` and bx.toml part: a tool a unit asks by name that has no table, which
+    no machine can be given, and a Kconfig tool whose `packages` lack what its askers ask it for
+    (`KCONFIG_TOOL_PACKAGES`), so a machine holding it need not be able to make their venv."""
+    askers: dict[str, list[str]] = {}
+    for u in units:
+        for tool in u.get("tools", []):
+            askers.setdefault(tool, []).append(u["name"])
+    found: list[str] = []
+    for tool, names in sorted(askers.items()):
+        packages = tool_list(bx, tool, "packages")
+        if packages is None:
+            found.append(f"unit(s) {', '.join(names)} ask tool {tool}, and {BX_TOML} has no "
+                         f"[tools.{tool}]")
+        elif tool == KCONFIG_TOOL:
+            lacking = [p for p in KCONFIG_TOOL_PACKAGES if p not in packages]
+            if lacking:
+                found.append(f"unit(s) {', '.join(names)} ask tool {tool} for the venv they provision, "
+                             f"and the packages of [tools.{tool}] of {BX_TOML} lack {', '.join(lacking)}")
+    return found
 
 
 def upstream_rust_findings(hosted: dict[str, Hosted], needed_by: list[str] | None) -> list[str]:
@@ -755,7 +804,7 @@ def unit(lane: str, asks: Asks, part: str | None = None) -> dict:
         "argv": argv,
         "exclusive": [EXCLUSIVE],
     }
-    for key in ("needs", "packages", "capabilities"):
+    for key in ("needs", "packages", "capabilities", "tools"):
         if getattr(asks, key):
             u[key] = list(getattr(asks, key))
     return u
@@ -769,16 +818,19 @@ def plan(
     packages_by_lane: dict[str, list[str]] | None = None,
     parted: dict[str, tuple[str, list[str]]] | None = None,
     parts: dict[str, list[str]] | None = None,
+    tools_by_lane: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     """The units. Raises on a lane the workflow does not run: its unit would have nothing to
     say how the hosted job runs it (`unwired_lane_lint.py` holds the same set). Raises too on
-    a `commands`, `packages_by_lane` or `parted` entry for a lane the table no longer has, which
-    would ask nothing of anyone, and on a parted lane whose parts cannot be planned (`read_parts`)
-    or whose function never reads its key. Their defaults are the tables above. `parts` holds
+    a `commands`, `packages_by_lane`, `tools_by_lane` or `parted` entry for a lane the table no
+    longer has, which would ask nothing of anyone, and on a parted lane whose parts cannot be
+    planned (`read_parts`) or whose function never reads its key. Their defaults are the tables
+    above. `parts` holds
     the parts a caller already read (`read_parts`) for a lane of `parted`, which its lister then
     does not list again."""
     commands = lane_commands() if commands is None else commands
     packages_by_lane = LANE_PACKAGES if packages_by_lane is None else packages_by_lane
+    tools_by_lane = LANE_TOOLS if tools_by_lane is None else tools_by_lane
     parted = PARTED_LANES if parted is None else parted
     ids = lanes(text)
     if only is not None:
@@ -790,7 +842,8 @@ def plan(
     if unwired:
         raise ValueError(f"lane(s) no step of {' or '.join(map(str, HOSTED_WORKFLOWS))} runs: "
                          f"{', '.join(unwired)}")
-    stale = sorted((set(commands) | set(packages_by_lane) | set(parted)) - set(lanes(text)))
+    stale = sorted((set(commands) | set(packages_by_lane) | set(tools_by_lane) | set(parted))
+                   - set(lanes(text)))
     if stale:
         raise ValueError(f"a lane table of this planner names lane(s) the dispatch table no longer "
                          f"has: {', '.join(stale)}")
@@ -799,7 +852,7 @@ def plan(
     if deaf:
         raise ValueError(f"lane(s) whose function never reads its part key, so that every part's unit "
                          f"would run the whole lane: {', '.join(deaf)}")
-    asks = lane_asks(text, commands, packages_by_lane)
+    asks = lane_asks(text, commands, packages_by_lane, tools_by_lane)
     units: list[dict] = []
     for i in ids:
         if i in parted:
@@ -885,19 +938,19 @@ def selftest() -> int:
     commands = {"A": ["gh"]}
     packages = {"A": ["python3-venv"]}
     cases = 0
-    got = [u["name"] for u in plan(table, None, hosted, commands, {}, {})]
+    got = [u["name"] for u in plan(table, None, hosted, commands, {}, {}, tools_by_lane={})]
     assert got == ["A", "C1"], f"the table reads {got}, want ['A', 'C1'] (comment and indented lines are not lanes)"
     cases += 1
-    u = plan(table, ["C1"], hosted, commands, {}, {})[0]
+    u = plan(table, ["C1"], hosted, commands, {}, {}, tools_by_lane={})[0]
     assert u["argv"] == ["python3", "scripts/lib/runci_plan.py", "--layer", "C1"], u
     assert u["exclusive"] == [EXCLUSIVE], u
     cases += 1
-    a_unit, c1_unit = plan(table, None, hosted, commands, packages, {})
+    a_unit, c1_unit = plan(table, None, hosted, commands, packages, {}, tools_by_lane={"A": [KCONFIG_TOOL]})
     assert a_unit == {"name": "A", "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "A"],
                       "exclusive": [EXCLUSIVE], "needs": ["gh", "protoc"],
-                      "packages": ["libprotobuf-dev", "python3-venv"]}, (
+                      "packages": ["libprotobuf-dev", "python3-venv"], "tools": [KCONFIG_TOOL]}, (
         f"unit A is {a_unit}: its job-armed command, its arming's oracles from the census "
-        f"(a program by name, a file by its package) and the package the lane table gives it"
+        f"(a program by name, a file by its package), the package and the tool the lane tables give it"
     )
     assert c1_unit == {"name": "C1", "argv": ["python3", "scripts/lib/runci_plan.py", "--layer", "C1"],
                        "exclusive": [EXCLUSIVE], "capabilities": [SANDBOX_CAPABILITY]}, (
@@ -905,12 +958,13 @@ def selftest() -> int:
         f"of its job asks nothing (a job installs for all its lanes), nor another lane's package"
     )
     cases += 1
-    for stale_commands, stale_packages, what in (
-        ({"Gone": ["gh"]}, {}, "a command"),
-        ({}, {"Gone": ["python3-venv"]}, "a package"),
+    for stale_commands, stale_packages, stale_tools, what in (
+        ({"Gone": ["gh"]}, {}, {}, "a command"),
+        ({}, {"Gone": ["python3-venv"]}, {}, "a package"),
+        ({}, {}, {"Gone": [KCONFIG_TOOL]}, "a tool"),
     ):
         try:
-            plan(table, None, hosted, stale_commands, stale_packages, {})
+            plan(table, None, hosted, stale_commands, stale_packages, {}, tools_by_lane=stale_tools)
         except ValueError:
             cases += 1
         else:
@@ -954,17 +1008,41 @@ def selftest() -> int:
                 "run_layer K layer_k || overall=1\nrun_layer L layer_l || overall=1\n"
                 "run_layer M layer_m || overall=1\n")
     kc = lane_asks(kc_table, {}, {"M": ["zlib1g-dev"]})
-    assert kc["K"].packages == ["python3-venv"] and kc["L"].packages == ["python3-venv"], (
-        f"a lane that runs the provisioner asks {kc['K'].packages} and {kc['L'].packages}")
-    assert kc["M"].packages == ["zlib1g-dev"], (
-        f"a lane that names the provisioner in a comment asks {kc['M'].packages}")
+    assert kc["K"].tools == [KCONFIG_TOOL] and kc["L"].tools == [KCONFIG_TOOL], (
+        f"a lane that runs the provisioner asks the tools {kc['K'].tools} and {kc['L'].tools}")
+    cases += 1
+    # Red if a lane that provisions the interpreter asks the machine for its venv package itself:
+    # the tool's entry carries it, and a class-D lane may ask a tool, not a package.
+    assert kc["K"].packages == [] and kc["L"].packages == [], (
+        f"a lane that runs the provisioner asks the packages {kc['K'].packages} and {kc['L'].packages}")
+    assert kc["M"].packages == ["zlib1g-dev"] and kc["M"].tools == [], (
+        f"a lane that names the provisioner in a comment asks {kc['M'].packages} and {kc['M'].tools}")
+    cases += 1
+    # Red if a lane that provisions by another way loses the tool its table row gives it.
+    by_table = lane_asks(kc_table, {}, {}, {"M": [KCONFIG_TOOL]})
+    assert by_table["M"].tools == [KCONFIG_TOOL] and by_table["K"].tools == [KCONFIG_TOOL], by_table
+    cases += 1
+    # Red if a unit asks a tool bx.toml has no table for, or the Kconfig tool's entry stops carrying
+    # the venv package its askers ask it for, and `--check` says nothing.
+    kc_units = [{"name": "K", "tools": [KCONFIG_TOOL]}, {"name": "L", "tools": [KCONFIG_TOOL]}, {"name": "M"}]
+    carrying = f'[tools.{KCONFIG_TOOL}]\nversion = "1"\npackages = ["python3-venv"]\n\n[commands]\nx = "y"\n'
+    assert asked_tool_findings(kc_units, carrying) == [], asked_tool_findings(kc_units, carrying)
+    cases += 1
+    bare = carrying.replace('packages = ["python3-venv"]\n', "")
+    got = asked_tool_findings(kc_units, bare)
+    assert len(got) == 1 and "K, L" in got[0] and "lack python3-venv" in got[0], got
+    cases += 1
+    got = asked_tool_findings(kc_units, "[commands]\nx = \"y\"\n")
+    assert len(got) == 1 and f"has no [tools.{KCONFIG_TOOL}]" in got[0], got
+    cases += 1
+    assert asked_tool_findings([{"name": "M"}], "") == [], "a plan that asks no tool was refused"
     cases += 1
 
     def lister(source: str) -> dict[str, tuple[str, list[str]]]:
         return {"C1": ("WZ_C1_PART", [sys.executable, "-c", source])}
 
     a_unit, *c1_units = plan(table, None, hosted, commands, {},
-                             lister("print('p1 x y'); print(); print('p+2 z')"))
+                             lister("print('p1 x y'); print(); print('p+2 z')"), tools_by_lane={})
     assert [u["name"] for u in c1_units] == ["C1:p1", "C1:p+2"], (
         f"lane C1 in parts plans {c1_units}: one unit a part, in the listing's order, a blank line none"
     )
@@ -976,7 +1054,8 @@ def selftest() -> int:
     assert a_unit["name"] == "A" and "--part" not in a_unit["argv"], a_unit
     cases += 1
     # Red if parts a caller already read are listed again (this lister fails), or not used.
-    _, *given = plan(table, None, hosted, commands, {}, lister("import sys; sys.exit(3)"), {"C1": ["q1", "q2"]})
+    _, *given = plan(table, None, hosted, commands, {}, lister("import sys; sys.exit(3)"), {"C1": ["q1", "q2"]},
+                     tools_by_lane={})
     assert [u["name"] for u in given] == ["C1:q1", "C1:q2"], given
     cases += 1
     # Red if a body is not cut at the first column-0 brace after its own head, or a lane whose
@@ -992,7 +1071,7 @@ def selftest() -> int:
         ("print('p:1 x')", "a part name a unit cannot carry"),
     ):
         try:
-            plan(table, None, hosted, commands, {}, lister(source))
+            plan(table, None, hosted, commands, {}, lister(source), tools_by_lane={})
         except ValueError:
             cases += 1
         else:
@@ -1002,7 +1081,7 @@ def selftest() -> int:
         ({"A": ("WZ_A_PART", [sys.executable, "-c", "print('p1 x')"])}, "a lane that never reads its key"),
     ):
         try:
-            plan(table, None, hosted, commands, {}, parted)
+            plan(table, None, hosted, commands, {}, parted, tools_by_lane={})
         except ValueError:
             cases += 1
         else:
@@ -1028,9 +1107,9 @@ def selftest() -> int:
     )
     assert both["A"] == hosted["A"] and both["C1"] == hosted["C1"], "a second workflow changed the first one's lanes"
     with_n = table + "layer_n_x() {\n    :\n}\nrun_layer N layer_n_x || overall=1\n"
-    assert [u["name"] for u in plan(with_n, None, both, {}, {}, {})] == ["A", "C1", "N"]
+    assert [u["name"] for u in plan(with_n, None, both, {}, {}, {}, tools_by_lane={})] == ["A", "C1", "N"]
     try:
-        plan(with_n, None, hosted, {}, {}, {})
+        plan(with_n, None, hosted, {}, {}, {}, tools_by_lane={})
     except ValueError:
         pass
     else:
@@ -1152,13 +1231,13 @@ def selftest() -> int:
     bx_none = f"[tools.{UPSTREAM_RUST_TOOL}]\nneeded_by = []\n"
     push_job = {"steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
     rc, lines, _ = check_texts(runci_fx, [{"jobs": {"push": push_job}}], bx_none, decl_fx,
-                               tables=({}, {}, {}))
+                               tables=({}, {}, {}, {}))
     # Red if the plan of a lane no workflow runs is passed, or refused without naming the lane.
     assert rc == 2 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
     cases += 1
     nightly = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1pw"}]}
     rc, lines, passed = check_texts(runci_fx, [{"jobs": {"push": push_job}}, {"jobs": {"n": nightly}}],
-                                    bx_none, decl_fx, tables=({}, {}, {}))
+                                    bx_none, decl_fx, tables=({}, {}, {}, {}))
     # Red if the same plan with the lane's step in a workflow is refused.
     assert rc == 0 and not lines and passed.startswith("OK -- 2 unit(s)"), (rc, lines, passed)
     cases += 1
@@ -1205,17 +1284,18 @@ def check_texts(
     decl: str,
     only: list[str] | None = None,
     parts: dict[str, list[str]] | None = None,
-    tables: tuple[dict, dict, dict] | None = None,
+    tables: tuple[dict, dict, dict, dict] | None = None,
 ) -> tuple[int, list[str], str]:
     """`--check`'s verdict on the plan's texts: its status, each line it refuses with, and the line
-    it passes with. `parts` and `tables` (commands, packages, parted lanes) are `plan`'s."""
+    it passes with. `parts` and `tables` (commands, packages, parted lanes, tools) are `plan`'s."""
     hosted = hosted_runs(workflows)
-    commands, packages, parted = tables if tables is not None else (None, None, None)
+    commands, packages, parted, tools = tables if tables is not None else (None, None, None, None)
     try:
-        units = plan(runci, only, hosted, commands, packages, parted, parts)
+        units = plan(runci, only, hosted, commands, packages, parted, parts, tools)
     except ValueError as e:
         return 2, [str(e)], ""
     findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
+    findings += asked_tool_findings(units, bx)
     if findings:
         return 1, [f"FAIL -- {line}" for line in findings], ""
     entries, _ = lane_decl.parse(decl)

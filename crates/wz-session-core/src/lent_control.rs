@@ -131,15 +131,19 @@ pub(crate) const fn with_z(header: u8) -> u8 {
 #[cfg(feature = "codec-declare")]
 #[derive(Clone)]
 pub struct NamedKeyexpr {
-    body: crate::bounded::PlacedBytes<NAMED_KEYEXPR_BYTES>,
+    body: NamedBody,
 }
 
-/// The longest `ext_keyexpr` body a [`NamedKeyexpr`] holds: the inner header, a
-/// VLE id (at most nine bytes) and a suffix of at most
-/// [`crate::caps::MAX_KEYEXPR_BYTES`], the longest keyexpr a session keeps text
-/// for.
+/// The storage of a [`NamedKeyexpr`]'s `ext_keyexpr` body: the inner header, a VLE id (at most
+/// nine bytes) and a suffix of at most [`crate::caps::MAX_KEYEXPR_BYTES`], the longest keyexpr a
+/// session keeps text for.
 #[cfg(feature = "codec-declare")]
-pub const NAMED_KEYEXPR_BYTES: usize = NAMED_KEYEXPR_HEAD + crate::caps::MAX_KEYEXPR_BYTES;
+type NamedBody =
+    crate::bounded::PlacedBytes<{ NAMED_KEYEXPR_HEAD + crate::caps::MAX_KEYEXPR_BYTES }>;
+
+/// The longest `ext_keyexpr` body a [`NamedKeyexpr`] holds, its storage's bytes.
+#[cfg(feature = "codec-declare")]
+pub const NAMED_KEYEXPR_BYTES: usize = NamedBody::BYTES;
 
 /// The inner header and the longest VLE of a mapping id: the head of a [`NamedKeyexpr`]'s body.
 #[cfg(feature = "codec-declare")]

@@ -39,14 +39,24 @@ use crate::plane_lock::{LockFamily, Pending, Queued};
 /// The watchers a plane holds at once: one for each connectivity listener the session holds, of
 /// transports and of links, which is the most a program that declares a watch for each of its
 /// listeners asks for. A watch past them is refused.
-pub const MAX_WATCHERS: usize =
-    crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS + crate::caps::MAX_LINK_EVENTS_LISTENERS;
+pub const MAX_WATCHERS: usize = list_rows(core::marker::PhantomData::<WatcherSinks>);
+
+/// The watchers' sinks, each beside the id that stops it.
+type WatcherSinks = heapless::Vec<
+    (u64, FaceRowSink),
+    { crate::caps::MAX_TRANSPORT_EVENTS_LISTENERS + crate::caps::MAX_LINK_EVENTS_LISTENERS },
+>;
+
+/// The rows a heapless list holds, read off its type.
+const fn list_rows<T, const N: usize>(_: core::marker::PhantomData<heapless::Vec<T, N>>) -> usize {
+    N
+}
 
 /// The watchers, each under the id that stops it, in the order of their ids.
 struct Watchers {
     /// The id the last watcher was given, `0` before the first.
     last: u64,
-    sinks: heapless::Vec<(u64, FaceRowSink), MAX_WATCHERS>,
+    sinks: WatcherSinks,
 }
 
 /// What one place of the faces (a face's place in the face table, a member's row of a group)

@@ -279,12 +279,18 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::Described> DeclObserverPair<
         crate::bounded::RegionLines::EMPTY
             .set_handle::<P>(at.wrapping_add(core::mem::offset_of!(Self, rows)))
             .seq(
-                crate::bounded::set_column::<P, KeyedSink<D>>(decl, caps::MAX_DECL_OBSERVERS)
-                    .counted(crate::bounded::RowCount::DeclWatchers),
+                crate::bounded::set_column::<P, KeyedSink<D>>(
+                    decl,
+                    <Column<P, D> as VecColumn<KeyedSink<D>>>::ROWS,
+                )
+                .counted(crate::bounded::RowCount::DeclWatchers),
             )
             .seq(
-                crate::bounded::set_column::<P, KeyedSink<U>>(undecl, caps::MAX_DECL_OBSERVERS)
-                    .counted(crate::bounded::RowCount::DeclWatchers),
+                crate::bounded::set_column::<P, KeyedSink<U>>(
+                    undecl,
+                    <Column<P, U> as VecColumn<KeyedSink<U>>>::ROWS,
+                )
+                .counted(crate::bounded::RowCount::DeclWatchers),
             )
     }
 }

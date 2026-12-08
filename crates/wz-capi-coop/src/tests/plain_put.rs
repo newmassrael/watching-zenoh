@@ -573,7 +573,7 @@ fn way_with(
 /// A publisher's bare put moves no count its plan stands on (`PlanInputs`): the links, what the
 /// peers declared and the session's subscribers are as they were, so the plan its first put made
 /// stands for the next. Turned red by a put that counts a change of any of the three, or a hold
-/// that forgets a plan when none moved (`Core::publish_verdicts`).
+/// that forgets a plan when none moved (`Declarations::publish_verdicts`).
 #[test]
 fn a_bare_put_moves_nothing_its_plan_stands_on() {
     let router = Router::start(CatchAll::None);
@@ -1074,7 +1074,7 @@ fn filter_asking(engine: &Engine, key: &'static str, aggregate: Option<bool>) ->
 /// CONTROL is the filter on the same key that asks nothing, which the wider key opens under either
 /// value, so the closed filter is read after the declaration arrived. Turned red by a verdict that
 /// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
-/// read its policy (`Core::peers`), or a peer's tables that do not take a stamped answer for
+/// read its policy (`Declarations::peers`), or a peer's tables that do not take a stamped answer for
 /// one (`RemoteDeclPeer::interest_named`).
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {

@@ -248,12 +248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
             });
             spending.after_pass(now_us, wait);
-            let owing = core
-                .0
-                .engine
-                .transport
-                .links
-                .owing_waits(&core.0.session.faces);
+            let owing = core.0.engine.transport.links.owing_waits(&core.0.faces);
             drop(core);
             let left_us = spending.left_us();
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
@@ -271,11 +266,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(core) = self.live() else {
                 return out;
             };
-            core.0
-                .engine
-                .transport
-                .links
-                .write_owed_now(&core.0.session.faces);
+            core.0.engine.transport.links.write_owed_now(&core.0.faces);
             spending.spend_to(core.0.now_us());
             spent = spending.left_us() == 0;
             drop(core);

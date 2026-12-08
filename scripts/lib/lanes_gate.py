@@ -20,7 +20,9 @@ declaration nothing reads. Findings, each a word the reader can grep:
               this tree says the rule it is judged by), or is class D while its hosted
               job provisions something before it or the lane asks the machine for a program or a
               package (`runci_plan.py`'s requirements): such a verdict depends on the machine, which
-              a D key does not hold (RFC 0001 5.5)
+              a D key does not hold (RFC 0001 5.5). A tool of bx's store the lane asks by name
+              (`tools`) is no such ask: its entry is keyed by its version and install inputs,
+              and what building it takes from the system is the entry's `packages`, not the lane's
   CADENCE     a job of a hosted workflow runs a lane on another run than the lane's `cadence`
               says (a nightly lane on the push run, a push lane on the scheduled run only), or a
               job of a workflow that both a push and a schedule start does not say in its `if`
@@ -28,6 +30,12 @@ declaration nothing reads. Findings, each a word the reader can grep:
               night would repeat it or the push run would carry a nightly lane; or a schedule
               starts such a workflow too: its night is a dispatch with `NIGHT_INPUT`
               (night-dispatch.yml), and a scheduled run would run what no `if` names
+  MASK        a job of a hosted workflow whose lanes do not each give their own verdict: it has no
+              step `id: ready` before its first lane (the end of its prerequisites) or no
+              step that says, when a prerequisite failed, that none of its lanes ran; or a step from
+              its first lane to its last runs only if the steps before it passed, so a red of an
+              earlier lane would skip it and hide its own (each such step's `if` holds `LANE_IF`,
+              or a status rule of its own, `always()` or `failure()`)
 
 A nightly lane's verdict reaches the push runs too: ci.yml's `nightly-verdict` job prints each
 failed job of the newest finished scheduled run on the push run that follows it, so a nightly red
@@ -65,6 +73,13 @@ NIGHT_INPUT = "night"
 PUSH_RUN = f"(github.event_name != 'workflow_dispatch' || !inputs.{NIGHT_INPUT})"
 PUSH_ONLY = "github.event_name == 'push'"
 NIGHTLY_RUN = f"(github.event_name == 'workflow_dispatch' && inputs.{NIGHT_INPUT})"
+#: The step that ends a job's prerequisites (checkout, toolchains, caches): it passes only when
+#: every step before it did. Each step from the job's first lane to its last runs on it alone, so a
+#: lane gives its verdict whatever an earlier lane found, and none runs on a failed prerequisite.
+READY_ID = "ready"
+LANE_IF = f"!cancelled() && steps.{READY_ID}.outcome == 'success'"
+#: The `if` of the step that says no lane of the job ran because a prerequisite failed.
+NO_VERDICT_IF = f"!cancelled() && steps.{READY_ID}.outcome != 'success'"
 
 
 def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan.Hosted],
@@ -199,6 +214,39 @@ def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dic
     return out
 
 
+def _lane_steps(steps: list) -> list[int]:
+    """The indexes of the steps that run a lane, in the one form `runci_plan.LANE` reads."""
+    return [i for i, step in enumerate(steps) if isinstance(step, dict)
+            and any(runci_plan.LANE.match(raw.strip()) for raw in str(step.get("run") or "").splitlines())]
+
+
+def mask_findings(workflows: dict[str, dict]) -> list[str]:
+    """MASK findings of the hosted workflows (by path): see the module docstring."""
+    out: list[str] = []
+    for path, doc in workflows.items():
+        for name, job in (doc.get("jobs") or {}).items():
+            steps = (job or {}).get("steps") or [] if isinstance(job, dict) else []
+            lanes = _lane_steps(steps)
+            if not lanes:
+                continue
+            where = f"MASK {path} [{name}]"
+            ready = [i for i, s in enumerate(steps) if isinstance(s, dict) and s.get("id") == READY_ID]
+            if len(ready) != 1 or ready[0] > lanes[0]:
+                out.append(f"{where}: no one step `id: {READY_ID}` ends its prerequisites before its first lane")
+                continue
+            if not any(NO_VERDICT_IF in str((s or {}).get("if") or "") for s in steps[ready[0] + 1:lanes[0]]):
+                out.append(f"{where}: no step between `{READY_ID}` and its first lane says, when a prerequisite "
+                           f"failed, that none of its lanes ran (`if: ${{{{ {NO_VERDICT_IF} }}}}`)")
+            for i in range(lanes[0], lanes[-1] + 1):
+                cond = str((steps[i] or {}).get("if") or "")
+                if LANE_IF in cond or "always()" in cond or "failure()" in cond:
+                    continue
+                label = (steps[i] or {}).get("name") or f"step {i}"
+                out.append(f"{where}: {label!r} runs only if every step before it passed, so an earlier "
+                           f"lane's red would skip it; its `if` holds `{LANE_IF}`")
+    return out
+
+
 def _workflows(tree) -> dict[str, dict]:
     import yaml  # the planner reads the workflows with PyYAML too
 
@@ -225,10 +273,13 @@ def check(root: Path) -> int:
     if runci_text is None or decl_text is None:
         print(f"lanes_gate: FAIL -- {RUNCI} or {lane_decl.DECL_PATH} is not a tracked file", file=sys.stderr)
         return 1
-    asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
+    asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
+                                runci_plan.LANE_TOOLS)
     entries, _ = lane_decl.parse(decl_text)
     found = findings(runci_text, decl_text, tree, _hosted(tree), asks)
-    found += cadence_findings(entries, _workflows(tree))
+    workflows = _workflows(tree)
+    found += cadence_findings(entries, workflows)
+    found += mask_findings(workflows)
     for f in found:
         print(f"lanes_gate: {f}", file=sys.stderr)
     if found:
@@ -302,12 +353,17 @@ def selftest() -> int:
         e_asks = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet, {"B": runci_plan.Asks(["zenohd"])})
         # Red if the class-D machine rule is applied to an E lane too.
         expect("an E lane may ask the machine", e_asks == [], e_asks)
+        d_tool = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet,
+                          {"A": runci_plan.Asks(tools=[runci_plan.KCONFIG_TOOL])})
+        # Red if a tool of bx's store, keyed by its pin, is read as the machine's.
+        expect("a D lane may ask a tool of bx's store", d_tool == [], d_tool)
         sampled = _DECL.replace('class = "E"\nreason = "an oracle"\n',
                                 'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\nsample = { runs = 5, passes = 5 }\n')
         got = findings(_RUNCI, sampled, WorkTree(fx.root), quiet, none)
         # Red if the sample check refuses an S lane that writes its sample out.
         expect("an S lane that writes out its sample has no finding", got == [], got)
     cases += _selftest_cadence()
+    cases += _selftest_mask()
     print(f"lanes_gate selftest: {cases} cases pass")
     return 0
 
@@ -377,6 +433,50 @@ def _selftest_cadence() -> int:
         got = cadence_findings(entries, flows)
         if want != any(f.startswith("CADENCE") for f in got):
             raise AssertionError(f"lanes_gate selftest: cadence, {rule}: FAILED {got}")
+        cases += 1
+    return cases
+
+
+def _selftest_mask() -> int:
+    """The MASK rule over workflow fixtures; the number of cases."""
+    lane_if = f"${{{{ {LANE_IF} }}}}"
+    ready = {"name": "Prerequisites ready", "id": READY_ID, "run": "true"}
+    no_verdict = {"name": "No verdict", "if": f"${{{{ {NO_VERDICT_IF} }}}}", "run": "exit 1"}
+
+    def lane(lane_id: str, cond: str | None = lane_if) -> dict:
+        step = {"name": f"Layer {lane_id}", "run": f"bash scripts/run-ci.sh --layer {lane_id}"}
+        if cond is not None:
+            step["if"] = cond
+        return step
+
+    def flow(*steps: dict) -> dict:
+        return {"ci.yml": {"jobs": {"j": {"steps": [{"uses": "actions/checkout@v4"}, *steps]}}}}
+
+    clean = (ready, no_verdict, lane("A"), {"name": "build", "if": lane_if, "run": "make"}, lane("B"),
+             {"name": "upload", "run": "true"})
+    cases = 0
+    for flows, want, rule in (
+        (flow(*clean), False, "every lane and the build between them run on the prerequisites alone"),
+        ({"ci.yml": {"jobs": {"j": {"steps": [{"run": "true"}]}}}}, False, "a job of no lane owes nothing"),
+        (flow(*clean[:5], {"name": "margin", "if": "always()", "run": "true"}), False,
+         "a step after the last lane keeps its own rule"),
+        (flow(ready, no_verdict, lane("A"), {"name": "save", "if": "always() && x", "run": "true"}, lane("B")),
+         False, "a step of its own status rule between lanes"),
+        # Red if a lane that runs only after every earlier step passed is not named.
+        (flow(ready, no_verdict, lane("A"), lane("B", None)), True, "a lane on the default status rule"),
+        (flow(ready, no_verdict, lane("A"), lane("B", "${{ !cancelled() }}")), True,
+         "a lane that runs after a red lane but also after a failed prerequisite"),
+        # Red if a build between two lanes may still be skipped by the first lane's red.
+        (flow(ready, no_verdict, lane("A"), {"name": "build", "run": "make"}, lane("B")), True,
+         "a build between lanes on the default status rule"),
+        (flow(no_verdict, lane("A")), True, "no step ends the prerequisites"),
+        (flow(lane("A"), ready, no_verdict, lane("B")), True, "the prerequisites end after the first lane"),
+        # Red if a failed prerequisite could leave a job with no line saying that its lanes did not run.
+        (flow(ready, lane("A")), True, "no step says that no lane ran"),
+    ):
+        got = mask_findings(flows)
+        if want != any(f.startswith("MASK") for f in got):
+            raise AssertionError(f"lanes_gate selftest: mask, {rule}: FAILED {got}")
         cases += 1
     return cases
 

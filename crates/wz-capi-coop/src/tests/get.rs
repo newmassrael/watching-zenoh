@@ -1591,7 +1591,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 
 /// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
 /// before the get returns, in every form of the session: sent under the session's lock
-/// (`Core::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
+/// (`Replays::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
 /// so how the session takes its locks does not decide what a later operation finds. The link's
 /// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
 /// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and

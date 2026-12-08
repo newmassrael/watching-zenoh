@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # Stalled run watch -- a CI, Nightly, Platform or Mutation run that will never start is cancelled, so it stops
-# holding its concurrency group.
+# holding its concurrency group; a push job of CI that no runner takes is a red of the pool.
 #
 # ci.yml, nightly.yml and platform.yml run one run per ref at a time and queue the next behind it. A run that
 # stands `queued` with no job ever created holds the group for as long as it stands: on
@@ -10,7 +10,13 @@
 # six hours, four landings went ungraded and their reds surfaced together. What a stall is, and
 # why cancelling it loses nothing, is `scripts/lib/stalled_run_watch.py`'s docstring; whether a
 # run has materialised a job is read from its jobs (`hosted_pending_kind.py`), never from the
-# run's status word.
+# run's status word. A run the ordinary cancel refuses is not force-cancelled by the watch: it prints the
+# force-cancel it proposes, and ending a run that way waits for the owner's decision.
+#
+# A STARVED PUSH JOB. A job of a CI push run ready for longer than the script's `STARVED_MIN` with no
+# runner fails the watch, naming the job: the push run's verdict is bounded only while the push tier
+# gets runners when it is ready (docs/design/hosted-verdict-flow.md, 4). The bound and what it was
+# derived from are in the script.
 #
 # WHEN IT RUNS. When a run of CI, Nightly, Platform or Mutation on main is requested, and every 15
 # minutes.
@@ -48,7 +54,7 @@ concurrency:
 
 jobs:
   watch:
-    name: cancel runs queued with no job past their patience
+    name: cancel runs queued with no job past their patience, name starved push jobs
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:

@@ -180,7 +180,7 @@ pub(super) struct GroupSlot<
     /// row's type cannot be named here without every type of this module taking `L`.
     row_place: Cell<Option<RowPlaceRef<K, C, G>>>,
     /// What each join of the group is opened from, read once at the session's open
-    /// (`Core::plan_group`): the endpoint as written, the session's one copy of its text, which a
+    /// (`Groups::plan_group`): the endpoint as written, the session's one copy of its text, which a
     /// member's row is reported by too (`GroupEndpoints`). `None` before it is read, and for a
     /// group whose endpoint was refused.
     plan: core::cell::UnsafeCell<Option<GroupPlan>>,
@@ -650,7 +650,7 @@ pub(super) struct RowCells {
     meter: wz_session_core::interval_meter::BuildIntervalMeter,
     /// The group as the session's traffic policy judges it, where the session governs its groups
     /// (`govern-multicast`): written once by the join once its transport is placed
-    /// (`Core::join_group`), and empty otherwise.
+    /// (`GroupFaces::join_group`), and empty otherwise.
     #[cfg(feature = "access-acl-multicast")]
     governed: core::cell::OnceCell<super::ingress::GroupPeer>,
 }
@@ -1222,7 +1222,7 @@ impl<C: ClockSource, W: LinkWaits> Pace for ClockPace<C, W> {
 
 /// Where the open of a group stands until a join of it is joined: a join the stack refuses before
 /// any was joined, or one whose session ends at its first step (its link did not open), is judged
-/// as the open judges a group it could not join (`Core::group_refused`), and is tried again at
+/// as the open judges a group it could not join (`Groups::group_refused`), and is tried again at
 /// the pace of the open's persistence, counted from the group's first refusal, as a port is. A
 /// join is joined once its session went past its first step.
 #[derive(Clone, Copy, Debug)]
@@ -1283,7 +1283,7 @@ pub(super) struct GroupFace<
     /// When the group, whose session ended on its own, is joined again.
     rejoin_at_us: Option<u64>,
     /// Where the open of the group stands until a join of it is joined, carried from each join to
-    /// the join again that takes its place (`Core::upkeep_group`).
+    /// the join again that takes its place (`Groups::upkeep_group`).
     opening: GroupOpening,
     /// Whether the session passed the group over, its first join refused with nothing to try
     /// again: it is joined again no more, and holds no transport.
@@ -1334,7 +1334,7 @@ pub(super) struct GroupFace<
     keyexpr_ask_owed: Cell<bool>,
     /// Whether this join, a join of the group again, is still to ask the group for the tokens of
     /// the session's liveliness subscribers, which the read's turn asks once it holds the group's
-    /// row's send place (`Core::ask_group`).
+    /// row's send place (`Groups::ask_group`).
     #[cfg(feature = "liveliness")]
     liveliness_ask_owed: Cell<bool>,
     /// The generation a member's query is held and answered under (`queryable`).
@@ -1347,9 +1347,12 @@ pub(super) struct GroupFace<
     replies: GroupReplies<K, C, G, Abi>,
 }
 
-#[cfg(feature = "connectivity")]
-impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    super::Core<L, C, Abi>
+/// A group's face: made over the column of its join, and each of its members' rows.
+pub(super) trait GroupFaces<
+    L: super::CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>
 {
     /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
     /// it among its peers, as its row: the member's transport and its one link, labelled by the
@@ -1358,11 +1361,38 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
     /// know, as on the tokio engine's group over a program's stack); the kind of link its members
     /// are reached on is read off the endpoint the group's joins are opened from, and whether its
     /// transports are shared-memory ones off the config's group.
-    pub(super) fn member_row(
-        &self,
+    #[cfg(feature = "connectivity")]
+    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow;
+
+    /// Join the group the config states in row `row` as the face `face` names, whose tables the
+    /// registry holds at its place, where the read steps the group's session itself, each part
+    /// written where it lies by this one body: the stack joins the group; its transport, the
+    /// transmit state over it and the join's cells are placed in the group's row of the session's
+    /// table of groups; the session's parts are written in the session's place there, unopened;
+    /// and the join's own part and send part are given the row's pump `column`, lent by the holder
+    /// of the row's read slot, which opens the session where it lies once the stack said whether it
+    /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
+    /// open (`CoopEngine::first_group_steps`).
+    ///
+    /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
+    /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
+    /// join never writes over, and the stack is asked for nothing then; `OpenError::HeapRefused`
+    /// when the heap refused the group's batch.
+    fn join_group(
+        &mut self,
+        face: HeldFace,
         row: usize,
-        peer: &wz_session_core::face_table::PeerFacts,
-    ) -> FaceLinkRow {
+        column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+    where
+        C: Clone;
+}
+
+impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    GroupFaces<L, C, Abi> for super::EngineState<L, C, Abi>
+{
+    #[cfg(feature = "connectivity")]
+    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
         let endpoint = self
             .engine
             .groups
@@ -1379,31 +1409,16 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let group = EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX));
         FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm)
     }
-}
 
-impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    super::Core<L, C, Abi>
-{
-    /// Join the group the config states in row `row` as the face `face` names, whose tables the
-    /// registry holds at its place, where the read steps the group's session itself, each part
-    /// written where it lies by this one body: the stack joins the group; its transport, the
-    /// transmit state over it and the join's cells are placed in the group's row of the session's
-    /// table of groups; the session's parts are written in the session's place there, unopened;
-    /// and the join's own part and send part are given the row's pump `column`, lent by the holder
-    /// of the row's read slot, which opens the session where it lies once the stack said whether it
-    /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
-    /// open (`CoopEngine::first_group_steps`).
-    ///
-    /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
-    /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
-    /// join never writes over, and the stack is asked for nothing then; `OpenError::HeapRefused`
-    /// when the heap refused the group's batch.
-    pub(super) fn join_group(
+    fn join_group(
         &mut self,
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError> {
+    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+    where
+        C: Clone,
+    {
         use super::{EndpointAt, EndpointRefusal, OpenError, Refusal};
         type Stage<L, C> = GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>;
         #[cfg(all(
@@ -1416,7 +1431,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
         // join before left it; the config's one copy of the group, which no join copies; and the
-        // plan the group's joins are opened from, read once at the open (`Core::plan_group`).
+        // plan the group's joins are opened from, read once at the open (`Groups::plan_group`).
         let (Some(slot), Some(group), Some(plan)) = (
             self.engine.groups.slot(row),
             self.engine.config.groups.get(row),
@@ -1477,14 +1492,14 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // A member's query is held, and answered, under the group's own generation, as a link's
         // is under its; each join of the group is a generation of its own.
         #[cfg(feature = "queryable")]
-        let generation = self.session.plane.next_generation();
+        let generation = self.plane.next_generation();
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
         // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
         // row leaves once it finds the session closed, and the engine's drop leaves first
         // (`DirectFace::let_go_owned`), before the session's state, which owns the plane, is
         // dropped.
         #[cfg(feature = "queryable")]
-        let plane = unsafe { self.session.plane.share() };
+        let plane = unsafe { self.plane.share() };
         // A message the session puts on the group waits for room by running the session's tasks,
         // the group's among them, on the session's clock; where the read steps the group's session
         // itself, by the group's own write of its stage, on the same clock: the session's one pace.
@@ -1558,6 +1573,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 .set(super::ingress::GroupPeer::of(
                     &link,
                     plan.locator(),
+                    wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
                     self.engine.config.link_traffic_policy(),
                 ));
         }
@@ -1996,7 +2012,7 @@ impl<
     /// so none sends the group a JOIN it never joined; one it refused is built all the same, and
     /// its session ends at its open as a group whose link was lost (`GroupStep::opened`), so a
     /// join refused late is read as one that failed to open after the session's open returned,
-    /// once the session judged it (`Core::group_join_judged`).
+    /// once the session judged it (`Groups::group_join_judged`).
     fn join_under_way(&self) -> bool {
         self.seat_opening() == GroupOpen::UnderWay
     }
@@ -2091,7 +2107,7 @@ impl<
     }
 
     /// The stack refused the join of the group again when asked: one made before any was joined
-    /// is judged as the open judges it (`Core::group_refused`), not joined again at its old time.
+    /// is judged as the open judges it (`Groups::group_refused`), not joined again at its old time.
     pub(super) fn refused_again(&mut self) -> bool {
         if !self.opening.first {
             return false;
@@ -2303,7 +2319,7 @@ impl<
     /// its members' keyexprs, owed again here where the group is told keyexprs, and what the
     /// caller asks once this answers `true`, the tokens of the session's liveliness subscribers
     /// and the declarations its write filters ask for. Asked ahead of the asks, by the read's
-    /// turn (`Core::ask_group`).
+    /// turn (`Groups::ask_group`).
     pub(super) fn renew_asks(&self) -> bool {
         if !self.cells().asks_again.replace(false) {
             return false;
@@ -2755,7 +2771,7 @@ struct GroupReads<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: Engin
 /// The records of a group's replies, a set for each face, that the group's read hands out.
 pub(super) type GroupRecords<K, C, G, Abi> = FaceRecords<GroupReplies<K, C, G, Abi>, Abi>;
 
-/// Where a join of a group is given its row (`Core::join_group`), lent by the holder of the
+/// Where a join of a group is given its row (`GroupFaces::join_group`), lent by the holder of the
 /// group row's read slot: the place of the group's handles in the row's read column, whether they
 /// are written there, and the word of that row its session holds its due in.
 pub(super) struct GroupColumn<
@@ -3575,7 +3591,7 @@ impl<
 /// session's lock (`CoopEngine::group_step`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
-/// row's slot, and never moves: the group's first join gives it the row (`Core::join_group`), its
+/// row's slot, and never moves: the group's first join gives it the row (`GroupFaces::join_group`), its
 /// session opened in the group's place once the stack said whether it joined (`Self::seat`), a
 /// session that ended is let go of with the place kept (`Self::let_go`), and each join again
 /// builds its session in the same place (`Self::rejoin`). The place lies in the group's
@@ -3588,7 +3604,7 @@ pub(super) struct GroupPump<
 > {
     /// What the row holds for the group's life, whatever join it is at.
     row: GroupRowPart<K, C, G, Abi>,
-    /// What the join the row is at gave it (`Core::join_group`).
+    /// What the join the row is at gave it (`GroupFaces::join_group`).
     join: GroupJoinPart<K, C, G, Abi>,
     /// The join the row is at, until the stack said whether it joined the group: its session is
     /// built, and its send part handed out, then (`Self::seat`).
@@ -3642,7 +3658,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup, Abi: EngineCa
     }
 }
 
-/// The part of a group's session one join gives its row (`Core::join_group`): what the read notes
+/// The part of a group's session one join gives its row (`GroupFaces::join_group`): what the read notes
 /// each event against, and what each record is handed out with (the group's face, the sink of its
 /// replies, and the generation a member's query is answered under).
 struct GroupJoinPart<
@@ -4414,7 +4430,7 @@ pub(super) struct FilterAsk<'a> {
 }
 
 /// The ABI's form of a key the session's tables name `form` on the wire, for a group asked again
-/// for the declarations on a write filter's key (`Core::ask_filters_of`): the declaration's id
+/// for the declarations on a write filter's key (`Groups::ask_filters_of`): the declaration's id
 /// and the rest of the key by its length, read against the key handed beside it
 /// ([`WireKey::names_in`]), so the tables stay the one place the form lies and nothing of the key
 /// is copied.

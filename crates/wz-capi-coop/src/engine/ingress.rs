@@ -86,7 +86,7 @@ impl IngressRules {
         Abi: EngineCallbacks,
     >(
         &self,
-        core: &mut Core<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         face: HeldFace,
         context: &PeerContext<'_>,
         facts: &JudgedFacts<'_>,
@@ -106,7 +106,7 @@ impl IngressRules {
             .engine
             .transport
             .links
-            .face_mut(&mut core.session.faces, face.at())
+            .face_mut(&mut core.faces, face.at())
         else {
             return true;
         };
@@ -160,11 +160,13 @@ impl GroupPeer {
     /// The group a join over `transport` of the group `locator` names: a UDP group on the NIC its
     /// `#iface=` names (`group_subject`); a raw Ethernet group, which no link kind names, on a link
     /// its rules read as undetermined (`LinkSubject::UNKNOWN`), so a rule narrowed by protocol or
-    /// NIC holds it as one it cannot tell. Its sends are judged by the egress rules of `policy`,
-    /// the policy a link of the session judges its own by.
+    /// NIC holds it as one it cannot tell, and NICs past `interfaces`, the runtime's bounds, as
+    /// not told. Its sends are judged by the egress rules of `policy`, the policy a link of the
+    /// session judges its own by.
     pub(super) fn of<T: wz_runtime_coop::group_transport::GroupTransport + ?Sized>(
         transport: &T,
         locator: &wz_session_core::group_locator::GroupLocator,
+        interfaces: wz_session_core::link::InterfaceBounds,
         policy: Option<&SessionTrafficPolicy>,
     ) -> Self {
         let subject = match locator.udp() {
@@ -172,6 +174,7 @@ impl GroupPeer {
                 transport,
                 wz_session_core::link::LinkKind::Udp,
                 udp.iface(),
+                interfaces,
             ),
             None => LinkSubject::UNKNOWN,
         };
@@ -275,7 +278,7 @@ pub(super) fn admission<
     Abi: EngineCallbacks,
 >(
     rules: &IngressRules,
-    core: &mut Core<L, C, Abi>,
+    core: &mut EngineState<L, C, Abi>,
     face: HeldFace,
     facts: &JudgedFacts<'_>,
     peer: &dyn FacePeer,

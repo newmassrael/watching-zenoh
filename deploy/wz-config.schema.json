@@ -1545,6 +1545,44 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "LINK_INTERFACES": {
+              "description": "The network interfaces one link names as the ones its local address sits on, read from the stack once when the link is made (link-interfaces).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "LINK_INTERFACE_NAME_BYTES": {
+              "description": "The longest network interface name, in bytes, a link keeps among the interfaces it names (link-interfaces).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
             "MAX_FACES": {
               "description": "The faces a session that listens holds besides the one it dials: the links it accepts, those still in their handshake among them, and those it attaches.",
               "oneOf": [
@@ -1940,6 +1978,19 @@
               "x-zext-binding-heap": "open",
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "timing"
+            },
+            "SERIALIZE_QUOTA_BYTES": {
+              "description": "The most bytes the storage of one message's serialized values takes under the quota its session's limits state (`Quota::held_to`): a value written there by `serialize_into` whose encoding would pass what is left is refused whole, before a byte of it is written, and counted.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295,
+              "default": 0,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "message",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "none",
+              "x-zext-wire": "none"
             },
             "REPLAY_DEPTH_MAX": {
               "description": "The deepest replay a message may keep: how many of the frames it last sent, as they were sent, a publisher holds for a subscriber that arrives later and asks for them.",
