@@ -385,7 +385,7 @@ fn rest_until<const STOPS: bool>(io: &mut dyn SurveyIo, until_ms: u64, stop: &im
         if now_ms >= until_ms || (STOPS && stop()) {
             return;
         }
-        let mut ms = until_ms - now_ms;
+        let mut ms = until_ms.saturating_sub(now_ms);
         if STOPS {
             ms = ms.min(u64::from(STOP_LOOK_MS));
         }
@@ -462,7 +462,7 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     fn commit(&mut self) {
         self.hellos.commit();
         for hello in self.hellos.hellos().iter().skip(self.handed) {
-            self.handed += 1;
+            self.handed = self.handed.saturating_add(1);
             let asked = hello
                 .whatami
                 .is_some_and(|role| self.what & role.to_api() != 0);
