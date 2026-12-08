@@ -10,6 +10,9 @@
 //! `zext_object_pool_release` lets go with it: the doors are refused by name before the one and
 //! after the other.
 //!
+//! In a build that reads a document of the runtime limits the log's slots are stated below the
+//! build's value before the first object, and the ring is seen to hold that many.
+//!
 //! The build here keeps the default policy, `overwrite-oldest`, so the arms that need a full log
 //! to refuse (`drop-newest`) are the unit tests of `wz-node-time`, which name that policy.
 
@@ -22,6 +25,44 @@ use wz_capi_pico::event_log::{
 use wz_capi_pico::result::{ZEXT_ERR_PROCESS_NOT_OPEN, Z_ERR_NULL, Z_OK};
 use wz_capi_pico::{z_config_default, z_config_drop, z_config_move, z_owned_config_t};
 use wz_session_core::caps::EVENT_RING_SLOTS;
+
+/// The slots the log is opened with: the runtime limits lower them where the build reads a
+/// document of them, so the opening is seen to take the stated value and not the build's.
+fn slots() -> usize {
+    if cfg!(feature = "config-document") {
+        STATED_SLOTS
+    } else {
+        EVENT_RING_SLOTS
+    }
+}
+
+/// What the runtime limits state, below the build's value.
+const STATED_SLOTS: usize = 8;
+const _: () = assert!(STATED_SLOTS < EVENT_RING_SLOTS);
+
+/// State the log's slots in the runtime limits before the first object, and see the first object
+/// take them: a statement after it is refused.
+#[cfg(feature = "config-document")]
+unsafe fn state_the_slots() {
+    use wz_capi_pico::config_policy::zext_runtime_limits_apply_document;
+    use wz_capi_pico::result::Z_EINVAL;
+
+    let document = format!("{{ zext: {{ limits: {{ EVENT_RING_SLOTS: {STATED_SLOTS} }} }} }}");
+    let document = std::ffi::CString::new(document).unwrap();
+    assert_eq!(zext_runtime_limits_apply_document(document.as_ptr()), Z_OK);
+    first_object();
+    assert_eq!(
+        zext_runtime_limits_apply_document(document.as_ptr()),
+        Z_EINVAL,
+        "the first object took the limits"
+    );
+}
+
+/// A build that reads no document of the limits opens the log at the build's value.
+#[cfg(not(feature = "config-document"))]
+unsafe fn state_the_slots() {
+    first_object();
+}
 
 /// Make a config and drop it: the process's first object, which reserves the process's block and
 /// opens the instruments over it, and leaves no object held.
@@ -66,7 +107,7 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
     unsafe {
         // ARM 0: no first object yet, so no log: every door is refused by name.
         every_door_answers(ZEXT_ERR_PROCESS_NOT_OPEN);
-        first_object();
+        state_the_slots();
 
         // ARM 1: nothing written yet.
         let mut cursor = 0u64;
@@ -108,7 +149,7 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
 
         // ARM 5: more events than the ring holds. A reader at the start is told how many are
         // gone, and then reads the oldest that are left.
-        let total = EVENT_RING_SLOTS as u64 + 10;
+        let total = slots() as u64 + 10;
         for _ in 3..total {
             assert_eq!(zext_event_emit(0, 1, std::ptr::null(), 0), Z_OK);
         }
@@ -117,8 +158,8 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
         assert_eq!(lost.kind, ZEXT_EVENT_LOST);
         assert_eq!(
             lost.sequence,
-            total - EVENT_RING_SLOTS as u64,
-            "how many are gone"
+            total - slots() as u64,
+            "how many are gone: the ring holds the slots the first object took"
         );
         let first_left = read(&mut late, &mut buffer);
         assert_eq!(first_left.kind, ZEXT_EVENT_RECORD);

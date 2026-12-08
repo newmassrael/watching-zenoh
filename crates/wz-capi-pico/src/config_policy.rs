@@ -3672,6 +3672,8 @@ mod tests {
             ("E2E_SENDER_SLOTS", caps::E2E_SENDER_SLOTS),
             ("INSTANCE_KEY_FIELDS", caps::INSTANCE_KEY_FIELDS),
             ("INSTANCES_PER_MESSAGE", caps::INSTANCES_PER_MESSAGE),
+            #[cfg(feature = "event-ring")]
+            ("EVENT_RING_SLOTS", caps::EVENT_RING_SLOTS),
         ] {
             let text = format!("{{ zext: {{ limits: {{ {limit}: {} }} }} }}", build + 1);
             match runtime_limits_of(&text) {
