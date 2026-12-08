@@ -1041,7 +1041,7 @@ impl Gate for LinkPolicyTable {
         selftest()
     }
 
-    fn main(&self, _cx: &Context, argv: &[String]) -> Report {
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
             Ok(args) => args,
@@ -1050,12 +1050,12 @@ impl Gate for LinkPolicyTable {
         if args.flag("selftest") {
             return selftest();
         }
-        if args.value("out").is_none() {
+        let Some(out) = args.value("out") else {
             return CLI
                 .error(prog, "name the results directory, or --selftest")
                 .into();
-        }
-        results(cx, args.value("out").unwrap_or_default())
+        };
+        results(cx, out)
     }
 
     fn cli(&self) -> Cli {

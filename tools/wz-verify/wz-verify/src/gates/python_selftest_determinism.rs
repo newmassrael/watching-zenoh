@@ -39,7 +39,6 @@
 //!    script prints Python's `repr`, and a failing population row prints neither.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Stdio;
