@@ -1205,7 +1205,7 @@ pub(super) fn start_scout(
                     ttl: plan.ttl,
                     loopback,
                 };
-                let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+                let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
                 wz_capi_coop::scout::survey_until::<host::Multicast, _>(
                     &host::clock(),
                     ask,
@@ -1227,9 +1227,6 @@ pub(super) fn start_scout(
         thread: Some(thread),
     }))
 }
-
-/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
-const SCOUT_DATAGRAM_BYTES: usize = 65_535;
 
 /// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
 fn hello_of(

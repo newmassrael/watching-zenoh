@@ -473,10 +473,13 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     }
 }
 
-/// The bytes a datagram of a session's autoconnect survey is read into: the most one UDP datagram
-/// carries.
-#[cfg(feature = "scout-autoconnect")]
-pub(crate) const DATAGRAM_BYTES: usize = 65_535;
+/// The bytes each datagram of a survey is read into: the most a UDP datagram's 16-bit length field
+/// can state (RFC 768), so no Hello is cut short whatever the link carries, as zenoh's scout reads
+/// into a buffer of that size (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `const RCV_BUF_SIZE: usize = u16::MAX as usize;`). The one size every survey's buffer is made
+/// with: a session's autoconnect, zenoh-c's `z_scout` and the Rust preset's `scout`.
+#[cfg(feature = "scout-survey")]
+pub const DATAGRAM_BYTES: usize = u16::MAX as usize;
 
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;

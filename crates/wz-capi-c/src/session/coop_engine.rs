@@ -652,10 +652,6 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     }
 }
 
-/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
-#[cfg(feature = "scout")]
-const SCOUT_DATAGRAM_BYTES: usize = 65_535;
-
 /// Scout as `ask` says over the host's sockets and clock, lending each Hello to `each` until it
 /// declines or the budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which
 /// `z_scout` runs.
@@ -665,7 +661,7 @@ pub(crate) fn survey(
     sockets: wz_capi_coop::scout::AskSockets<'_>,
     each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 ) {
-    let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+    let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
     wz_capi_coop::scout::survey::<host::Multicast, _>(
         &host::clock(),
         ask,
