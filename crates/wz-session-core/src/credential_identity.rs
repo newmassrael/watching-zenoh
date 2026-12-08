@@ -138,9 +138,225 @@ pub fn zid_is_bound(claimed_wire_zid: &[u8], credential_zid: &[u8; CREDENTIAL_ZI
     zid_from_wire(claimed_wire_zid).is_some_and(|claimed| claimed == *credential_zid)
 }
 
+/// The common name a certificate's subject carries, read as upstream zenoh reads the name a TLS
+/// link reports: the FIRST attribute of type `commonName` (2.5.4.3) of the subject, in the order
+/// its distinguished name holds them, and only when that value is a `NumericString`,
+/// `PrintableString`, `UTF8String` or `IA5String` of valid UTF-8; any other first value names
+/// none, and no later one is looked at (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `.iter_common_name()`, over x509-parser's `AttributeTypeAndValue::as_str`, which reads those
+/// four string types alone).
+///
+/// `cert_der` is the DER of one X.509 certificate (RFC 5280, section 4.1: `Certificate`, its
+/// `tbsCertificate`, then `version` where present, `serialNumber`, `signature`, `issuer`,
+/// `validity` and `subject`). Bytes that are no such structure name none: the channel that hands
+/// them over has parsed and verified the certificate already, which upstream's link parses a
+/// second time and refuses the link over, so the one case that would differ is a certificate the
+/// channel took and this reading does not, and it is read as a certificate with no name. No
+/// allocation: the name is borrowed from `cert_der`.
+pub fn end_common_name(cert_der: &[u8]) -> Option<&str> {
+    let (certificate, _) = der_take(DER_SEQUENCE, cert_der)?;
+    let (tbs, _) = der_take(DER_SEQUENCE, certificate)?;
+    let (first, _, rest) = der_element(tbs)?;
+    let rest = match first {
+        DER_VERSION => der_take(DER_INTEGER, rest)?.1,
+        DER_INTEGER => rest,
+        _ => return None,
+    };
+    let (_signature, rest) = der_take(DER_SEQUENCE, rest)?;
+    let (_issuer, rest) = der_take(DER_SEQUENCE, rest)?;
+    let (_validity, rest) = der_take(DER_SEQUENCE, rest)?;
+    let (mut names, _) = der_take(DER_SEQUENCE, rest)?;
+    while !names.is_empty() {
+        let (mut set, after) = der_take(DER_SET, names)?;
+        names = after;
+        while !set.is_empty() {
+            let (pair, after) = der_take(DER_SEQUENCE, set)?;
+            set = after;
+            let (kind, value) = der_take(DER_OID, pair)?;
+            if kind == OID_COMMON_NAME {
+                let (tag, text, _) = der_element(value)?;
+                return match tag {
+                    DER_NUMERIC_STRING | DER_PRINTABLE_STRING | DER_UTF8_STRING
+                    | DER_IA5_STRING => core::str::from_utf8(text).ok(),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+const DER_INTEGER: u8 = 0x02;
+const DER_OID: u8 = 0x06;
+const DER_UTF8_STRING: u8 = 0x0c;
+const DER_NUMERIC_STRING: u8 = 0x12;
+const DER_PRINTABLE_STRING: u8 = 0x13;
+const DER_IA5_STRING: u8 = 0x16;
+const DER_SEQUENCE: u8 = 0x30;
+const DER_SET: u8 = 0x31;
+/// `[0] EXPLICIT Version` of a `tbsCertificate`.
+const DER_VERSION: u8 = 0xa0;
+/// The content of the object identifier 2.5.4.3, `id-at-commonName`.
+const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+
+/// The content of the element at the start of `der` when its tag is `tag`, and what follows it.
+fn der_take(tag: u8, der: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (found, content, rest) = der_element(der)?;
+    (found == tag).then_some((content, rest))
+}
+
+/// The first element of `der`: its tag, its content and what follows it. `None` for a tag of
+/// more than one byte, an indefinite length, a length of more than four bytes, or a content that
+/// runs past `der`.
+fn der_element(der: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = der.split_first()?;
+    if tag & 0x1f == 0x1f {
+        return None;
+    }
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first & 0x80 == 0 {
+        usize::from(first)
+    } else {
+        let width = usize::from(first & 0x7f);
+        if width == 0 || width > 4 {
+            return None;
+        }
+        let (bytes, after) = rest.split_at_checked(width)?;
+        rest = after;
+        bytes.iter().try_fold(0usize, |len, &byte| {
+            len.checked_mul(256)?.checked_add(usize::from(byte))
+        })?
+    };
+    let (content, after) = rest.split_at_checked(len)?;
+    Some((tag, content, after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One DER element of `tag` around `content`, its length in the short or the long form.
+    fn tlv(tag: u8, content: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut out = alloc::vec![tag];
+        match u8::try_from(content.len()) {
+            Ok(len) if len < 0x80 => out.push(len),
+            Ok(len) => out.extend_from_slice(&[0x81, len]),
+            Err(_) => {
+                let len = u16::try_from(content.len()).expect("a test's length");
+                out.push(0x82);
+                out.extend_from_slice(&len.to_be_bytes());
+            }
+        }
+        out.extend_from_slice(content);
+        out
+    }
+
+    /// The DER of a certificate whose subject holds `subject`'s attributes, one RDN for each
+    /// slice of (OID content, value tag, value), its other fields stand-ins of the right shape.
+    fn certificate(versioned: bool, subject: &[&[(&[u8], u8, &[u8])]]) -> alloc::vec::Vec<u8> {
+        let mut names = alloc::vec::Vec::new();
+        for rdn in subject {
+            let mut set = alloc::vec::Vec::new();
+            for (oid, tag, value) in rdn.iter() {
+                let mut pair = tlv(DER_OID, oid);
+                pair.extend(tlv(*tag, value));
+                set.extend(tlv(DER_SEQUENCE, &pair));
+            }
+            names.extend(tlv(DER_SET, &set));
+        }
+        let mut tbs = alloc::vec::Vec::new();
+        if versioned {
+            tbs.extend(tlv(DER_VERSION, &tlv(DER_INTEGER, &[2])));
+        }
+        tbs.extend(tlv(DER_INTEGER, &[0x01, 0x23]));
+        tbs.extend(tlv(DER_SEQUENCE, &tlv(DER_OID, &[0x2a, 0x86, 0x48])));
+        tbs.extend(tlv(DER_SEQUENCE, &tlv(DER_SET, &[])));
+        tbs.extend(tlv(DER_SEQUENCE, &[0x17, 0x00, 0x17, 0x00]));
+        tbs.extend(tlv(DER_SEQUENCE, &names));
+        // A subject's public key long enough that the certificate's length takes the long form.
+        tbs.extend(tlv(DER_SEQUENCE, &[0u8; 200]));
+        let mut whole = tlv(DER_SEQUENCE, &tbs);
+        whole.extend(tlv(DER_SEQUENCE, &[0u8; 8]));
+        whole.extend(tlv(0x03, &[0u8; 8]));
+        tlv(DER_SEQUENCE, &whole)
+    }
+
+    const ORG: &[u8] = &[0x55, 0x04, 0x0a];
+
+    /// The common name is the subject's first `commonName`, behind attributes of other types and
+    /// in a later RDN, in each of the four string types upstream reads, with or without a
+    /// version. Turned red by a reader that takes the issuer's name, the first attribute whatever
+    /// its type, or the wrong field of the `tbsCertificate`.
+    #[test]
+    fn the_end_common_name_is_the_subjects_first_common_name() {
+        let cert = certificate(
+            true,
+            &[
+                &[(ORG, DER_UTF8_STRING, b"acme")],
+                &[(OID_COMMON_NAME, DER_UTF8_STRING, b"router.example")],
+            ],
+        );
+        assert_eq!(end_common_name(&cert), Some("router.example"));
+        for tag in [
+            DER_NUMERIC_STRING,
+            DER_PRINTABLE_STRING,
+            DER_UTF8_STRING,
+            DER_IA5_STRING,
+        ] {
+            let cert = certificate(false, &[&[(OID_COMMON_NAME, tag, b"0123")]]);
+            assert_eq!(end_common_name(&cert), Some("0123"), "tag {tag:#x}");
+        }
+        let two = certificate(
+            true,
+            &[&[
+                (ORG, DER_PRINTABLE_STRING, b"acme"),
+                (OID_COMMON_NAME, DER_PRINTABLE_STRING, b"first"),
+                (OID_COMMON_NAME, DER_PRINTABLE_STRING, b"second"),
+            ]],
+        );
+        assert_eq!(end_common_name(&two), Some("first"));
+    }
+
+    /// A subject with no `commonName`, a first common name in a string type upstream does not
+    /// read (a `BMPString`, 0x1e) or of bytes that are no UTF-8, and bytes that are no
+    /// certificate name none; a later common name is not looked at once the first is unread.
+    /// Turned red by a reader that falls through to a later name, decodes another string type, or
+    /// reads past a truncated element.
+    #[test]
+    fn a_certificate_whose_first_common_name_is_unread_names_none() {
+        assert_eq!(
+            end_common_name(&certificate(true, &[&[(ORG, DER_UTF8_STRING, b"acme")]])),
+            None
+        );
+        assert_eq!(end_common_name(&certificate(true, &[])), None);
+        let bmp = certificate(
+            true,
+            &[
+                &[(OID_COMMON_NAME, 0x1e, &[0x00, 0x61])],
+                &[(OID_COMMON_NAME, DER_UTF8_STRING, b"later")],
+            ],
+        );
+        assert_eq!(end_common_name(&bmp), None);
+        let invalid = certificate(
+            true,
+            &[&[(OID_COMMON_NAME, DER_UTF8_STRING, &[0xff, 0xfe])]],
+        );
+        assert_eq!(end_common_name(&invalid), None);
+        let whole = certificate(true, &[&[(OID_COMMON_NAME, DER_UTF8_STRING, b"cut")]]);
+        assert_eq!(
+            end_common_name(&whole),
+            Some("cut"),
+            "CONTROL: whole, it reads"
+        );
+        let cut = whole.get(..whole.len() - 40).expect("a shorter prefix");
+        assert_eq!(end_common_name(cut), None);
+        assert_eq!(end_common_name(&[]), None);
+        assert_eq!(
+            end_common_name(&[0x30, 0x80, 0x00, 0x00]),
+            None,
+            "indefinite length"
+        );
+    }
 
     #[test]
     fn a_wire_zid_is_read_back_to_sixteen_bytes_and_one_that_spells_none_is_refused() {
