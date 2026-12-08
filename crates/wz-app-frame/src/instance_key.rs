@@ -555,8 +555,10 @@ pub(crate) mod generated {
     ));
 }
 
-/// What `drop_report_due` answers when the drops held stay held.
-#[cfg(test)]
+/// What `drop_report_due` answers when the drops held stay held. The keyer acts on the other two
+/// answers alone; the oracle that names this one is in the keyer's tests, which read their schemas
+/// from `.proto` text.
+#[cfg(all(test, feature = "proto-text"))]
 pub(crate) const REPORT_HOLD: u8 = 0;
 /// What it answers when the drops held are reported now.
 pub(crate) const REPORT_NOW: u8 = 1;
