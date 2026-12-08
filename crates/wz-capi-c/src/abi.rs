@@ -1679,16 +1679,19 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 /// capabilities answer different lists, and that difference is the one the door exists to
 /// report. For such a key
 /// [`wz_capi_c_config_disposition`] answers [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`]. It is less as
-/// well the keys the engine this library's sessions run on drops
-/// ([`wz_open_plan::open_plan::honoured_config_keys_of`]): a link's close at its peer's expiry on
-/// the tokio engine, an interest's wait and the plugins on the cooperative one, each of which the
-/// disposition door answers as not honoured.
+/// well the keys the engine this library's sessions run on drops and the keys those sessions do not
+/// apply ([`wz_open_plan::open_plan::honoured_config_keys_of`]): a link's close at its peer's
+/// expiry on the tokio engine, an interest's wait on the cooperative one and the plugins its
+/// sessions do not host there, each of which the disposition door answers as not honoured.
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
-    wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>().count()
+    wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>(
+        crate::session::SESSION_REACH,
+    )
+    .count()
 }
 
 /// R2172 (open-debt item 548) — the NUL-terminated name of honoured config key
@@ -1719,13 +1722,13 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
     use std::sync::OnceLock;
     static NUL_TERMINATED: OnceLock<Vec<std::ffi::CString>> = OnceLock::new();
     let table = NUL_TERMINATED.get_or_init(|| {
-        wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>()
-            // The keys are ASCII path literals, so the only way this could fail
-            // is an embedded NUL nobody can write by accident.
-            .map(|key| {
-                std::ffi::CString::new(key).expect("a honoured config key has no interior NUL")
-            })
-            .collect()
+        wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>(
+            crate::session::SESSION_REACH,
+        )
+        // The keys are ASCII path literals, so the only way this could fail
+        // is an embedded NUL nobody can write by accident.
+        .map(|key| std::ffi::CString::new(key).expect("a honoured config key has no interior NUL"))
+        .collect()
     });
     table
         .get(index)
@@ -1858,7 +1861,8 @@ mod config_disposition_tests {
     #[test]
     fn the_door_answers_for_a_plugins_leaf_no_index_of_the_enumeration_reaches() {
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
-        // Acted on where the engine hosts plugins; the cooperative engine hosts none.
+        // Acted on where the library's sessions host plugins; on the cooperative engine they host
+        // none.
         let hosted = if cfg!(feature = "engine-tokio") {
             WZ_CAPI_C_CONFIG_HONOURED
         } else {
@@ -1962,9 +1966,10 @@ mod config_disposition_tests {
                 "the reader declares no key unhonoured outside a session's"
             ),
         }
-        let honoured = honoured_config_keys_of::<crate::session::Build>()
-            .find(|key| !SESSION_HONOURED_KEYS.contains(key))
-            .expect("the reader honours a key that is not a session's in every build");
+        let honoured =
+            honoured_config_keys_of::<crate::session::Build>(crate::session::SESSION_REACH)
+                .find(|key| !SESSION_HONOURED_KEYS.contains(key))
+                .expect("the reader honours a key that is not a session's in every build");
         assert_eq!(
             ask(honoured),
             (Z_OK, WZ_CAPI_C_CONFIG_HONOURED),
@@ -2108,8 +2113,10 @@ mod config_disposition_tests {
     #[test]
     fn a_key_this_librarys_engine_drops_is_not_answered_honoured() {
         use wz_open_plan::zenoh_config::{config_key_disposition, ConfigKeyDisposition};
-        let listed: Vec<&str> =
-            wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>().collect();
+        let listed: Vec<&str> = wz_open_plan::open_plan::honoured_config_keys_of::<
+            crate::session::Build,
+        >(crate::session::SESSION_REACH)
+        .collect();
         let lease = "transport/link/tx/lease";
         assert_eq!(ask(lease), (Z_OK, WZ_CAPI_C_CONFIG_HONOURED), "CONTROL");
         assert!(listed.contains(&lease), "CONTROL");
@@ -2276,8 +2283,10 @@ mod layout_tests {
     fn the_config_surface_door_reports_the_constant_and_not_a_second_copy() {
         // The build's part of the constant: the constant itself less the keys of a capability this
         // library was built without and of one the engine of its sessions does not carry.
-        let in_build: Vec<&str> =
-            wz_open_plan::open_plan::honoured_config_keys_of::<crate::session::Build>().collect();
+        let in_build: Vec<&str> = wz_open_plan::open_plan::honoured_config_keys_of::<
+            crate::session::Build,
+        >(crate::session::SESSION_REACH)
+        .collect();
 
         let count = wz_capi_c_config_honoured_count();
         assert_eq!(

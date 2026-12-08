@@ -83,11 +83,10 @@ impl EngineBuild for CoopBuild {
         // (`tls::DefaultChannel`), so such a build leaves the key unread.
         link_expiry: cfg!(all(feature = "link-expiry", not(feature = "tls-mbedtls"))),
         // What the engine has no part for: it waits on no interest's answers, its router keeps no
-        // weights of its links and routes a peer peer-to-peer, and it hosts no plugin.
+        // weights of its links and routes a peer peer-to-peer.
         interest_timeout: false,
         link_weights: false,
         peer_linkstate: false,
-        plugin_host: false,
         // A document's socket buffers of each stream kind (`OpenPlan::link_socket_buffers`), which
         // an ABI that opens from a plan makes its `tcp/` dial and the dial under its `tls/`
         // channel of (`PosixTcpDial::of_layer`); a build without them reports the keys among the

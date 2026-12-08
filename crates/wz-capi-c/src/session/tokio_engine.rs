@@ -409,7 +409,9 @@ pub(crate) fn link_schemes() -> &'static [&'static str] {
 /// always; shared memory on the shared-memory arm, where its open makes the subsystem when asked;
 /// and, where it also holds the session's provider (that arm with the unstable API), the copy of
 /// a large put, query value and reply (`crate::shm::Promotion`), so that the list of messages a
-/// copy is made for is acted on whole there.
+/// copy is made for is acted on whole there. The `plugins` section is stated as the engine it
+/// runs on was read and not checked against its open: no plan check runs for this engine, which is
+/// leaving (docs/design/tokio-engine-exit.md).
 pub(crate) const SESSION_REACH: wz_capi_core::open_plan::SessionReach =
     wz_capi_core::open_plan::SessionReach {
         publication_qos: true,
@@ -422,6 +424,7 @@ pub(crate) const SESSION_REACH: wz_capi_core::open_plan::SessionReach =
         } else {
             wz_capi_core::session_defaults::PromotedMessages::NONE
         },
+        plugin_host: true,
     };
 
 /// The open `z_open` and `z_open_with_custom_shm_clients` both are: the same config, the same

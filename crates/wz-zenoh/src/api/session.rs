@@ -2964,7 +2964,8 @@ mod tokio_engine {
     /// What a session of this crate applies itself of the keys only a session applies: the QoS
     /// `qos/publication` gives its publications, always; shared memory in a build with it, whose
     /// open makes the subsystem when asked; and, with the provider of the session as well
-    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`).
+    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`);
+    /// and the plugins the `plugins` section configures, in a build with them (`api::plugins`).
     pub(super) const SESSION_REACH: SessionReach = SessionReach {
         publication_qos: true,
         shared_memory: cfg!(feature = "shared-memory"),
@@ -2973,6 +2974,7 @@ mod tokio_engine {
         } else {
             PromotedMessages::NONE
         },
+        plugin_host: cfg!(feature = "plugins"),
     };
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a

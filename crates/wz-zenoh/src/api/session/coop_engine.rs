@@ -230,10 +230,12 @@ fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTur
 /// engine: the QoS `qos/publication` gives its publications
 /// ([`CoopSession::publisher_qos_overwrite`]); shared memory in a build with it, and, with the
 /// provider of the session as well (`unstable`), the copy of a large put, query value and reply
-/// (`api::shm::transport::Promoter`), each message the document lists. A document that states
-/// one of the others otherwise than its default is refused by the key
-/// (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a build
-/// without shared memory, as upstream's built so ignores it.
+/// (`api::shm::transport::Promoter`), each message the document lists; and the plugins the
+/// `plugins` section configures, in a build with them (`api::plugins`), each started on the
+/// session's node reading its own member of the section. A document that states one of the others
+/// otherwise than its default is refused by the key (`open_document::refuse_unmapped`); a
+/// shared-memory key is acted on by nothing in a build without shared memory, as upstream's built
+/// so ignores it.
 pub(super) const SESSION_REACH: SessionReach = SessionReach {
     publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
@@ -242,6 +244,7 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
     } else {
         PromotedMessages::NONE
     },
+    plugin_host: cfg!(feature = "plugins"),
 };
 
 /// The session's engine as a driver of the program's turns it (`program-driver`), and the run the
@@ -1830,6 +1833,38 @@ mod tests {
             mapped_keys_the_plan_does_not_read::<super::ZenohCoop>(super::SESSION_REACH),
             Vec::<&str>::new()
         );
+    }
+
+    /// A document that states a key this engine does not act on is refused by the key, where the
+    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
+    /// A document whose `plugins` section configures a plugin opens on this engine in a build
+    /// that hosts plugins, and the session keeps the member the plugin reads when it starts on the
+    /// node; a key the engine does not act on still refuses the open (the CONTROL). Turned red by
+    /// the section judged as the engine's (`SESSION_REACH` hosting no plugin, or
+    /// `engine_key_state` answering it), which refuses the open by the key.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_document_that_configures_a_plugin_opens_on_this_engine() {
+        let mut refused = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        refused
+            .insert_json5("routing/interests/timeout", "5000")
+            .expect("a key zenoh reads");
+        assert!(crate::open(refused).wait().is_err(), "CONTROL");
+        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        config
+            .insert_json5(
+                "plugins/storage_manager",
+                r#"{ storages: { demo: { key_expr: "demo/**", volume: "memory" } } }"#,
+            )
+            .expect("a plugin's member zenoh reads");
+        let opened = crate::open(config)
+            .wait()
+            .expect("a document that configures a plugin opens");
+        let member = opened
+            .config()
+            .get("plugins/storage_manager")
+            .expect("the member the plugin reads");
+        assert!(member.contains("demo/**"), "{member}");
     }
 
     /// A document that states a key this engine does not act on is refused by the key, where the
