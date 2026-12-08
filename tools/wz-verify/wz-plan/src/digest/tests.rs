@@ -1591,10 +1591,13 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
+    let spent = crate::digest::Spent::default();
+    let counted = spent.clone();
     let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
         let reading = |_: Option<&str>| machine.clone();
         let reader: EnvReader = &reading;
         let mut dg = Digester::new(&root);
+        dg.spent = counted;
         let units = dg
             .lanes(&head, &Tables::default(), None, true)
             .expect("the units of the changed tree");
@@ -1634,22 +1637,24 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
                 wrong.push(why);
             }
         }
-        (selected, units.len(), wrong, dg.spent.line())
+        (selected, units.len(), wrong)
     });
-    let ((selected, units, wrong, spent), took) = read.unwrap_or_else(|took| {
+    let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
         wz_corpus::hold::failed(
             "wz-plan",
             subject,
             &format!(
-                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running",
-                took.as_secs_f64()
+                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running; spent so far: {}",
+                took.as_secs_f64(),
+                spent.line()
             ),
         )
     });
     wz_corpus::hold::note(&format!(
-        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}; spent: {spent}",
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}; spent: {}",
         selected.len(),
-        took.as_secs_f64()
+        took.as_secs_f64(),
+        spent.line()
     ));
     if selected.iter().any(|id| id == "C0:python_floor_lint") {
         wz_corpus::hold::failed(

@@ -22,7 +22,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wz_corpus::git::{git, git_line};
 use wz_corpus::glob_regex;
@@ -863,20 +863,23 @@ type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
 /// The digest of one checkout's trees, with the Python module's caches.
 /// Where a digester's time goes: for each step, how many times it ran and its time, each time
-/// counted whole (a step inside another counts in both).
-#[derive(Debug, Default)]
-pub struct Spent(pub BTreeMap<&'static str, (u64, Duration)>);
+/// counted whole (a step inside another counts in both). A clone shares the count, so a reading
+/// stopped past its limit can still say where its time went.
+#[derive(Clone, Debug, Default)]
+pub struct Spent(Arc<Mutex<BTreeMap<&'static str, (u64, Duration)>>>);
 
 impl Spent {
-    fn add(&mut self, step: &'static str, since: Instant) {
-        let slot = self.0.entry(step).or_default();
+    fn add(&self, step: &'static str, since: Instant) {
+        let mut steps = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = steps.entry(step).or_default();
         slot.0 += 1;
         slot.1 += since.elapsed();
     }
 
     /// One line: each step, its runs and its seconds, the longest first.
     pub fn line(&self) -> String {
-        let mut steps: Vec<(&&'static str, &(u64, Duration))> = self.0.iter().collect();
+        let steps = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut steps: Vec<(&&'static str, &(u64, Duration))> = steps.iter().collect();
         steps.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
         steps
             .iter()
