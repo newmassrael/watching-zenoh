@@ -18,16 +18,16 @@ use alloc::vec::Vec;
 #[cfg(feature = "scout-survey")]
 use core::cell::Cell;
 use core::ffi::c_int;
-#[cfg(feature = "scout-survey")]
+#[cfg(any(feature = "scout-survey", feature = "lookup-walk"))]
 use core::net::IpAddr;
 
 use wz_capi_port::ScoutAsk;
-#[cfg(feature = "scout-survey")]
+#[cfg(any(feature = "scout-survey", feature = "lookup-walk"))]
 use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
-#[cfg(feature = "scout-survey")]
+#[cfg(any(feature = "scout-survey", feature = "lookup-walk"))]
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
@@ -292,7 +292,7 @@ fn survey_members<S: MulticastSocket + ReadableAmong>(
         asked_by(sockets.interface, ask.group, ask.wildcard),
         ask.on_group,
     );
-    members.keep_askers(|socket| takes_options(socket, sockets));
+    members.keep_askers(|socket| takes_options(socket, sockets.ttl, sockets.loopback));
     members
 }
 
@@ -352,6 +352,12 @@ fn ask_locals(walked: Option<Vec<IpAddr>>, group: IpAddr, wildcard: bool) -> Vec
 /// names none, with a warning, as zenoh's names none.
 #[cfg(feature = "scout-survey")]
 pub(crate) fn named(text: &str) -> Vec<IpAddr> {
+    named_addresses(text).collect()
+}
+
+/// The addresses `text` names ([`named`]), read one item at a time, with nothing collected.
+#[cfg(any(feature = "scout-survey", feature = "lookup-walk"))]
+fn named_addresses(text: &str) -> impl Iterator<Item = IpAddr> + '_ {
     text.split(',')
         .map(str::trim)
         .filter_map(|name| match name.parse::<IpAddr>() {
@@ -364,16 +370,19 @@ pub(crate) fn named(text: &str) -> Vec<IpAddr> {
                 found.map(IpAddr::V4)
             }
         })
-        .collect()
 }
 
-/// Whether `socket` took the hop limit and the loopback `sockets` states.
-#[cfg(feature = "scout-survey")]
-fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bool {
-    let hops = sockets.ttl.is_none_or(|ttl| {
+/// Whether `socket` took the hop limit `ttl` and the `loopback` its sockets are stated with.
+#[cfg(any(feature = "scout-survey", feature = "lookup-walk"))]
+fn takes_options<S: MulticastSocket>(
+    socket: &S,
+    ttl: Option<u32>,
+    loopback: MulticastLoopback,
+) -> bool {
+    let hops = ttl.is_none_or(|ttl| {
         u8::try_from(ttl).is_ok_and(|hops| socket.set_multicast_hops(hops).is_ok())
     });
-    let looped = match sockets.loopback {
+    let looped = match loopback {
         MulticastLoopback::OsDefault => true,
         MulticastLoopback::On => socket.set_multicast_loopback(true).is_ok(),
         MulticastLoopback::Off => socket.set_multicast_loopback(false).is_ok(),
@@ -543,9 +552,88 @@ pub(crate) const DATAGRAM_BYTES: usize = 65_535;
 
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;
-// A client's lookup of the node it opens to, which every ABI over this engine runs.
+/// The host's sockets a dial walk's lookup asks by (`crate::look_up`): the ask sockets of a
+/// survey's, opened as a survey opens them, by the addresses `scouting/multicast/interface` names
+/// or else each interface's of the group's family and the wildcard as [`ask_locals`] rules, each
+/// set as the look's sockets are stated; read with nothing allocated, so a look after the open takes
+/// no memory but the place it lies in.
+#[cfg(feature = "lookup-walk")]
+pub struct LookMembers<S: MulticastSocket + ReadableAmong>(ScoutMembers<S>);
+
+#[cfg(feature = "lookup-walk")]
+impl<S: MulticastSocket + ReadableAmong + Send + 'static> crate::look_up::LookupSockets
+    for LookMembers<S>
+{
+    fn open(ask: &crate::look_up::LookAsk) -> Option<Self> {
+        let members = look_members::<S>(ask);
+        (!members.is_empty()).then_some(Self(members))
+    }
+
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.0.send(scout)
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+        self.0.drain(buffer, on_datagram);
+    }
+
+    fn gone(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The calls of the host's lookup sockets, which a host ABI's sessions that look their node up
+/// name (`crate::look_up::LookAsk::port`) and lay out the place of (`HeldPlaces::with_lookup`).
+#[cfg(feature = "lookup-walk")]
+pub static HOST_LOOKUP: crate::look_up::LookupPort =
+    crate::look_up::LookupPort::of::<LookMembers<wz_runtime_posix::host::UdpSocket>>();
+
+/// The sockets of [`LookMembers`] for `ask`.
+#[cfg(feature = "lookup-walk")]
+fn look_members<S: MulticastSocket + ReadableAmong>(
+    ask: &crate::look_up::LookAsk,
+) -> ScoutMembers<S> {
+    let scout = &ask.scout;
+    let group = scout.group;
+    let of_family = |address: &IpAddr| address.is_ipv4() == group.is_ipv4();
+    let open = |asked: &mut dyn Iterator<Item = IpAddr>| {
+        ScoutMembers::<S>::open(group, scout.port, asked, scout.on_group)
+    };
+    let mut members = match ask.sockets.interface.as_deref() {
+        Some(text) => open(&mut named_addresses(text).filter(of_family)),
+        None => {
+            let mut found = false;
+            let walked =
+                wz_runtime_posix::interfaces::walk_multicast_interface_addresses(|locals| {
+                    let mut asked = locals
+                        .map(IpAddr::V4)
+                        .filter(of_family)
+                        .inspect(|_| found = true);
+                    open(&mut asked)
+                });
+            match walked {
+                Some(members) if !asks_by_the_wildcard(Some(found), scout.wildcard) => members,
+                _ => open(&mut core::iter::once(unspecified_like(group))),
+            }
+        }
+    };
+    members.keep_askers(|socket| takes_options(socket, ask.sockets.ttl, ask.sockets.loopback));
+    members
+}
+
+/// The sockets the Scouts of a survey of `scouting` leave by under `policy`: the interfaces and
+/// the hop limit the plan states, and the session's `multicast-loopback` policy.
 #[cfg(all(feature = "scout-survey", feature = "open-plan"))]
-pub mod lookup;
+pub fn sockets_of<'a>(
+    scouting: &'a wz_open_plan::scouting_plan::ScoutingPlan,
+    policy: &wz_session_core::policy::SessionPolicy,
+) -> AskSockets<'a> {
+    AskSockets {
+        interface: scouting.interface.as_deref(),
+        ttl: scouting.ttl,
+        loopback: policy.multicast_loopback(),
+    }
+}
 // What a session opened from its plan starts behind its open: its autoconnect and its start window.
 #[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
 pub mod scouted;

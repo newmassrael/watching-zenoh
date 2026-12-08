@@ -45,23 +45,7 @@ impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
     }
 
     fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) -> bool {
-        let mut any = false;
-        loop {
-            match self.socket.try_recv(buffer) {
-                Ok(Some((len, _from))) => {
-                    // Cut to the buffer, as the stack cuts a datagram longer than the read.
-                    let len = len.min(buffer.len());
-                    any = true;
-                    on_datagram(buffer.get(..len).unwrap_or_default());
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    self.lost = true;
-                    break;
-                }
-            }
-        }
-        any
+        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram)
     }
 
     fn gone(&self) -> bool {
@@ -75,6 +59,68 @@ impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
 
     fn now_us(&self) -> u64 {
         self.clock.now_us()
+    }
+}
+
+/// Read every datagram `socket` holds into `buffer`, handing each to `on_datagram`: whether one
+/// arrived. A read that fails marks the socket `lost`.
+fn drain_socket<U: DatagramSocket>(
+    socket: &U,
+    lost: &mut bool,
+    buffer: &mut [u8],
+    on_datagram: &mut dyn FnMut(&[u8]),
+) -> bool {
+    let mut any = false;
+    loop {
+        match socket.try_recv(buffer) {
+            Ok(Some((len, _from))) => {
+                // Cut to the buffer, as the stack cuts a datagram longer than the read.
+                let len = len.min(buffer.len());
+                any = true;
+                on_datagram(buffer.get(..len).unwrap_or_default());
+            }
+            Ok(None) => break,
+            Err(_) => {
+                *lost = true;
+                break;
+            }
+        }
+    }
+    any
+}
+
+/// The one datagram socket of `U` a dial walk's lookup asks by (`crate::look_up`), bound as a
+/// window's is: zenoh-pico's open-time lookup on a platform with no interface iterator, opened as
+/// each look begins and let go of as it ends.
+#[cfg(feature = "lookup-walk")]
+pub struct LookSocket<U> {
+    socket: U,
+    group: SocketAddr,
+    lost: bool,
+}
+
+#[cfg(feature = "lookup-walk")]
+impl<U: DatagramSocket<Net = ()> + Send + 'static> crate::look_up::LookupSockets for LookSocket<U> {
+    fn open(ask: &crate::look_up::LookAsk) -> Option<Self> {
+        let group = SocketAddr::new(ask.scout.group, ask.scout.port);
+        let socket = U::bind(&(), scout_bind(group)).ok()?;
+        Some(Self {
+            socket,
+            group,
+            lost: false,
+        })
+    }
+
+    fn send(&mut self, scout: &[u8]) -> bool {
+        self.socket.send_to(self.group, scout).is_ok()
+    }
+
+    fn drain(&mut self, buffer: &mut [u8], on_datagram: &mut dyn FnMut(&[u8])) {
+        drain_socket(&self.socket, &mut self.lost, buffer, on_datagram);
+    }
+
+    fn gone(&self) -> bool {
+        self.lost
     }
 }
 

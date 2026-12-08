@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A client whose node is looked up in its dial walk (`crate::look_up`), in the simulated world
+//! (`tests::sim`): its walk scouts the world's group over a datagram socket of the world
+//! (`scout_datagram::LookSocket`), a node of the world answers (`Sim::hello_responder`), and the
+//! walk dials where it answered, for that node, as zenoh-pico's open does; under the session's
+//! `lookup-after-loss` policy it looks again after a loss, as zenoh-pico's reopen does.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use wz_capi_port::{ScoutAsk, SessionDrive};
+use wz_runtime_coop::ClockSource;
+use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
+
+use super::redial_heap::counted;
+use super::sim::{Sim, SimEngine, SimUdpSocket, STAND_IN_AT};
+use super::{CatchAll, Command, ROUTER_ZID};
+use crate::look_up::{LookAsk, LookSockets, LookupPort};
+use crate::scout_datagram::LookSocket;
+use crate::{CoopConfig, DialFrom, EndpointAt, EndpointRefusal, OpenError, Refusal};
+
+/// The simulation's seed: the session draws nothing the test reads.
+const SEED: u64 = 0x1c;
+
+/// The world's scouting group, zenoh's default.
+const GROUP: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224)), 7446);
+
+/// A look's budget: `scouting/timeout`.
+const BUDGET_MS: u64 = 50;
+
+/// The calls of the world's lookup socket.
+static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
+
+/// A client of the world that states nothing to dial and looks its node up, looking again after a
+/// loss where `after_loss`, its walk started again at once after a loss.
+fn looking(sim: &Sim, after_loss: bool) -> CoopConfig {
+    CoopConfig {
+        endpoints: Vec::new(),
+        dial_from: DialFrom::LookedUp(LookAsk {
+            port: &SIM_LOOKUP,
+            // A router is asked for, naming no asker.
+            scout: ScoutAsk::under(
+                (GROUP.ip(), GROUP.port()),
+                0x01,
+                None,
+                BUDGET_MS,
+                &SessionPolicy::defaults(),
+            ),
+            sockets: LookSockets {
+                interface: None,
+                ttl: None,
+                loopback: MulticastLoopback::OsDefault,
+            },
+            asks_again: false,
+            after_loss,
+        }),
+        redial_ms: after_loss.then_some(0),
+        ..sim.config()
+    }
+}
+
+/// The open of `config` on the world's links, its waits spending the world's clock.
+fn opened(sim: &Sim, config: CoopConfig) -> Result<crate::EngineHold<SimEngine>, OpenError> {
+    sim.spend_idle_waits();
+    let policy = crate::engine::resolve_policy(&config);
+    SimEngine::open_with_policy(sim.links(), sim.clock(), sim.entropy(), config, policy)
+}
+
+/// A walk that looks its node up opens to the node that answers, where it answered, with its one
+/// Scout; with nobody answering, the open ends at the lookup's budget, refused as no node found
+/// (the CONTROL, read first). Turned red by a lookup that writes no row (`step_look`'s `Found`),
+/// a walk that ends at the lookup's row before it is looked up (`walk_over` at the look's start
+/// left out), or a refusal named as a dial's.
+#[test]
+fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
+    let sim = Sim::new(SEED);
+    let silent = sim.hello_responder(GROUP, None);
+    let refused = opened(&sim, looking(&sim, false)).err();
+    assert_eq!(
+        refused,
+        Some(OpenError::Unreachable(EndpointRefusal::new(
+            EndpointAt::Dial(0),
+            Refusal::NoNodeFound
+        ))),
+        "CONTROL: nobody answers"
+    );
+    assert!(silent.scouts() >= 1, "CONTROL: the walk scouted");
+    drop(silent);
+
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+    let engine = opened(&sim, looking(&sim, false)).expect("the walk opens to the node found");
+    assert_eq!(engine.faces_up(), 1);
+    assert_eq!(node.scouts(), 1, "one Scout, answered at once");
+}
+
+/// A node that answers for another node than the one reached where it says is not opened to: the
+/// link closes at the InitAck, which carries another zid, and the open ends there, not at its
+/// time. Turned red by the node found left off the dials the walk makes (`dialled_for` read
+/// without `found_node`).
+#[test]
+fn a_walk_opens_to_no_node_but_the_one_that_answered() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let _other = sim.hello_responder(GROUP, Some((ROUTER_ZID ^ 0xff, STAND_IN_AT)));
+    let config = looking(&sim, false);
+    let open_us = config.open_timeout_ms * 1000;
+    let refused = opened(&sim, config).err();
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(ref why)) if why.why != Refusal::NoNodeFound),
+        "the node found is dialled and refused at its InitAck: {refused:?}"
+    );
+    let took_us = sim.clock().now_us();
+    assert!(
+        took_us < open_us,
+        "the open ended at the InitAck, not at its time: {took_us} us"
+    );
+}
+
+/// The node of an open session that looked it up, lost, is looked up again under the session's
+/// `lookup-after-loss` policy and opened to again, as zenoh-pico's reopen does; without the policy
+/// the session goes on without it and scouts no more, as zenoh's client does (the CONTROL). Turned
+/// red by a walk that does not look again (`dial_row` of the first row read as a listed one), or
+/// that looks again where the policy is off (`rest_when_lost` left out of the open).
+#[test]
+fn a_lost_node_is_looked_up_again_under_the_policy() {
+    for after_loss in [false, true] {
+        let sim = Sim::new(SEED);
+        let router = sim.stand_in(CatchAll::None);
+        let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let engine = opened(&sim, looking(&sim, after_loss)).expect("the walk opens");
+        assert_eq!(node.scouts(), 1);
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the node to be lost", || engine.faces_up() == 0);
+        let _again = sim.stand_in(CatchAll::None);
+        if after_loss {
+            sim.reads_until(&engine, "the node to be found and opened to again", || {
+                engine.faces_up() == 1
+            });
+            assert!(node.scouts() >= 2, "the walk looked again");
+        } else {
+            for _ in 0..50 {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+            assert_eq!(
+                node.scouts(),
+                1,
+                "CONTROL: no look again without the policy"
+            );
+            assert_eq!(engine.faces_up(), 0);
+            assert!(
+                !SessionDrive::is_closed(&*engine),
+                "CONTROL: the session goes on without its node"
+            );
+        }
+    }
+}
+
+/// A walk that looks its lost node up again, read after read, allocates nothing: the lookup's
+/// socket is opened in the place the open laid out for it, its record and its buffer lie in the
+/// engine, and its window is a value. The CONTROL is the Scouts counted while the allocations are:
+/// the reads looked again. Turned red by a lookup whose state or socket takes memory of the heap as
+/// a look begins or steps.
+#[test]
+fn a_walk_that_looks_its_node_up_again_allocates_nothing() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::None);
+    let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+    let engine = opened(&sim, looking(&sim, true)).expect("the walk opens");
+    router.send(Command::Close);
+    drop(router);
+    drop(node);
+    // Nobody answers from now on: each look ends at its budget, and the walk looks again.
+    let silent = sim.hello_responder(GROUP, None);
+    sim.reads_until(&engine, "the walk to look again", || silent.scouts() >= 2);
+    let before = silent.scouts();
+    let allocations = counted(|| {
+        sim.reads_until(&engine, "the walk to look again twice more", || {
+            silent.scouts() >= before + 2
+        });
+    });
+    assert!(
+        silent.scouts() >= before + 2,
+        "CONTROL: the reads looked again"
+    );
+    assert_eq!(allocations, 0, "a look again takes no memory of the heap");
+}

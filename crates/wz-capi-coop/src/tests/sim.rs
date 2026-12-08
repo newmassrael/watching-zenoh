@@ -1365,7 +1365,8 @@ impl SimUdpSocket {
         } else {
             Claim::At(at)
         };
-        let (id, local) = net.state().claim(claim).ok_or(AddressHeld)?;
+        // The network's book of the address is the world's, as a host's stack's is its own.
+        let (id, local) = uncounted(|| net.state().claim(claim)).ok_or(AddressHeld)?;
         Ok(Self { net, local, id })
     }
 }
@@ -1600,6 +1601,9 @@ struct World {
     /// The network of the simulation on this thread, which a socket bound here reaches.
     net: RefCell<Option<Net>>,
     stand_ins: RefCell<Vec<Weak<StandInInner>>>,
+    /// The nodes that answer the Scouts of the scouting group (`Sim::hello_responder`).
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    responders: RefCell<Vec<Weak<ResponderInner>>>,
     waits: RefCell<Vec<AskedWait>>,
     quiet: Cell<u32>,
     /// The draws of the schedule the seed gives the world's turns.
@@ -1769,6 +1773,8 @@ pub(super) struct AskedWait {
 /// What a turn of the world turns: a stand-in, or an engine handed to the world.
 enum Turned {
     StandIn(Rc<StandInInner>),
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    Responder(Rc<ResponderInner>),
     Engine(Rc<dyn Fn()>),
 }
 
@@ -1783,6 +1789,15 @@ fn turn_world() -> bool {
             .filter_map(Weak::upgrade)
             .map(Turned::StandIn)
             .collect();
+        #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+        turned.extend(
+            world
+                .responders
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .map(Turned::Responder),
+        );
         turned.extend(
             world
                 .engines
@@ -1800,6 +1815,8 @@ fn turn_world() -> bool {
     for one in &turned {
         moved |= match one {
             Turned::StandIn(stand_in) => stand_in.turn(),
+            #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+            Turned::Responder(responder) => responder.turn(),
             Turned::Engine(step) => {
                 let before = net.as_ref().map(Net::moves);
                 step();
@@ -1817,6 +1834,8 @@ fn turn_world() -> bool {
 struct Restless {
     engines: usize,
     stand_ins: usize,
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    responders: usize,
 }
 
 /// What of this thread's world does not rest ([`Restless`]); its work is the world's.
@@ -1837,17 +1856,32 @@ fn restless() -> Restless {
                 .collect();
             (engines, stand_ins)
         });
+        #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+        let responders: Vec<Rc<ResponderInner>> = WORLD.with(|world| {
+            world
+                .responders
+                .borrow()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect()
+        });
         Restless {
             engines: engines.iter().filter(|rests| !rests()).count(),
             stand_ins: stand_ins
                 .iter()
                 .filter(|stand_in| !stand_in.rests())
                 .count(),
+            #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+            responders: responders
+                .iter()
+                .filter(|responder| !responder.rests())
+                .count(),
         }
     })
 }
 
-/// Whether this thread's world rests: every engine handed to it and every stand-in.
+/// Whether this thread's world rests: every engine handed to it, every stand-in and every node
+/// that answers Scouts.
 fn world_rests() -> bool {
     restless() == Restless::default()
 }
@@ -1866,6 +1900,8 @@ impl Sim {
         let handed = WORLD.with(|world| {
             world.live.set(true);
             world.stand_ins.borrow_mut().clear();
+            #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+            world.responders.borrow_mut().clear();
             world.waits.borrow_mut().clear();
             world.quiet.set(0);
             world.draws.set(seed ^ SCHEDULE_STREAM);
@@ -2133,6 +2169,31 @@ impl Sim {
             self.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
                 .expect("the session opens"),
         )
+    }
+
+    /// A node that answers each Scout read at the scouting group's address `group`, to where it
+    /// came from, with a Hello of a router that is the node `zid` (four bytes of it) reached at
+    /// `udp/{at}`, or, `None`, answers none; it counts the Scouts it read. Held by the world, which
+    /// turns it until it is let go of.
+    #[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+    pub(super) fn hello_responder(
+        &self,
+        group: SocketAddr,
+        answer: Option<(u8, SocketAddr)>,
+    ) -> HelloResponder {
+        let socket = SimUdpSocket::bind(group).expect("nothing else holds the group's address");
+        let inner = Rc::new(ResponderInner {
+            socket,
+            hello: answer.map(|(zid, at)| hello_of(zid, format!("udp/{at}"))),
+            scouts: Cell::new(0),
+            net: self.net.clone(),
+        });
+        WORLD.with(|world| {
+            let mut responders = world.responders.borrow_mut();
+            responders.retain(|held| held.strong_count() > 0);
+            responders.push(Rc::downgrade(&inner));
+        });
+        HelloResponder { inner }
     }
 
     /// A router stand-in accepting at [`STAND_IN_AT`], with the router's catch-all subscriber or
@@ -2892,6 +2953,66 @@ impl RunningStandIn {
     fn idle(&self) -> bool {
         !(self.link_holds_input)() && !self.session.actions.out_of_band_owed()
     }
+}
+
+/// A node of the world that answers the Scouts of its scouting group (`Sim::hello_responder`).
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+pub(super) struct HelloResponder {
+    inner: Rc<ResponderInner>,
+}
+
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+impl HelloResponder {
+    /// How many Scouts it has read.
+    pub(super) fn scouts(&self) -> usize {
+        self.inner.scouts.get()
+    }
+}
+
+/// What a node that answers Scouts holds: its socket at the group, the Hello it answers with, if
+/// any, and the Scouts it read.
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+struct ResponderInner {
+    socket: SimUdpSocket,
+    hello: Option<Vec<u8>>,
+    scouts: Cell<usize>,
+    net: Net,
+}
+
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+impl ResponderInner {
+    /// Whether it rests: nothing waits for it at the group.
+    fn rests(&self) -> bool {
+        !self.net.state().waiting_at(self.socket.local())
+    }
+
+    /// Read every datagram waiting at the group and answer each Scout: whether it read one.
+    fn turn(&self) -> bool {
+        let mut buffer = [0u8; 512];
+        let mut moved = false;
+        while let Ok(Some((len, from))) = self.socket.try_recv(&mut buffer) {
+            moved = true;
+            let header = buffer.get(..len).and_then(<[u8]>::first).copied();
+            if header.map(|byte| byte & 0x1f) != Some(wz_codecs::wire_const::S_MID_SCOUT) {
+                continue;
+            }
+            self.scouts.set(self.scouts.get() + 1);
+            if let Some(hello) = &self.hello {
+                let _ = self.socket.send_to(from, hello);
+            }
+        }
+        moved
+    }
+}
+
+/// The Hello of a router that is the node `zid` (four bytes of it) naming `locator`, as a node's
+/// scouting answers a Scout with it.
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+fn hello_of(zid: u8, locator: String) -> Vec<u8> {
+    use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
+    let identity = ResponderIdentity::try_new(WhatAmI::Router, vec![zid; 4], vec![locator])
+        .expect("a zid of four bytes is a node's");
+    hello_datagram(&identity).expect("a zid of four bytes fits the Hello")
 }
 
 /// What a stand-in holds: its session, what reached it, which outlives the session, and where it

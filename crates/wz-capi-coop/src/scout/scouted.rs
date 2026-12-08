@@ -4,14 +4,12 @@
 //! What a session opened from its plan (`open-plan`) finds over the host's sockets for its life,
 //! as zenoh's runtime starts it beside the session's open (`zenoh/src/net/runtime/orchestrator.rs`
 //! @ `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the faces to the nodes its
-//! scouting finds where it autoconnects ([`super::autoconnect`]), a client's face to the node it
-//! looks up ([`super::lookup`]), and the start window its open is held for. Its answer to a Scout is the session's own read's (`scout-answer`), which the open
-//! binds. Every ABI over this engine that opens from a plan starts it the same way, so it is the
-//! engine's and not one copy an ABI.
+//! scouting finds where it autoconnects ([`super::autoconnect`]), and the start window its open is
+//! held for. A client's lookup of its node is its dial walk's (`crate::look_up`), and its answer to
+//! a Scout the session's own read's (`scout-answer`), both the open's. Every ABI over this engine
+//! that opens from a plan starts it the same way, so it is the engine's and not one copy an ABI.
 
 use core::time::Duration;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
 
 use wz_capi_port::{EngineCallbacks, ScoutAsk, SessionDrive};
@@ -25,9 +23,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scouting_host::ScoutedHello;
 use wz_session_core::WhatAmI;
 
-use super::autoconnect::{connect, AutoconnectSockets, Connecting, EngineDials};
-use super::lookup::{self, NoneFound};
-use super::{survey_until, AskSockets, DATAGRAM_BYTES, STOP_LOOK_MS};
+use super::autoconnect::{AutoconnectSockets, Connecting};
 use crate::{CoopEngine, CoopLinks, EngineHold};
 
 /// How often an open in its start window looks whether what it waits for has been reached.
@@ -46,15 +42,6 @@ pub struct ScoutedPlan {
     router_hold: Option<Duration>,
     /// How long a face to a node found is given to come up (`transport/unicast/open_timeout`).
     open_wait: Duration,
-    /// The lookup of the node a client opens to, where it states none to dial.
-    lookup: Option<Lookup>,
-}
-
-/// A client's lookup of its node: the scouting it looks with, and whether it looks again once it
-/// has lost the node it found (the `lookup-after-loss` policy).
-struct Lookup {
-    scouting: ScoutingPlan,
-    again: bool,
 }
 
 impl ScoutedPlan {
@@ -87,10 +74,6 @@ impl ScoutedPlan {
             behind,
             router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
             open_wait: plan.dial.open_timeout,
-            lookup: lookup::lookup_of(plan).map(|scouting| Lookup {
-                scouting: scouting.clone(),
-                again: plan.session_policy.lookup_after_loss(),
-            }),
         }
     }
 }
@@ -99,31 +82,21 @@ impl ScoutedPlan {
 /// session is closed: what an ABI keeps beside the session's drive, dropped before it.
 pub struct Scouted {
     _connecting: Option<Connecting>,
-    _looking: Option<Looking>,
 }
 
-/// Why what a session finds did not start, which fails its open.
+/// Why what a session finds did not start, which fails its open: the system refused the thread it
+/// runs on, as zenoh's open fails on a scouting socket it cannot bind.
 #[derive(Debug)]
-pub enum NotStarted {
-    /// The system refused the thread it runs on, as zenoh's open fails on a scouting socket it
-    /// cannot bind.
-    Thread(std::io::Error),
-    /// A client's lookup opened to no node within `scouting/timeout`.
-    NoneFound(NoneFound),
-}
+pub struct NotStarted(pub std::io::Error);
 
 impl core::fmt::Display for NotStarted {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::Thread(error) => error.fmt(f),
-            Self::NoneFound(none) => none.fmt(f),
-        }
+        self.0.fmt(f)
     }
 }
 
 /// Start what `plan` states for the session `engine` holds, under `policy`, its Scouts asked on
-/// the host's sockets `S` and timed by `clock`, and hold the open for its window: a client's
-/// lookup ends before this returns, with a face to the node it found.
+/// the host's sockets `S` and timed by `clock`, and hold the open for its window.
 pub fn start<S, K, L, C, Abi>(
     clock: K,
     plan: ScoutedPlan,
@@ -138,25 +111,17 @@ where
     Abi: EngineCallbacks,
     EngineHold<CoopEngine<L, C, Abi>>: Send,
 {
-    // A client looks its node up and autoconnects to none, so the clock goes to one of the two.
-    let (connecting, looking) = match (plan.lookup, plan.scouting) {
-        (Some(lookup), _) => (
-            None,
-            look_up::<S, K, L, C, Abi>(clock, lookup, policy, plan.open_wait, engine)?,
-        ),
-        (None, Some(scouting)) => (
-            connecting::<S, K, L, C, Abi>(
-                clock,
-                scouting,
-                plan.role,
-                policy,
-                plan.open_wait,
-                engine,
-            )
-            .map_err(NotStarted::Thread)?,
-            None,
-        ),
-        (None, None) => (None, None),
+    let connecting = match plan.scouting {
+        Some(scouting) => connecting::<S, K, L, C, Abi>(
+            clock,
+            scouting,
+            plan.role,
+            policy,
+            plan.open_wait,
+            engine,
+        )
+        .map_err(NotStarted)?,
+        None => None,
     };
     match (plan.router_hold, plan.window) {
         (Some(hold), _) => std::thread::sleep(hold),
@@ -170,147 +135,7 @@ where
     }
     Ok(Scouted {
         _connecting: connecting,
-        _looking: looking,
     })
-}
-
-/// A client's lookup for the session `engine` holds: the first node that answers within
-/// `scouting/timeout` and that a face comes up to, each of its locators dialled for its zid and
-/// given `open_wait`, as zenoh's `connect_first` connects (`if self.connect(&hello.zid, &hello.locators).await {`);
-/// none fails the open. Where the lookup looks again after a loss, the thread that does is
-/// returned.
-fn look_up<S, K, L, C, Abi>(
-    clock: K,
-    lookup: Lookup,
-    policy: &SessionPolicy,
-    open_wait: Duration,
-    engine: &EngineHold<CoopEngine<L, C, Abi>>,
-) -> Result<Option<Looking>, NotStarted>
-where
-    S: MulticastSocket + ReadableAmong + 'static,
-    K: ClockSource + Send + 'static,
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-    EngineHold<CoopEngine<L, C, Abi>>: Send,
-{
-    let budget_ms = lookup::budget_ms(&lookup.scouting);
-    let deadline_us = clock
-        .now_us()
-        .saturating_add(budget_ms.saturating_mul(1_000));
-    {
-        let dials = EngineDials {
-            engine: &**engine,
-            clock: &clock,
-        };
-        // A dial under way is given up with the lookup's time, as upstream's lookup ends at
-        // its timeout whatever it is doing.
-        let over = || clock.now_us() >= deadline_us || SessionDrive::is_closed(&**engine);
-        lookup::first::<S, K, ()>(
-            &clock,
-            lookup::ask_of(&lookup.scouting, policy, budget_ms),
-            lookup::sockets_of(&lookup.scouting, policy),
-            |hello, _| connect(&dials, hello, open_wait, &over).then_some(()),
-        )
-        .map_err(NotStarted::NoneFound)?;
-    }
-    if !lookup.again {
-        return Ok(None);
-    }
-    let sockets = AutoconnectSockets {
-        interface: lookup.scouting.interface.clone(),
-        ttl: lookup.scouting.ttl,
-        loopback: policy.multicast_loopback(),
-    };
-    let ask = lookup::ask_of(&lookup.scouting, policy, u64::MAX);
-    Looking::start::<S, K, L, C, Abi>(clock, ask, sockets, open_wait, engine.clone())
-        .map(Some)
-        .map_err(NotStarted::Thread)
-}
-
-/// A client's lookup again, on a thread of its own for the session's life: once the session holds
-/// no face that is up, it scouts as its open did, with no budget, until a face comes up to a node
-/// that answers, and waits for the next loss. Neither zenoh nor zenoh-pico looks again: under the
-/// `lookup-after-loss` policy alone.
-struct Looking {
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Looking {
-    /// Look again for the session `engine` holds as `ask` says, its Scouts leaving by
-    /// `sockets`, each face given `open_wait`, until this value is dropped or the session
-    /// closes. An error is the system's refusal of a thread.
-    fn start<S, K, L, C, Abi>(
-        clock: K,
-        ask: ScoutAsk,
-        sockets: AutoconnectSockets,
-        open_wait: Duration,
-        engine: EngineHold<CoopEngine<L, C, Abi>>,
-    ) -> std::io::Result<Self>
-    where
-        S: MulticastSocket + ReadableAmong + 'static,
-        K: ClockSource + Send + 'static,
-        L: CoopLinks + 'static,
-        C: ClockSource + Clone + 'static,
-        Abi: EngineCallbacks,
-        EngineHold<CoopEngine<L, C, Abi>>: Send,
-    {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let caller = wz_platform::caller_span::CallerSpan::current();
-        let thread = std::thread::Builder::new()
-            .name(String::from("wz-scout-lookup"))
-            .spawn(move || {
-                caller.in_scope(|| {
-                    let mut buffer = vec![0u8; DATAGRAM_BYTES];
-                    let stop_now =
-                        || stopped.load(Ordering::Acquire) || SessionDrive::is_closed(&*engine);
-                    loop {
-                        while engine.faces_up() > 0 && !stop_now() {
-                            std::thread::sleep(Duration::from_millis(u64::from(STOP_LOOK_MS)));
-                        }
-                        if stop_now() {
-                            return;
-                        }
-                        let dials = EngineDials {
-                            engine: &*engine,
-                            clock: &clock,
-                        };
-                        survey_until::<S, K>(
-                            &clock,
-                            ask,
-                            AskSockets {
-                                interface: sockets.interface.as_deref(),
-                                ttl: sockets.ttl,
-                                loopback: sockets.loopback,
-                            },
-                            &mut buffer,
-                            |hello| {
-                                lookup::opened_to(hello, &mut |hello, _| {
-                                    connect(&dials, hello, open_wait, &stop_now).then_some(())
-                                })
-                                .is_none()
-                            },
-                            &stop_now,
-                        );
-                    }
-                })
-            })?;
-        Ok(Self {
-            stop,
-            thread: Some(thread),
-        })
-    }
-}
-
-impl Drop for Looking {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
 }
 
 /// Whether the start conditions of a peer's open are met: zenoh's are told only as a node's
