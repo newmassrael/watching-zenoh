@@ -47,7 +47,9 @@ than the tree does:
 * PARITY. A criterion of like-for-like parity (the `parity` table) is read against the ceiling rows it
   names, and against lanes of the like-for-like form (`LIKE`: the release's twin or zenoh-pico's
   preset, without std on Windows), never the release form's: it is proven only by a gated lane of that
-  form while every row it names is a WIN, so a lane cited over a loss proves nothing. A lane cited on an API row names one of the row's names in its
+  form while every row it names is a WIN, so a lane cited over a loss proves nothing. A lane whose
+  `gated` is `declared` (its host, conditions and command written, no runner running it yet) proves
+  and observes nothing. A lane cited on an API row names one of the row's names in its
   programs (comments removed); a lane cited on an example or test row runs that program.
 * GAPS. A row short of `proven` names a work item (`W<nn>`), an `n/a` row gives its reason, every
   cited work item exists and every work item is cited.
@@ -122,7 +124,9 @@ HOSTS = ("linux", "windows", "macos")
 FORMS = ("std", "nostd")
 LIBRARIES = ("single", "split", "crate")
 BUILDS = ("whole", "features", "instrumented")
-GATED = ("gate", "observed", "manual")
+# `declared`: a lane written with its host, its conditions and its command that no runner runs yet; it
+# proves and observes nothing until it runs.
+GATED = ("gate", "observed", "manual", "declared")
 # The lane columns that make the release form, each with the one value it reads there.
 # A lane runs the release form when every column reads one of its values there: the profile is either
 # library a release ships, the release library of each of zenoh-pico's threading arms
@@ -327,7 +331,8 @@ def read_lanes(rows: list[dict[str, str]], root: pathlib.Path, findings: list[st
 
 
 def derived_status(cited: list[str], lanes: dict[str, dict]) -> str:
-    release = [lanes[lid] for lid in cited if lid in lanes and lanes[lid]["release"]]
+    release = [lanes[lid] for lid in cited
+               if lid in lanes and lanes[lid]["release"] and lanes[lid]["gated"] != "declared"]
     if any(lane["gated"] == "gate" for lane in release):
         return "proven"
     if release:
@@ -380,7 +385,7 @@ def parity_status(cited: list[str], lanes: dict[str, dict], losing: list[str]) -
     """A parity row's status: proven by a gated lane of the like-for-like form whose ceiling rows are
     every one a WIN, observed by such a lane that is not gated; a row that loses anywhere, or is read by
     no lane of that form, is unproven."""
-    like = [lanes[lid] for lid in cited if lid in lanes and lanes[lid]["like"]]
+    like = [lanes[lid] for lid in cited if lid in lanes and lanes[lid]["like"] and lanes[lid]["gated"] != "declared"]
     if like and not losing:
         return "proven" if any(lane["gated"] == "gate" for lane in like) else "observed"
     return "unproven" if cited else "none"
@@ -876,6 +881,9 @@ def cmd_selftest() -> int:
         expect("a performance row that is no WIN is a loss too",
                has(run(set_cell("parity", 0, "ceiling", "\x60c/perf.json\x60 \x60*\x60")),
                    "no WIN (c/perf.json:u/1)"))
+        declared = run(set_cell("lanes", 3, "gated", "declared"))
+        expect("a declared lane of the like-for-like form, its ceiling all WIN, proves nothing",
+               has(declared, "criterion C03: status proven, but its lanes make it unproven"), declared)
         cited_alone = run(set_cell("parity", 0, "lanes", "L02"))
         expect("a lane of the release form proves no parity row, its ceiling all WIN or not",
                has(cited_alone, "criterion C03: status proven, but its lanes make it unproven"), cited_alone)

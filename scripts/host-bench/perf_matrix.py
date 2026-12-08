@@ -81,7 +81,7 @@ committed rows.
         when the external record says arm X was built. With --trace-text every probe runs under callgrind
         (TEXT_TRACE_TOOL), its profile written to DIR by cell, role and pid, for `run-text`: the figures of
         such a run are the tracer's, its record says so (`text_trace`) and the gate refuses it
-    perf_matrix.py --gate RESULT [--table TABLE] [--external-table FILE] [--without-external]
+    perf_matrix.py --gate RESULT [--table TABLE] [--external-table FILE] [--without-external] [--measured-lane]
         the gate over a run's perf.json: every cell of W over P held to its row of TABLE (by default the
         committed table of the run's platform, PLATFORMS: deploy/pico_perf_ceiling.json for a run on
         Linux, deploy/pico_perf_ceiling_windows.json for one on Windows x64 and
@@ -92,7 +92,11 @@ committed rows.
         row held, 1 a row failed, 2 an input refused, 3 nothing failed but a row or arm X was not
         measured (--without-external: a run without arm X is not that). A run on Windows that carries the
         package before (arm B, `windows-plan` with BASE) has every row of W over B printed after the pairs,
-        read by the same rule (`base_report`); it is a report, held to no table and moving no exit status
+        read by the same rule (`base_report`); it is a report, held to no table and moving no exit status.
+        --measured-lane judges a run a gated lane stands on (`measured_lane_said`): its record says its host
+        was read quiet before the first cell and that it ran by this tree's sequential rule, every cell ran
+        exactly to the repetition that rule stops it at, and a cell the rule left undecided has its rows not
+        measured; a run that does not hold is refused
     perf_matrix.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix
     perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]
@@ -248,6 +252,7 @@ from parity import BALLAST_MIB, CHILD_MIB, Lost, Process  # noqa: E402
 from readiness import await_listed  # noqa: E402
 from kit_compare import bootstrap_ratio  # noqa: E402
 import elf_facts  # noqa: E402
+import sequential_rates  # noqa: E402  (Wald's test, which decides how many repetitions a measured lane's cell takes)
 
 SCHEMA = "wz-pico-perf/1"
 TRANSPORTS = ("tcp", "udp", "multicast", "program")
@@ -2856,6 +2861,101 @@ def limit_said(record: object, platform: str, what: str) -> None:
                       f"at a share of at most {limit}: run it again with a plan of this tree")
 
 
+#: The sequential rule of a run a measured lane judges (`--gate --measured-lane`): the repetitions of a cell are not
+#: a number chosen beforehand. After each repetition, from MIN_REPS on, a cell (its transport, batching, workload
+#: and size) stops once, for every figure it holds, two of Wald's tests on the pairs of arm W and the reference in
+#: one repetition (`sequential_rates.PairTest`) have each reached a verdict: one whose subject is arm W being the
+#: costlier of the pair, one whose subject is the reference being; a cell neither decides by
+#: SEQUENTIAL_MAX_REPS has no rows. THETA1 0.8: the costlier side of a pair four times as often as the other is
+#: what each test is to tell from an even one. The bootstrap interval of `readings` still gives a row's verdict;
+#: the tests decide only when the sampling may stop, so no run samples on until its interval says what it hoped.
+SEQUENTIAL_THETA1 = 0.8
+SEQUENTIAL_MAX_REPS = 30
+#: The seconds a measured lane's runner reads its pinned CPUs idle before the first cell (`host_quiet`): the host
+#: is quiet when none of them was busier than the foreign-use limit a cell is held to.
+QUIET_S = 10.0
+
+
+def sequential_rules() -> dict:
+    """The rule a plan hands the runner and a measured lane's run states in its record (`sequential`)."""
+    return {"alpha": sequential_rates.ALPHA, "beta": sequential_rates.BETA, "theta1": SEQUENTIAL_THETA1,
+            "min_reps": MIN_REPS, "max_reps": SEQUENTIAL_MAX_REPS, "quiet_s": QUIET_S,
+            "held": {workload: list(held) for workload, held in GATED.items()}}
+
+
+def sequential_stops(cells: list[dict], ref: str = "P", rules: dict | None = None) -> dict[tuple, dict]:
+    """For each cell of a run (transport, batching, workload, size): the repetitions it ran (`ran`), the one its
+    sequential test lets it stop at (`stop`), and whether the tests decided it (`decided`). A cell where arm W or
+    `ref` is not applicable, or that holds no figure, is no pair and stops at the rule's least repetitions."""
+    rules = rules or sequential_rules()
+    groups: dict[tuple, dict] = {}
+    for cell in cells:
+        key = (cell["transport"], cell["batching"], cell["workload"], cell["size"])
+        group = groups.setdefault(key, {"ran": 0, "pair": True, "W": {}, ref: {}})
+        group["ran"] = max(group["ran"], int(cell["rep"]))
+        if cell["arm"] in ("W", ref):
+            if cell["status"] == "not-applicable":
+                group["pair"] = False
+            elif cell["status"] == "measured":
+                group[cell["arm"]][int(cell["rep"])] = numbers(cell["figures"])
+    out: dict[tuple, dict] = {}
+    for key, group in groups.items():
+        held = rules["held"].get(key[2], [])
+        if not group["pair"] or not held:
+            out[key] = {"ran": group["ran"], "stop": rules["min_reps"], "decided": True}
+            continue
+        tests = {metric: (sequential_rates.PairTest(rules["theta1"]), sequential_rates.PairTest(rules["theta1"]))
+                 for metric in held}
+        stop = None
+        for rep in range(1, group["ran"] + 1):
+            wz, other = group["W"].get(rep, {}), group[ref].get(rep, {})
+            for metric, (costlier, cheaper) in tests.items():
+                a, b = wz.get(metric, 0), other.get(metric, 0)
+                if a > 0 and b > 0 and a != b:
+                    wz_costlier = a > b if METRICS[metric] == "lower" else a < b
+                    costlier.add(wz_costlier, not wz_costlier)
+                    cheaper.add(not wz_costlier, wz_costlier)
+            if rep >= rules["min_reps"] and all(t.verdict() is not None for pair in tests.values() for t in pair):
+                stop = rep
+                break
+        out[key] = {"ran": group["ran"], "stop": stop if stop is not None else rules["max_reps"],
+                    "decided": stop is not None}
+    return out
+
+
+def measured_lane_said(record: object, cells: list[dict], platform: str, what: str) -> set[tuple]:
+    """Refuse a run a measured lane cannot stand on, and give the cells its sequential test left undecided.
+    The run states that its host was read quiet before its first cell (`host_quiet`: QUIET_S seconds or more,
+    no pinned CPU busier than its platform's foreign-use limit), and the sequential rule it ran by
+    (`sequential`), which is this tree's; every cell ran exactly to where that rule stops it, so none was
+    sampled on past its verdict, or left off before one."""
+    if not isinstance(record, dict):
+        raise Refused(f"{what} has no record")
+    quiet = record.get("host_quiet")
+    limit = FOREIGN_LIMITS[platform]
+    numeric = (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool))
+    if not (isinstance(quiet, dict) and numeric(quiet.get("seconds")) and numeric(quiet.get("busy_share_max"))
+            and numeric(quiet.get("limit"))):
+        raise Refused(f"{what} does not say how quiet its host was before its first cell (host_quiet)")
+    if quiet["seconds"] < QUIET_S or quiet["limit"] > limit:
+        raise Refused(f"{what} read its host for {quiet['seconds']} s against a share of {quiet['limit']}, and a "
+                      f"measured lane reads it for {QUIET_S} s against {limit}")
+    if quiet.get("quiet") is not True or quiet["busy_share_max"] > quiet["limit"]:
+        raise Refused(f"{what} was run on a host that was not quiet: a pinned CPU was busy "
+                      f"{quiet['busy_share_max'] * 100:.2f}% before the first cell, over {quiet['limit'] * 100:.2f}%")
+    rules = sequential_rules()
+    if record.get("sequential") != rules:
+        raise Refused(f"{what} was not run by this tree's sequential rule ({json.dumps(rules, sort_keys=True)})")
+    undecided: set[tuple] = set()
+    for key, stops in sorted(sequential_stops(cells, "P", rules).items()):
+        if stops["ran"] != stops["stop"]:
+            raise Refused(f"{what} ran {row_key(key[0], key[1], key[2], key[3], '*')} to repetition {stops['ran']}, "
+                          f"and its sequential test stops it at {stops['stop']}")
+        if not stops["decided"]:
+            undecided.add(key)
+    return undecided
+
+
 def resolution_said(record: object, cells: object, platform: str, what: str) -> None:
     """Refuse a run on Windows that does not state the timer resolution and the power plan its host ran at
     (`timer_resolution_us`, `power_plan`, read by the runner as the run starts), or in which the cells of one row
@@ -3045,6 +3145,18 @@ def cmd_gate(args: argparse.Namespace) -> int:
         platform = platform_named(doc.get("record"), f"the record of {args.result}")
         limit_said(doc.get("record"), platform, args.result)
         resolution_said(doc.get("record"), cells, platform, args.result)
+        if args.measured_lane:
+            # A cell the sequential test left undecided has no ratio to stand on; one whose arm W lost a repetition,
+            # or whose reference lost every one, is read as it would be, since those rows say so with no ratio.
+            for key in sorted(measured_lane_said(doc.get("record"), cells, platform, args.result)):
+                of_key = [c for c in cells if (c["transport"], c["batching"], c["workload"], c["size"]) == key]
+                if any(c["arm"] == "W" and c["status"] == "lost" and not c.get("disturbed") for c in of_key) \
+                        or not any(c["arm"] == "P" and c["status"] == "measured" for c in of_key):
+                    continue
+                print(f"perf-gate: the sequential test reached no verdict on "
+                      f"{row_key(key[0], key[1], key[2], key[3], '*')} in {SEQUENTIAL_MAX_REPS} repetitions; "
+                      "its rows are not measured", flush=True)
+                cells = [c for c in cells if c not in of_key]
         stdlib = stdlib_named(doc.get("record"), f"the record of {args.result}")
         preset = preset_named(doc.get("record"), f"the record of {args.result}")
         external = doc.get("record", {}).get("external") or {
@@ -3118,7 +3230,7 @@ def check_table(path: pathlib.Path) -> int:
 # -- a run on Windows ----------------------------------------------------------------------------------------
 
 #: What `windows-plan` writes and scripts/host-bench/windows/perf_matrix.ps1 reads.
-WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/8"
+WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/9"
 #: The platform of a run on Windows, by the width of the package it measures (pico_windows_package.ARCHES, the
 #: width the manifest's `target` names). A 32-bit program runs under the 64-bit system's 32-bit layer, which every
 #: kernel entry crosses as well, so each width's rows are filled and judged by its own runs.
@@ -3399,6 +3511,7 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "foreign_limit": FOREIGN_LIMITS[plan["platform"]], "max_runs": MAX_RUNS, "settle_s": WINDOWS_SETTLE_S,
         "pub_tail_s": PUB_TAIL_S, "ready_s": READY_S, "group": GROUP, "schema_of_result": SCHEMA,
         "no_drop": no_drop_rules(), "counts_schema": WINDOWS_COUNTS_SCHEMA,
+        "sequential": sequential_rules(),
     }
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     before = (f", arm B {base_plan['base_package']['name']} ({base_plan['base_package']['commit'][:12]})"
@@ -4081,6 +4194,11 @@ def cmd_selftest() -> int:
            any(f"'{WINDOWS_PLAN_SCHEMA}'" in line for line in windows)
            and all(any(f"$rules.{rule}" in line or f".no_drop.{rule}" in line for line in windows)
                    for rule in no_drop_rules()))
+    expect("the Windows runner reads its host quiet and its sequential rule from the plan, and records both",
+           all(any(f"$rules.{rule}" in line or f".sequential.{rule}" in line for line in windows)
+               for rule in sequential_rules())
+           and any("host_quiet = $hostQuiet" in line for line in windows)
+           and any("$record['sequential'] = $script:PlanDoc.sequential" in line for line in windows))
     expect("the probe offers a rate when it is asked and says it on its publisher's line",
            "o.rate = strtod(optarg, NULL);" in probe and "rate=%.1f" in probe and "late_slots=%llu" in probe)
 
@@ -4424,7 +4542,7 @@ def cmd_selftest() -> int:
 
     def gate(cells, record, table_rows, external_table="", without=False, x_rows=None, schema=SCHEMA,
              table_engine_="coop", table_platform_=None, table_stdlib_="std", x_stdlib="std",
-             table_preset_=PRESETS[0], x_preset=PRESETS[0]):
+             table_preset_=PRESETS[0], x_preset=PRESETS[0], lane=False):
         with tempfile.TemporaryDirectory() as scratch:
             base = pathlib.Path(scratch)
             (base / "perf.json").write_text(json.dumps({"schema": schema, "record": record, "cells": cells}),
@@ -4438,7 +4556,8 @@ def cmd_selftest() -> int:
                 where.write_text(table(x_rows, pair="W/X", stdlib=x_stdlib, preset=x_preset), encoding="utf-8")
                 external_table = str(where)
             args = argparse.Namespace(result=str(base / "perf.json"), table=str(base / "table.json"),
-                                      external_table=external_table, without_external=without)
+                                      external_table=external_table, without_external=without,
+                                      measured_lane=lane)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return cmd_gate(args)
 
@@ -4542,6 +4661,52 @@ def cmd_selftest() -> int:
            and gate(run_cells, dict(on_windows, foreign_limit=WINDOWS_FOREIGN_LIMIT), locked, without=True,
                     table_engine_="coop", table_platform_=WINDOWS_PLATFORMS["x64"]) == 0
            and gate(run_cells, dict(no_x, foreign_limit=FOREIGN_LIMIT), locked, without=True) == 0)
+    # A measured lane: a quiet host read before the first cell, and repetitions to where the sequential rule stops.
+    windows_table = {"table_engine_": "coop", "table_platform_": WINDOWS_PLATFORMS["x64"]}
+
+    def lane_cells(reps, wz=thr, ref=slow):
+        return ([gcell("W", r, dict(wz), workload="thr") for r in range(1, reps + 1)]
+                + [gcell("P", r, dict(ref), workload="thr") for r in range(1, reps + 1)])
+
+    quiet = {"seconds": QUIET_S, "cpus": "4,5,6,7", "busy_share_max": 0.0005, "irq_share_max": 0.0,
+             "limit": WINDOWS_FOREIGN_LIMIT, "quiet": True}
+    laned = dict(on_windows, foreign_limit=WINDOWS_FOREIGN_LIMIT, host_quiet=quiet, sequential=sequential_rules())
+    group = ("tcp", False, "thr", 8)
+    ahead_stop = math.ceil(math.log(99.0) / math.log(2.0 * SEQUENTIAL_THETA1))
+    expect("a cell arm W wins every repetition of stops once both tests decide, after ceil(ln 99 / ln 1.6)",
+           sequential_stops(lane_cells(12))[group] == {"ran": 12, "stop": ahead_stop, "decided": True}
+           and ahead_stop == 10, sequential_stops(lane_cells(12)))
+    expect("a measured lane's run that stopped where its rule stops it is judged",
+           gate(lane_cells(ahead_stop), laned, locked, without=True, lane=True, **windows_table) == 0)
+    expect("a run sampled past its verdict, or left off before one, is refused, and judged without the lane",
+           gate(lane_cells(ahead_stop + 2), laned, locked, without=True, lane=True, **windows_table) == 2
+           and gate(lane_cells(ahead_stop - 1), laned, locked, without=True, lane=True, **windows_table) == 2
+           and gate(lane_cells(ahead_stop + 2), laned, locked, without=True, **windows_table) == 0)
+    even = lane_cells(SEQUENTIAL_MAX_REPS, ref=thr)
+    expect("a cell its two arms read alike in every repetition is undecided at the most repetitions, and its rows "
+           "are not measured",
+           sequential_stops(even)[group] == {"ran": SEQUENTIAL_MAX_REPS, "stop": SEQUENTIAL_MAX_REPS,
+                                             "decided": False}
+           and gate(even, laned, locked, without=True, lane=True, **windows_table) == 3)
+    wz_lost = even[:1] + [dict(gcell("W", 2, {}, status="lost", why="gone", workload="thr"))] + even[2:]
+    expect("an undecided cell whose arm W lost a repetition still fails its rows",
+           gate(wz_lost, laned, locked, without=True, lane=True, **windows_table) == 1)
+    no_pair = [gcell("W", r, dict(thr), workload="thr") for r in (1, 2, 3)] + [
+        dict(gcell("P", r, {}, workload="thr"), status="not-applicable") for r in (1, 2, 3)]
+    expect("a cell one arm cannot run is no pair and stops at the least repetitions",
+           sequential_stops(no_pair)[group] == {"ran": 3, "stop": MIN_REPS, "decided": True})
+    expect("a measured lane's run on a host not read quiet, or read too briefly or too loosely, is refused",
+           all(gate(lane_cells(ahead_stop), record, locked, without=True, lane=True, **windows_table) == 2
+               for record in ({k: v for k, v in laned.items() if k != "host_quiet"},
+                              dict(laned, host_quiet=dict(quiet, quiet=False, busy_share_max=0.01)),
+                              dict(laned, host_quiet=dict(quiet, busy_share_max=0.01)),
+                              dict(laned, host_quiet=dict(quiet, seconds=QUIET_S / 2)),
+                              dict(laned, host_quiet=dict(quiet, limit=FOREIGN_LIMIT)))))
+    expect("a measured lane's run by another sequential rule, or none, is refused",
+           gate(lane_cells(ahead_stop), dict(laned, sequential=dict(sequential_rules(), theta1=0.7)), locked,
+                without=True, lane=True, **windows_table) == 2
+           and gate(lane_cells(ahead_stop), {k: v for k, v in laned.items() if k != "sequential"}, locked,
+                    without=True, lane=True, **windows_table) == 2)
     # The timer resolution: a run on Windows states the one its host ran at and its power plan, and the cells of a
     # row read one resolution; a run on Linux states neither.
     windows_table = {"table_engine_": "coop", "table_platform_": WINDOWS_PLATFORMS["x64"]}
@@ -4841,6 +5006,7 @@ def main(argv: list[str]) -> int:
         gate.add_argument("--table", default="")
         gate.add_argument("--external-table", default="")
         gate.add_argument("--without-external", action="store_true")
+        gate.add_argument("--measured-lane", action="store_true")
         return cmd_gate(gate.parse_args(argv[2:]))
     if len(argv) in (3, 4) and argv[1] == "external-record":
         return cmd_external_record(pathlib.Path(argv[2]), argv[3] if len(argv) == 4 else "")

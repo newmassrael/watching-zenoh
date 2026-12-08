@@ -550,9 +550,22 @@ warm-up, window, round trips and timeout, the validity rule and its second pass,
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
 the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
 reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
-resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/8` and the runner
-reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
+resolution, the floor and the most runs) and the sequential rule of a measured lane (`sequential`). The plan is
+of schema `wz-pico-perf-windows-plan/9` and the runner reads no other, so a plan and the runner it is handed
+are of one tree. A paced publisher sleeps on a
 high-resolution waitable timer; a host without one refuses `-r`.
+
+**A measured lane.** A run a gated lane stands on is run with `-Sequential` and judged with
+`perf_matrix.py --gate RESULT --measured-lane`. Before its first cell the runner reads its pinned CPUs idle
+for the plan's `quiet_s` seconds and records the busiest share (`host_quiet`); a host whose busiest CPU is over
+the foreign-use limit a cell is held to is not quiet, and the run measures nothing on it. The repetitions of a
+cell are then not a number chosen beforehand: from the third on, a cell stops once, for every figure it holds,
+two of Wald's tests on the pairs of arm W and arm P in one repetition (`scripts/lib/sequential_rates.py`, arm W
+the costlier and arm P the costlier) have each reached a verdict, and a cell neither decides runs to the
+rule's most repetitions and has no rows. The gate holds the run to the rule: it refuses a run that does not
+say its host was quiet, that ran by another rule, or in which a cell ran past the repetition the rule stops it
+at or stopped before it. The bootstrap interval still gives a row's verdict; the tests decide only when the
+sampling may stop.
 
 **What differs, and why.**
 
