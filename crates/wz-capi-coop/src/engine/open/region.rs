@@ -116,7 +116,7 @@ pub(in crate::engine) fn lend_session<
         },
         app_rows,
         tail,
-    ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, CoopEngine<L, C, Abi>>(
+    ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
         app_row_bytes::<Abi>(),
         plan.reserved_bytes().ok_or(ArenaRefused::TooLarge)?,
         memory,
@@ -272,7 +272,7 @@ pub(in crate::engine) fn lend_session<
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
-    let core = unsafe { CoopEngine::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
+    let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     let departed = registry::Departed::new();
     let TransportTables {
         links,

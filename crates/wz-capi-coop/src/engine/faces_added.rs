@@ -99,7 +99,7 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     /// names one, and return the id it is known by:
     /// the dial begun here and asked at each step, the face's life dialling its one endpoint once.
     /// `make_row` makes the read's row of the place the face is given before anything is dialled,
-    /// and answers whether it did (`CoopEngine::make_row`); `hold` has the read turn the face
+    /// and answers whether it did (`Session::make_row`); `hold` has the read turn the face
     /// from its next turn on. Refused when the session holds as many faces as `max_faces`
     /// admits, the row is not made, or the dial is not begun.
     fn dial_named(
@@ -111,13 +111,13 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     ) -> Result<FaceId, Refusal>;
 
     /// Give a link taken off a port a face of its own whose link the read that took it makes in
-    /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
+    /// the face's place itself (`Session::accept_links`): the face's tables and its record,
     /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
     /// link closed unread as a build whose links are tasks closes it, when the session holds as
     /// many faces as `max_faces` admits, or no set of tables or place left; none is taken while
     /// as many handshakes are under way as `accept_pending` admits
     /// (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
-    /// face is given, and answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
+    /// face is given, and answers whether it did (`Session::make_row`). The face is numbered by `port`, the row of
     /// the port that took the link in the list the session listens on (`link_sets::taken`).
     fn take_face(
         &mut self,
@@ -539,7 +539,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Dial `endpoint` as a face of its own, beside the dial role's, and return the id it is
     /// known by. What the session declares is declared over it once its handshake completes (the

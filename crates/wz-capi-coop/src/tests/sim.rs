@@ -84,7 +84,7 @@ use super::{
     client_config, CatchAll, Command, Seen, StandInNode, StandInSession, ROUTER_TX_SLOTS,
     ROUTER_ZID,
 };
-use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Where the router stand-in accepts, which the session under test dials.
 pub(super) const STAND_IN_AT: SocketAddr =
@@ -158,10 +158,10 @@ pub(super) fn each_seed(test: impl Fn(u64)) {
 }
 
 /// The engine a simulated test opens.
-pub(super) type SimEngine = CoopEngine<SimLinks, SetClock>;
+pub(super) type SimEngine = Session<SimLinks, SetClock>;
 
 /// The engine a simulated test opens over links whose dials it plans ([`Sim::open_dialling`]).
-pub(super) type DialEngine = CoopEngine<DialLinks, SetClock>;
+pub(super) type DialEngine = Session<DialLinks, SetClock>;
 
 /// A clock that reads what the test set, in microseconds, and moves only when the test moves it,
 /// or a wait of the world spends its bound.
@@ -1629,7 +1629,7 @@ impl Drop for SimStream {
 pub(super) type SimIpLinks = <IpLinks<SimUdpSocket, SimTcpDial, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The engine a test opens over `SimIpLinks`.
-pub(super) type IpEngine = CoopEngine<SimIpLinks, SetClock>;
+pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
 
 /// What the simulation of this thread holds: its stand-ins, the bounds of the waits the session
 /// asked, and how many waits in a row found the world still. A thread no simulation runs on (a
@@ -1769,7 +1769,7 @@ struct Handed {
 }
 
 /// Record that `engine` was opened on `host` ([`host_of`]); the record is the world's.
-fn opened_on<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>, host: IpAddr) {
+fn opened_on<L: CoopLinks + 'static>(engine: &Session<L, SetClock>, host: IpAddr) {
     uncounted(|| {
         WORLD.with(|world| {
             world.hosts.borrow_mut().insert(engine_key(engine), host);
@@ -1778,22 +1778,22 @@ fn opened_on<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>, host: IpA
 }
 
 /// The key the world knows an engine by: where it lies, which its holds share.
-fn engine_key<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>) -> usize {
+fn engine_key<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> usize {
     core::ptr::from_ref(engine).cast::<()>() as usize
 }
 
 /// The host `engine` was opened on by this thread's simulation.
-fn host_of<L: CoopLinks + 'static>(engine: &CoopEngine<L, SetClock>) -> IpAddr {
+fn host_of<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> IpAddr {
     WORLD
         .with(|world| world.hosts.borrow().get(&engine_key(engine)).copied())
         .expect("an engine the world reads was opened by its simulation")
 }
 
 /// Whether `engine`, on `host` of `net`, rests: it holds no input its next step takes at once
-/// (`CoopEngine::holds_input`), its links owe their stacks no write (`CoopEngine::owes_write`),
+/// (`Session::holds_input`), its links owe their stacks no write (`Session::owes_write`),
 /// and nothing waits for it at its host (`Net::waiting_on`).
 fn engine_rests<L: CoopLinks + 'static>(
-    engine: &CoopEngine<L, SetClock>,
+    engine: &Session<L, SetClock>,
     net: &Net,
     host: IpAddr,
 ) -> bool {
@@ -1981,14 +1981,9 @@ impl Sim {
         config: CoopConfig,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> EngineHold<SimEngine> {
-        let engine = CoopEngine::open_with_policy(
-            self.links(),
-            self.clock(),
-            self.entropy(),
-            config,
-            policy,
-        )
-        .expect("the session opens");
+        let engine =
+            Session::open_with_policy(self.links(), self.clock(), self.entropy(), config, policy)
+                .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
     }
@@ -2004,7 +1999,7 @@ impl Sim {
         };
         let engine = (move || config)
             .open_with(|input| {
-                CoopEngine::assemble(
+                Session::assemble(
                     self.links(),
                     self.clock(),
                     self.entropy(),
@@ -2014,9 +2009,7 @@ impl Sim {
                     storage,
                 )
             })
-            .and_then(|engine| {
-                CoopEngine::open_assembled_until(engine, crate::OpenUntil::DialBegun)
-            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
             .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
@@ -2029,7 +2022,7 @@ impl Sim {
         config: CoopConfig,
         dials: &Dials,
     ) -> EngineHold<DialEngine> {
-        let engine = CoopEngine::open(self.dial_links(dials), self.clock(), self.entropy(), config)
+        let engine = Session::open(self.dial_links(dials), self.clock(), self.entropy(), config)
             .expect("the session opens");
         opened_on(&engine, SESSION_HOST);
         engine
@@ -2053,7 +2046,7 @@ impl Sim {
     }
 
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
-    /// (`CoopEngine::open_with_key_ids`): its answer handed back, so a test holds an open to its
+    /// (`Session::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
     pub(super) fn open_ip_keyed(
         &self,
@@ -2062,7 +2055,7 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
-        CoopEngine::open_with_key_ids(
+        Session::open_with_key_ids(
             IpLinks::new(host, SimTcpDial::on(host))
                 .counted_by::<crate::LinkCount>()
                 .waited_by_owner()
@@ -2102,7 +2095,7 @@ impl Sim {
         }
     }
 
-    /// [`Self::open`] in the memory and by the plan `storage` names (`CoopEngine::open_made_in`):
+    /// [`Self::open`] in the memory and by the plan `storage` names (`Session::open_made_in`):
     /// the open whose reservations a test counts.
     #[cfg(wz_on_use)]
     pub(super) fn open_made_in<S: crate::arena::RegionSet + ?Sized>(
@@ -2119,7 +2112,7 @@ impl Sim {
         .expect("the session opens")
     }
 
-    /// The open of `CoopEngine::open_made_in` on the simulated network and the simulation's
+    /// The open of `Session::open_made_in` on the simulated network and the simulation's
     /// clock, its config read from `source`, its entropy `entropy` and its policy `policy`, in
     /// the memory and by the plan `storage` names: its answer handed back, so a test holds an open
     /// to its refusal as well as to what it reserves.
@@ -2130,7 +2123,7 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         storage: crate::arena::OpenStorage<S>,
     ) -> Result<EngineHold<SimEngine>, crate::OpenError> {
-        CoopEngine::open_made_in(
+        Session::open_made_in(
             self.links(),
             self.clock(),
             entropy,
@@ -2159,7 +2152,7 @@ impl Sim {
     /// that step would step it again from inside itself.
     pub(super) fn beside<L: CoopLinks + 'static>(
         &self,
-        engine: &EngineHold<CoopEngine<L, SetClock>>,
+        engine: &EngineHold<Session<L, SetClock>>,
     ) -> Beside {
         let held = engine.clone();
         let step: Rc<dyn Fn()> = Rc::new(move || {
@@ -2642,7 +2635,7 @@ impl Sim {
     /// `done`, the clock standing still.
     pub(super) fn steps_until<L: CoopLinks + 'static>(
         &self,
-        engine: &CoopEngine<L, SetClock>,
+        engine: &Session<L, SetClock>,
         most_ms: u32,
         what: &str,
         done: impl FnMut() -> bool,
@@ -2654,7 +2647,7 @@ impl Sim {
     /// of time passes for each.
     pub(super) fn steps_with_time<L: CoopLinks + 'static>(
         &self,
-        engine: &CoopEngine<L, SetClock>,
+        engine: &Session<L, SetClock>,
         step_ms: u32,
         what: &str,
         done: impl FnMut() -> bool,
@@ -2665,7 +2658,7 @@ impl Sim {
     /// Whether the world rests with `engine`, a session the test steps: the session holds no
     /// input, owes no write and has nothing waiting for it at its host ([`engine_rests`]), and
     /// the world rests ([`world_rests`]).
-    pub(super) fn rests<L: CoopLinks + 'static>(&self, engine: &CoopEngine<L, SetClock>) -> bool {
+    pub(super) fn rests<L: CoopLinks + 'static>(&self, engine: &Session<L, SetClock>) -> bool {
         engine_rests(engine, &self.net, host_of(engine)) && world_rests()
     }
 
@@ -2674,7 +2667,7 @@ impl Sim {
     /// standing still: the step made at rest does what falls due at this reading of the clock
     /// without input. What a test counts after it is the test's own doing, and what it finds
     /// absent then was never coming.
-    pub(super) fn rest<L: CoopLinks + 'static>(&self, engine: &CoopEngine<L, SetClock>) {
+    pub(super) fn rest<L: CoopLinks + 'static>(&self, engine: &Session<L, SetClock>) {
         for _ in 0..STEPS {
             let at_rest = self.rests(engine);
             SessionDrive::step_once(engine, 0).expect("a session without its read task steps");
@@ -2699,7 +2692,7 @@ impl Sim {
     /// is the end the test waits for, and any other fails it.
     pub(super) fn steps_until_closed<L: CoopLinks + 'static>(
         &self,
-        engine: &CoopEngine<L, SetClock>,
+        engine: &Session<L, SetClock>,
         what: &str,
     ) {
         for _ in 0..STEPS {
@@ -2727,7 +2720,7 @@ impl Sim {
     /// a test of what one read hands out counts.
     pub(super) fn reads_until<L: CoopLinks + 'static>(
         &self,
-        engine: &CoopEngine<L, SetClock>,
+        engine: &Session<L, SetClock>,
         what: &str,
         mut done: impl FnMut() -> bool,
     ) -> usize {
@@ -2747,7 +2740,7 @@ impl Sim {
 
     fn steps<L: CoopLinks + 'static>(
         &self,
-        engine: &CoopEngine<L, SetClock>,
+        engine: &Session<L, SetClock>,
         most_ms: u32,
         advance_ms: u64,
         what: &str,
@@ -3375,9 +3368,7 @@ fn a_session_dials_again_over_a_dial_answered_later() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-fn counting_subscriber<L: CoopLinks + 'static>(
-    engine: &CoopEngine<L, SetClock>,
-) -> Arc<AtomicUsize> {
+fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
@@ -4234,7 +4225,7 @@ fn a_session_over_owned_closed_links_meets_the_stand_in_again_after_a_loss() {
 /// link up again on a new stand-in. `what` names the run in each failure.
 fn meets_loses_and_meets_again<L: CoopLinks + 'static>(
     sim: &Sim,
-    engine: &CoopEngine<L, SetClock>,
+    engine: &Session<L, SetClock>,
     router: StandIn,
     what: &str,
 ) {

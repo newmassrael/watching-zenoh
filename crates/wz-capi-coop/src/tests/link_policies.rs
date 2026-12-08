@@ -21,7 +21,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{client_config, host_links, HostLinks, LOOPBACK};
-use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
+use crate::{CoopConfig, LinkCount, OpenError, Session};
 
 /// What a session told its links of each policy, in the order told.
 #[derive(Debug, Default, Clone)]
@@ -129,7 +129,7 @@ fn told_with(policy: SessionPolicy, config: CoopConfig) -> Heard {
         inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         heard: heard.clone(),
     };
-    let refused = CoopEngine::<_, _>::open_with_policy(
+    let refused = Session::<_, _>::open_with_policy(
         links,
         host::Clock,
         host::Entropy,

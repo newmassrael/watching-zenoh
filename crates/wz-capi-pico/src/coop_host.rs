@@ -5,7 +5,7 @@
 //! open, the clock that times them, the random source a zid is minted from, and the wall clock a
 //! timestamp reads (`docs/upstream-parity.md` section 5a, E2).
 //!
-//! The engine names none of them: `CoopEngine::open` takes the four as values, so the ABI hands it
+//! The engine names none of them: `Session::open` takes the four as values, so the ABI hands it
 //! the ones of its host, in one place. On a host (`os-host`) they are `wz-runtime-posix`'s, the process's sockets and clocks (on Windows its
 //! `windows` module's, Winsock and the system's counter, generator and time); in a Zephyr image
 //! (`os-zephyr`) they are `wz-runtime-zephyr`'s, the kernel's own sockets, its

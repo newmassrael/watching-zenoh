@@ -293,7 +293,7 @@ impl<Row> PublishedTo<Row> {
     /// The lists this tells, where it tells any.
     fn lists(&self) -> Option<&PublishedRows<Row>> {
         // SAFETY: the lists are a field of the engine whose tables hold this handle, declared after
-        // the engine's state so they outlive the tables (`CoopEngine::published`).
+        // the engine's state so they outlive the tables (`Session::published`).
         self.0.map(|lists| unsafe { lists.as_ref() })
     }
 }

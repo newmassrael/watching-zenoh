@@ -5,7 +5,7 @@
 //! each reply a callback made there, held whole as the network message the link is handed. A
 //! reader waits for no room, so what it cannot write now is held here, the read of that link stops
 //! at the record that left it owing, and the link is waited on for its room alone until all of it
-//! left (`CoopEngine::send_answers_owed`). The Final of a Request refused for want of a row waits
+//! left (`Session::send_answers_owed`). The Final of a Request refused for want of a row waits
 //! in its face's send place (`direct::RowSend`), one a face, as the face's read stops at the
 //! first; each face marks whether its place keeps one ([`RefusedMark`]), and this store counts
 //! the marked faces, so a look for them costs nothing while none is.

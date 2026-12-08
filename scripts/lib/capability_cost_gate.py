@@ -482,7 +482,7 @@ KEPT_INTEREST_RECONCILE = v0_body("wz_capi_coop::engine::registry", "reconcile_f
 # seat and claims the faces it owes a turn, and the turns of those faces once it stood up, each out
 # of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, the session has one reader and a
 # read beside it reads nothing, so none of it is linked.
-CONCURRENT_READS = v0_method("wz_capi_coop::engine::CoopEngine", "lead_read|step_lent")
+CONCURRENT_READS = v0_method("wz_capi_coop::engine::Session", "lead_read|step_lent")
 # The cooperative engine's transfer of a link's declarations paced by the cursor
 # (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the paced turn is the one
 # transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
@@ -544,7 +544,7 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
 HELD_REPLY = (r" as wz_capi_port::engine::SessionApi>::(?:reply|release)_held\b"
-              r"|wz_capi_coop::engine::CoopEngine(?:<.*>)?>::(?:reply|release)_held\b")
+              r"|wz_capi_coop::engine::Session(?:<.*>)?>::(?:reply|release)_held\b")
 # The one walk of the faces that tells every face a change of the session's declarations (D4.1,
 # b4709c13a0), out of line by `#[inline(never)]`: every build of the engine links it.
 FAN_OUT = v0_body("wz_capi_coop::engine", "fan_out")
@@ -4333,7 +4333,7 @@ def cmd_selftest() -> int:
         (STD_RUNTIME, "std::backtrace_rs::symbolize::gimli::resolve"),
         (KECCAK, "keccak::f1600"),
         (TOKIO_ENGINE, "<wz_capi_core::faces::SharedSession>::publish_on_wire_all"),
-        (COOP_ENGINE, "<wz_capi_coop::engine::CoopEngine<L, C>>::open"),
+        (COOP_ENGINE, "<wz_capi_coop::engine::Session<L, C>>::open"),
         (COOP_LISTEN, "<wz_runtime_posix::stream::PosixTcpListener as "
                       "wz_runtime_coop::stream_link::StreamListen>::accept"),
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
@@ -4351,24 +4351,24 @@ def cmd_selftest() -> int:
         (CONFIG_VERDICT, "wz_capi_c_config_device_requires"),
         (CONFIG_LIMITS, "wz_capi_pico::config_limits::state_over"),
         (ON_USE_ROWS, "wz_session_core::on_use::take_column"),
-        (CONCURRENT_READS, "<wz_capi_coop::engine::CoopEngine<L, C>>::lead_read"),
-        (CONCURRENT_READS, "<wz_capi_coop::engine::CoopEngine<L, C>>::step_lent::<F>"),
+        (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::lead_read"),
+        (CONCURRENT_READS, "<wz_capi_coop::engine::Session<L, C>>::step_lent::<F>"),
         (HAND_BACK, "<wz_capi_coop::engine::HandBack>::wake_behind"),
-        (HAND_OUT_ENTERED, "<wz_capi_coop::engine::CoopEngine<L, C>>::hand_out_entered"),
+        (HAND_OUT_ENTERED, "<wz_capi_coop::engine::Session<L, C>>::hand_out_entered"),
         (POOL_COUNTS, "<wz_capi_pico::process_pool::Pools>::counted"),
         (LOG_FACADE, "<log::__private_api::GlobalLogger as log::Log>::log"),
         (LOG_FACADE, "log::__private_api::log_impl"),
         (HEAP_ABORT, "alloc::alloc::handle_alloc_error"),
-        (LINK_TURN, "<wz_capi_coop::engine::CoopEngine<L, C>>::link_turn"),
+        (LINK_TURN, "<wz_capi_coop::engine::Session<L, C>>::link_turn"),
         (ONE_FACE, "<wz_runtime_coop::faces::OneFace<F, D> as wz_runtime_coop::faces::FacePlaces<F>>::get"),
         (HELD_OPERATION, "<wz_capi_coop::engine::direct::HeldOperation<F, U>>::run"),
-        (LINK_INTEREST_ANSWER, "<wz_capi_coop::engine::CoopEngine<L, C>>::settle_links"),
+        (LINK_INTEREST_ANSWER, "<wz_capi_coop::engine::Session<L, C>>::settle_links"),
         (KEPT_INTEREST_RECONCILE, "wz_capi_coop::engine::registry::reconcile_face"),
         (QUERY_HOLDER, "<wz_capi_port::query::HeldQueryId>::new"),
         (QUERY_HOLDER, "<wz_capi_coop::query::CoopHolder>::keep"),
-        (HELD_REPLY, "<wz_capi_coop::engine::CoopEngine<L, C> as "
+        (HELD_REPLY, "<wz_capi_coop::engine::Session<L, C> as "
                      "wz_capi_port::engine::SessionApi>::reply_held"),
-        (HELD_REPLY, "<wz_capi_coop::engine::CoopEngine<L, C>>::release_held"),
+        (HELD_REPLY, "<wz_capi_coop::engine::Session<L, C>>::release_held"),
         (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
         (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
         (FAN_OUT, "<wz_capi_coop::engine::Core<L, C, A>>::fan_out"),
@@ -4401,18 +4401,18 @@ def cmd_selftest() -> int:
            not [p for p in named if not any(q == p and re.search(p, s) for q, s in v0_names)])
     expect("a removed name matches neither the body that replaced it nor a namesake",
            not any(re.search(p, s) for p, s in (
-               (LINK_TURN, "<wz_capi_coop::engine::CoopEngine<L, C>>::face_turn"),
+               (LINK_TURN, "<wz_capi_coop::engine::Session<L, C>>::face_turn"),
                (LINK_TURN, "core::ptr::drop_in_place::<wz_capi_coop::engine::direct::LinkTurn>"),
                (ONE_FACE, "<wz_runtime_coop::link_cells::OneFace as "
                           "wz_runtime_coop::link_cells::CountKind>::count"),
                (ONE_FACE, "<wz_runtime_coop::faces::FaceRows<wz_runtime_coop::faces::OneRow<F, D>> "
                           "as wz_runtime_coop::faces::FacePlaces<F>>::get"),
                (HELD_OPERATION, "<wz_capi_coop::engine::direct::FacesHeld>::parts"),
-               (HAND_OUT_ENTERED, "<wz_capi_coop::engine::CoopEngine<L, C>>::hand_out_ended_gets"),
-               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::CoopEngine<L, C>>::retract_keyexpr"),
-               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::CoopEngine<"
+               (HAND_OUT_ENTERED, "<wz_capi_coop::engine::Session<L, C>>::hand_out_ended_gets"),
+               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::Session<L, C>>::retract_keyexpr"),
+               (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::Session<"
                                           "wz_capi_coop::engine::group::Joined, C>>::retract_keyexpr"),
-               (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::CoopEngine<L, C>>::ask_liveliness_subscriber"),
+               (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::Session<L, C>>::ask_liveliness_subscriber"),
                (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"),
                (TURN_BODIES, "<wz_session_core::step_client::StepClient<C>>::replay_turn"),
                (ANNOUNCE_ON, "wz_runtime_tokio::faces::announce_on"),
@@ -4421,7 +4421,7 @@ def cmd_selftest() -> int:
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
     expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
-               "<wz_capi_coop::engine::CoopEngine<L, C>>::read_direct",
+               "<wz_capi_coop::engine::Session<L, C>>::read_direct",
                "<wz_capi_coop::engine::CoreGuard<L, C>>::wait",
                "<wz_capi_coop::engine::HandBack>::wait")))
     expect("each of the port's sinks and the plain callback they share is the port's",

@@ -226,7 +226,7 @@ mod through_the_gate {
     /// one, and the put after it reaches both: the refused face takes no part in the promise, and
     /// is not a face short of room that would send the put to none. The CONTROLS are the same
     /// puts under no policy and under a rule naming a node that is neither client, which both
-    /// clients hear. Turned red by a promise asked of no gate (`CoopEngine::atomic_on_faces`),
+    /// clients hear. Turned red by a promise asked of no gate (`Session::atomic_on_faces`),
     /// under which the second client hears the secret put, or by a refusal read as a face short
     /// of room (`LegRoom::NoRoom`), under which neither does.
     #[test]
@@ -314,7 +314,7 @@ mod through_the_gate {
         /// An all-or-none put above an egress size limit leaves on no link and the one at the
         /// limit after it is heard: the gate is handed the Push with its payload, and the face it
         /// refuses takes no part. The CONTROL is the same puts under no policy, both heard.
-        /// Turned red by a promise asked of no gate (`CoopEngine::atomic_on_faces`), under which
+        /// Turned red by a promise asked of no gate (`Session::atomic_on_faces`), under which
         /// the client hears the five bytes, or by a gate handed the put without its payload.
         #[test]
         fn an_all_or_none_put_above_the_size_limit_leaves_on_no_link() {
@@ -416,7 +416,7 @@ mod through_the_gate {
         /// put after it, on a key no rule names, on the band it was sent on. The CONTROL is the
         /// same puts under no policy, neither heard on the real-time band. Turned red by a promise
         /// made of the Push as it was built rather than as the gate left it
-        /// (`CoopEngine::atomic_on_faces`).
+        /// (`Session::atomic_on_faces`).
         #[test]
         fn an_all_or_none_put_the_overwrite_governs_is_heard_on_the_band_it_gives() {
             each_seed(|seed| {

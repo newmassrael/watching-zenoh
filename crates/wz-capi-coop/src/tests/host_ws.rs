@@ -21,12 +21,12 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, HostLinks};
-use crate::{CoopConfig, CoopEngine, EngineHold};
+use crate::{CoopConfig, EngineHold, Session};
 
 /// The host's links with `ws/` links over their TCP beside them.
 type Links = PosixWsLinks<HostLinks, crate::LinkCount>;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// What a subscriber hears, each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;

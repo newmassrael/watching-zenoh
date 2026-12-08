@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A listening session read by a driver of the program's executor, turn by turn
-//! (`driven-reader`, `CoopEngine::arm_driven_reader`), over loopback on the wall clock: the doors
+//! (`driven-reader`, `Session::arm_driven_reader`), over loopback on the wall clock: the doors
 //! that arm, turn and end the run and what each refuses, a put heard through the turns with no read
 //! task of the engine's, and the stop and the close that wait for the driver to end its run, or
 //! for nothing when made from a callback of a turn.
@@ -140,7 +140,7 @@ fn listening() -> (EngineHold<Engine>, String) {
 
 /// [`listening`], under the policies whose reads lead and follow each other (`concurrent-reads`
 /// on, which upstream leaves off): an owner reads a face beside the seat, which a session that has
-/// one reader does not admit (`CoopEngine::give_owner`).
+/// one reader does not admit (`Session::give_owner`).
 #[cfg(wz_owners)]
 fn listening_to_own() -> (EngineHold<Engine>, String) {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
@@ -236,7 +236,7 @@ fn known(peer: &Engine) {
 
 /// The driven read is armed only where no read task serves the session, once, and not on a closed
 /// session. Turned red by an arm that does not look for a read task already there
-/// (`CoopEngine::arm_driven_reader`'s `reader.is_some()`), or one that arms a closed session.
+/// (`Session::arm_driven_reader`'s `reader.is_some()`), or one that arms a closed session.
 #[test]
 fn a_driven_read_is_armed_alone_and_never_on_a_closed_session() {
     let (listener, _endpoint) = listening();
@@ -268,8 +268,8 @@ fn a_driven_read_is_armed_alone_and_never_on_a_closed_session() {
 /// names the listener's port and is bounded at most at the bound it was given; a program's step
 /// beside the armed run is refused; a stop from another thread ends the run at the next turn and
 /// returns once the driver ended it, after which a new run is armed under a new number. Turned red
-/// by a turn that does not hold its run to the armed one (`CoopEngine::driven_on`), a turn that
-/// hands over no handle (`CoopEngine::driven_waits`), a step not refused beside a driven read
+/// by a turn that does not hold its run to the armed one (`Session::driven_on`), a turn that
+/// hands over no handle (`Session::driven_waits`), a step not refused beside a driven read
 /// (`ReadTask::Driven` in `read_task_is_running`), or a stop that moves no run past a driven one.
 #[test]
 fn a_driven_run_is_turned_alone_and_ended_by_a_stop() {
@@ -338,7 +338,7 @@ fn a_driven_run_is_turned_alone_and_ended_by_a_stop() {
 /// A put from a client is heard through the driver's turns, with no read task of the engine's on
 /// the listener, the turns naming its sockets; a close from the test's thread returns only once
 /// the driver came to end its run. Turned red by a turn that reads nothing
-/// (`CoopEngine::driven_step`), handles a poll never finds ready, or a close that does not wait
+/// (`Session::driven_step`), handles a poll never finds ready, or a close that does not wait
 /// for a driven run (`ReadTask::program_run` for `ReadTask::Driven`).
 #[test]
 fn a_put_is_heard_through_the_turns_and_a_close_waits_for_the_driver() {
@@ -372,7 +372,7 @@ fn a_put_is_heard_through_the_turns_and_a_close_waits_for_the_driver() {
 
 /// A read of the program's beside the driven read reads nothing: a put that arrives while the
 /// driver makes no turn is heard by none of the program's reads, and is heard at the driver's
-/// next turn. Turned red by a read beside the driven one (`CoopEngine::read`'s
+/// next turn. Turned red by a read beside the driven one (`Session::read`'s
 /// `driven_read_armed`), which could let a link go under the handle the driver waits on.
 #[test]
 fn a_read_of_the_programs_beside_the_driven_read_reads_nothing() {
@@ -540,7 +540,7 @@ fn meeting_on(
     (meeting, started.load(Ordering::SeqCst))
 }
 
-/// A driven read armed for the library's driver (`CoopEngine::arm_driven_team`) gives its faces
+/// A driven read armed for the library's driver (`Session::arm_driven_team`) gives its faces
 /// to the process's owners as the library's read task does, so the callbacks of two peers run at
 /// once, each on the turn of an owner of its own, the owners turned by a driver as well: the pool
 /// handed its driver one owner a face, as wide as named. CONTROL: both puts heard. Turned red by a
@@ -566,7 +566,7 @@ fn a_driven_teams_owners_run_two_peers_callbacks_at_once() {
     assert_eq!(threads.len(), 2, "each on a thread of its own");
 }
 
-/// A driven read armed for a driver of the program's (`CoopEngine::arm_driven_reader`) reads its
+/// A driven read armed for a driver of the program's (`Session::arm_driven_reader`) reads its
 /// faces alone, as that driver's contract says: no face goes to the pool, no owner is made, and the
 /// two peers' callbacks run in turn on the driver's thread. CONTROL: both puts heard. Turned red by
 /// a read of the program's driver that gives its faces to the owners (`ReadTask::gives_faces`).
