@@ -1415,30 +1415,27 @@ unsafe fn hand_adv_sample(context: *mut c_void, sample: Delivery<'_>) {
         &*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(context.cast::<AdvSubState>())
     };
     let walked = sample.walked();
-    match walked.flat() {
-        Some(view) => crate::pubsub::hand_sample(&kept.sample.closure, &view),
-        None => hand_walked(&kept.sample.closure, &walked),
-    }
-}
-
-/// Hand `sample`, a part of which lies across several of the subscriber's chunks, to `closure`
-/// from a copy of it laid whole in one block of the payload pools, held for the call: a C sample
-/// is read in one slice a part. Not handed when the pools have no room for the copy.
-// Out of line: only a sample the subscriber held back across chunks takes the copy.
-#[inline(never)]
-fn hand_walked(closure: &CClosure, sample: &WalkedSample<'_>) {
-    let parts = sample.parts();
+    // A sample a part of which lies across several of the subscriber's chunks is handed from a
+    // copy of it laid whole in one block of the payload pools, held for the call: a C sample is
+    // read in one slice a part. Not handed when the pools have no room for the copy.
     let mut starts = [core::ptr::null::<u8>(); 4];
-    let Some(block) = crate::bytes::Block::kept_parts(&parts, &mut starts) else {
-        return;
+    let mut copy = None;
+    let view = match walked.flat() {
+        Some(view) => view,
+        None => {
+            let Some(block) = crate::bytes::Block::kept_parts(&walked.parts(), &mut starts) else {
+                return;
+            };
+            copy = Some(block);
+            // SAFETY: `kept_parts` wrote every part one after another from the first's start, the
+            // whole sample's bytes, in the block, which `copy` holds until the call returns and
+            // nothing writes meanwhile.
+            let [first, ..] = starts;
+            walked.laid(unsafe { core::slice::from_raw_parts(first, walked.whole_len()) })
+        }
     };
-    // SAFETY: `kept_parts` wrote every part one after another from the first's start, the whole
-    // sample's bytes, in `block`, which is held until the call returns and written by nothing
-    // meanwhile.
-    let [first, ..] = starts;
-    let whole = unsafe { core::slice::from_raw_parts(first, sample.whole_len()) };
-    crate::pubsub::hand_sample(closure, &sample.laid(whole));
-    drop(block);
+    crate::pubsub::hand_sample(&kept.sample.closure, &view);
+    drop(copy);
 }
 
 /// The host let go of the sample callback, after its last call: the C closure is taken out of the
