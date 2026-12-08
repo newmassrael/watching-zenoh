@@ -1016,6 +1016,38 @@ impl RawSlots<'_> {
         Core::pin(self.meta, handle.place(), handle.generation)
     }
 
+    /// Give back a pin of the row `handle` names: the place of the row when that was the last pin
+    /// of a retired row, its slot free again and the row still lying there for the caller to take
+    /// out, leaving `None`. `None` when the row is still held, or `handle` names no row.
+    #[inline(never)]
+    pub fn unpin(&mut self, handle: RawHandle) -> Option<NonNull<u8>> {
+        self.unpin_at(handle.place(), handle.generation)
+    }
+
+    /// [`Self::unpin`] of the retired row over the address `at`, as [`SlotsRef::handle_over`]
+    /// finds a live one. `None` for an address no retired row covers, the table left as it was.
+    /// `at` is only compared with where the rows lie, never read through.
+    #[inline(never)]
+    pub fn release_over(&mut self, at: usize) -> Option<NonNull<u8>> {
+        // SAFETY: the rows are the column of the table whose made slots are `meta`.
+        let place = unsafe { self.rows.place_over(self.meta.len(), at, self.stride)? };
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Retired {
+            return None;
+        }
+        let generation = slot.generation;
+        self.unpin_at(place, generation)
+    }
+
+    /// The pin of the row at `place` taken at `generation` given back: [`Self::unpin`]'s answer.
+    fn unpin_at(&mut self, place: usize, generation: u16) -> Option<NonNull<u8>> {
+        match self.core.unpin(self.meta, place, generation)? {
+            Unpinned::Held => None,
+            // SAFETY: `at` is a slot of the metadata column, as in `take`.
+            Unpinned::Freed(at) => Some(unsafe { self.rows.row(at, self.stride) }),
+        }
+    }
+
     /// The next live row at or after `cursor`, the cursor moved past it: its handle and the place
     /// of its row, which holds the row's `Some`.
     pub fn next_live(&self, cursor: &mut usize) -> Option<(RawHandle, NonNull<u8>)> {
@@ -2462,23 +2494,10 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     /// Give back a pin: the row when it was removed while pinned and this was its last pin, for
     /// the caller to drop now that no call of it runs.
     pub fn unpin(&mut self, pinned: Pinned<K>) -> Option<T> {
-        let handle = pinned.handle;
-        match self
-            .core
-            .unpin(self.meta, handle.place(), handle.generation)?
-        {
-            Unpinned::Held => None,
-            // SAFETY: `at` is the slot just freed, a slot of the metadata column, whose rows'
-            // column is at least as long; its row is taken out once, leaving the `None` of a free
-            // slot.
-            Unpinned::Freed(at) => unsafe {
-                self.rows
-                    .row(at, Self::STRIDE)
-                    .cast::<Option<T>>()
-                    .as_ptr()
-                    .replace(None)
-            },
-        }
+        let row = self.raw().unpin(pinned.handle.erase())?;
+        // SAFETY: the place of the row whose slot its last pin just freed, which no take reached
+        // since; the row is taken out once, leaving the `None` of a free slot.
+        unsafe { row.cast::<Option<T>>().as_ptr().replace(None) }
     }
 
     /// Give back the pin a row `handle` names was retired under, by its handle: the row when that
@@ -2494,15 +2513,9 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     /// by a handle. `None` for an address no retired row covers, the table left as it was. `at`
     /// is only compared with where the rows lie, never read through, so any address may be given.
     pub fn release_over(&mut self, at: *const u8) -> Option<T> {
-        let at = at as usize;
-        // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
-        let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
-        let slot = self.meta.get(place)?;
-        if slot.state != State::Retired {
-            return None;
-        }
-        let handle = Handle::at(place, slot.generation)?;
-        self.release(handle)
+        let row = self.raw().release_over(at as usize)?;
+        // SAFETY: as in `Self::unpin`.
+        unsafe { row.cast::<Option<T>>().as_ptr().replace(None) }
     }
 
     /// A free slot taken for one row ([`Vacant`]), or `None`, nothing taken, when no slot is

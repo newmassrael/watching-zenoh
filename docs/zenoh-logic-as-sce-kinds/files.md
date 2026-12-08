@@ -1840,6 +1840,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/gossip.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/interceptors.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine/tests/links.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/multilink.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/publication_stamps.rs` | excluded: test | The timestamp tests both engines' session tests share; reached only by `mod publication_stamps` under `all(test, wz_engine)` (`session.rs`). |
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |

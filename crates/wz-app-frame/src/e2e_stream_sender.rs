@@ -63,7 +63,8 @@ use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
 use crate::e2e_frame::{
-    build_template, crc_over, feed, frame_size, lead_fits, read_be, write_be, BuildError, Values,
+    build_template, check_template, crc_over, feed, frame_size, lead_fits, read_be, write_be,
+    BuildError, Values,
 };
 use crate::e2e_profile::{Cover, Profile};
 
@@ -298,6 +299,34 @@ pub struct Protected {
     pub from_cache: bool,
 }
 
+/// What a sender refuses of its options and of the counter in its values before its header is
+/// judged, and what the header is written from: the counter's field, the counter's largest value,
+/// and the values with the counter at 0.
+fn header_values(
+    profile: &Profile,
+    values: Values,
+    options: &SenderOptions,
+) -> Result<(usize, u64, Values), SendError> {
+    if options.streams == 0 {
+        return Err(SendError::NoStreams);
+    }
+    let counter_field = profile.counter().field;
+    let field = &profile.fields()[counter_field];
+    if values.states(&field.name) {
+        return Err(SendError::CounterStated {
+            field: field.name.clone(),
+        });
+    }
+    let max = field.max_value();
+    if options.first_counter > max {
+        return Err(SendError::CounterDoesNotFit {
+            value: options.first_counter,
+            max,
+        });
+    }
+    Ok((counter_field, max, values.whole(&field.name, 0)))
+}
+
 /// The sender of one message under one profile.
 #[derive(Debug, Clone)]
 pub struct StreamSender {
@@ -334,6 +363,18 @@ impl StreamSender {
         Self::with_profile(profile.into(), values, options)
     }
 
+    /// What [`Self::new`] refuses of `values` and `options` under `profile`, judged without
+    /// making the sender: a catalog judges every publishing node's sender this way, and links
+    /// neither the header writer nor the CRC unless it makes one.
+    pub(crate) fn check(
+        profile: &Profile,
+        values: Values,
+        options: &SenderOptions,
+    ) -> Result<(), SendError> {
+        let (_, _, header_values) = header_values(profile, values, options)?;
+        check_template(profile, &header_values).map_err(SendError::Build)
+    }
+
     /// [`Self::new`] for a profile already shared: one body, whichever form
     /// the caller held the profile in.
     fn with_profile(
@@ -341,24 +382,8 @@ impl StreamSender {
         values: Values,
         options: SenderOptions,
     ) -> Result<Self, SendError> {
-        if options.streams == 0 {
-            return Err(SendError::NoStreams);
-        }
-        let counter_field = profile.counter().field;
-        let field = &profile.fields()[counter_field];
-        if values.states(&field.name) {
-            return Err(SendError::CounterStated {
-                field: field.name.clone(),
-            });
-        }
-        let max = field.max_value();
-        if options.first_counter > max {
-            return Err(SendError::CounterDoesNotFit {
-                value: options.first_counter,
-                max,
-            });
-        }
-        let header = build_template(&profile, &values.whole(&field.name, 0))
+        let (counter_field, max, header_values) = header_values(&profile, values, &options)?;
+        let header = build_template(&profile, &header_values)
             .map_err(SendError::Build)?
             .bytes;
         let prefix = profile

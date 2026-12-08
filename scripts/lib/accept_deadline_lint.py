@@ -58,7 +58,8 @@ import pathlib
 import re
 import sys
 
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 WINDOW = 6
 SPAWN_MARKERS = ("Command::new", "CARGO_BIN_EXE")

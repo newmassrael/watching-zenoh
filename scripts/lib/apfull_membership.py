@@ -53,10 +53,12 @@ Usage:
 
 import json
 import os
+import pathlib
 import subprocess
-
-import inventory_kinds
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import inventory_kinds  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WZ_MANIFEST = os.path.join(REPO_ROOT, "crates", "wz", "Cargo.toml")

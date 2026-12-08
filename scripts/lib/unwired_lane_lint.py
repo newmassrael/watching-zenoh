@@ -34,7 +34,8 @@ import pathlib
 import re
 import sys
 
-from runci_plan import HOSTED_WORKFLOWS
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 RUN_LAYER = re.compile(r"(?m)^run_layer ([A-Za-z0-9]+) ")
 CI_LAYER = re.compile(r"--layer ([A-Za-z0-9]+)")

@@ -56,7 +56,8 @@ import pathlib
 import re
 import sys
 
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 BIND = re.compile(r"bind_multicast\(\s*([A-Za-z_][\w:]*|Ipv4Addr::new\([^)]*\))\s*,\s*([A-Za-z_]\w*|\d+)\s*,")
 FN = re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)")

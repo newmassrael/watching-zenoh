@@ -133,7 +133,9 @@ impl Aggregation {
         else {
             return Left::Alone;
         };
-        let held = &mut self.held[at];
+        let Some(held) = self.held.get_mut(at) else {
+            return Left::Alone;
+        };
         held.holders.retain(|holder| *holder != row);
         if !held.holders.is_empty() {
             return Left::Shared;
