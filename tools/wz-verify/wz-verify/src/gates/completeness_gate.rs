@@ -54,6 +54,15 @@ pub const READS: Reads = Reads {
     outside: &["the checkout of vendor/zenoh-pico", "the clock"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 pub const RATCHET: &str = "deploy/completeness_ratchet.json";
 pub const RUNCI: &str = "scripts/run-ci.sh";
 const CATALOGUE_ENV: &str = "WZ_FEATURE_CATALOGUE";
@@ -1929,6 +1938,10 @@ impl Gate for CompletenessGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn cli(&self) -> Cli {

@@ -1285,14 +1285,19 @@ def vcvars_line(vs: pathlib.Path, vcvars: str) -> str:
     return f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} -vcvars_ver={MSVC_TOOLSET} > nul\r\n'
 
 
-def cl_script(vs: pathlib.Path, vcvars: str, work: pathlib.Path, args: str) -> str:
+# The standard of zenoh-pico's Windows build, and of every C program compiled here.
+C_STD = "/std:c11"
+
+
+def cl_script(vs: pathlib.Path, vcvars: str, work: pathlib.Path, args: str, std: str = C_STD) -> str:
     """A batch file that runs MSVC's `cl` with `args` in `work`, in the environment
     `vcvars_line` sets up: the compiler, linker and libraries of that width. zenoh-pico's
-    Windows build is C11 with `ZENOH_WINDOWS`, and so is every program compiled here."""
+    Windows build is C11 with `ZENOH_WINDOWS`, and so is every C program compiled here; `std` is
+    the one standard of the source's language, as cl refuses a C and a C++ one together (D8016)."""
     return ("@echo off\r\n"
             + vcvars_line(vs, vcvars) +
             f'cd /d "{work}"\r\n'
-            f"cl /nologo /std:c11 /DZENOH_WINDOWS {args}\r\n")
+            f"cl /nologo {std} /DZENOH_WINDOWS {args}\r\n")
 
 
 def parse_tree(text: str) -> set[tuple[str, str]]:
@@ -4266,10 +4271,11 @@ def run_pair(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str],
     return "PASS", output
 
 
-def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str) -> bool:
-    """Whether `cl` with `args`, in the environment of `vcvars`, succeeded (`cl_script`)."""
+def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str, std: str = C_STD) -> bool:
+    """Whether `cl` with `args` in the standard `std`, in the environment of `vcvars`, succeeded
+    (`cl_script`)."""
     bat = work / f"cl-{name}.bat"
-    bat.write_text(cl_script(vs, vcvars, work, args), encoding="ascii")
+    bat.write_text(cl_script(vs, vcvars, work, args, std), encoding="ascii")
     return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
 
 
@@ -4737,6 +4743,9 @@ def selftest() -> int:
     expect("the compiler of the x86 width is set up by vcvarsall with its argument, of the pinned toolset",
            f'\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 -vcvars_ver={MSVC_TOOLSET} > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
+    script = cl_script(pathlib.Path("C:/VS"), "x64", pathlib.Path("C:/w"), "/c a.cpp", "/std:c++14")
+    expect("a source of another language is compiled in its standard alone, never beside C11's",
+           script.endswith("cl /nologo /std:c++14 /DZENOH_WINDOWS /c a.cpp\r\n") and C_STD not in script)
     pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
     vs22 = {"path": pathlib.Path("C:/VS22"), "version": "17.14.36717.8", "toolset": "14.44.35207"}
     vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": f"{MSVC_TOOLSET}.37029"}

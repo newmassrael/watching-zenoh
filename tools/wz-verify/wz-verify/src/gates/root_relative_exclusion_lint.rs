@@ -43,6 +43,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// A minimum: a population under it has stopped being graded.
 ///
 /// It was 8 while 26 tests stood in the Python gates. The gates ported to `tools/wz-verify` took
@@ -484,6 +493,10 @@ impl Gate for RootRelativeExclusion {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

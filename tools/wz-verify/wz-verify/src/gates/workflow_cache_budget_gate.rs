@@ -53,6 +53,15 @@ pub const READS: Reads = Reads {
     outside: &["the clock"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 pub const REGISTRY: &str = ".github/cache-classes.json";
 pub const PRUNE_WORKFLOW: &str = ".github/workflows/cache-prune.yml";
 const MAIN_ONLY: &str = "github.ref == 'refs/heads/main'";
@@ -1918,6 +1927,10 @@ impl Gate for WorkflowCacheBudget {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

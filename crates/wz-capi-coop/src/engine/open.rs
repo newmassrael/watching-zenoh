@@ -137,10 +137,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// What the lend lent beside the engine's place, read before the hold is given up where the
     /// open makes a part of the engine of a count the lend handed back.
     #[cfg(any(
-        feature = "listen",
-        feature = "group",
         feature = "link-admission",
-        wz_gossip_rows
+        wz_gossip_rows,
+        all(wz_leaders, any(feature = "listen", feature = "group"))
     ))]
     pub(in crate::engine) fn beside(&mut self) -> &mut LentBeside {
         &mut self.beside

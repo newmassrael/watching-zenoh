@@ -3902,6 +3902,10 @@ layer_c0_test_discipline() {
     # makes and the name it reads the night by, which only a hosted run would show otherwise.
     _runci_leg night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --selftest
     _runci_leg night_dispatch --after night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --check
+    # A push run judges the commits since the push run before it that ran (hosted_ranges.py); a red
+    # unit's culprit search reads the runs and the digests, and asks the dispatcher above for the
+    # runs it bisects with. Its rules are pure functions of runs and jobs, offline here.
+    _runci_leg hosted_ranges.selftest -- python3 scripts/lib/hosted_ranges.py --selftest
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #
@@ -7108,10 +7112,18 @@ layer_c0d_doclink_dependents() {
         return 1
     fi
 
-    if bash scripts/wz-verify.sh doclink_dependents >/dev/null 2>&1; then
-        echo "  Layer C0d FAIL: an EMPTY crate set was accepted" >&2
+    # The refusal is read for its usage line: a run that failed to build the gate, or died for any
+    # other reason, also exits non-zero and must not read as the refusal.
+    local c0d_empty
+    c0d_empty="$(mktemp)"
+    if bash scripts/wz-verify.sh doclink_dependents >"$c0d_empty" 2>&1 \
+        || ! grep -Fq "doclink_dependents: usage:" "$c0d_empty"; then
+        echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
+        wz_build_evidence "$c0d_empty" 20 >&2
+        rm -f "$c0d_empty"
         return 1
     fi
+    rm -f "$c0d_empty"
 
     # R311y796 — THE BLIND SPOT IS PINNED AT ZERO rather than described. A doc
     # link emitted by a macro, or written into a `#[doc = "..."]` attribute,
@@ -28728,11 +28740,10 @@ layer_c1cc_api_compat_c() {
     # library the build above made, and is told what that build added to the default.
     (cd crates && cargo build -p wz-capi-c \
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
-    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors
+    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors a_wz_capi_c_library_
     WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
         "C1cc capability doors" 15 \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        "${WZ_TEST_PREFIX}a_wz_capi_c_library_" || return 1
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
     (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is

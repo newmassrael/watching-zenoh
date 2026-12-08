@@ -314,6 +314,17 @@ needed_by       = ["abi-file"]
 # landing needs no network; a machine without it does not receive the action. The version is
 # asked of the environment's own pip (`pip show kconfiglib`, offline), whose `Version:` line
 # `check` reads.
+#
+# The scripts that resolve a Kconfig profile need it too, wherever bx places them: run by name on
+# a machine without it (`bx -- python3 scripts/lib/size_ledger_gate.py ...`), each ended 1 on
+# "kconfiglib is not installed". They reach it through `wz_config.kconfiglib_module`, which looks
+# in this entry's `prefix_link` at the pinned version after the interpreter and the checkout's
+# venv (`kconfig_tool_prefix`), so the copy bx placed the run by is the copy it imports.
+# `needed_by` names every script whose run can call it, the action first: the entry points that
+# reach `kconfiglib_module` through their imports, read off the call graph of scripts/ on
+# 2026-12-08. A lane runs as `runci_plan.py --layer <id>` and is not matched by these names; a
+# lane that resolves a profile provisions the venv in its checkout itself. bx reads `needed_by` as
+# one line of strings, as it reads `install_inputs`.
 [tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
@@ -323,7 +334,7 @@ check           = "Version: {version}"
 prefix_link     = "~/.local/share/kconfiglib/{version}"
 install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
-needed_by       = ["abi-file"]
+needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
 
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on

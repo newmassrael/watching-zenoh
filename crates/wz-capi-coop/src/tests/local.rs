@@ -6,8 +6,8 @@
 //! made with and the origin each subscriber admits; and a write filter or a matching listener that
 //! counts the session's own entities counts them. With the policy off, as upstream's, the session
 //! delivers nothing to them and counts none of them. The tests that listen on a key are a build's
-//! with `key-matching-listener`: one without it refuses such a listener as not built
-//! (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
+//! with `key-matching-listener`: one without it refuses such a listener, the capability absent
+//! from the build (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -454,7 +454,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     // A listener on the key reads the session's own subscribers whatever their origin, as
     // zenoh's matching status does (`zenoh/src/api/session.rs` @ `fn matching_status_local(`),
     // so it matches again.
-    let (_, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
+    let (remote_only, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
     assert_eq!(
         heard(&counting),
         [true, false, true],
@@ -467,6 +467,12 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     assert!(
         engine.write_filter_active(counting_filter),
         "the entity's filter counts only a subscriber its put reaches"
+    );
+    engine.undeclare_entity(remote_only);
+    assert_eq!(
+        heard(&counting),
+        [true, false, true, false],
+        "the listener is told the end of the session's own subscriber of any origin"
     );
 }
 
