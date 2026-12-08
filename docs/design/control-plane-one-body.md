@@ -220,6 +220,46 @@ port (`bytes.rs`, `encoding.rs`, the loaned key expressions, about ten thousand 
 query's marshal names the cooperative engine's handle, which a crate below the port cannot; for
 0 B an image and a layer no other ABI shares, zenoh-c handing `Arc` closures over another layout.
 
+### 3.7 Control in (CP-6)
+
+Read on 2026-12-09 (`crates/wz-capi-coop/src/engine/direct.rs`, `engine/registry.rs`). The read hands
+each record by its kind in one match (`DirectSink::on_record`), as zenoh-pico's receive switches on
+the tag once. Push, Request and Response are data: each is handed to the program's callbacks and
+stays on the path its Ir cells measure. The rest are control: a Declare (its peer's aliases, the
+declaration planes, a peer token for the liveliness subscribers or a pending liveliness get), an
+Interest (its FUTURE half kept, its CURRENT half answered from the session's tables), a
+ResponseFinal (a leg of a get ended), an OAM (a topology list for the session's gossip), and the
+events that carry no record (`DirectSink::hand`: a group's member that came or went, the shared
+memory a handshake moved, the declaration watches' synced mark).
+
+What makes these arms generic over `L` and `C` is not what they read but the type they borrow it
+through: `Dispatch<'_, FaceRec<C, L, Abi>, Abi, EngineHalf<L, C, Abi>, StateHolds<L, C, Abi>>`
+(`engine.rs`, `StateDispatch`). Their bodies reach the faces through `dyn FaceSets` already, a
+face's row (`FaceRow`) names neither, and every other part they read names neither: the
+application's tables (`App<Abi>`), `matching`, `decl_watches`, `delivery`, `gets`, the
+session's gossip (`SessionGossip`), the routed matches (`RoutedMatches`) and the policy facts of
+the engine's half (`asks_faces`, `aggregate_filter_match`, `querier_matching_includes`).
+
+The boundary:
+
+- **`ControlParts<'a, Abi>`**: borrows of those parts, the engine half's facts read into values,
+  made by the shell from the engine's state in one body. The rows keep `Abi` (3.6).
+- **`control_in(parts, face, record) -> AfterRecord`**, `#[cold]` and `#[inline(never)]`, one body
+  an image: the hot match keeps Push, Request and Response and calls it once for every other kind.
+  Each arm is a function over `ControlParts`; `hand`'s events get `control_event` alike.
+- **An Interest's CURRENT answer** is a walk the shell steps, as a transfer's is (CP-5 (c)): the plane
+  yields each `Delta` of the tables the Interest reaches, and the shell writes it as
+  `ControlMsg::Change` through the face's actions and hands back whether the link took it. No sink
+  trait object enters the plane (decision 1).
+- **The shell keeps** the session's lock, the face's send place an Interest's answer waits for, the
+  peer tokens handed to the liveliness subscribers and the gets ended, both with the lock let go
+  of (program callbacks), and the declaration watches told after the record.
+
+What is to be read before the code: CP-M1's reading of the copies of these arms inlined into the
+hot bodies text.md S4 names (`DirectSink::event` 2,250, `link_turn` 2,284, `drive_link` 2,729),
+which decides the order of the arms; and whether the group's reads hand the same arms through a
+second copy (`StepReader for DirectSink`), which one entry removes.
+
 ## 4. Steps
 
 Each step lands alone and is judged by section 6's criteria.
@@ -232,7 +272,7 @@ Each step lands alone and is judged by section 6's criteria.
 | T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
 | CP-4 | not needed: every shipped image instantiates one `Abi`, so the rows keep their callbacks and the engine stays generic over the ABI's form (3.6) | - | - |
 | U-ABI | rejected: one callback set for every ABI and the `Abi` parameter deleted would move pico's object layer below the port for 0 B an image (3.6) | - | - |
-| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them, `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |
+| CP-6 | control in (section 3.7): `ControlParts` and one `#[cold]` `control_in` for the Declare, Interest, ResponseFinal and OAM arms and the events with no record, an Interest's answer a walk the shell steps; `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them, `Abi` left in the rows as in CP-5 | CP-5 | the open's and the close's parameters |
 | CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L` or `C`; the bodies that touch the rows stay with the shells (3.6) |
 
