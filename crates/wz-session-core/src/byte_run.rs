@@ -9,6 +9,8 @@
 //!
 //! The walked form is built only with `advanced-cache`, the one capability that lends a run in
 //! several slices: without it a run is one slice, and every reader of it is a reader of a slice.
+//! Its readers are offered for inlining only then: where a run may be walked, an inlined reader
+//! carries the walked arm into every caller of it.
 
 /// A byte string its holder hands slice by slice, in order: the walk of a chain of chunks. Its
 /// `len` is the bytes `each` hands, the same each time it is asked; `each` hands each slice once.
@@ -54,7 +56,7 @@ impl<'a> RunRef<'a> {
     }
 
     /// Whether the run holds no byte.
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -70,7 +72,7 @@ impl<'a> RunRef<'a> {
 
     /// Hand each slice of the run to `f`, in order: a call of `f` itself for a run of one slice,
     /// so a reader of one slice reads it with no call through a callback.
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         match self {
             Self::Flat(bytes) => f(bytes),
@@ -81,7 +83,7 @@ impl<'a> RunRef<'a> {
 
     /// The bytes, when they lie in one slice the run lends for `'a`; `None` for a walked run,
     /// which a reader takes slice by slice ([`Self::each`]).
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub const fn flat(&self) -> Option<&'a [u8]> {
         match self {
             Self::Flat(bytes) => Some(bytes),
@@ -130,7 +132,7 @@ impl<'a> RunRef<'a> {
     }
 
     /// Whether the bytes from `at` are `bytes`, wherever the run's slices break.
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn holds_at(&self, at: usize, bytes: &[u8]) -> bool {
         let mut start = 0usize;
         let mut same = true;
@@ -150,14 +152,14 @@ impl<'a> RunRef<'a> {
 }
 
 impl<'a> From<&'a [u8]> for RunRef<'a> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn from(bytes: &'a [u8]) -> Self {
         Self::Flat(bytes)
     }
 }
 
 impl<'a, const N: usize> From<&'a [u8; N]> for RunRef<'a> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn from(bytes: &'a [u8; N]) -> Self {
         Self::Flat(bytes)
     }
@@ -165,7 +167,7 @@ impl<'a, const N: usize> From<&'a [u8; N]> for RunRef<'a> {
 
 /// Two runs are equal where their bytes are, whatever their forms.
 impl PartialEq for RunRef<'_> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn eq(&self, other: &Self) -> bool {
         if self.len() != other.len() {
             return false;
@@ -183,28 +185,28 @@ impl PartialEq for RunRef<'_> {
 impl Eq for RunRef<'_> {}
 
 impl PartialEq<[u8]> for RunRef<'_> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn eq(&self, other: &[u8]) -> bool {
         self.len() == other.len() && self.holds_at(0, other)
     }
 }
 
 impl PartialEq<&[u8]> for RunRef<'_> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn eq(&self, other: &&[u8]) -> bool {
         *self == **other
     }
 }
 
 impl<const N: usize> PartialEq<[u8; N]> for RunRef<'_> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn eq(&self, other: &[u8; N]) -> bool {
         *self == other[..]
     }
 }
 
 impl<const N: usize> PartialEq<&[u8; N]> for RunRef<'_> {
-    #[inline]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     fn eq(&self, other: &&[u8; N]) -> bool {
         *self == other[..]
     }
