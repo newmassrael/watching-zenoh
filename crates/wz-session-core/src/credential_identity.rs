@@ -251,9 +251,12 @@ mod tests {
         out
     }
 
+    /// One RDN of a subject: each attribute's OID content, value tag and value.
+    type Rdn<'a> = &'a [(&'a [u8], u8, &'a [u8])];
+
     /// The DER of a certificate whose subject holds `subject`'s attributes, one RDN for each
-    /// slice of (OID content, value tag, value), its other fields stand-ins of the right shape.
-    fn certificate(versioned: bool, subject: &[&[(&[u8], u8, &[u8])]]) -> alloc::vec::Vec<u8> {
+    /// slice, its other fields stand-ins of the right shape.
+    fn certificate(versioned: bool, subject: &[Rdn<'_>]) -> alloc::vec::Vec<u8> {
         let mut names = alloc::vec::Vec::new();
         for rdn in subject {
             let mut set = alloc::vec::Vec::new();
