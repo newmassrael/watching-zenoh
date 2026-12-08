@@ -13,12 +13,12 @@
 
 | 파일 | 보여 주는 것 |
 |---|---|
-| `config_file.c` | 파일 하나로 구성한 세션(`zext_config_apply_file`). 경로는 첫 인자(`examples\config_file.json5`), 그 뒤에 프로그램이 넣는 포트, 거부되는 파일 둘, 그 세션으로 가는 샘플 |
-| `profiles.c` | 빌드 기본값에서, 그리고 세션을 열 때 고른 두 프로필(`zext_config_apply_document`)에서의 발행·구독·질의, 그리고 라이브러리가 거부하는 문서 |
+| `config_file.c` | 파일 하나로 구성한 세션(`zext_config_apply_file`). 경로는 첫 인자(`examples\config_file.json5`), 그 뒤에 프로그램이 넣는 포트, 거부되는 파일 두 개, 그 세션으로 가는 샘플 |
+| `profiles.c` | 빌드 기본값에서, 그리고 세션을 열 때 선택한 두 프로필(`zext_config_apply_document`)에서의 발행, 구독, 질의, 그리고 라이브러리가 거부하는 문서 |
 | `transports.c` | 시스템 소켓 위의 tcp, udp, 멀티캐스트 그룹. 그룹은 `ZEXT_EXAMPLE_GROUP_IFACE` 가 `#iface=` 형식으로 인터페이스를 댈 때만 참여(Windows 에서는 어댑터의 인터페이스 GUID) |
-| `own_transport.c` | 같은 셋을 `zext_transport_*` 로 등록한 프로그램 자체 네트워크 스택 위에서: 시스템 것이 아닌 TCP/IP 스택을 끼우는 안내로, 부분 송신, would-block, 비동기 연결과 거부되는 연결 포함 |
-| `pico_app_transport.c` | 같은 셋을 프로그램이 공급하는 전송 위에서, 부분 송신과 would-block 을 주입해 |
-| `batching.c` | 배칭 켜기·끄기와 flush |
+| `own_transport.c` | 같은 세 가지 전송을 `zext_transport_*` 로 등록한 프로그램 자체 네트워크 스택 위에서: 시스템 것이 아닌 TCP/IP 스택을 끼우는 안내로, 부분 송신, would-block, 비동기 연결과 거부되는 연결 포함 |
+| `pico_app_transport.c` | 같은 세 가지 전송을 프로그램이 공급하는 전송 위에서, 부분 송신과 would-block 을 주입해 |
+| `batching.c` | 배칭 켜기와 끄기, flush |
 | `e2e.c` | 세션을 가로지르는 종단 간 보호: 송신자, 수신자, 그 판정 |
 | `supervision.c` | 멈추는 주기 스트림의 감시 |
 | `periodic.c` | 실행 API 위의 프로그램 자체 주기 작업 |
@@ -28,9 +28,9 @@
 | `redial.c` | 링크를 잃은 클라이언트: 접속했던 노드가 닫히고 새 노드가 같은 포트에서 듣고, 클라이언트가 스스로 다시 접속해 put 과 구독이 새 링크 위에서 이어짐 |
 <!-- arm: end -->
 <!-- arm: single-threaded -->
-예제는 단일 스레드 갈래의 C 파일 하나로, 한 포트 위의 두 프로세스로 실행합니다. 접속하는 단일 스레드
+예제는 단일 스레드 빌드의 C 파일 하나로, 한 포트 위의 두 프로세스로 실행합니다. 접속하는 단일 스레드
 세션은 `z_open` 안에서 다른 프로세스만 줄 수 있는 답을 기다리기 때문입니다. 각 프로세스는 자기 역할의 모든
-검사가 맞으면 0 으로 끝나고, 패키지 시험은 둘을 실행해 둘 다 그렇게 끝나는지 봅니다.
+검사가 맞으면 0 으로 끝나고, 패키지 시험은 두 프로세스를 실행해 둘 다 그렇게 끝나는지 봅니다.
 [프로그램 빌드](build.md)처럼 빌드하며, 예를 들어
 `cl /std:c11 /DZENOH_WINDOWS /I include examples\pico_coop_single_thread.c release\lib\wz_capi_pico.lib`,
 그다음 `pico_coop_single_thread listen <port>` 와 그 옆에서 `pico_coop_single_thread dial <port>` 를 실행합니다.
