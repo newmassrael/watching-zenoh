@@ -822,7 +822,7 @@ unsafe fn querier_get_with_selector(
         ))]
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
-            &*state.engine,
+            state.engine.as_ref(),
             state.keyexpr.literal().to_owned(),
             params,
             opts,
