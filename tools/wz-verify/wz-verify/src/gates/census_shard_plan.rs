@@ -12,7 +12,9 @@
 //! The port of `scripts/lib/census_shard_plan.py`, whose docstring states why the split is by
 //! cost and what the weights may decide. It computes a plan from a table and the member list on
 //! stdin and runs nothing; with no argument it refuses, as the script does, so that is the gate's
-//! check.
+//! check. With `--units` it deals the census's units (`<unit> <crate> <key>...` lines, as
+//! `nondefault-tests-gate.sh` lists them) in place of whole members: a unit weighs the sum of its
+//! keys' rows, and a key with no row takes its crate's row over the crate's number of keys.
 //!
 //! Deliberate differences:
 //!
@@ -30,6 +32,7 @@ use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{prog, Context, Gate, Report};
+use crate::text::py_str_list;
 
 use super::no_heap_ratchet_gate::{os_error, path_str};
 
@@ -42,6 +45,9 @@ const CLI: Cli = Cli::new(&[
     Arg::value(&["--shards"], "shards").int(),
     Arg::value(&["--shard"], "shard").int(),
     Arg::value(&["--weights"], "weights"),
+    Arg::flag(&["--units"], "units").help("stdin holds the census's units, not its members"),
+    Arg::flag(&["--narrowed"], "narrowed")
+        .help("the units are some members' only: no row is stale for lack of one"),
 ])
 .description(
     "R4576 (no register item) -- which census members a hosted Layer C1cn shard examines,",
@@ -152,17 +158,179 @@ fn plan(
             "{name} has a weight but is no member; the row is ignored"
         ));
     }
-    let mut loads = vec![0i128; shards];
+    deal(
+        cost.into_iter()
+            .map(|(name, value)| (name, value as f64))
+            .collect(),
+        shards,
+    )
+}
+
+/// The items of each shard, heaviest first to the least loaded shard, ties by name; a load is a
+/// float, as the script sums it.
+fn deal(mut cost: Vec<(String, f64)>, shards: usize) -> Vec<Vec<String>> {
+    let mut loads = vec![0.0f64; shards];
     let mut out: Vec<Vec<String>> = vec![Vec::new(); shards];
-    cost.sort_by(|a, b| (-a.1, &a.0).cmp(&(-b.1, &b.0)));
+    cost.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     for (name, value) in cost {
-        let Some(target) = (0..shards).min_by_key(|s| (loads[*s], *s)) else {
+        let Some(target) =
+            (0..shards).min_by(|x, y| loads[*x].total_cmp(&loads[*y]).then(x.cmp(y)))
+        else {
             break;
         };
         loads[target] += value;
         out[target].push(name);
     }
     out
+}
+
+/// A census unit: its name, its crate and its keys.
+type Unit = (String, String, Vec<String>);
+
+/// `<unit> <crate> <key>...` lines, or the `ValueError`'s text: a unit named twice, or a key in two
+/// units or twice in one, would make the partition pay or list something twice.
+fn read_units(text: &str) -> Result<Vec<Unit>, String> {
+    let mut units: Vec<Unit> = Vec::new();
+    let mut seen_units: BTreeSet<String> = BTreeSet::new();
+    let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+    for (number, raw) in py::splitlines(text).into_iter().enumerate() {
+        let number = number + 1;
+        let fields = py::split_ws(raw);
+        if fields.is_empty() {
+            continue;
+        }
+        if fields.len() < 3 {
+            return Err(format!(
+                "line {number}: {} is not '<unit> <crate> <key>...'",
+                py::py_repr_str(raw)
+            ));
+        }
+        let (name, krate, keys) = (fields[0], fields[1], &fields[2..]);
+        if seen_units.contains(name) {
+            return Err(format!("line {number}: unit {name} is named twice"));
+        }
+        let mut twice: BTreeSet<&str> = keys
+            .iter()
+            .copied()
+            .filter(|key| seen_keys.contains(*key))
+            .collect();
+        if twice.is_empty() {
+            twice = keys
+                .iter()
+                .copied()
+                .filter(|key| keys.iter().filter(|&&k| k == *key).count() > 1)
+                .collect();
+        }
+        if !twice.is_empty() {
+            let twice: Vec<&str> = twice.into_iter().collect();
+            return Err(format!(
+                "line {number}: key(s) {} belong to a unit already",
+                py_str_list(&twice)
+            ));
+        }
+        seen_units.insert(name.to_string());
+        seen_keys.extend(keys.iter().map(|key| key.to_string()));
+        units.push((
+            name.to_string(),
+            krate.to_string(),
+            keys.iter().map(|key| key.to_string()).collect(),
+        ));
+    }
+    Ok(units)
+}
+
+/// The census units of each shard. `narrowed` is a census of some members only, whose units leave
+/// the other crates' rows unread without making them stale.
+fn plan_units(
+    units: &[Unit],
+    weights: &Weights,
+    shards: usize,
+    notes: &mut Vec<String>,
+    narrowed: bool,
+) -> Vec<Vec<String>> {
+    // Each crate's keys, the crates in the order they first come.
+    let mut keys_of: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (_, krate, keys) in units {
+        let at = match keys_of.iter().position(|(k, _)| *k == krate.as_str()) {
+            Some(at) => at,
+            None => {
+                keys_of.push((krate.as_str(), Vec::new()));
+                keys_of.len() - 1
+            }
+        };
+        keys_of[at].1.extend(keys.iter().map(String::as_str));
+    }
+    let known: Vec<i128> = keys_of
+        .iter()
+        .filter_map(|(krate, _)| weight(weights, krate).copied())
+        .collect();
+    let fallback = if known.is_empty() { 1 } else { median(&known) };
+    let mut sorted: Vec<&(&str, Vec<&str>)> = keys_of.iter().collect();
+    sorted.sort_by_key(|(krate, _)| *krate);
+    let mut total: Vec<(&str, i128)> = Vec::new();
+    for (krate, keys) in sorted {
+        let row = match weight(weights, krate) {
+            Some(row) => *row,
+            None => {
+                notes.push(format!(
+                    "{krate} has no weight; its units share the median, {fallback} s"
+                ));
+                fallback
+            }
+        };
+        total.push((*krate, row));
+        let unweighed = keys
+            .iter()
+            .filter(|key| weight(weights, key).is_none())
+            .count();
+        if unweighed > 0 {
+            notes.push(format!(
+                "{krate}: {unweighed} of {} key(s) have no weight; each takes {row} s / {}",
+                keys.len(),
+                keys.len()
+            ));
+        }
+    }
+    if !narrowed {
+        let stale: BTreeSet<&str> = weights
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| {
+                !keys_of
+                    .iter()
+                    .any(|(krate, keys)| krate == name || keys.contains(name))
+            })
+            .collect();
+        for name in stale {
+            notes.push(format!(
+                "{name} has a weight but is no unit's crate or key; the row is ignored"
+            ));
+        }
+    }
+    let share = |krate: &str, key: &str| -> f64 {
+        match weight(weights, key) {
+            Some(row) => *row as f64,
+            None => {
+                let row = total
+                    .iter()
+                    .find(|(k, _)| *k == krate)
+                    .map_or(0, |(_, r)| *r);
+                let count = keys_of
+                    .iter()
+                    .find(|(k, _)| *k == krate)
+                    .map_or(1, |(_, keys)| keys.len());
+                row as f64 / count as f64
+            }
+        }
+    };
+    let cost = units
+        .iter()
+        .map(|(name, krate, keys)| {
+            let sum = keys.iter().fold(0.0f64, |sum, key| sum + share(krate, key));
+            (name.clone(), sum)
+        })
+        .collect();
+    deal(cost, shards)
 }
 
 /// A committed table's text from the corpus, or the `OSError` line.
@@ -235,6 +403,64 @@ fn fixture_assertions() -> Result<(), String> {
             py::py_repr_str(bad)
         );
     }
+    unit_assertions()
+}
+
+/// The selftest's assertions over the census's units, in its order.
+fn unit_assertions() -> Result<(), String> {
+    let units = read_units(
+        "pop-a a a:population\nlegs-a-0 a a:x a:y\nlegs-a-2 a a:z\npop-b b b:population\n\
+         legs-b-3 b b:w\n",
+    )?;
+    let rows = read_weights("a 100\na:z 60\nstale 3\n")?;
+    let mut notes = Vec::new();
+    // a: 100 s over its four keys, 25 each, but a:z has its own 60. b has no row: the median of
+    // the crate rows (a's 100) over its two keys, 50 each.
+    let parts = plan_units(&units, &rows, 2, &mut notes, false);
+    let mut names: Vec<String> = units.iter().map(|(name, _, _)| name.clone()).collect();
+    names.sort();
+    ensure!(sorted_flat(&parts) == names, "{parts:?}");
+    // legs-a-2 at 60, then legs-a-0, legs-b-3 and pop-b at 50 by name, then pop-a at 25.
+    ensure!(
+        parts
+            == [
+                vec!["legs-a-2", "pop-b"],
+                vec!["legs-a-0", "legs-b-3", "pop-a"]
+            ],
+        "{parts:?}"
+    );
+    for start in ["b has no weight", "a: 3 of 4 key(s)", "stale has a weight"] {
+        ensure!(notes.iter().any(|n| n.starts_with(start)), "{notes:?}");
+    }
+    // A census narrowed to some members reads no other crate's row, and calls none of them stale.
+    let mut narrowed_notes = Vec::new();
+    ensure!(
+        plan_units(&units, &rows, 2, &mut narrowed_notes, true) == parts,
+        "the narrowed plan"
+    );
+    ensure!(
+        !narrowed_notes.iter().any(|n| n.contains("stale")),
+        "{narrowed_notes:?}"
+    );
+    // The order the units arrive in does not move the plan, so every shard computes the same one.
+    let reversed: Vec<Unit> = units.iter().rev().cloned().collect();
+    let fewer = read_weights("a 100\na:z 60\n")?;
+    ensure!(
+        plan_units(&reversed, &fewer, 2, &mut Vec::new(), false) == parts,
+        "the plan follows the unit order"
+    );
+    for bad in [
+        "u a a:1\nu a a:2\n",
+        "u a a:1\nv a a:1\n",
+        "u a\n",
+        "u a a:1 a:1\n",
+    ] {
+        ensure!(
+            read_units(bad).is_err(),
+            "accepted {}",
+            py::py_repr_str(bad)
+        );
+    }
     Ok(())
 }
 
@@ -298,7 +524,34 @@ fn run(cx: &Context, args: &Args) -> Report {
     };
     let mut input = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input);
-    let members = read_members(&py::universal_newlines(&py::decode_replace(&input)));
+    let input = py::universal_newlines(&py::decode_replace(&input));
+    if args.flag("units") {
+        let units = match read_units(&input) {
+            Ok(units) if units.is_empty() => {
+                report.err("census-shard-plan: FAIL -- no units on stdin");
+                report.code = 2;
+                return report;
+            }
+            Ok(units) => units,
+            Err(err) => {
+                report.err(format!(
+                    "census-shard-plan: FAIL -- the units on stdin: {err}"
+                ));
+                report.code = 2;
+                return report;
+            }
+        };
+        let mut notes = Vec::new();
+        let parts = plan_units(&units, &weights, shards, &mut notes, args.flag("narrowed"));
+        for note in notes {
+            report.err(format!("census-shard-plan: {note}"));
+        }
+        for name in &parts[shard] {
+            report.out(name);
+        }
+        return report;
+    }
+    let members = read_members(&input);
     if members.is_empty() {
         report.err("census-shard-plan: FAIL -- no members on stdin");
         report.code = 2;
@@ -373,6 +626,19 @@ mod tests {
     #[test]
     fn census_shard_plan_deals_heaviest_first_to_the_least_loaded() {
         assert_eq!(fixture_assertions(), Ok(()));
+    }
+
+    #[test]
+    fn census_shard_plan_deals_the_census_units_by_their_keys_rows() {
+        assert_eq!(unit_assertions(), Ok(()));
+        assert_eq!(
+            read_units("u a a:1\nv a a:1\n"),
+            Err("line 2: key(s) ['a:1'] belong to a unit already".to_string())
+        );
+        assert_eq!(
+            read_units("u a\n"),
+            Err("line 1: 'u a' is not '<unit> <crate> <key>...'".to_string())
+        );
     }
 
     #[test]

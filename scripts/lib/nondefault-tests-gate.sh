@@ -667,7 +667,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     # census lists every unit and joins them itself, which is what a local run wants.
     #
     # Each line is `<unit> <crate> <key>...`, the keys its weight is read by
-    # (`census_shard_plan.py --units`): `<crate>:population`, or each leg's name (`--list-legs`).
+    # (`census_shard_plan --units`): `<crate>:population`, or each leg's name (`--list-legs`).
     # `UNIT_LEGS` holds each leg unit's legs, by their index in LEGS. Every shard and the join
     # compute the same units from the same tree and member set.
     declare -A UNIT_LEGS=()
@@ -996,11 +996,11 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     }
 
     # The units of shard `shard` of `shards`, listed into `out`. Which units a shard lists is
-    # `census_shard_plan.py --units`'s: the units dealt by measured cost
+    # `census_shard_plan --units`'s: the units dealt by measured cost
     # (`c1cn_census_weights.tsv`), heaviest first, to the least loaded shard. Every shard computes
     # the same plan from the same tree, so it is a partition, and the join names any unit no shard
     # handed it. `shard_matrix_binding.py` holds the workflow's `shard` list to
-    # `WZ_CENSUS_SHARDS`, and `c1cn_part_binding.py` the join to the shards.
+    # `WZ_CENSUS_SHARDS`, and the `c1cn_part_binding` gate the join to the shards.
     census_map() {
         local shards="$1" shard="$2" out="$3" planned unit pkg tier rc=0
         mkdir -p "$out/units" || return 1
@@ -1010,9 +1010,9 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             # A rehearsal narrowed to some crates reads no other crate's weight, which is not stale.
             local -a narrow=()
             [[ -n "${CENSUS_ONLY:-}" ]] && narrow=(--narrowed)
-            planned="$(python3 "$here/census_shard_plan.py" --units ${narrow[@]+"${narrow[@]}"} \
+            planned="$(bash "$here/../wz-verify.sh" census_shard_plan --units ${narrow[@]+"${narrow[@]}"} \
                 --shards "$shards" --shard "$shard" <"$tmp/units.all")" || {
-                echo "nondefault-tests: FAIL -- census_shard_plan.py could not plan" \
+                echo "nondefault-tests: FAIL -- census_shard_plan could not plan" \
                      "shard $shard of $shards" >&2
                 return 1
             }
