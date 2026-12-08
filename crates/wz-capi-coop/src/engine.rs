@@ -828,6 +828,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `None`. Always `None` in a build without `auth-pubkey`, whose [`SessionPubKey`] has no
     /// value.
     pub pubkey: Option<SessionPubKey>,
+    /// The levels each link's InitSyn announces in place of the session's own, `None` for the
+    /// session's own: the request-id resolution of every link's Init body and the patch level of
+    /// the InitSyn of each link the session dials. The open takes it into the session's transport,
+    /// so the config the engine keeps holds `None`. Always `None` in a build without
+    /// `handshake-offer`, whose [`SessionHandshakeOffer`] has no value.
+    pub handshake_offer: Option<SessionHandshakeOffer>,
     /// The most links the session holds to one peer when that is more than one (zenoh's
     /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
     /// dials or takes then runs the multilink extension, presenting a key the open makes for the
@@ -1008,6 +1014,7 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            handshake_offer,
             max_links,
             traffic_policy,
             shared_memory,
@@ -1052,6 +1059,7 @@ impl CoopConfig {
             usrpwd,
             lease_beside_read,
             pubkey,
+            handshake_offer,
             max_links,
             traffic_policy,
             shared_memory,
@@ -1328,6 +1336,18 @@ pub type SessionPubKey = wz_runtime_coop::auth::PubKeyAuth;
 #[cfg(not(feature = "auth-pubkey"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionPubKey {}
+
+/// What [`CoopConfig::handshake_offer`] holds: the levels each link's InitSyn announces
+/// (`handshake-offer`).
+#[cfg(feature = "handshake-offer")]
+pub type SessionHandshakeOffer = wz_session_core::handshake_axes::HandshakeOffer;
+
+/// What [`CoopConfig::handshake_offer`] holds in a build without `handshake-offer`: each link
+/// announces the session's own levels, so the type has no value and the field is `None`, as
+/// [`SessionPubKey`] is without public-key authentication, and takes no room.
+#[cfg(not(feature = "handshake-offer"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionHandshakeOffer {}
 
 /// What [`CoopConfig::max_links`] holds: a count of links to one peer above one
 /// (`transport-multilink`).
@@ -7155,6 +7175,9 @@ struct UpFacts {
     /// finds its link without a lend of it.
     #[cfg(feature = "queryable")]
     generation: u64,
+    /// The axes the link's handshake settled with its peer (`negotiated-axes`).
+    #[cfg(feature = "negotiated-axes")]
+    axes: wz_session_core::handshake_axes::NegotiatedAxes,
     /// Whether a step of the link was seen to end its session: the face no longer stands.
     ended: bool,
     /// The face's first row as its watchers are told it (`FaceLinkRow::first_of_actions`): a
@@ -7204,6 +7227,8 @@ impl UpFacts {
             accepted: actions.link_accepted(),
             #[cfg(feature = "queryable")]
             generation: 0,
+            #[cfg(feature = "negotiated-axes")]
+            axes: wz_session_core::handshake_axes::NegotiatedAxes::of(actions),
             ended: false,
             #[cfg(feature = "connectivity")]
             row,
@@ -13208,6 +13233,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
+            feature = "handshake-offer",
             feature = "sample-verdict"
         ))]
         let mut config = config;
@@ -13215,6 +13241,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let usrpwd = config.usrpwd.take();
         #[cfg(feature = "auth-pubkey")]
         let pubkey = config.pubkey.take();
+        #[cfg(feature = "handshake-offer")]
+        let handshake_offer = config.handshake_offer.take().unwrap_or_default();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         // The judge is asked with no lock held, so the engine keeps it apart from the config.
@@ -13660,6 +13688,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).usrpwd).write(usrpwd);
             #[cfg(feature = "auth-pubkey")]
             addr_of_mut!((*transport).pubkey).write(pubkey);
+            #[cfg(feature = "handshake-offer")]
+            addr_of_mut!((*transport).handshake_offer).write(handshake_offer);
             #[cfg(feature = "transport-multilink")]
             addr_of_mut!((*transport).peer_links).write(peer_links);
             #[cfg(feature = "transport-shm")]
@@ -13800,6 +13830,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     usrpwd: _,
                                 #[cfg(feature = "auth-pubkey")]
                                     pubkey: _,
+                                #[cfg(feature = "handshake-offer")]
+                                    handshake_offer: _,
                                 #[cfg(feature = "transport-multilink")]
                                     peer_links: _,
                                 #[cfg(feature = "transport-shm")]
@@ -22842,6 +22874,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map_or_else(Vec::new, |core| core.0.standing_faces(&self.direct))
     }
 
+    /// The axes the handshake of each face of a link that stands settled with its peer, beside
+    /// the zid the peer announced, copied into the face's record as its link came up: none once
+    /// the session is closed, and none for a member of a group, which came up by no handshake.
+    #[cfg(feature = "negotiated-axes")]
+    pub fn negotiated_axes(
+        &self,
+    ) -> Vec<([u8; 16], wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .standing_faces_with(&self.direct, |facts| facts.axes)
+                .filter_map(|(face, axes)| axes.map(|axes| (face.zid, axes)))
+                .collect()
+        })
+    }
+
     /// The session's [`SessionApi::linkstate_regions`].
     // The graph a peer holds is its gossip's, the one region a session of this engine is in.
     #[cfg(feature = "gossip")]
@@ -24715,6 +24762,17 @@ mod up_facts_tests {
             accepted: false,
             #[cfg(feature = "queryable")]
             generation: 0,
+            #[cfg(feature = "negotiated-axes")]
+            axes: wz_session_core::handshake_axes::NegotiatedAxes::new(
+                wz_session_core::handshake_axes::InitSizes {
+                    seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                    req_id_res: 2,
+                    batch_size: 512,
+                },
+                wz_session_core::sn::mask_from_res(2),
+                None,
+                false,
+            ),
             ended: false,
             row: Some(row),
             names: EndNames::default(),

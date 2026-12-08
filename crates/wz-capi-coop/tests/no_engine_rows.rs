@@ -95,6 +95,7 @@ fn config() -> CoopConfig {
         usrpwd: None,
         lease_beside_read: None,
         pubkey: None,
+        handshake_offer: None,
         max_links: None,
         traffic_policy: None,
         shared_memory: None,

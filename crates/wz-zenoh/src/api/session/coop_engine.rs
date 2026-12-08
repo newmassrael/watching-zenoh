@@ -402,6 +402,9 @@ impl CoopSession {
         // its form says so. The plan's document is zenoh's configuration alone, so they are read
         // off the member. A build without the capability hands none, and the engine refuses any
         // form but `declared` rather than open a session that names its keys otherwise.
+        // Read before the plan's config takes this one's name.
+        #[cfg(feature = "internal")]
+        let handshake_offer = config.handshake_offer();
         #[cfg(feature = "shared-key-ids")]
         let key_ids = OpenKeyIds::new(config.resolve_key_ids()?);
         #[cfg(not(feature = "shared-key-ids"))]
@@ -422,6 +425,11 @@ impl CoopSession {
         let whatami = config.whatami;
         #[cfg(feature = "internal")]
         let peer_keys = config.pubkey.as_ref().map(|auth| auth.lookup().clone());
+        #[cfg(feature = "internal")]
+        let config = wz_capi_coop::CoopConfig {
+            handshake_offer: Some(handshake_offer),
+            ..config
+        };
         // The plan gives a session whose document enables shared memory the reader of the
         // process; one opened over the application's clients reads through them instead and lists
         // their protocols to its peers, as upstream's transport manager reads through the clients
@@ -508,6 +516,20 @@ impl CoopSession {
             },
             zid,
         ))
+    }
+
+    /// The axes the handshake of each face of a link that stands settled, beside its peer's zid
+    /// (`wz_capi_coop::CoopEngine::negotiated_axes`).
+    #[cfg(feature = "internal")]
+    pub(super) fn negotiated_axes(
+        &self,
+    ) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.drive
+            .engine_ref()
+            .negotiated_axes()
+            .into_iter()
+            .filter_map(|(zid, axes)| Some((ZenohId::try_from(zid.as_slice()).ok()?, axes)))
+            .collect()
     }
 
     /// Admit the peer whose RSA public key is `public_key_pem` (PKCS#1) on the links the session
@@ -1406,6 +1428,8 @@ mod tests {
     mod auth;
     mod compression;
     mod gossip;
+    #[cfg(feature = "internal")]
+    mod handshake;
     mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;

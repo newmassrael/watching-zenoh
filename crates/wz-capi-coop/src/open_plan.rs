@@ -429,6 +429,8 @@ impl PlannedOpen {
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-pubkey"))]
             pubkey: None,
+            // No document key states one: a test's offer is laid over the planned config.
+            handshake_offer: None,
             // The links to one peer the document's `transport/unicast/max_links` states, `None` for
             // upstream's one.
             #[cfg(feature = "transport-multilink")]

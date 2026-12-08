@@ -235,6 +235,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "handshake-offer"): Exemption(
+        "lane",
+        "the levels each link's InitSyn announces in place of the session's own, which a "
+        "session's transport state stages on each link it dials and the cooperative engine "
+        "forwards its `handshake-offer` to; the engine's leg with it runs the offer's tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/handshake-offer"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::handshake_axes:::11e4169d handshake-offer" = ""',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "shared-key-ids"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "

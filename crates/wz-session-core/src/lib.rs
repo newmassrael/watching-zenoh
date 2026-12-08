@@ -694,6 +694,12 @@ pub mod qos;
 // `SessionLinkActions::apply_offer` can STAGE, not what the caller can NAME).
 pub mod transport_mode;
 
+// What a link's InitSyn offers beyond the session's configuration (`HandshakeOffer`) and what
+// its handshake settled with the peer (`NegotiatedAxes`), each as one value. Pure no_std +
+// no_alloc value types; unconditional, as `transport_mode` is: the reader of a link's actions
+// is gated with the actions.
+pub mod handshake_axes;
+
 // R311ed — session `CloseReason` discriminator (byte-valued enum whose
 // discriminants are upstream's close-reason wire values; the session FSM's
 // four close-reason mutators set four of them). Pure no_std

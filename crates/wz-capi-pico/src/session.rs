@@ -4638,6 +4638,7 @@ unsafe fn open_on_coop(
                 // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
                 lease_beside_read: None,
                 pubkey: None,
+                handshake_offer: None,
                 // zenoh-pico holds one link to a peer and runs no multilink extension.
                 max_links: None,
                 // zenoh-pico judges nothing a peer sends.

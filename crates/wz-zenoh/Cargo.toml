@@ -305,7 +305,17 @@ transport_unixpipe = [
 # crate reaches that engine anew (docs/design/tokio-engine-exit.md, A6).
 transport_unixsock-stream = ["wz-runtime-posix?/unixsock-stream"]
 transport_vsock = ["wz-runtime-posix?/vsock"]
-internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
+internal = [
+    "zenoh-config/internal",
+    "zenoh-keyexpr/internal",
+    "zenoh-protocol/internal",
+    # The levels a test has the session's InitSyn announce (`Config::state_handshake_offer`) and
+    # the axes each face's handshake settled (`Session::negotiated_axes`), on the cooperative
+    # engine: the doors a test measures a negotiation against a foreign peer through, as
+    # upstream's tests build a transport manager whose resolution no configuration key reaches.
+    "wz-capi-coop?/handshake-offer",
+    "wz-capi-coop?/negotiated-axes",
+]
 # What the ecosystem crate `zenoh-ext` hosts its advanced entities through
 # (`internal::advanced_host`): the engine a session runs on, held as the hosts of `wz-ext-pubsub`
 # hold an engine, and the node clock its publications are stamped with. On the engine the build

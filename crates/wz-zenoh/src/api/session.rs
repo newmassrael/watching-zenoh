@@ -2310,6 +2310,12 @@ impl Engine {
         self.coop().add_pubkey(public_key_pem)
     }
 
+    /// The axes each face's handshake settled (`coop_engine::CoopSession::negotiated_axes`).
+    #[cfg(feature = "internal")]
+    fn negotiated_axes(&self) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.coop().negotiated_axes()
+    }
+
     /// The session the engine is: the one variant a build that selects this engine alone has.
     fn coop(&self) -> &coop_engine::CoopSession {
         let Engine::Coop(coop) = self;
@@ -4377,6 +4383,21 @@ impl Session {
     #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     pub fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
         self.0.engine.add_pubkey(public_key_pem)
+    }
+
+    /// The axes the handshake of each peer the session holds a link to settled with it, beside
+    /// the peer's zid: the size parameters, the ring its frames are numbered on, the patch level
+    /// and whether QoS was negotiated, each copied off the link once its handshake completed. A
+    /// member of a group the session joined came up by no handshake and is not listed, nor is a
+    /// peer once its link is lost. What a test measures a negotiation against a foreign peer by,
+    /// as upstream's tests read a transport's configuration through its manager; a build without
+    /// `internal` has no such door.
+    #[zenoh_macros::internal]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    pub fn negotiated_axes(
+        &self,
+    ) -> Vec<(ZenohId, wz_session_core::handshake_axes::NegotiatedAxes)> {
+        self.0.engine.negotiated_axes()
     }
 
     /// A group for the callback of one entity of the session ([`WeakSession::callback_group`]).

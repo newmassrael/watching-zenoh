@@ -455,6 +455,12 @@ auth-pubkey = [
     "dep:wz-auth",
     "wz-auth/pubkey",
 ]
+# The levels each link's InitSyn announces in place of the session's own
+# (`TransportState::handshake_offer`, `wz_session_core::handshake_axes::HandshakeOffer`): the
+# request-id resolution of every link's Init body and the patch level of the InitSyn of each link
+# the session dials. A door of a test that measures a negotiation against a foreign peer, named by
+# `wz-capi-coop`'s feature of the same name and no final build.
+handshake-offer = ["session-unicast"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one): each link the session
 # dials or takes presents the session's ephemeral RSA key and learns its peer's
 # (`peer_links::PeerLinks`, `TransportState::peer_links`), by the session core's extension over
