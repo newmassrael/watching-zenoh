@@ -31,6 +31,8 @@ use std::collections::BTreeSet;
 use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
+#[cfg(test)]
+use crate::gate::LaneRun;
 use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
@@ -527,9 +529,7 @@ fn run(cx: &Context, args: &Args) -> Report {
             return report;
         }
     };
-    let mut input = Vec::new();
-    let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input);
-    let input = py::universal_newlines(&py::decode_replace(&input));
+    let input = py::universal_newlines(&py::decode_replace(&cx.stdin()));
     if args.flag("units") {
         let units = match read_units(&input) {
             Ok(units) if units.is_empty() => {
@@ -616,11 +616,52 @@ impl Gate for CensusShardPlan {
     fn cli(&self) -> Cli {
         CLI
     }
+
+    /// The census's deal, as `nondefault-tests-gate.sh` pipes it the units it listed, whole and
+    /// narrowed to some members.
+    #[cfg(test)]
+    fn lane_runs(&self, _scratch: &std::path::Path) -> Vec<LaneRun> {
+        let units = b"wz-session-core:population wz-session-core wz-session-core:population\n";
+        [&["--units"][..], &["--units", "--narrowed"]]
+            .into_iter()
+            .map(|flags| LaneRun {
+                argv: flags
+                    .iter()
+                    .chain(&["--shards", "2", "--shard", "1"])
+                    .map(|arg| arg.to_string())
+                    .collect(),
+                stdin: units.to_vec(),
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn census_shard_plan_deals_the_units_its_standard_input_holds() {
+        let cx = Context::new(crate::gate::this_repository())
+            .fed(b"u wz-session-core k1\nv wz-ap-demo k2\n".to_vec());
+        let argv: Vec<String> = ["--units", "--shards", "1", "--shard", "0"]
+            .iter()
+            .map(|arg| arg.to_string())
+            .collect();
+        let report = GATE.main(&cx, &argv);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let mut dealt: Vec<&str> = report.stdout.lines().collect();
+        dealt.sort_unstable();
+        assert_eq!(dealt, ["u", "v"]);
+        let empty = GATE.main(
+            &Context::new(crate::gate::this_repository()).fed(Vec::new()),
+            &argv,
+        );
+        assert_eq!(
+            (empty.code, empty.stderr.as_str()),
+            (2, "census-shard-plan: FAIL -- no units on stdin\n")
+        );
+    }
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {

@@ -39,6 +39,8 @@ use wz_corpus::argparse::{Arg, Args, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
 use crate::gate::{prog, Context, Gate, Origin, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
@@ -1560,6 +1562,34 @@ impl Gate for MutationRatchet {
 
     fn cli(&self) -> Cli {
         CLI
+    }
+
+    /// Layer Cmut's reads of the table, and the workflow's.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[
+            &["--tool-version"],
+            &["--parts"],
+            &["--parts-json"],
+            &[
+                "--argv",
+                "session-core-sequence",
+                "--output",
+                "target/cmut/session-core-sequence/out",
+                "--jobs",
+                "2",
+            ],
+        ]
+    }
+
+    /// Layer Cmut's judgement of the outcomes cargo-mutants wrote, and the rows they measure.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let outcomes = lane_file(scratch, "outcomes.json", r#"{"outcomes": []}"#);
+        vec![
+            LaneRun::of(&["--check", &outcomes, "--expect", "session-core-sequence"]),
+            LaneRun::of(&["--rows", &outcomes]),
+        ]
     }
 }
 

@@ -50,6 +50,8 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
 
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
 use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_list, py_str, py_tuple};
 
@@ -1191,6 +1193,22 @@ impl Gate for ReducedDocs {
             return self.selftest(cx);
         }
         run(cx, argv)
+    }
+
+    /// The settlement Layer C1bzr and the nightly run over the shard files the measurement wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let none = Measured::default().to_json();
+        let shards: Vec<String> = (0..2)
+            .map(|shard| {
+                lane_file(
+                    scratch,
+                    &format!("shard-{shard}.json"),
+                    &shard_text(shard, "d", &none),
+                )
+            })
+            .collect();
+        vec![LaneRun::of(&["settle", &shards[0], &shards[1]])]
     }
 }
 
