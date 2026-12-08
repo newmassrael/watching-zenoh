@@ -23060,7 +23060,7 @@ layer_s_pico_stability() {
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 9 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
