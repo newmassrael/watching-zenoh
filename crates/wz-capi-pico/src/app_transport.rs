@@ -125,7 +125,9 @@ pub const ZEXT_DATAGRAM_FACT_INTERFACE: zext_datagram_facts_t = DatagramFacts::I
 /// may be NULL. `struct_size` is the program's `sizeof` of the struct (`crate::sized`): a call
 /// added later lies past the base, and a program's table that ends before it has it as NULL.
 /// `datagram_facts`, past the base, is what the program hands with every group datagram
-/// (`ZEXT_DATAGRAM_FACT_*`), 0 in a table that ends before it.
+/// (`ZEXT_DATAGRAM_FACT_*`), 0 in a table that ends before it. `reserved` holds the bytes a 64-bit
+/// target would leave as padding after it, so every byte of the table is a member: zero, and a
+/// table that sets it is refused.
 #[repr(C)]
 pub struct zext_transport_t {
     pub struct_size: usize,
@@ -136,6 +138,7 @@ pub struct zext_transport_t {
     pub drained: Option<zext_transport_drained_fn>,
     pub drop: Option<zext_transport_drop_fn>,
     pub datagram_facts: zext_datagram_facts_t,
+    pub reserved: u32,
 }
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and every field's zero is its absent value (a null
@@ -348,8 +351,8 @@ pub(crate) unsafe fn transport_of<'a>(
 ///
 /// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
 /// Z_EINVAL for a `struct_size` short of `close`, or a `datagram_facts` bit no
-/// `ZEXT_DATAGRAM_FACT_*` names; ZEXT_ERR_UNSUPPORTED for one past this build's table with a
-/// call set this build does not have.
+/// `ZEXT_DATAGRAM_FACT_*` names; ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for one
+/// past this build's table with a call set this build does not have.
 ///
 /// # Safety
 /// `this_` is writable; `transport` is null or holds `struct_size` readable bytes.
@@ -370,6 +373,10 @@ pub unsafe extern "C" fn zext_transport_new(
         let (Some(open), Some(send), Some(close)) = (calls.open, calls.send, calls.close) else {
             return Z_ERR_NULL;
         };
+        // A later library may give the member a meaning; this one has none to give it.
+        if calls.reserved != 0 {
+            return crate::result::ZEXT_ERR_UNSUPPORTED;
+        }
         let Some(facts) = DatagramFacts::from_bits(calls.datagram_facts) else {
             return Z_EINVAL;
         };
@@ -843,6 +850,7 @@ mod tests {
             drained: None,
             drop: Some(count_drop),
             datagram_facts: 0,
+            reserved: 0,
         };
         let mut made = 0;
         crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
@@ -896,6 +904,7 @@ mod tests {
             drained: None,
             drop: None,
             datagram_facts: 0,
+            reserved: 0,
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
@@ -979,6 +988,62 @@ mod tests {
             core::mem::offset_of!(zext_transport_t, close)
                 + core::mem::size_of::<Option<zext_transport_close_fn>>()
         );
+    }
+
+    /// Every byte of the table is a member, on a target of either pointer width: `reserved` takes
+    /// the four bytes after `datagram_facts` that a 64-bit target leaves as padding, so the table
+    /// is 64 bytes there and 36 on a 32-bit one. Turned red by a member that leaves a hole, or by a
+    /// table that ends at `datagram_facts`.
+    #[test]
+    fn the_transport_table_has_no_padding_on_either_pointer_width() {
+        let facts = core::mem::offset_of!(zext_transport_t, datagram_facts);
+        let reserved = core::mem::offset_of!(zext_transport_t, reserved);
+        assert_eq!(
+            reserved,
+            facts + core::mem::size_of::<zext_datagram_facts_t>()
+        );
+        assert_eq!(
+            core::mem::size_of::<zext_transport_t>(),
+            reserved + core::mem::size_of::<u32>()
+        );
+        let expected = if cfg!(target_pointer_width = "64") {
+            64
+        } else {
+            36
+        };
+        assert_eq!(core::mem::size_of::<zext_transport_t>(), expected);
+    }
+
+    /// A table whose `reserved` is not 0 is refused with `ZEXT_ERR_UNSUPPORTED` and leaves the
+    /// gravestone, as a set byte past this build's table is; the same table with it 0 is taken.
+    /// Turned red by a door that does not read the member.
+    #[test]
+    fn a_table_that_sets_reserved_is_refused() {
+        let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: core::ptr::null_mut(),
+            open: Some(refuse_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: None,
+            datagram_facts: 0,
+            reserved: 1,
+        };
+        let mut this = zext_owned_transport_t::null_value();
+        // SAFETY: `this` is writable and `calls` a whole table.
+        let code = unsafe { zext_transport_new(&mut this, &calls) };
+        assert_eq!(code, ZEXT_ERR_UNSUPPORTED);
+        // SAFETY: `this` is a live slot.
+        assert!(!unsafe { zext_internal_transport_check(&this) });
+        let taken = zext_transport_t {
+            reserved: 0,
+            ..calls
+        };
+        // SAFETY: as above.
+        assert_eq!(unsafe { zext_transport_new(&mut this, &taken) }, Z_OK);
+        // SAFETY: the test's transport, dropped once.
+        unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
 
     #[test]
@@ -1088,6 +1153,7 @@ mod tests {
             drained: None,
             drop: None,
             datagram_facts: facts,
+            reserved: 0,
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.

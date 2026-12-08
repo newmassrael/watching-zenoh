@@ -1845,9 +1845,10 @@ def bindgen_free() -> list[str]:
 
 
 _RECORDER = """#!/usr/bin/env bash
-# Records every cargo call and the script that made it (the first `*.sh` word of
-# the calling process, relative to scripts/, as BindgenFree.exempt names it);
-# refuses the ones that compile unless that script is in WZ_RECORD_EXEMPT.
+# Records every cargo call and the script that made it (the first word of the
+# calling process that ends in .sh, relative to scripts/, as BindgenFree.exempt
+# names it); refuses the ones that compile unless that script is in
+# WZ_RECORD_EXEMPT.
 set -f
 verb=""
 for a in "$@"; do
