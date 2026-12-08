@@ -102,6 +102,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   original's defconfig: the cargo arguments --resolve-features
                                   prints on the first line, then the lines --resolve-env prints.
                                   Every path that builds a preset or an original reads this
+    --resolve-linked-env ABI CRATE FEATURES [PRESET...]
+                                  the environment CRATE, built with FEATURES (comma-separated)
+                                  and linking the session core for itself, is built in beside
+                                  that build: its limits, and each policy as the crate carries it
     --original-env ORIGINAL       the same defconfig, resolved alone; print what --resolve-env
                                   prints of it. With --original-features, the whole build the
                                   defconfig names: a limit its preset switch sets (the pico
@@ -201,6 +205,10 @@ limit and binds the name the code uses to the generated value.
  13. Each original that gives a policy its own value has the feature `original-<original>` in
      wz-session-core, and the crate that stands in for it (`ORIGINAL_STAND_INS`, the one whose
      `STANDS_IN_FOR` names it) turns that feature on on its own dependency on the session core.
+ 14. No crate the build compiles for the host (a procedural macro, a build script's dependency)
+     reaches wz-session-core: the policies and limits it reads from the build's environment reach
+     that compilation too, without the image's capabilities, and a carried statement is refused
+     there (`host_reach_findings`).
 
 ## Domains
 
@@ -3781,6 +3789,55 @@ def build_dependencies(package: dict, crates: pathlib.Path) -> dict[str, tuple[s
             feats = had + [f for f in feats if f not in had]
         out[key] = (path.name, optional, defaults, feats)
     return out
+
+
+def host_reach_findings(graph: dict[str, set[str]], host_roots: dict[str, str]) -> list[str]:
+    """Where a crate compiled for the host reaches the session core: `graph` is each workspace
+    crate's dependencies in its build graph (by directory), `host_roots` each crate the build
+    compiles for the host with why (a procedural macro, a build script's dependency). The session
+    core reads an image's policies and limits from the build's environment (`option_env!`), which
+    reaches every compilation of it in the build, the host's too, where none of the image's
+    capabilities are: a statement of a carried policy is refused there, so no host compilation may
+    hold it. Each finding names the path that reaches it."""
+    out: list[str] = []
+    for root, why in sorted(host_roots.items()):
+        via: dict[str, str | None] = {root: None}
+        queue = [root]
+        while queue:
+            crate = queue.pop(0)
+            if crate == SESSION_CORE:
+                path, step = [], crate
+                while step is not None:
+                    path.append(step)
+                    step = via[step]
+                out.append(f"{root} is compiled for the host ({why}) and reaches {SESSION_CORE} "
+                           f"({' -> '.join(reversed(path))}), which reads an image's configuration "
+                           "from the build's environment without the image's capabilities there")
+                break
+            for dep in sorted(graph.get(crate, set())):
+                if dep not in via:
+                    via[dep] = crate
+                    queue.append(dep)
+    return out
+
+
+def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """The input of `host_reach_findings` read from `cargo metadata`: each workspace crate's build
+    graph, and the crates compiled for the host, the procedural macros and every build script's
+    workspace dependencies."""
+    crates = (ROOT / "crates").resolve()
+    graph: dict[str, set[str]] = {}
+    roots: dict[str, str] = {}
+    for package in workspace_packages():
+        name = pathlib.Path(package["manifest_path"]).resolve().parent.name
+        graph[name] = {target for target, _, _, _ in build_dependencies(package, crates).values()}
+        if any("proc-macro" in target["kind"] for target in package["targets"]):
+            roots[name] = "a procedural macro"
+        for dep in package["dependencies"]:
+            path = dep.get("path")
+            if dep["kind"] == "build" and path and pathlib.Path(path).resolve().parent == crates:
+                roots.setdefault(pathlib.Path(path).resolve().name, f"a build-dependency of {name}")
+    return graph, roots
 
 
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
@@ -7420,6 +7477,24 @@ def linked_route_findings(decl: dict, kconf, carries: set[str], env: dict[str, s
     return out
 
 
+def linked_build_env(decl: dict, kconf, crate: str, features: list[str]) -> list[str]:
+    """The environment `crate`, built with `features` and linking the session core for itself, is
+    built in beside the configuration `kconf`: the configuration's limits, and each policy as that
+    crate's own session core carries it (`linked_session_core`, `linked_policy_env`). A test of a
+    crate under a library's configuration takes this and not the library's own environment, which
+    states the values of the capabilities the library carries and which a build without their code
+    refuses. Held as the split form's additional library is (`linked_route_findings`)."""
+    try:
+        carries = linked_session_core(crate, features)
+    except (KeyError, ValueError) as exc:
+        raise PresetError(str(exc)) from exc
+    env = resolved_limit_env(decl, kconf) + linked_policy_env(decl, kconf, carries)
+    findings = linked_route_findings(decl, kconf, carries, env_of_lines(env))
+    if findings:
+        raise PresetError(f"{crate}: " + "; ".join(findings))
+    return env
+
+
 # The original whose default build an ABI's build is when it names no preset.
 ORIGINAL_OF_ABI = {abi: original for original, abi in BASE_ABI.items()}
 
@@ -8030,6 +8105,7 @@ def cmd_check() -> int:
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
             {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()},
             {"core": manifest_features(MANIFESTS["core"])})
+        findings += host_reach_findings(*host_graph())
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -10872,6 +10948,20 @@ Close early.
            == [f"core: `a` does not forward wz-session-core/carries-a, and {ORIGINAL_OF_ABI['core']} "
                f"runs policy `eager-flush` at on, so a build of {ORIGINAL_OF_ABI['core']}'s preset "
                "states a value its build refuses"])
+    expect("a procedural macro whose dependencies reach the session core is found with its path, "
+           "one that reaches only the matcher is not, and the workspace's own host compilations "
+           "hold no session core",
+           host_reach_findings({"macros": {"keyexpr"}, "keyexpr": {SESSION_CORE}, SESSION_CORE: set()},
+                               {"macros": "a procedural macro"})
+           == [f"macros is compiled for the host (a procedural macro) and reaches {SESSION_CORE} "
+               f"(macros -> keyexpr -> {SESSION_CORE}), which reads an image's configuration from "
+               "the build's environment without the image's capabilities there"]
+           and host_reach_findings({"macros": {"keyexpr"}, "keyexpr": {"matcher"}, "matcher": set()},
+                                   {"macros": "a procedural macro"}) == []
+           and host_reach_findings(*host_graph()) == [])
+    expect("the cooperative runtime's link tests link the session core without the TLS code, so "
+           "their build is told nothing of the TLS policies a library's configuration states",
+           "tls-empty-roots-refused" not in linked_session_core("wz-runtime-coop", ["app-link"]))
     expect("the capabilities that forward policy selection are the ones the Kconfig reads as the "
            "stage after the build",
            check_policy_carriers(pdecl, {}, {"pico": {"a": [f"wz-session-core/{POLICY_SELECTION_FEATURE}"]}})
@@ -11788,6 +11878,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 stands_in = False
             except ValueError as exc:
                 stands_in = "original-zenoh-pico" in str(exc)
+            expect("a crate's test built under a library's configuration is given the library's limits "
+                   "and only the policies its own session core carries, so a value the library states "
+                   "of a capability the crate lacks never reaches its build",
+                   (lambda env: "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED" not in env
+                    and core_policies.get("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED") == "on"
+                    and {k: v for k, v in env.items() if k.startswith("WZ_LIMIT_")}
+                    == {k: v for k, v in env_of_lines(resolved_build(decl, "pico", release_kconf)[1]).items()
+                        if k.startswith("WZ_LIMIT_")})(
+                       env_of_lines(linked_build_env(decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
                    "stands in for an original is refused",
                    linked_session_core("wz-capi-pico-ext", []) == set() and stands_in)
@@ -12115,6 +12214,7 @@ def main() -> int:
     ap.add_argument("--original-features", action="store_true")
     ap.add_argument("--original-env", action="store_true")
     ap.add_argument("--resolve-env", action="store_true")
+    ap.add_argument("--resolve-linked-env", action="store_true")
     ap.add_argument("--resolve-conformance-statement", action="store_true")
     ap.add_argument("--original-conformance-statement", action="store_true")
     ap.add_argument("--conformance-statement", action="store_true")
@@ -12193,6 +12293,22 @@ def main() -> int:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         print(" ".join(cargo))
+        for line in env:
+            print(line)
+        return 0
+    elif args.resolve_linked_env:
+        if len(w) < 3 or w[0] not in ABIS:
+            return usage()
+        # The environment of a crate built beside the build --resolve-build names, which links the
+        # session core for itself: the build's limits and the policies that crate carries.
+        decl = load_decl()
+        crate, features = w[1], [f for f in w[2].split(",") if f]
+        try:
+            kconf = configuration_of(w[0], [pathlib.Path(p) for p in w[3:]])
+            env = linked_build_env(decl, kconf, crate, features)
+        except PresetError as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
         for line in env:
             print(line)
         return 0

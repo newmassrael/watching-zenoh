@@ -14688,6 +14688,17 @@ layer_c1nh_no_heap_after_open() {
         echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
         return 1
     fi
+    # The cooperative runtime's link test is built beside that library and links the session core
+    # for itself, without the capabilities only the library carries: it takes the library's limits
+    # and the policies its own build carries, never the library's whole environment, whose
+    # statements of those capabilities its build would refuse.
+    local coop_resolved
+    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$profile")"; then
+        echo "  C1nh FAIL: profile $profile gave no environment for wz-runtime-coop's link test" >&2
+        return 1
+    fi
+    local -a coop_env=()
+    [[ -z "$coop_resolved" ]] || mapfile -t coop_env <<<"$coop_resolved"
     if ! st_resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$st_profile")"; then
         echo "  C1nh FAIL: profile $st_profile did not resolve" >&2
         return 1
@@ -14742,7 +14753,7 @@ layer_c1nh_no_heap_after_open() {
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
-        env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
+        env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it counts what each of its two processes allocates from the
