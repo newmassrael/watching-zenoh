@@ -6822,7 +6822,7 @@ layer_c1_cargo_test() {
     # Session API (gated `not(transport-unicast)`), which the workspace's
     # transport-unicast feature unification would gate out; excluded here and
     # tested ISOLATED in C1s.
-    # R2940 — the no_std-forcing set is DERIVED (`nostd_workspace_members.py`:
+    # R2940 — the no_std-forcing set is DERIVED (the `nostd_workspace_members` gate:
     # a member whose own build switches `sce-rust-runtime/no_std` on). It was
     # this hand list, twice (here and C2), and R2916 gave wz-runtime-zephyr a
     # no_std `wz-session-core` without adding it, so C1 did not compile at all
@@ -6836,7 +6836,7 @@ layer_c1_cargo_test() {
     # them are members that CANNOT join the workspace build, which a shard can.
     local nostd excludes=()
     local -a sharded_out=(--exclude wz-capture)
-    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
+    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     (cd crates && cargo test --workspace "${excludes[@]}" "${sharded_out[@]}" \
         --exclude wz-runtime-tokio-multicast-tests --quiet)
@@ -6874,7 +6874,7 @@ layer_c1_cargo_test() {
 layer_c1cap_capture_shard() {
     local nostd feats="" member
     local -a selection=()
-    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
+    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do selection+=(--exclude "$member"); done
     # Layer C1's own selection: the same derived no_std set and the same named
     # exclusion. Its shard exclusion is what this lane is about, so it is not
@@ -11651,7 +11651,7 @@ layer_c1bm_cargo_test_pico_failfast() {
 #
 # The crate runs every session on the cooperative engine (docs/c-abi-engine-and-memory.md, P1),
 # whose lent-only receive (`wz-session-core/rx-lent-only`) `wz-runtime-tokio` refuses to share a
-# graph with, so `nostd_workspace_members.py` derives it out of Layer C1's `cargo test
+# graph with, so the `nostd_workspace_members` gate derives it out of Layer C1's `cargo test
 # --workspace` and Layer C2's clippy, and its tests and clippy run here instead.
 layer_c1pc_capi_pico_engines() {
     _runci_guarded_test "C1pc wz-capi-pico, the cooperative engine (default)" + \
@@ -16226,7 +16226,7 @@ layer_c1r_mcu_multicast_e2e() {
 # ─── Layer C1ns — every no_std-forcing member, tested isolated ─────
 #
 # R2948. R2940 DERIVED the set C1 and C2 leave out of the workspace
-# (`nostd_workspace_members.py`), which fixed C1's compile; what it did not do
+# (the `nostd_workspace_members` gate), which fixed C1's compile; what it did not do
 # is test the member that brought the fix about. `wz-runtime-zephyr` joined the
 # no_std set at R2916, left C1 at R2940, and has no lane of its own the way
 # C1m / C1n / C1r are the other three's, so its host tests ran nowhere.
@@ -16267,7 +16267,7 @@ layer_c1r_mcu_multicast_e2e() {
 # in a host build at the default `alloc`.
 layer_c1ns_nostd_members_isolated() {
     local nostd
-    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
+    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do
         (cd crates && cargo test -p "$member" --quiet) || return 1
     done
@@ -19443,7 +19443,7 @@ layer_c2_cargo_clippy() {
     # feature-unification reason (isolated clippy in C1s). Same rationale as
     # the C1 exclude, and since R2940 the same derived no_std set.
     local nostd excludes=()
-    nostd="$(python3 scripts/lib/nostd_workspace_members.py)" || return 1
+    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
     for member in $nostd; do excludes+=(--exclude "$member"); done
     (cd crates && cargo clippy --workspace --all-targets "${excludes[@]}" \
         --exclude wz-runtime-tokio-multicast-tests --quiet -- -D warnings) || return 1

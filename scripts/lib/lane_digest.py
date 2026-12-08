@@ -5528,7 +5528,7 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
-_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
+_GUARD_PROGRAMS = ("scripts/wz-verify.sh nostd_workspace_members",)
 #: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
 #: platform declaration reads crate sources too): a plan reads each back while those stand.
 _GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",

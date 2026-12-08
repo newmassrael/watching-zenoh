@@ -4622,7 +4622,7 @@ jobs:
       - name: Layer C1bm — pico unixpipe/quic --listen admit (R311y413)
         run: bash scripts/run-ci.sh --layer C1bm
       # wz-capi-pico's default build is the cooperative engine, which Layer C1's workspace graph
-      # cannot hold beside the tokio runtime (nostd_workspace_members.py derives it out): its tests
+      # cannot hold beside the tokio runtime (the nostd_workspace_members gate derives it out): its tests
       # and clippy run here, on the default build and on the tokio engine's until phase P5.
       - name: Layer C1pc — wz-capi-pico on each engine
         run: bash scripts/run-ci.sh --layer C1pc
@@ -5912,7 +5912,7 @@ jobs:
         run: bash scripts/run-ci.sh --layer C1n
 
       # R2948 — every member C1 excludes for no_std, tested isolated. The
-      # population is `nostd_workspace_members.py`'s, so wz-runtime-zephyr's
+      # population is the `nostd_workspace_members` gate's, so wz-runtime-zephyr's
       # host tests (excluded since R2940, laneless) run here.
       - name: Layer C1ns — no_std-forcing members, isolated (R2948)
         run: bash scripts/run-ci.sh --layer C1ns

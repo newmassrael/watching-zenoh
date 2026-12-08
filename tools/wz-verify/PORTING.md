@@ -345,7 +345,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `no_allocator_link_gate` |  |  | yes | JSON |  | .rs text, cargo, ELF tools | not |
 | `no_heap_ratchet_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `nondefault_feature_legs_gate` |  | yes |  | MD |  | .rs text | wired |
-| `nostd_workspace_members` |  |  | yes | JSON |  | cargo | not |
+| `nostd_workspace_members` |  |  | yes | JSON |  | cargo | wired |
 | `offline_build` |  |  | yes | JSON |  | .rs text, git, cargo | not |
 | `one_sided_wait_lint` |  |  |  |  |  | .rs text | wired |
 | `oracle_pin_gate` |  |  |  | JSON |  |  | wired |

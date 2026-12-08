@@ -910,7 +910,7 @@ class = "E"
 tier = "presubmit"
 cadence = "nightly"
 reason = "it runs zephyr, which the machine provides and the key does not hold"
-# Its members are the no_std ones of crates/ that nostd_workspace_members.py reads from the graph.
+# Its members are the no_std ones of crates/ that the nostd_workspace_members gate reads from the graph.
 packages = ["crates:*"]
 
 [[lane]]

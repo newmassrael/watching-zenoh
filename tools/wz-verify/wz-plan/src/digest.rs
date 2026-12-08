@@ -2428,7 +2428,7 @@ pub fn guard_selection(
 /// The programs a plan runs for a value a lane captures whose output `check` holds kept across a
 /// change to a crate's source (`guard_programs`), each a path and the words it is given: each
 /// reads the tree's declarations, or asks cargo about the graph, alone.
-pub const GUARD_PROGRAMS: &[&str] = &["scripts/lib/nostd_workspace_members.py"];
+pub const GUARD_PROGRAMS: &[&str] = &["scripts/wz-verify.sh nostd_workspace_members"];
 /// The runs `check` holds keyed, each printing what it reads of the tree's declarations (the
 /// platform declaration reads crate sources too): a plan reads each back while those stand.
 pub const GUARD_KEYED: &[&str] = &[
