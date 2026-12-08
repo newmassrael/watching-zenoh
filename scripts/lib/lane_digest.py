@@ -14,6 +14,9 @@
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
+    digests(root, rev, *, env_reader=None, tables=None) -> list[tuple[str, str]]
+        each unit of G(rev) and its digest, in G's order: with `lanes`, what `wz-plan parity`
+        compares with the Rust port's.
     record(root, rev, lane_id, *, env_reader=None, decls_from=None) -> dict
         what the digest hashes, so an auditor recomputes it from the record alone with
         `digest_of(record)`: {"schema", "lane", "opaque", "spec", "env", "inputs"}.
@@ -53,6 +56,7 @@
 
     python3 scripts/lib/lane_digest.py --lanes   [--rev R]                JSON lines of lanes()
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R]
+    python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
                                        why the unit moves or not: its key's parts that differ,
@@ -94,8 +98,10 @@ to HEAD and are anything `git rev-parse` reads.
 * **inputs** -- M(L, t): (path, mode, blob) of every tracked file in inputs(L, t), (path, commit)
   of every submodule gitlink in it, and the lock entries of the packages it builds.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
-  cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or a
-  script's argv list of constants) and of its declared `packages` and `legs`; every tracked file
+  cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or the
+  words of a script's argv list that say what it builds, `_cargo_argv`), of every member of every
+  workspace and every submodule for an argv list whose words leave that open (`_every_package`),
+  and of its declared `packages` and `legs`; every tracked file
   and directory its executed lines name; its declared `decl` globs; what the port of each gate
   its executed lines run through `scripts/wz-verify.sh` declares a run of the gate reads
   (`gate_reads`); and, when it reads the package graph without building (`cargo metadata`,
@@ -185,10 +191,12 @@ taken from another tree's declaration unless a comparison asks for it.
 
 ## Opaque lanes (RFC 0001 5.4)
 
-A lane is opaque when its inputs cannot be read off its commands: a cargo call whose package set is
-computed (`-p "$pkg"`) or depends on a directory the reader cannot see, a script that spawns a
-cargo build itself, or a lane that runs another lane (`run-ci.sh --layer`); unless its entry
-declares the `packages` or `legs` it builds. A `-p "$x"` whose `x` is the variable of a `for`
+A lane is opaque when its inputs cannot be read off its commands: a cargo call of its shell text
+whose package set is computed (`-p "$pkg"`) or depends on a directory the reader cannot see, or a
+lane that runs another lane (`run-ci.sh --layer`); unless its entry declares the `packages` or
+`legs` it builds. A script that spawns cargo from an argv list is not: what any cargo call can
+build is bounded by the tree, every package of its workspaces and every submodule, and an argv list
+whose words do not say what it builds is read as building all of that (`_every_package`). A `-p "$x"` whose `x` is the variable of a `for`
 over literal words names those words, and so does one whose `x` the text binds only to literal
 words (`x=wz-a`); a word of a script's argv list that is a name its module binds once to a
 string (`PACKAGE = "wz-a"`) is that string. A cargo call that reads the package graph and
@@ -772,7 +780,8 @@ class PyRefs(NamedTuple):
     #: (a path-like string of its code, whether the line it is on starts a program)
     found: list[tuple[str, bool]]
     #: each argv list that starts with "cargo": (its subcommand, "?" when that is no constant;
-    #: every word after "cargo" when each is a constant, else None)
+    #: the words after "cargo" that say what it builds, or None when a computed word may say it,
+    #: `_cargo_argv`)
     cargo: list[tuple[str, tuple[str, ...] | None]]
     #: an argv list naming run-ci.sh and --layer
     runs_lane: bool
@@ -803,31 +812,61 @@ def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
     return None
 
 
+#: Options of a cargo call whose value says how the call builds and not what: a computed value of
+#: one leaves the packages the call's other words name.
+_CARGO_HOW = frozenset({"--features", "-F", "--target", "--target-dir", "--profile", "--message-format", "--color",
+                        "-j", "--jobs", "--bin", "--example", "--test", "--bench"})
+
+
+def _leading(e: ast.expr) -> str | None:
+    """The literal text an f-string starts with, or None for anything else."""
+    if isinstance(e, ast.JoinedStr) and e.values and isinstance(e.values[0], ast.Constant):
+        return str(e.values[0].value)
+    return None
+
+
 def _cargo_argv(elts: list[ast.expr],
                 consts: dict[str, str] | None = None) -> tuple[str, tuple[str, ...] | None] | None:
-    """(the subcommand, the words after "cargo" when all are constants) of a list whose first
-    string literal is "cargo", or None for any other list; the list is an argv only where its value
-    can reach a call (`_Flow`). A word after it is a constant
-    when it is a string literal or a name of `consts`. The subcommand is "?" when the word that
-    holds it is not a constant; a toolchain word (`"+stable"`, `f"+{channel}"`) before it is
-    skipped, as cargo skips it."""
+    """(the subcommand, the words after "cargo" that say what the call builds, or None when a
+    computed word may say it) of a list whose first string literal is "cargo", or None for any
+    other list; the list is an argv only where its value can reach a call (`_Flow`). A word is a
+    constant when it is a string literal or a name of `consts`. A computed word is left out where
+    what cargo builds does not depend on it: a toolchain before the subcommand (`f"+{channel}"`,
+    skipped as cargo skips it), the value of an option of `_CARGO_HOW` (left out with its option),
+    such an option and its value in one word (`f"--features={x}"`), or a word after `--`, which
+    the program built is given. Anywhere else it may be any option, a package or a manifest among
+    them, and so may anything before "cargo". The subcommand is "?" when the word that holds it is
+    not a constant."""
     first = next((i for i, e in enumerate(elts) if isinstance(e, ast.Constant) and isinstance(e.value, str)), None)
     if first is None or elts[first].value != "cargo":
         return None
-    rest = [_word(e, consts or {}) for e in elts[first + 1:]]
-    words = tuple(w for w in rest if w is not None)
-    constant = first == 0 and len(words) == len(rest)
+    tail = elts[first + 1:]
+    rest = [_word(e, consts or {}) for e in tail]
     sub = "?"
-    for e, w in zip(elts[first + 1:], rest):
+    for e, w in zip(tail, rest):
         if w is not None:
             if w.startswith("+"):
                 continue
             sub = w
-        elif (isinstance(e, ast.JoinedStr) and e.values and isinstance(e.values[0], ast.Constant)
-                and str(e.values[0].value).startswith("+")):
+        elif (_leading(e) or "").startswith("+"):
             continue
         break
-    return sub, (words if constant else None)
+    words: list[str] = []
+    told = first == 0
+    for i, (e, w) in enumerate(zip(tail, rest)):
+        leading = _leading(e) or ""
+        if w is not None:
+            words.append(w)
+        elif ("--" in words or leading.split("=", 1)[0] in _CARGO_HOW and "=" in leading
+              or leading.startswith("+") and all(word.startswith("+") for word in words)):
+            continue
+        elif (not isinstance(e, ast.Starred) and i and rest[i - 1] in _CARGO_HOW and words
+              and words[-1] == rest[i - 1]):
+            words.pop()
+        else:
+            told = False
+            break
+    return sub, (tuple(words) if told else None)
 
 
 #: The nodes that open a scope of names: a name a node binds is of the nearest one around it.
@@ -2460,6 +2499,15 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root}")
 
 
+def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
+    """What a cargo call whose words do not say what it builds can build, run from any directory:
+    every member of every workspace with a lock, whose closures hold what else of the tree a
+    package reaches, and every submodule, where a manifest a computed word names may be. ((the
+    workspace, package key) pairs, the submodule gitlinks)."""
+    pairs = [(root, key) for root in sorted(ctx.spaces) for key in ctx.spaces[root].members]
+    return pairs, sorted(ctx.tree.gitlinks())
+
+
 _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
 #: The latest analysis of each (lane, entry, part), with the commit it was made at.
 _LATEST: dict[tuple[str, bytes, str | None], tuple[str, Analysis]] = {}
@@ -3125,7 +3173,6 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
             if refs is None:
                 r.unresolved.append(f"{where} does not parse as python, so what it spawns is unknown")
             else:
-                spawned: set[str] = set()
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
                         r.reads_graph = True
@@ -3133,21 +3180,21 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     elif sub in CARGO_ASKS:
                         continue
                     else:
-                        # A list of constants is the shell call it spells; its cwd is unknown.
+                        # The words of a list that say what it builds are the shell call they spell,
+                        # in a directory this reader does not see; a call they leave open builds
+                        # what any call of cargo in the tree can (`_every_package`).
                         plain = sub != "?" and words is not None and all(_PLAIN_WORD.fullmatch(w) for w in words)
                         calls = cargo_calls("cargo " + " ".join(words or ())) if plain else []
-                        if not calls:
-                            spawned.add(sub)
-                        for call in calls:
-                            got, call_links, why = _resolve_call(ctx, call)
-                            for root, key in got:
-                                r.builds.setdefault(root, set()).add(key)
-                            for link in call_links:
-                                r.links[link] = gitlinks[link]
-                            if why:
-                                spawned.add(sub)
-                if spawned:
-                    r.unresolved.append(f"{where} spawns cargo {', '.join(sorted(spawned))} from an argv list")
+                        resolved = [_resolve_call(ctx, call) for call in calls]
+                        if calls and not any(why for _, _, why in resolved):
+                            pairs = [pair for got, _, _ in resolved for pair in got]
+                            built_links = [link for _, call_links, _ in resolved for link in call_links]
+                        else:
+                            pairs, built_links = _every_package(ctx)
+                        for root, key in pairs:
+                            r.builds.setdefault(root, set()).add(key)
+                        for link in built_links:
+                            r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
                 r.unresolved.append(f"{where} runs another lane of run-ci.sh")
             if refs is not None:
@@ -3543,6 +3590,12 @@ def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     """D(L, t): read back from `DIGEST_STORE` where this machine's report keys it (`_Digests`),
     else made from the record. `keep_stores` keeps those made."""
     return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
+
+
+def digests(root: Path, rev: str, *, env_reader: EnvReader | None = None,
+            tables: dict | None = None) -> list[tuple[str, str]]:
+    """Each unit of G(rev) and its D(L, t), in G's order."""
+    return [(u["id"], digest(root, rev, u["id"], env_reader=env_reader)) for u in lanes(root, rev, tables=tables)]
 
 
 #: The digests of each checkout and reader this process asked for (`digest`).
@@ -4668,10 +4721,24 @@ def selftest() -> int:
                [(u["id"], u["class"], u["unit"]["name"]) for u in got]
                == [("C", "D", "C"), ("G", "D", "G"), ("O", "D", "O"), ("W", "E", "W"), ("B", "D", "B"),
                    ("P", "D", "P"), ("R", "D", "R"), ("A", "D", "A")], got)
-        # Red if a python argv list of constants, or one that reads the graph, is called opaque, or
-        # one whose package is computed is not, or if the computed build of a module G's script
-        # imports and never calls makes G opaque (`_lib_reached`).
-        expect("only the lanes whose packages are computed are opaque", [u["id"] for u in got if u["opaque"]] == ["O", "P"], got)
+        # Red if a python argv list, of constants or not, or one that reads the graph, is called
+        # opaque, or a shell call whose package is computed is not, or if the computed build of a
+        # module G's script imports and never calls makes G opaque (`_lib_reached`).
+        expect("only the lane whose shell call's packages are computed is opaque",
+               [u["id"] for u in got if u["opaque"]] == ["O"], got)
+        ctx0 = context(root, first)
+        computed_p = analyse(ctx0, "P")
+        # Red if an argv list whose package is computed builds less than every package of every
+        # workspace and every submodule: a change of a package it may build would keep its verdict.
+        expect("an argv list whose package is computed builds every package and submodule of the tree",
+               {k[len("build:"):]: set(v) for k, v in computed_p.why.items() if k.startswith("build:")}
+               == {space: set(ws.members) for space, ws in ctx0.spaces.items()}
+               and set(ctx0.tree.gitlinks()) <= set(computed_p.links), computed_p.why)
+        listed = digests(root, first, env_reader=reader, tables=tables)
+        # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+        # than `digest`: the parity of the Rust port would compare other digests than the plan's.
+        expect("digests gives each unit of G(t) its digest, in G's order",
+               listed == [(u["id"], d(first, u["id"])) for u in got] and len(set(v for _, v in listed)) > 1, listed)
         # Red if `_resolve_call` stops normalising the crates/-relative manifest it tries.
         ctx = context(root, first)
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
@@ -4762,7 +4829,7 @@ def selftest() -> int:
         def movers(pair: tuple[str, str]) -> list[str]:
             return sorted(lane for lane in every if moved(pair, lane))
 
-        # O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+        # O is opaque and A reads the whole file (below): an edit of run-ci.sh moves both.
         shared_text = (runci_text.replace("_fixture_helper() {", "_fixture_shared() {\n    echo shared\n}\n_fixture_helper() {")
                        .replace("    _fixture_helper\n", "    _fixture_helper\n    _fixture_shared\n")
                        .replace("layer_b_build() {\n", "layer_b_build() {\n    _fixture_shared\n"))
@@ -4770,14 +4837,14 @@ def selftest() -> int:
         shared = step({RUNCI: shared_text.replace("echo shared", "echo shared2")})
         # Red if `function_closure` stops following a call, or follows one no lane makes.
         expect("a helper two lanes call moves exactly those two of the lanes that run definitions",
-               shared_text.count("_fixture_shared") == 3 and movers(shared) == ["A", "B", "C", "O", "P"], movers(shared))
+               shared_text.count("_fixture_shared") == 3 and movers(shared) == ["A", "B", "C", "O"], movers(shared))
         own_text = shared_text.replace("echo shared", "echo shared2").replace(
             "    (cd crates && cargo test --workspace)", '    echo "log_${FIXTURE_N:-0}s"\n    (cd crates && cargo test --workspace)')
         own = step({RUNCI: own_text})
         # Red if a lane's key holds another lane's function, or an expansion glued to a word that
         # starts no function's name is read as a computed call.
         expect("a lane's own function moves that lane alone of the lanes that run definitions",
-               own_text != shared_text and movers(own) == ["A", "O", "P", "W"]
+               own_text != shared_text and movers(own) == ["A", "O", "W"]
                and record(root, own[1], "W", env_reader=reader)["spec"]["runci"]["unit"] == "definitions", movers(own))
         for construct, says in (('"_fixture_${FIXTURE_KIND:-shared}"', "(_fixture_"), ('eval "$FIXTURE_CMD"', "(eval)"),
                                 ("declare -F", "(declare -F)"), ("compgen -A function", "(compgen)")):
@@ -4911,7 +4978,7 @@ def selftest() -> int:
         text = explain(root, outside[0], outside[1], "C", env_reader=reader)
         expect("explain says when a lane is not selected", text.startswith("C: not selected"), text)
         sel = select(root, data[0], data[1], env_reader=reader, tables=tables)
-        expect("select is digest inequality", sel == ["G", "O", "P"], sel)
+        expect("select is digest inequality", sel == ["G", "O"], sel)
 
         # A base with no declaration at all, and a head that adds it and moves one source.
         bare = step({lane_decl.DECL_PATH: None})
@@ -4938,13 +5005,13 @@ def selftest() -> int:
         respec = step({lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
             'class = "D"\ndecl = ["docs/notes/**"]', 'class = "E"\nreason = "r"\ndecl = ["docs/notes/**"]')})
         sel = select(root, respec[0], respec[1], env_reader=reader, tables=tables)
-        expect("a lane whose entry differs between the base and the head is selected", sel == ["G", "O", "P"], sel)
+        expect("a lane whose entry differs between the base and the head is selected", sel == ["G", "O"], sel)
         no_r = _DECL_FIXTURE.replace('\n[[lane]]\nid = "R"\nfn = "layer_r_graph"\nclass = "D"\n', "")
         partial = step({lane_decl.DECL_PATH: no_r})
         whole = step({lane_decl.DECL_PATH: _DECL_FIXTURE})
         sel = select(root, whole[0], whole[1], env_reader=reader, tables=tables)
         expect("a lane the base's declaration has no entry for is read with the head's",
-               no_r != _DECL_FIXTURE and partial[1] == whole[0] and sel == ["O", "P"], sel)
+               no_r != _DECL_FIXTURE and partial[1] == whole[0] and sel == ["O"], sel)
         undeclared = step({RUNCI: _RUNCI_FIXTURE + "run_layer X layer_c_app || overall=1\n",
                            WORKFLOWS[0]: _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer X\n"})
         try:
@@ -5016,6 +5083,14 @@ def selftest() -> int:
     expect("an argv list says its cargo subcommand, and its words when all are constants",
            refs is not None and set(refs.cargo) == {("metadata", ("metadata", "--no-deps")), ("rustdoc", None), ("?", ())},
            refs and refs.cargo)
+    how = python_refs('import subprocess\nsubprocess.run(["cargo", "build", "-p", "core", "--features", feats])\n'
+                      'subprocess.run(["cargo", "test", "-p", "app", f"--target={t}", "--", *rest])\n'
+                      'subprocess.run(["cargo", "build", *selection, "--features", feats])\n')
+    # Red if a computed word that says only how a call builds (an option's value, a word after
+    # `--`) hides the package its constants name, or one that may be any option does not.
+    expect("an argv list's computed words that say how it builds leave the package its constants name",
+           how is not None and how.cargo == [("build", ("build", "-p", "core")), ("test", ("test", "-p", "app", "--")),
+                                             ("build", None)], how and how.cargo)
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')
@@ -6096,6 +6171,7 @@ def main() -> int:
     group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
     group.add_argument("--digest", metavar="ID")
+    group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
@@ -6104,7 +6180,8 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not args.explain and any(
-            (args.selftest, args.check, args.lanes, args.digest, args.record, args.select, args.plan_for_paths)):
+            (args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.select,
+             args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone or with --explain")
     if args.selftest:
         return selftest()
@@ -6113,10 +6190,10 @@ def main() -> int:
             return check(args.root)
         finally:
             print(report(), file=sys.stderr)
-    if not any((args.selftest, args.check, args.lanes, args.digest, args.record, args.explain, args.select,
-                args.plan_for_paths, args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --check, --lanes, --digest, --record, --explain, --select, "
-                 "--plan-for-paths or --plan-for-diff")
+    if not any((args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.explain,
+                args.select, args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --check, --lanes, --digest, --digests, --record, --explain, "
+                 "--select, --plan-for-paths or --plan-for-diff")
     if (args.explain and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain and --select compare two trees: give --base (or --plan-for-diff with --explain)")
     if args.source and not args.plan_for_paths:
@@ -6127,6 +6204,9 @@ def main() -> int:
                 print(json.dumps(u, sort_keys=True, separators=(",", ":")))
         elif args.digest:
             print(digest(args.root, args.rev, args.digest))
+        elif args.digests:
+            for lane_id, value in digests(args.root, args.rev):
+                print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
         elif args.explain and args.plan_for_diff:

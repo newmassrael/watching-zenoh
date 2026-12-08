@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use wz_corpus::git::{git, git_line};
+use wz_corpus::glob_regex;
 use wz_corpus::py::{self, dumps, Dump, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
@@ -43,6 +44,9 @@ pub const TOOLCHAIN: &str = "rust-toolchain.toml";
 pub const BX_TOML: &str = "bx.toml";
 pub const ORACLE_PIN: &str = "scripts/zenoh-c-oracle.pin";
 pub const UPSTREAM: &str = "scripts/lib/upstream_feature_census.py";
+/// `PRESENT`: the view a file is listed with when the lane reads only that it is there: a path
+/// that decides which targets cargo discovers, for a lane that reads the package graph.
+pub const PRESENT: &str = "present";
 const SCRIPT_SUFFIX: [&str; 4] = [".sh", ".bash", ".py", ".tcl"];
 
 /// What a machine reports about itself (see `machine_reader`).
@@ -158,8 +162,30 @@ pub struct Analysis {
     pub links: IndexMap<String, String>,
     pub lock: Vec<String>,
     pub opaque: Vec<String>,
-    /// what a file of `files` is listed with in place of its blob ([`lane_graph::test_free`])
+    /// what a file of `files` is listed with in place of its blob ([`lane_graph::test_free`], or
+    /// [`PRESENT`] where the lane reads only that it is there)
     pub views: BTreeMap<String, String>,
+    /// what made the files of `files` inputs, for `explain` ([`origin`])
+    pub why: Origins,
+    /// the text that first ran, imported or declared each text the analysis read
+    pub via: IndexMap<String, String>,
+}
+
+/// One reading of a text: the text, and the text whose reading queued that one or "".
+pub type Reading = (String, String);
+
+/// What made the files of an analysis inputs (`Analysis.why`).
+#[derive(Clone, Debug, Default)]
+pub struct Origins {
+    /// each file or directory a reading names (a gate's port for what the port declares), to the
+    /// readings that name it, in order
+    pub named: BTreeMap<String, Vec<Reading>>,
+    /// each glob the lane's entry declares, in its order
+    pub globs: Vec<String>,
+    /// the readings that ask cargo about the package graph, where one does
+    pub graph: Option<Vec<Reading>>,
+    /// the packages the lane builds, by the root of their workspace
+    pub builds: BTreeMap<String, Vec<String>>,
 }
 
 /// `Named`: what a text names.
@@ -178,6 +204,7 @@ pub struct Tables {
     pub commands: Option<Table>,
     pub packages: Option<Table>,
     pub parted: Option<Parted>,
+    pub tools: Option<Table>,
 }
 
 fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
@@ -316,7 +343,13 @@ pub fn gate_reads(
 /// alone where `selftest`): the port, the paths it names and the graph where it asks cargo about
 /// it, and each variable it reads that a program's key does not hold; why there is no declaration
 /// in `r.gates`.
-fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach, selftest: bool) -> Result<(), Error> {
+fn reach_gate(
+    tree: &Corpus,
+    gate: &str,
+    r: &mut Reach,
+    selftest: bool,
+    reading: &Reading,
+) -> Result<(), Error> {
     if !r.gate_runs.insert((gate.to_string(), selftest)) {
         return Ok(());
     }
@@ -326,16 +359,30 @@ fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach, selftest: bool) -> Resul
         }
         Ok(GateReads { graph, paths, env }) => {
             r.gates.insert(gate.to_string(), None);
-            r.reads_graph = r.reads_graph || graph;
-            r.files.insert(gate_port(gate));
+            let port = gate_port(gate);
+            r.via
+                .entry(port.clone())
+                .or_insert_with(|| reading.0.clone());
+            if graph {
+                r.reads_graph = true;
+                r.graph_by.insert((port.clone(), reading.0.clone()));
+            }
+            r.files.insert(port.clone());
+            r.named_by
+                .entry(port.clone())
+                .or_default()
+                .insert(reading.clone());
             for path in paths {
+                r.named_by
+                    .entry(path.clone())
+                    .or_default()
+                    .insert((port.clone(), reading.0.clone()));
                 if tree.entries().contains_key(&path) {
                     r.files.insert(path);
                 } else {
                     r.named_dirs.insert(path);
                 }
             }
-            let port = gate_port(gate);
             r.environ.extend(
                 env.iter()
                     .filter(|name| !pyrefs::keyed_variable(name))
@@ -710,24 +757,31 @@ pub fn own_parting(text: &str, parted: &Parted) -> Parted {
 }
 
 /// The tables the planner runs with when no selftest overrides them.
-fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
-    (
-        tables
+fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
+    runci_plan::LaneTables {
+        commands: tables
             .commands
             .clone()
             .unwrap_or_else(runci_plan::lane_commands),
-        tables
+        packages: tables
             .packages
             .clone()
             .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_PACKAGES)),
-        tables
+        parted: tables
             .parted
             .clone()
             .unwrap_or_else(runci_plan::parted_lanes),
-    )
+        tools: tables
+            .tools
+            .clone()
+            .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_TOOLS)),
+    }
 }
 
-type Queued = (String, String, &'static str, String, Names, Names);
+/// One reading of a text by [`Digester::walk`]: the text, the directory of its file, its kind,
+/// its path, the options its call sites pass, the names its importers use, and the text whose
+/// reading queued this one or "".
+type Queued = (String, String, &'static str, String, Names, Names, String);
 
 /// `_Reach`: what a walk of texts from their seeds reached ([`Digester::walk`]).
 #[derive(Default)]
@@ -757,6 +811,34 @@ struct Reach {
     modes_read: IndexMap<(String, bool), Names>,
     /// The names each module imported and not run has been read for.
     names_read: IndexMap<(String, bool), BTreeSet<String>>,
+    /// What made each file and directory an input, by the path: each reading that names it.
+    named_by: BTreeMap<String, BTreeSet<Reading>>,
+    /// The readings that ask cargo about the graph.
+    graph_by: BTreeSet<Reading>,
+    /// The text that first ran, imported or declared each text the walk read for what it names
+    /// (not as the planner's code, which names nothing).
+    via: IndexMap<String, String>,
+}
+
+/// `_every_package`: what a cargo call whose words do not say what it builds can build, run
+/// from any directory: every member of every workspace with a lock, whose closures hold what else
+/// of the tree a package reaches, and every submodule, where a manifest a computed word names may
+/// be. ((the workspace, package key) pairs, the submodule gitlinks).
+fn every_package(b: &Base) -> (Vec<(String, String)>, Vec<String>) {
+    let mut roots: Vec<&String> = b.spaces.keys().collect();
+    roots.sort();
+    let pairs = roots
+        .into_iter()
+        .flat_map(|root| {
+            b.spaces[root]
+                .members
+                .iter()
+                .map(move |key| (root.clone(), key.clone()))
+        })
+        .collect();
+    let mut links: Vec<String> = b.gitlinks.keys().cloned().collect();
+    links.sort();
+    (pairs, links)
 }
 
 fn record_builds(got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>) {
@@ -1105,6 +1187,7 @@ impl Digester {
                     RUNCI.to_string(),
                     None,
                     None,
+                    String::new(),
                 )
             })
             .collect();
@@ -1123,6 +1206,11 @@ impl Digester {
                 continue;
             };
             r.scripts.insert(path.clone(), oid);
+            if path == entry.legs {
+                r.via
+                    .entry(path.clone())
+                    .or_insert_with(|| format!("the entry of lane {lane}"));
+            }
             let kind = if path == PLANNER {
                 "code"
             } else if path.ends_with(".py") {
@@ -1149,7 +1237,15 @@ impl Digester {
             };
             r.modes_read
                 .insert((path.clone(), kind == "code"), mode.clone());
-            queue.push((text, py::dirname(&path), kind, path, mode, None));
+            queue.push((
+                text,
+                py::dirname(&path),
+                kind,
+                path,
+                mode,
+                None,
+                String::new(),
+            ));
         }
         self.walk(&b, queue, &mut r)?;
         let Reach {
@@ -1161,6 +1257,9 @@ impl Digester {
             unresolved,
             mut whole,
             reads_graph,
+            named_by,
+            graph_by,
+            via,
             ..
         } = r;
         for d in &named_dirs {
@@ -1208,9 +1307,16 @@ impl Digester {
                 Err(err) => opaque.push(format!("{}: {err}", entry.legs)),
             }
         }
+        let mut present: BTreeSet<String> = BTreeSet::new();
         if reads_graph {
             let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
-            files.extend(graph_paths);
+            // A path that decides which targets cargo discovers is read for being there, not for
+            // what it holds, as a program's run reads it (`program_record`).
+            let (only_there, read): (BTreeSet<String>, BTreeSet<String>) = graph_paths
+                .into_iter()
+                .partition(|p| !files.contains(p) && !lane_graph::graph_file(p));
+            present = only_there;
+            files.extend(read);
             links.extend(graph_links);
         }
         // A declaration of what the lane builds stands for the calls this reader cannot read.
@@ -1230,11 +1336,18 @@ impl Digester {
         let (dropped, views) =
             lane_graph::test_free(tree, &b.spaces, &builds, &built, &mut self.scans)?;
         // A file the lane names itself is read whole, whatever else builds it.
-        let views: BTreeMap<String, String> = views
+        let mut views: BTreeMap<String, String> = views
             .into_iter()
             .filter(|(p, _)| !files.contains(p))
             .collect();
         files.extend(built.into_iter().filter(|p| !dropped.contains(p)));
+        // What nothing but the graph reads is listed by its being there.
+        for path in present {
+            if !files.contains(&path) {
+                views.insert(path.clone(), PRESENT.to_string());
+            }
+            files.insert(path);
+        }
         if files.contains(RUNCI) && whole.is_empty() {
             whole.push("a directory or a declared glob the lane reads holds it".into());
         }
@@ -1245,6 +1358,18 @@ impl Digester {
             runci.set("why", J::strs(why));
         }
         let opaque: BTreeSet<String> = opaque.into_iter().collect();
+        let why = Origins {
+            named: named_by
+                .into_iter()
+                .map(|(path, readings)| (path, readings.into_iter().collect()))
+                .collect(),
+            globs: entry.decl.clone(),
+            graph: reads_graph.then(|| graph_by.into_iter().collect()),
+            builds: builds
+                .into_iter()
+                .map(|(root, keys)| (root, keys.into_iter().collect()))
+                .collect(),
+        };
         Ok(Analysis {
             runci,
             scripts,
@@ -1253,6 +1378,8 @@ impl Digester {
             lock: lock.into_iter().collect(),
             opaque: opaque.into_iter().collect(),
             views,
+            why,
+            via,
         })
     }
 
@@ -1262,7 +1389,8 @@ impl Digester {
     fn walk(&mut self, b: &Base, mut queue: Vec<Queued>, r: &mut Reach) -> Result<(), Error> {
         let tree = &b.tree;
         let gitlinks = &b.gitlinks;
-        while let Some((text, base, kind, where_, modes, used)) = queue.pop() {
+        while let Some((text, base, kind, where_, modes, used, parent)) = queue.pop() {
+            let reading: Reading = (where_.clone(), parent);
             let body = executed(&text);
             if kind == "python" {
                 let refs = self.python_refs(&text, &modes, &used);
@@ -1271,16 +1399,18 @@ impl Digester {
                         "{where_} does not parse as python, so what it spawns is unknown"
                     )),
                     Some(refs) => {
-                        let mut spawned: BTreeSet<String> = BTreeSet::new();
                         for (sub, words) in &refs.cargo {
                             if CARGO_READS.contains(&sub.as_str()) {
                                 r.reads_graph = true;
+                                r.graph_by.insert(reading.clone());
                                 continue;
                             }
                             if CARGO_ASKS.contains(&sub.as_str()) {
                                 continue;
                             }
-                            // A list of constants is the shell call it spells; its cwd is unknown.
+                            // The words of a list that say what it builds are the shell call they
+                            // spell, in a directory this reader does not see; a call they leave open
+                            // builds what any call of cargo in the tree can (`every_package`).
                             let plain = sub != "?"
                                 && words.as_ref().is_some_and(|ws| {
                                     ws.iter().all(|w| plain_word_re().fullmatch(w).is_some())
@@ -1293,26 +1423,29 @@ impl Digester {
                             } else {
                                 vec![]
                             };
-                            if calls.is_empty() {
-                                spawned.insert(sub.clone());
+                            let resolved = calls
+                                .iter()
+                                .map(|call| resolve_call(b, call))
+                                .collect::<Result<Vec<_>, Error>>()?;
+                            let (pairs, built_links) = if !calls.is_empty()
+                                && resolved.iter().all(|(_, _, why)| why.is_empty())
+                            {
+                                resolved.into_iter().fold(
+                                    (vec![], vec![]),
+                                    |(mut p, mut l), (got, links, _)| {
+                                        p.extend(got);
+                                        l.extend(links);
+                                        (p, l)
+                                    },
+                                )
+                            } else {
+                                every_package(b)
+                            };
+                            record_builds(pairs, &mut r.builds);
+                            for link in built_links {
+                                let c = gitlinks[&link].clone();
+                                r.links.insert(link, c);
                             }
-                            for call in &calls {
-                                let (got, call_links, why) = resolve_call(b, call)?;
-                                record_builds(got, &mut r.builds);
-                                for link in call_links {
-                                    let c = gitlinks[&link].clone();
-                                    r.links.insert(link, c);
-                                }
-                                if !why.is_empty() {
-                                    spawned.insert(sub.clone());
-                                }
-                            }
-                        }
-                        if !spawned.is_empty() {
-                            r.unresolved.push(format!(
-                                "{where_} spawns cargo {} from an argv list",
-                                spawned.into_iter().collect::<Vec<_>>().join(", ")
-                            ));
                         }
                         if refs.runs_lane {
                             r.unresolved
@@ -1334,6 +1467,7 @@ impl Digester {
                 for call in cargo_calls(&text) {
                     if CARGO_READS.contains(&call.sub.as_str()) {
                         r.reads_graph = true;
+                        r.graph_by.insert(reading.clone());
                         continue;
                     }
                     let (got, call_links, why) = resolve_call(b, &call)?;
@@ -1349,7 +1483,7 @@ impl Digester {
                 let lines = format!("{body}\n");
                 for m in gate_run_re().finditer(&lines) {
                     let words: Vec<&str> = m.g(2).split_whitespace().collect();
-                    reach_gate(tree, m.g(1), r, selftest_alone(&words))?;
+                    reach_gate(tree, m.g(1), r, selftest_alone(&words), &reading)?;
                 }
             }
             let named = self.names_in(b, &text, &base, kind, &modes, &used);
@@ -1358,6 +1492,12 @@ impl Digester {
             }
             r.named_dirs.extend(named.dirs.iter().cloned());
             r.files.extend(named.files.iter().cloned());
+            for path in named.links.iter().chain(&named.dirs).chain(&named.files) {
+                r.named_by
+                    .entry(path.clone())
+                    .or_default()
+                    .insert(reading.clone());
+            }
             if named.files.contains(RUNCI) {
                 r.whole.push(format!("{where_} reads it"));
             }
@@ -1406,7 +1546,18 @@ impl Digester {
                 }
                 r.modes_read.insert(key, mode.clone());
                 r.scripts.insert(path.clone(), listed_oid(tree, &path)?);
-                queue.push((script, py::dirname(&path), sub, path, mode, None));
+                if sub != "code" {
+                    r.via.entry(path.clone()).or_insert_with(|| where_.clone());
+                }
+                queue.push((
+                    script,
+                    py::dirname(&path),
+                    sub,
+                    path,
+                    mode,
+                    None,
+                    where_.clone(),
+                ));
             }
             let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
             imported.sort_by(|a, b| a.0.cmp(b.0));
@@ -1428,6 +1579,9 @@ impl Digester {
                 };
                 r.names_read.insert(key, names.clone());
                 r.scripts.insert(path.clone(), listed_oid(tree, path)?);
+                if sub != "code" {
+                    r.via.entry(path.clone()).or_insert_with(|| where_.clone());
+                }
                 let text = py::decode_replace(tree.read(path)?.unwrap_or_default());
                 queue.push((
                     text,
@@ -1436,6 +1590,7 @@ impl Digester {
                     path.clone(),
                     None,
                     Some(names),
+                    where_.clone(),
                 ));
             }
         }
@@ -1486,7 +1641,13 @@ impl Digester {
                 return Ok(None);
             }
             let words = argv.get(at + 2..).unwrap_or_default();
-            reach_gate(tree, &gate, &mut r, selftest_alone(words))?;
+            reach_gate(
+                tree,
+                &gate,
+                &mut r,
+                selftest_alone(words),
+                &(path.to_string(), String::new()),
+            )?;
             if let Some(Some(why)) = r.gates.get(&gate) {
                 self.unkeyed.insert(refused, why.clone());
                 return Ok(None);
@@ -1498,6 +1659,7 @@ impl Digester {
                 path.to_string(),
                 None,
                 None,
+                String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
             // What the wrapper builds is the binary the gate runs in: its sources are read by
@@ -1525,6 +1687,7 @@ impl Digester {
                 path.to_string(),
                 mode,
                 None,
+                String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
         }
@@ -1725,6 +1888,7 @@ impl Digester {
                 &b.text,
                 &runci_plan::lane_commands(),
                 &runci_plan::table(runci_plan::LANE_PACKAGES),
+                &runci_plan::table(runci_plan::LANE_TOOLS),
             )
             .map_err(Error::Uncaught)?;
             self.asks.insert(commit_of(&b.tree).to_string(), asks);
@@ -1856,6 +2020,22 @@ impl Digester {
         Ok(digest_of(&self.record(rev, lane_id, reader, decls_from)?))
     }
 
+    /// `digests`: each unit of G(rev) and its D(L, t), in G's order.
+    pub fn digests(
+        &mut self,
+        rev: &str,
+        reader: Option<EnvReader>,
+        tables: &Tables,
+    ) -> Result<Vec<(String, String)>, Error> {
+        let units = self.lanes(rev, tables, None, true)?;
+        let mut out = Vec::with_capacity(units.len());
+        for unit in &units {
+            let id = unit.get("id").and_then(J::as_str).unwrap_or_default();
+            out.push((id.to_string(), self.digest(rev, id, reader, None)?));
+        }
+        Ok(out)
+    }
+
     /// `lanes`: G(t), one dict per unit, in the dispatch table's order. `judged` is the tree a
     /// verdict is asked of, refused when a parted lane's function never reads its key; a tree
     /// only compared with it (a base) is planned by the parting its own script supports
@@ -1869,10 +2049,11 @@ impl Digester {
     ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
-        let (commands, packages, mut parted) = planner_tables(tables);
+        let mut planned = planner_tables(tables);
         if !judged {
-            parted = own_parting(&b.text, &parted);
+            planned.parted = own_parting(&b.text, &planned.parted);
         }
+        let parted = &planned.parted;
         // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
         // is that tree and nothing tracked is modified, else the tree unpacked, whose gates build
         // in the root's artifact directory (`runci_plan::BUILD_CHECKOUT`).
@@ -1902,9 +2083,7 @@ impl Digester {
         let units = runci_plan::plan(
             &b.text,
             &b.hosted,
-            &commands,
-            &packages,
-            &parted,
+            &planned,
             &cwd,
             build_checkout.as_deref(),
         )
@@ -2105,17 +2284,70 @@ impl Digester {
                     } else {
                         String::new()
                     };
-                    let shown = items
-                        .iter()
-                        .take(40)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    lines.push(format!("  {kind} {word} ({}): {shown}{more}", items.len()));
+                    let first: Vec<String> = items.iter().take(40).cloned().collect();
+                    lines.push(format!(
+                        "  {kind} {word} ({}): {}{more}",
+                        items.len(),
+                        first.join(", ")
+                    ));
+                    // What made each an input, read where it is one: a removed path at the base.
+                    if kind != "lock" {
+                        lines.extend(if word == "removed" {
+                            self.origin_lines(base, lane_id, Some(head), &first)?
+                        } else {
+                            self.origin_lines(head, lane_id, None, &first)?
+                        });
+                    }
                 }
             }
         }
         Ok(lines.join("\n"))
+    }
+
+    /// `_origin_lines`: for `explain`, what made each of `paths` an input of the unit at `rev`
+    /// ([`origin`]), the paths of one reason on one line; none where the unit is opaque there.
+    fn origin_lines(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        decls_from: Option<&str>,
+        paths: &[String],
+    ) -> Result<Vec<String>, Error> {
+        let ctx = self.context(rev, decls_from)?;
+        let (lane, part) = split_id(lane_id);
+        let a = match self.analyse(&ctx, &lane, part.as_deref()) {
+            Ok(a) => a,
+            Err(Error::Digest(_) | Error::Graph(_)) => return Ok(vec![]),
+            Err(err) => return Err(err),
+        };
+        if !a.opaque.is_empty() {
+            return Ok(vec![]);
+        }
+        let tree = &ctx.base.tree;
+        let held: std::cell::OnceCell<BTreeSet<String>> = std::cell::OnceCell::new();
+        let in_graph = |path: &str| {
+            held.get_or_init(|| lane_graph::manifest_inputs(tree).0)
+                .contains(path)
+        };
+        let mut grouped: IndexMap<String, Vec<&String>> = IndexMap::new();
+        for path in paths {
+            grouped
+                .entry(origin(&a, path, &in_graph))
+                .or_default()
+                .push(path);
+        }
+        Ok(grouped
+            .into_iter()
+            .map(|(why, items)| {
+                let more = if items.len() > 5 {
+                    format!(" and {} more", items.len() - 5)
+                } else {
+                    String::new()
+                };
+                let first: Vec<&str> = items.iter().take(5).map(|p| p.as_str()).collect();
+                format!("    {why}: {}{more}", first.join(", "))
+            })
+            .collect())
     }
 
     /// `select`: the unit ids of G(head) whose digest differs from base's, or that base lacks.
@@ -2169,14 +2401,7 @@ impl Digester {
         tables: &Tables,
     ) -> Result<(Vec<String>, usize), Error> {
         let (base, changed) = self.paths_commit(rev, paths, source)?;
-        let one = |_: Option<&str>| -> Machine {
-            ["rustc", "cargo", "cc", "python", "machine"]
-                .iter()
-                .map(|k| (k.to_string(), "one".to_string()))
-                .collect()
-        };
-        let reader: EnvReader = &one;
-        self.select_counted(&base, &changed, Some(reader), tables)
+        self.select_counted(&base, &changed, Some(&one_machine), tables)
     }
 
     /// The commit `rev` names and a commit, which no ref names, of its tree with `paths`
@@ -2307,6 +2532,144 @@ impl ScratchIndex {
     }
 }
 
+/// `_one_machine`: one machine's report for every channel, so two trees compared on it differ
+/// only where the toolchain file does, whose blob the env holds.
+fn one_machine(_: Option<&str>) -> Machine {
+    ["rustc", "cargo", "cc", "python", "machine"]
+        .iter()
+        .map(|k| (k.to_string(), "one".to_string()))
+        .collect()
+}
+
+/// `_chain`: `text` and the texts that reached it, each the first to run, import or declare the
+/// one before it (`Analysis.via`), up to what started the walk.
+fn chain(a: &Analysis, text: &str) -> String {
+    let mut seen: Vec<&str> = vec![text];
+    while seen.len() < 12 {
+        let Some(next) = seen.last().and_then(|last| a.via.get(*last)) else {
+            break;
+        };
+        if seen.contains(&next.as_str()) {
+            break;
+        }
+        seen.push(next);
+    }
+    seen.join(" <- ")
+}
+
+/// The readings that made a path an input, as `explain` says them: the first, with how the lane
+/// reached its text, and how many others there are.
+fn said_readings(a: &Analysis, readings: &[Reading]) -> String {
+    let Some((text, parent)) = readings.first() else {
+        return "this reader".to_string();
+    };
+    // A reading of a module names what its importer's names reach: the importer is the one that
+    // queued it, and the chain above is how the lane first reached that importer.
+    let shown = if parent.is_empty() {
+        chain(a, text)
+    } else {
+        format!("{text} <- {}", chain(a, parent))
+    };
+    match readings.len() {
+        1 => shown,
+        n => format!("{shown} and {} other reading(s)", n - 1),
+    }
+}
+
+/// `_origin`: why `path` is an input of analysis `a` (`Analysis.why`): the text that names it,
+/// the directory it is under and the text that names that, the glob of the entry it matches, the
+/// cargo graph a text asks about, or the build of a package; `in_graph` says whether the graph is
+/// read from a path.
+pub fn origin(a: &Analysis, path: &str, in_graph: &dyn Fn(&str) -> bool) -> String {
+    if path == RUNCI && a.runci.get("unit").and_then(J::as_str) == Some("file") {
+        let why: Vec<String> = match a.runci.get("why") {
+            Some(J::List(items)) => items.iter().map(|i| py::py_str(Some(i))).collect(),
+            _ => vec![],
+        };
+        return format!("the dispatch script is an input whole ({})", why.join("; "));
+    }
+    let why = &a.why;
+    if let Some(readings) = why.named.get(path) {
+        return format!("named by {}", said_readings(a, readings));
+    }
+    let holder = why
+        .named
+        .keys()
+        .filter(|k| k.is_empty() || path.starts_with(&format!("{k}/")))
+        .max_by_key(|k| k.len());
+    if let Some(holder) = holder {
+        let place = if holder.is_empty() {
+            "the whole tree".to_string()
+        } else {
+            format!("{holder}/")
+        };
+        return format!(
+            "under {place}, named by {}",
+            said_readings(a, &why.named[holder])
+        );
+    }
+    let globs: Vec<&str> = why
+        .globs
+        .iter()
+        .filter(|g| glob_regex(g).is_ok_and(|re| re.fullmatch(path).is_some()))
+        .map(String::as_str)
+        .collect();
+    if !globs.is_empty() {
+        return format!(
+            "matched by {}, which the lane's entry declares",
+            globs.join(", ")
+        );
+    }
+    if let Some(graph) = why.graph.as_ref().filter(|_| in_graph(path)) {
+        let how = if a.views.get(path).map(String::as_str) == Some(PRESENT) {
+            "there or not"
+        } else {
+            "read"
+        };
+        return format!(
+            "{how} for the cargo graph, which {} asks about",
+            said_readings(a, graph)
+        );
+    }
+    // A path under no workspace it builds is a path dependency or a submodule one of them reaches.
+    let under: Vec<&String> = why
+        .builds
+        .keys()
+        .filter(|r| r.is_empty() || path.starts_with(&format!("{r}/")))
+        .collect();
+    let roots: Vec<&String> = if under.is_empty() {
+        why.builds.keys().collect()
+    } else {
+        under
+    };
+    if roots.is_empty() {
+        return "no reading of this analysis names it".to_string();
+    }
+    let keys: Vec<&str> = roots
+        .iter()
+        .flat_map(|r| why.builds[*r].iter().map(String::as_str))
+        .collect();
+    let listed = if a.views.contains_key(path) {
+        " (its scan, test code left out)"
+    } else {
+        ""
+    };
+    let more = if keys.len() > 6 {
+        format!(" and {} more", keys.len() - 6)
+    } else {
+        String::new()
+    };
+    let places: Vec<&str> = roots
+        .iter()
+        .map(|r| if r.is_empty() { "." } else { r.as_str() })
+        .collect();
+    format!(
+        "a source{listed} of the build in {} of {}{more}",
+        places.join(", "),
+        keys[..keys.len().min(6)].join(", ")
+    )
+}
+
 /// `_runci_lines`: what `explain` says of the dispatch script.
 fn runci_lines(before: &J, after: &J) -> Vec<String> {
     let mut out = Vec::new();
@@ -2422,7 +2785,14 @@ pub fn check(root: &Path) -> Result<i32, Error> {
         eprintln!("lane_digest: FAIL -- {finding}");
         failed += 1;
     }
-    failed += guard_selection(&mut d, &ctx, GUARD_TESTS, GUARD_UNMOVED, &Tables::default())?;
+    failed += guard_selection(
+        &mut d,
+        &ctx,
+        GUARD_TESTS,
+        GUARD_UNMOVED,
+        &Tables::default(),
+        &mut std::io::stderr(),
+    )?;
     failed += guard_programs(&mut d, &ctx, GUARD_RUNS, GUARD_SOURCE, Some(&fixed))?;
     if failed > 0 {
         return Ok(1);
@@ -2441,20 +2811,27 @@ pub fn check(root: &Path) -> Result<i32, Error> {
 }
 
 /// The change `check` plans at HEAD to guard the selection: a line added to each integration
-/// test of one crate, which builds nothing but that crate's tests. A lint that reads python alone
-/// is never moved by it.
+/// test of one crate, which builds nothing but that crate's tests. None of these is moved by it: a
+/// lint that reads python alone; the selftest of a module that imports the configuration reader,
+/// whose top-level paths join the root with crates/ for readers that selftest never calls; and
+/// one that asks cargo about the graph, which reads that a test is there and not what it holds.
 pub const GUARD_TESTS: &str = "crates/wz-session-mcu/tests";
-pub const GUARD_UNMOVED: &str = "C0:python_floor_lint";
+pub const GUARD_UNMOVED: &[&str] = &[
+    "C0:python_floor_lint",
+    "C0:doc_rows.selftest",
+    "C0:build_normalization.selftest",
+];
 
 /// `_guard_selection`: plans a line added to each Rust source under `tests_dir` at ctx's commit
-/// and prints what it moves and how long the plan took; the number of findings: no source to
-/// change, nothing moved, or `unmoved` moved.
+/// and writes to `said` what it moves and how long the plan took; the number of findings: no
+/// source to change, nothing moved, or a unit of `unmoved` moved, which it explains (`explain`).
 pub fn guard_selection(
     d: &mut Digester,
     ctx: &Ctx,
     tests_dir: &str,
-    unmoved: &str,
+    unmoved: &[&str],
     tables: &Tables,
+    said: &mut dyn Write,
 ) -> Result<usize, Error> {
     let tree = &ctx.base.tree;
     let tests: Vec<String> = tree
@@ -2462,18 +2839,34 @@ pub fn guard_selection(
         .into_iter()
         .filter(|p| p.ends_with(".rs"))
         .collect();
+    let say = |said: &mut dyn Write, line: String| {
+        // A closed stream ends the saying, not the verdict.
+        let _ = writeln!(said, "{line}");
+    };
     if tests.is_empty() {
-        eprintln!(
-            "lane_digest: FAIL -- the selection guard changes the integration tests under \
-             {tests_dir}, and the tree has none: name another crate's"
+        say(
+            said,
+            format!(
+                "lane_digest: FAIL -- the selection guard changes the integration tests under \
+                 {tests_dir}, and the tree has none: name another crate's"
+            ),
         );
         return Ok(1);
     }
     let start = Instant::now();
-    let (moved, total) = match d.plan_for_paths(commit_of(tree), &tests, None, tables) {
+    let planned = d
+        .paths_commit(commit_of(tree), &tests, None)
+        .and_then(|(base, changed)| {
+            let (moved, total) = d.select_counted(&base, &changed, Some(&one_machine), tables)?;
+            Ok((base, changed, moved, total))
+        });
+    let (base, changed, moved, total) = match planned {
         Ok(got) => got,
         Err(Error::Digest(err) | Error::Graph(err) | Error::Git(err)) => {
-            eprintln!("lane_digest: FAIL -- the selection guard could not plan: {err}");
+            say(
+                said,
+                format!("lane_digest: FAIL -- the selection guard could not plan: {err}"),
+            );
             return Ok(1);
         }
         Err(err) => return Err(err),
@@ -2483,20 +2876,31 @@ pub fn guard_selection(
     if moved.is_empty() {
         findings.push("it moves no unit, so no lane builds those tests".into());
     }
-    if moved.iter().any(|id| id == unmoved) {
-        findings.push(format!("it moves {unmoved}, which reads no Rust source"));
+    for unit in unmoved {
+        if moved.iter().any(|id| id == unit) {
+            let why = d.explain(&base, &changed, unit, Some(&one_machine))?;
+            findings.push(format!(
+                "it moves {unit}, which reads no Rust source:\n{why}"
+            ));
+        }
     }
     for finding in &findings {
-        eprintln!(
-            "lane_digest: FAIL -- a line added to {} test file(s) under {tests_dir}: {finding}",
-            tests.len()
+        say(
+            said,
+            format!(
+                "lane_digest: FAIL -- a line added to {} test file(s) under {tests_dir}: {finding}",
+                tests.len()
+            ),
         );
     }
-    eprintln!(
-        "lane_digest: a line added to {} test file(s) under {tests_dir} moves {} of {total} \
-         unit(s), planned in {seconds:.1} s",
-        tests.len(),
-        moved.len()
+    say(
+        said,
+        format!(
+            "lane_digest: a line added to {} test file(s) under {tests_dir} moves {} of {total} \
+             unit(s), planned in {seconds:.1} s",
+            tests.len(),
+            moved.len()
+        ),
     );
     Ok(findings.len())
 }
