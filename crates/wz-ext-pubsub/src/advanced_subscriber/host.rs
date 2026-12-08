@@ -1996,7 +1996,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
         return;
     }
     // SAFETY: as above, and no walk holds the state.
-    unsafe { step(shared, |state| walk_entry(shared, state, entry, now)) };
+    unsafe { step(shared, Walk::Entry(entry), now) };
     // SAFETY: as above; each is taken up with the state let go of.
     while let Some(after) = unsafe { shared.with_afters(Afters::pop) } {
         match after {
@@ -2008,18 +2008,40 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
     }
 }
 
-/// Walk the machine of `shared` with `walk`, its outs the host's, the state held for the walk
-/// alone, and count what it lost that no listener is told of.
+/// One step of the machine: an entry as the engine hands it, or a sample or a reply kept for its
+/// turn and read where its record lies, `live` as [`State::handle_walked`]'s.
+enum Walk<'w> {
+    Entry(Entry<'w>),
+    Kept {
+        sample: &'w WalkedSample<'w>,
+        live: bool,
+    },
+}
+
+/// Walk `walk` through the machine of `shared` at the engine's time `now`, its outs the host's,
+/// the state held for the step alone, and count what it lost that no listener is told of.
 ///
 /// # Safety
 /// In the column's turn, no walk holding the state.
-unsafe fn step<E: SubscriberHost>(shared: &Shared<E>, walk: impl FnOnce(&mut State)) {
+// Out of line: every step of the machine, an entry's or a kept sample's, walks this one body.
+#[inline(never)]
+unsafe fn step<E: SubscriberHost>(shared: &Shared<E>, walk: Walk<'_>, now: u64) {
     // SAFETY: the caller's.
     unsafe { shared.with_afters(|afters| afters.walking = true) };
     // SAFETY: the caller's: this walk is the machine's one reach now; a walk made inside a call it
     // makes finds `walking` set and touches nothing of it.
     let state = unsafe { &mut *shared.state.get() };
-    state.walk(host_out(shared), walk);
+    state.walk(host_out(shared), |state| match walk {
+        Walk::Entry(entry) => walk_entry(shared, state, entry, now),
+        Walk::Kept { sample, live } => {
+            // A recovered sample asks nothing: the get that produced it is the one in flight.
+            if let Some(request) = state.handle_walked(sample, live, now) {
+                if live {
+                    ask_recovery(state, request);
+                }
+            }
+        }
+    });
     let lost = state.take_unattributed_losses();
     // SAFETY: the caller's.
     unsafe { shared.with_afters(|afters| afters.walking = false) };
@@ -2076,34 +2098,64 @@ const KEPT_VIEW_BYTES: usize = caps::MAX_KEYEXPR_BYTES + 16;
 /// hold-back's operations, none of which calls out: a record kept here takes only chunks no chain
 /// and no token holds.
 unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>) {
-    let keep = |sample: &WalkedSample<'_>, of: KeptAs| {
-        let mut held = shared.held()?;
-        held.keep(sample).map(|kept| Reentered::Lent(kept, of))
-    };
-    let kept = match entry {
-        Entry::Sample(sample) => keep(&WalkedSample::of(sample), KeptAs::Sample),
-        Entry::Side(side, sample) => keep(&WalkedSample::of(sample), KeptAs::Side(side)),
-        Entry::Token(token) => keep(
-            &WalkedSample::of(&key_only(token.keyexpr)),
-            KeptAs::Token {
-                kind: token.kind,
-                token_id: token.token_id,
-            },
-        ),
+    let token_key;
+    let (view, of) = match entry {
+        Entry::Sample(sample) => (sample, KeptAs::Sample),
+        Entry::Side(side, sample) => (sample, KeptAs::Side(side)),
+        Entry::Token(token) => {
+            token_key = key_only(token.keyexpr);
+            (
+                &token_key,
+                KeptAs::Token {
+                    kind: token.kind,
+                    token_id: token.token_id,
+                },
+            )
+        }
         Entry::Reply { reply, .. } => {
             // An error reply recovers nothing, and is no loss.
-            let Some(sample) = WalkedSample::of_reply(reply) else {
-                return;
-            };
-            keep(&sample, KeptAs::Reply)
+            if let Some(sample) = WalkedSample::of_reply(reply) {
+                // SAFETY: the caller's.
+                unsafe { keep_lent(shared, &sample, KeptAs::Reply) };
+            }
+            return;
         }
-        Entry::GetEnd { tag } => Some(Reentered::GetEnd(tag)),
-        Entry::Tick(job) => Some(Reentered::Tick(job)),
+        Entry::GetEnd { tag } => {
+            // SAFETY: the caller's.
+            unsafe { keep_for_turn(shared, Reentered::GetEnd(tag)) };
+            return;
+        }
+        Entry::Tick(job) => {
+            // SAFETY: the caller's.
+            unsafe { keep_for_turn(shared, Reentered::Tick(job)) };
+            return;
+        }
     };
-    let Some(kept) = kept else {
-        shared.count_losses(1);
-        return;
-    };
+    // SAFETY: the caller's.
+    unsafe { keep_lent(shared, &WalkedSample::of(view), of) };
+}
+
+/// Keep `sample`, lent to a walk made from inside the walk that holds the state, as a record of the
+/// hold-back for its turn as `of`: counted lost on the subscriber when too few chunks are free.
+///
+/// # Safety
+/// As [`keep_reentered`]'s.
+unsafe fn keep_lent<E: SubscriberHost>(shared: &Shared<E>, sample: &WalkedSample<'_>, of: KeptAs) {
+    match shared.held().and_then(|mut held| held.keep(sample)) {
+        Some(kept) => {
+            // SAFETY: the caller's.
+            unsafe { keep_for_turn(shared, Reentered::Lent(kept, of)) };
+        }
+        None => shared.count_losses(1),
+    }
+}
+
+/// Keep `kept` in the subscriber's [`Afters`] for its turn: when they are full, counted lost on the
+/// subscriber, the record it holds let go of.
+///
+/// # Safety
+/// As [`keep_reentered`]'s.
+unsafe fn keep_for_turn<E: SubscriberHost>(shared: &Shared<E>, kept: Reentered) {
     // SAFETY: the caller's.
     let Err(refused) = (unsafe { shared.with_afters(|afters| afters.push(After::Entry(kept))) })
     else {
@@ -2125,20 +2177,12 @@ unsafe fn walk_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Reentered
         Reentered::Lent(kept, of) => (kept, of),
         Reentered::GetEnd(tag) => {
             // SAFETY: the caller's.
-            unsafe {
-                step(shared, |state| {
-                    walk_entry(shared, state, Entry::GetEnd { tag }, now)
-                })
-            };
+            unsafe { step(shared, Walk::Entry(Entry::GetEnd { tag }), now) };
             return;
         }
         Reentered::Tick(job) => {
             // SAFETY: the caller's.
-            unsafe {
-                step(shared, |state| {
-                    walk_entry(shared, state, Entry::Tick(job), now)
-                })
-            };
+            unsafe { step(shared, Walk::Entry(Entry::Tick(job)), now) };
             return;
         }
     };
@@ -2169,60 +2213,46 @@ unsafe fn walk_kept<E: SubscriberHost>(
     now: u64,
 ) {
     let mut bytes = [0u8; KEPT_VIEW_BYTES];
-    match of {
-        KeptAs::Sample => {
-            let walk = |state: &mut State| {
-                if let Some(request) = state.handle_walked(sample, true, now) {
-                    ask_recovery(state, request);
-                }
-            };
-            // SAFETY: the caller's.
-            unsafe { step(shared, walk) };
-        }
+    let view;
+    let token;
+    let walk = match of {
+        KeptAs::Sample => Walk::Kept { sample, live: true },
         KeptAs::Reply => {
             // As a reply walked in its own turn ([`walk_entry`]).
             let base = shared.base();
-            if sample
+            if !sample
                 .keyexpr_in(&mut bytes)
                 .is_some_and(|key| wz_session_core::keyexpr_match::keyexpr_intersects(base, key))
             {
-                let walk = |state: &mut State| {
-                    let _ = state.handle_walked(sample, false, now);
-                };
-                // SAFETY: the caller's.
-                unsafe { step(shared, walk) };
+                return;
+            }
+            Walk::Kept {
+                sample,
+                live: false,
             }
         }
         KeptAs::Side(side) => {
-            let view = match sample.flat() {
+            view = match sample.flat() {
                 Some(view) => view,
                 None if sample.whole_len() <= bytes.len() => sample.copy_whole(&mut bytes),
                 None => return,
             };
-            // SAFETY: the caller's.
-            unsafe {
-                step(shared, |state| {
-                    walk_entry(shared, state, Entry::Side(side, &view), now)
-                })
-            };
+            Walk::Entry(Entry::Side(side, &view))
         }
         KeptAs::Token { kind, token_id } => {
             let Some(keyexpr) = sample.keyexpr_in(&mut bytes) else {
                 return;
             };
-            let token = LivelinessSample {
+            token = LivelinessSample {
                 kind,
                 keyexpr,
                 token_id,
             };
-            // SAFETY: the caller's.
-            unsafe {
-                step(shared, |state| {
-                    walk_entry(shared, state, Entry::Token(&token), now)
-                })
-            };
+            Walk::Entry(Entry::Token(&token))
         }
-    }
+    };
+    // SAFETY: the caller's.
+    unsafe { step(shared, walk, now) };
 }
 
 /// Ask `ask`, which a walk of the machine handed its host, with the state let go of.

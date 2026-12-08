@@ -367,6 +367,9 @@ impl Held {
     }
 
     /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
+    // Out of line: a record a chain holds, one kept for its turn and a get's key read through this
+    // one body.
+    #[inline(never)]
     fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
         let chunks: Chunks<'r> = self.chunks;
         let first = chunks.bytes(id);
