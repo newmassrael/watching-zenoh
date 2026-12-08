@@ -205,6 +205,17 @@ class, whether its inputs can be read, its measured time), and every part of a p
 its lane's tier. `--check` holds the declaration to the units planned here: a unit whose lane
 declares no tier is one neither tier's plan can place, so the check refuses it (`TIER`), and
 prints how many lanes and units each tier holds.
+
+## A commit or a push that moves the plan
+
+`--check --tree SPEC` gives the same verdict on what a commit or a push carries rather than on the
+checkout: `:` the index a commit is made from (pre-commit), `BASE..TIP` the tip a push moves a ref
+to (pre-push). It judges only when SPEC moves one of the plan's inputs (`PLAN_INPUTS`) and passes
+otherwise. Measured, 2026-12-07: a commit declared a lane in `lanes.toml` and dispatched it in
+`run-ci.sh` with no workflow step to run it, and from then on this planner refused every tree the
+fleet was handed; `--check` names that lane, and it ran only on hosted CI, after the landing. The
+texts are read from git; a parted lane is planned as one unit there (`UNLISTED`), since its
+lister is a program that reads the checkout and not the tree.
 """
 
 from __future__ import annotations
@@ -219,8 +230,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import armed_oracle_census as census
-import lane_decl
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import armed_oracle_census as census  # noqa: E402
+import lane_decl  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
@@ -246,6 +258,22 @@ LANE = re.compile(r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)$")
 BX_TOML = Path("bx.toml")
 UPSTREAM_RUST_TOOL = "rust-upstream-zenoh"
 UPSTREAM_RUST_PREP = ("scripts/build-zenohd.sh", "scripts/install-zenoh-c-arm.sh")
+
+#: What `--check` reads, and the planner's own modules: a commit or a push that moves one of these
+#: can move the verdict, so `--tree` judges it (see "A commit or a push that moves the plan").
+PLAN_INPUTS = (
+    str(RUNCI),
+    *(str(p) for p in HOSTED_WORKFLOWS),
+    str(BX_TOML),
+    lane_decl.DECL_PATH,
+    "scripts/lib/runci_plan.py",
+    "scripts/lib/lane_decl.py",
+    "scripts/lib/armed_oracle_census.py",
+)
+#: The one part a parted lane is planned as from a tree, whose lister reads the checkout.
+UNLISTED = "unlisted"
+#: The spelling of the index as `git show :<path>` reads it.
+INDEX = ":"
 
 # The namespace sandbox a lane wraps a witness in when the machine gives it no sudo, and the bx
 # capability that is tested the way the sandbox is used: bwrap with the same three capabilities
@@ -1098,6 +1126,41 @@ def selftest() -> int:
     # Red if a parted lane's parts are counted as lanes, or a tier's units are miscounted.
     assert counts == {"presubmit": (1, 1), "postsubmit": (1, 2)}, f"tier counts {counts}"
     cases += 1
+    # The commit that declared a lane in lanes.toml and dispatched it in run-ci.sh with no workflow
+    # step to run it (2026-12-07): every tree the fleet was handed after it was refused.
+    runci_fx = ("layer_a_x() {\n    cargo test -p x\n}\nlayer_c1pw_y() {\n    python3 y.py\n}\n"
+                "run_layer A layer_a_x || overall=1\nrun_layer C1pw layer_c1pw_y || overall=1\n")
+    decl_fx = (f'schema = "{lane_decl.SCHEMA}"\n\n'
+               '[[lane]]\nid = "A"\nfn = "layer_a_x"\nclass = "D"\ntier = "presubmit"\n\n'
+               '[[lane]]\nid = "C1pw"\nfn = "layer_c1pw_y"\nclass = "D"\ntier = "postsubmit"\n')
+    bx_none = f"[tools.{UPSTREAM_RUST_TOOL}]\nneeded_by = []\n"
+    push_job = {"steps": [{"run": "bash scripts/run-ci.sh --layer A"}]}
+    rc, lines, _ = check_texts(runci_fx, [{"jobs": {"push": push_job}}], bx_none, decl_fx,
+                               tables=({}, {}, {}))
+    # Red if the plan of a lane no workflow runs is passed, or refused without naming the lane.
+    assert rc == 2 and len(lines) == 1 and "runs: C1pw" in lines[0], (rc, lines)
+    cases += 1
+    nightly = {"steps": [{"run": "bash scripts/run-ci.sh --layer C1pw"}]}
+    rc, lines, passed = check_texts(runci_fx, [{"jobs": {"push": push_job}}, {"jobs": {"n": nightly}}],
+                                    bx_none, decl_fx, tables=({}, {}, {}))
+    # Red if the same plan with the lane's step in a workflow is refused.
+    assert rc == 0 and not lines and passed.startswith("OK -- 2 unit(s)"), (rc, lines, passed)
+    cases += 1
+    for bad in ("HEAD", "..HEAD", "HEAD..", "a...b"):
+        try:
+            tree_of(bad)
+        except ValueError:
+            cases += 1
+        else:
+            raise AssertionError(f"{bad!r} was read as a tree to judge, and it is neither : nor BASE..TIP")
+    # Red if a file the verdict reads is left out of what moves it.
+    assert {str(RUNCI), lane_decl.DECL_PATH, str(BX_TOML), *map(str, HOSTED_WORKFLOWS)} <= set(PLAN_INPUTS)
+    cases += 1
+    # Red if a hook stops judging the plan a commit or a push carries.
+    hooks = {h: Path(h).read_text(encoding="utf-8") for h in (".githooks/pre-commit", ".githooks/pre-push")}
+    assert "scripts/lib/runci_plan.py --check --tree ':'" in hooks[".githooks/pre-commit"]
+    assert "scripts/lib/runci_plan.py --check --tree \"" in hooks[".githooks/pre-push"]
+    cases += 1
     print(f"runci_plan selftest: {cases} cases pass")
     return 0
 
@@ -1119,11 +1182,106 @@ def tier_findings(units: list[dict], entries: list[lane_decl.LaneDecl]
     return found, counts
 
 
+def check_texts(
+    runci: str,
+    workflows: list[dict],
+    bx: str,
+    decl: str,
+    only: list[str] | None = None,
+    parts: dict[str, list[str]] | None = None,
+    tables: tuple[dict, dict, dict] | None = None,
+) -> tuple[int, list[str], str]:
+    """`--check`'s verdict on the plan's texts: its status, each line it refuses with, and the line
+    it passes with. `parts` and `tables` (commands, packages, parted lanes) are `plan`'s."""
+    hosted = hosted_runs(workflows)
+    commands, packages, parted = tables if tables is not None else (None, None, None)
+    try:
+        units = plan(runci, only, hosted, commands, packages, parted, parts)
+    except ValueError as e:
+        return 2, [str(e)], ""
+    findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
+    if findings:
+        return 1, [f"FAIL -- {line}" for line in findings], ""
+    entries, _ = lane_decl.parse(decl)
+    found, counts = tier_findings(units, entries)
+    if found:
+        return 1, [*found, f"FAIL -- {len(found)} lane(s) of no tier"], ""
+    tiers = ", ".join(f"{t} {lanes} lane(s) ({n} unit(s))" for t, (lanes, n) in counts.items())
+    return 0, [], f"OK -- {len(units)} unit(s) of [checks.ci] planned from the lanes of {RUNCI}; {tiers}"
+
+
+def _git(*args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess:
+    done = subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+    if done.returncode not in ok:
+        raise ValueError(f"`git {' '.join(args)}` exited {done.returncode}: {done.stderr.strip()}")
+    return done
+
+
+def tree_of(spec: str) -> tuple[str, str, list[str]]:
+    """What `spec` names (`INDEX`, or `BASE..TIP`): how a verdict names it, the revision whose
+    paths `git show <rev>:<path>` reads (empty for the index), and the plan's inputs it moves."""
+    if spec == INDEX:
+        has_head = _git("rev-parse", "-q", "--verify", "HEAD", ok=(0, 1)).returncode == 0
+        listing = (("diff", "--cached", "--name-only", "HEAD") if has_head else ("ls-files",))
+        moved = _git(*listing, "--", *PLAN_INPUTS).stdout
+        return "this commit", "", [p for p in moved.splitlines() if p]
+    base, sep, tip = spec.partition("..")
+    if not sep or not base or not tip or tip.startswith("."):
+        raise ValueError(f"`{spec}` is neither {INDEX} nor BASE..TIP")
+    base_sha, tip_sha = (_git("rev-parse", "--verify", "--end-of-options", f"{r}^{{commit}}").stdout.strip()
+                         for r in (base, tip))
+    moved = _git("diff", "--name-only", base_sha, tip_sha, "--", *PLAN_INPUTS).stdout
+    return f"the range {spec}", tip_sha, [p for p in moved.splitlines() if p]
+
+
+def check_tree(spec: str) -> int:
+    """`--check --tree SPEC` (see "A commit or a push that moves the plan")."""
+    import yaml  # the gates that read ci.yml use PyYAML too
+
+    try:
+        where, rev, moved = tree_of(spec)
+    except ValueError as e:
+        print(f"runci_plan: REFUSED: {e}", file=sys.stderr)
+        return 2
+    if not moved:
+        print(f"runci_plan: {where} moves none of the plan's inputs; nothing to judge")
+        return 0
+
+    def read(path: str) -> str | None:
+        done = _git("show", f"{rev}:{path}", ok=(0, 128))
+        return done.stdout if done.returncode == 0 else None
+
+    texts: dict[str, str] = {}
+    for path in (str(RUNCI), *(str(p) for p in HOSTED_WORKFLOWS)):
+        text = read(path)
+        if text is None:
+            print(f"runci_plan: {path} is not in {where}", file=sys.stderr)
+            return 2
+        texts[path] = text
+    rc, lines, passed = check_texts(
+        texts[str(RUNCI)],
+        [yaml.safe_load(texts[str(p)]) for p in HOSTED_WORKFLOWS],
+        read(str(BX_TOML)) or "",
+        read(lane_decl.DECL_PATH) or "",
+        parts={lane: [UNLISTED] for lane in PARTED_LANES},
+    )
+    for line in lines:
+        print(f"runci_plan: {line}", file=sys.stderr)
+    if rc:
+        print(f"runci_plan: {where} moves {', '.join(moved)}, and the fleet's planner refuses the "
+              f"plan it carries (above)", file=sys.stderr)
+        return rc
+    print(f"runci_plan: {passed} ({where}, each parted lane as one unit)")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="print run-ci.sh's lanes as bx check units (JSON Lines)")
     ap.add_argument("--only", help="comma-separated lane ids: plan these and no others")
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--check", action="store_true", help="plan, and print only how many units (for a hook)")
+    ap.add_argument("--tree", metavar="SPEC",
+                    help="with --check: judge the index (:) or a push's tip (BASE..TIP), not the checkout")
     ap.add_argument("--layer", help="run this lane as its hosted job does (what a unit runs)")
     ap.add_argument("--part", help="with --layer: run this part of the lane (a lane of PARTED_LANES)")
     ap.add_argument("--leg-parts", metavar="LANE",
@@ -1134,8 +1292,12 @@ def main() -> int:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
     if args.members is not None and args.leg_parts is None:
         ap.error("--members prints a part of the lane --leg-parts names, and no --leg-parts was given")
+    if args.tree is not None and not args.check:
+        ap.error("--tree is a form of --check, and no --check was given")
     if args.selftest:
         return selftest()
+    if args.tree is not None:
+        return check_tree(args.tree)
     if args.leg_parts is not None:
         body = lane_bodies(RUNCI.read_text(encoding="utf-8")).get(args.leg_parts, "")
         parts = leg_parts(body)
@@ -1156,6 +1318,21 @@ def main() -> int:
         if not path.is_file():
             print(f"runci_plan: {path} not found (run from the repository root)", file=sys.stderr)
             return 2
+    if args.check:
+        decl = Path(lane_decl.DECL_PATH)
+        rc, lines, passed = check_texts(
+            RUNCI.read_text(encoding="utf-8"),
+            read_workflows(),
+            BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else "",
+            decl.read_text(encoding="utf-8") if decl.is_file() else "",
+            [o for o in args.only.split(",") if o] if args.only is not None else None,
+        )
+        for line in lines:
+            print(f"runci_plan: {line}", file=sys.stderr)
+        if rc:
+            return rc
+        print(f"runci_plan: {passed}")
+        return 0
     hosted = hosted_runs(read_workflows())
     if args.layer is not None:
         return run_lane(args.layer, hosted, args.part)
@@ -1165,25 +1342,6 @@ def main() -> int:
     except ValueError as e:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2
-    if args.check:
-        bx = BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else ""
-        findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
-        for line in findings:
-            print(f"runci_plan: FAIL -- {line}", file=sys.stderr)
-        if findings:
-            return 1
-        decl = Path(lane_decl.DECL_PATH)
-        entries, _ = lane_decl.parse(decl.read_text(encoding="utf-8") if decl.is_file() else "")
-        found, counts = tier_findings(units, entries)
-        for f in found:
-            print(f"runci_plan: {f}", file=sys.stderr)
-        if found:
-            print(f"runci_plan: FAIL -- {len(found)} lane(s) of no tier", file=sys.stderr)
-            return 1
-        tiers = ", ".join(f"{t} {lanes} lane(s) ({n} unit(s))" for t, (lanes, n) in counts.items())
-        print(f"runci_plan: OK -- {len(units)} unit(s) of [checks.ci] planned from the lanes of "
-              f"{RUNCI}; {tiers}")
-        return 0
     for u in units:
         print(json.dumps(u, separators=(",", ":")))
     return 0

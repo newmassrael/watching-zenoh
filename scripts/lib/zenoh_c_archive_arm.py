@@ -702,9 +702,7 @@ def installer_pin() -> str:
 def wz_config_module():
     """The build configuration's tool, which holds the selector's rule (the zenoh-c rows of
     deploy/wz-config.toml that name a macro)."""
-    lib = str(ROOT / "scripts" / "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     import wz_config  # noqa: PLC0415 - loaded where the rule is graded, not at import
 
     return wz_config

@@ -990,6 +990,75 @@ fn a_raw_removal_leaves_the_row_for_its_caller_and_retires_a_pinned_one() {
     assert_eq!(drops.get(), 2, "the last unpin hands the row back");
 }
 
+/// A pin given back through the untyped core: the pin before the last of a retired row hands back
+/// nothing, the last hands back the place the row still lies at with its slot free, and a retired
+/// row is found the same way by an address inside it. The CONTROL is a live row, which no address
+/// releases. Turned red by a typed unpin or release that reads the slots itself again, or by a raw
+/// unpin that frees a slot still pinned or drops the row.
+#[test]
+fn a_raw_unpin_hands_back_the_place_of_a_retired_rows_last_pin() {
+    let drops = Cell::new(0);
+    let mut map = SlotMap::<Test, Counted<'_>, 4, Static>::new();
+    let (Ok(twice), Ok(over)) = (map.insert(Counted(&drops)), map.insert(Counted(&drops))) else {
+        panic!("a table of four refused one of two rows");
+    };
+    let first_place = map.raw().get(twice.erase()).expect("a live row");
+    assert!(map.raw().pin(twice.erase()), "a live row is pinned");
+    assert!(map.raw().pin(twice.erase()), "and pinned again");
+    assert_eq!(
+        map.raw().remove(twice.erase()),
+        Some(RawRemoval::AfterCalls)
+    );
+    assert_eq!(
+        map.raw().unpin(twice.erase()),
+        None,
+        "one pin is held still"
+    );
+    assert!(map.holds_slot(twice), "the retired row keeps its slot");
+    assert_eq!(
+        map.raw().unpin(twice.erase()),
+        Some(first_place),
+        "the last pin hands back where the row lies"
+    );
+    assert!(!map.holds_slot(twice), "its slot is free");
+    assert_eq!(drops.get(), 0, "the core drops nothing");
+    // SAFETY: the place of the row whose slot was just freed; taken out once, leaving `None`.
+    drop(unsafe {
+        first_place
+            .cast::<Option<Counted<'_>>>()
+            .as_ptr()
+            .replace(None)
+    });
+    assert_eq!(drops.get(), 1);
+    assert_eq!(map.raw().unpin(twice.erase()), None, "given back once");
+
+    let over_place = map.raw().get(over.erase()).expect("a live row");
+    let at = over_place.as_ptr() as usize;
+    assert!(map.raw().pin(over.erase()), "a live row is pinned");
+    assert_eq!(
+        map.raw().release_over(at),
+        None,
+        "CONTROL: a live row is no one's to release"
+    );
+    assert_eq!(map.raw().remove(over.erase()), Some(RawRemoval::AfterCalls));
+    assert_eq!(
+        map.raw().release_over(at),
+        Some(over_place),
+        "its last pin given back by its place"
+    );
+    assert!(!map.holds_slot(over), "its slot is free");
+    // SAFETY: as above.
+    drop(unsafe {
+        over_place
+            .cast::<Option<Counted<'_>>>()
+            .as_ptr()
+            .replace(None)
+    });
+    assert_eq!(drops.get(), 2);
+    assert_eq!(map.raw().release_over(at), None, "given back once");
+    assert!(map.is_empty());
+}
+
 /// Two tables of two strides, each reached through its untyped core alone: a row removed from
 /// either and a row taken again land in that table's own freed slot, at its own stride, and a
 /// handle kept across the removal reads nothing. Turned red by a core that reads one table's

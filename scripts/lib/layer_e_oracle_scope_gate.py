@@ -51,8 +51,9 @@ import pathlib
 import re
 import sys
 
-import retarget_test_refs
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import retarget_test_refs  # noqa: E402
+import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_DIR = pathlib.Path("crates/wz-integration-tests/tests")

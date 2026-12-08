@@ -815,12 +815,28 @@ pub(crate) fn build_template(profile: &Profile, values: &Values) -> Result<Built
     build_sized(profile, values, &[], false)
 }
 
-fn build_sized(
+/// What [`build_template`] refuses of `values`, judged without writing the header or computing
+/// its CRC: a reader that only judges whether a sender could be made links neither.
+pub(crate) fn check_template(profile: &Profile, values: &Values) -> Result<(), BuildError> {
+    resolve_header(profile, values, 0, false).map(|_| ())
+}
+
+/// What a header carries before it is written.
+struct Resolved {
+    length: u64,
+    /// Each field's logical value and parts, in the profile's order; the CRC's value is 0.
+    fields: Vec<(u64, Vec<u64>)>,
+}
+
+/// What a frame of `values` and a payload of `payload_bytes` carries in its header, refused in
+/// the order [`build`] refuses: the names `values` states, the length, the bounds when
+/// `bounded`, then each field.
+fn resolve_header(
     profile: &Profile,
     values: &Values,
-    payload: &[u8],
+    payload_bytes: usize,
     bounded: bool,
-) -> Result<BuiltFrame, BuildError> {
+) -> Result<Resolved, BuildError> {
     let fields = profile.fields();
     let (crc_at, length_at) = (profile.crc().field, profile.length().field);
 
@@ -857,11 +873,11 @@ fn build_sized(
         }
     }
 
-    let length = profile.length_for(payload.len());
+    let length = profile.length_for(payload_bytes);
     let length_field = &fields[length_at];
     if length > length_field.max_value() {
         return Err(BuildError::PayloadTooLong {
-            payload_bytes: payload.len(),
+            payload_bytes,
             length,
             field: length_field.name.clone(),
             field_bytes: length_field.bytes,
@@ -869,25 +885,47 @@ fn build_sized(
         });
     }
 
-    let (lead, header) = (profile.header_offset(), profile.header_bytes());
     if bounded {
-        lead_fits(profile, payload.len())?;
-        frame_size(profile, header + payload.len())?;
+        lead_fits(profile, payload_bytes)?;
+        frame_size(profile, profile.header_bytes() + payload_bytes)?;
     }
+
+    let mut resolved = Vec::with_capacity(fields.len());
+    for (index, field) in fields.iter().enumerate() {
+        resolved.push(if index == crc_at {
+            (0, Vec::new())
+        } else if index == length_at {
+            (length, Vec::new())
+        } else {
+            resolve(profile, index, values.get(&field.name), values.address)?
+        });
+    }
+    Ok(Resolved {
+        length,
+        fields: resolved,
+    })
+}
+
+fn build_sized(
+    profile: &Profile,
+    values: &Values,
+    payload: &[u8],
+    bounded: bool,
+) -> Result<BuiltFrame, BuildError> {
+    let Resolved {
+        length,
+        fields: resolved,
+    } = resolve_header(profile, values, payload.len(), bounded)?;
+    let fields = profile.fields();
+    let crc_at = profile.crc().field;
+    let (lead, header) = (profile.header_offset(), profile.header_bytes());
     let (before, after) = payload.split_at(payload.len().min(lead));
     let mut bytes = vec![0u8; lead + header + after.len()];
     bytes[..before.len()].copy_from_slice(before);
     bytes[lead + header..].copy_from_slice(after);
 
     let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
-    for (index, field) in fields.iter().enumerate() {
-        let (value, parts) = if index == crc_at {
-            (0, Vec::new())
-        } else if index == length_at {
-            (length, Vec::new())
-        } else {
-            resolve(profile, index, values.get(&field.name), values.address)?
-        };
+    for (index, (field, (value, parts))) in fields.iter().zip(resolved).enumerate() {
         let raw = value ^ field.xor;
         write_be(&mut bytes[field.offset..field.offset + field.bytes], raw);
         reports.push(FieldReport {

@@ -75,7 +75,8 @@ import re
 import sys
 from pathlib import Path
 
-import test_sources
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TESTS_DIR = REPO_ROOT / "crates" / "wz-integration-tests" / "tests"

@@ -29,6 +29,9 @@ pub(crate) enum Head {
 /// unit lies: a `Frame`'s or a `Fragment`'s, judged by its own
 /// extension chain under `rules`, as zenoh's decode of either refuses a chain with a mandatory
 /// entry it does not know; every other id is the control arm's.
+// Out of line: the link's receive and a member's each read a head here, and the read inlined
+// into the link's dispatch of a datagram grew it by more than the call costs.
+#[inline(never)]
 pub(crate) fn read_head(rules: crate::ext_admit::ChainRules, unit: &[u8]) -> Head {
     match unit.first().map(|header| header & 0x1F) {
         Some(wire_const::T_MID_FRAME) => match crate::inbound::frame_head_in_place(rules, unit) {

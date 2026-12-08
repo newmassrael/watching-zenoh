@@ -134,7 +134,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Protocol
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runci_plan  # noqa: E402  (a sibling: the dispatch table, read one way)
 import plan_store  # noqa: E402
 import row_table  # noqa: E402

@@ -697,6 +697,54 @@ jobs:
       - name: Layer C1pl — a pinning repository's C library, built by reference
         run: bash scripts/run-ci.sh --layer C1pl
 
+  # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
+  # configs/profiles/host-peer-ext-admin*.conf) compiled for x64 Windows, its debug and its release
+  # build (C1pw), then linked as the packager links its DLL and read as the packager reads it
+  # (C1pd), on Linux. A Windows package job reads the whole DLL on a Windows runner; these two are
+  # where a release profile that stops compiling or linking for Windows reds on Linux, every night.
+  #
+  # NO apt step, as C1pl: the link is the pinned toolchain's own `rust-lld` with no library of
+  # Visual Studio (crates/.cargo/capi-nostd.toml), the target's standard library comes with that
+  # toolchain (rust-toolchain.toml `targets`), and Mbed TLS and its C side, which no C compiler of
+  # this runner builds for Windows, are stood in for (pico_windows_package.py). kconfiglib, which
+  # resolves the profiles, is provisioned by each lane itself (scripts/provision-kconfiglib.sh).
+  #
+  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
+  # measurement, and `timeout-minutes` is a ceiling until then. Each release profile is built in its
+  # debug and its release form for a target no cache entry holds, compiled from nothing.
+  pico-windows-release:
+    name: the release profiles' library for x64 Windows, compiled and linked on Linux (Layers C1pw, C1pd)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Cache Cargo registry + build artifacts
+        # A READER of the `ci` job's entry (class `rust-ci`); see there.
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          add-job-id-key: "false"
+          save-if: "false"
+          workspaces: |
+            crates -> target
+            vendor/sce -> target
+
+      - name: Layer C1pw — each release profile's library compiles for x64 Windows
+        run: bash scripts/run-ci.sh --layer C1pw
+
+      - name: Layer C1pd — each release profile's DLL links for x64 Windows and reads as packaged
+        # `!cancelled()` rather than the default `success()`: a red compile of one profile must not
+        # leave the other's link unjudged.
+        if: ${{ !cancelled() }}
+        run: bash scripts/run-ci.sh --layer C1pd
+
   # Layer Z8, in a job of its own: upstream's integration tests (`zenoh/tests`, at the pin) run
   # against the patched family, a file at a time, and the report is held to `docs/z8-expected.tsv`
   # (what each file must still do). A repair that breaks a file passes every gate that does not

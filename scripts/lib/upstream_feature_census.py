@@ -124,7 +124,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import oracle_store  # noqa: E402
 import upstream_release_distance as urd  # noqa: E402
@@ -805,9 +805,6 @@ def zenoh_defaults_arm(default_features: set[str], decl: dict | None = None) -> 
     switch judges zenoh's. A capability no zenoh feature reaches is judged in the declaration
     alone, as it is for zenoh-c.
     """
-    lib = str(ROOT / "scripts" / "lib")
-    if lib not in sys.path:
-        sys.path.insert(0, lib)
     import upstream_switch_map as switch_map  # noqa: PLC0415 - the rows' reader, loaded here
     import wz_config  # noqa: PLC0415
 

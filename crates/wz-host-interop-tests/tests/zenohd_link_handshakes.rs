@@ -41,6 +41,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use wz_host_test_support::localhost_cert_key_pem;
 #[cfg(unix)]
 use wz_integration_tests::common::spawn_zenohd_tcp_unixsock;
 use wz_integration_tests::common::{
@@ -49,7 +50,6 @@ use wz_integration_tests::common::{
     wait_for_substring, wait_for_zenohd_handshake_ready, wz_ap_demo_binary, zenohd_binary,
     ChildGuard, PortReservation,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 /// What a row needs to start a router and to dial it: the TCP port is the router's
 /// readiness gate, the link port is the one under test, and the two certificate links

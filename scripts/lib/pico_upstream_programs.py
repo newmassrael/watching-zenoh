@@ -5,8 +5,8 @@
 pico C ABI library.
 
     pico_upstream_programs.py --package ZIP --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
-    pico_upstream_programs.py --host-library PROFILE --zenohd EXE [--mbedtls PREFIX] [--sets SETS] [--only IDS]
-                              [--no-control]
+    pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
+                              [--only IDS] [--no-control]
     pico_upstream_programs.py --list
     pico_upstream_programs.py --selftest
 
@@ -100,6 +100,17 @@ THE CONTROL runs first: each scenario is run with zenoh-pico in the place of the
 scenario the control cannot pass is NOT-MEASURED (the host cannot carry it): never a pass, and never
 a red of the library. `--no-control` skips it, for a narrowed run by hand.
 
+## What a run provides itself
+
+A host library's run provides what it builds over, each where it first needs it, by the one script
+that owns its pin (`Provisions`): the pinned kconfiglib (`scripts/provision-kconfiglib.sh`) before the
+profile is resolved, the router at its pin (`scripts/build-zenohd.sh`) unless `--zenohd` hands one,
+and, where zenoh-pico built as the same build has the tls/ link, the Mbed TLS 3
+(`scripts/install-mbedtls.sh`) in the prefix `--mbedtls` names, else the artifact root's. Each script
+leaves what it finds right as it is, so a slot that holds none of them, a lane, bx and a developer's
+shell give one verdict; a script that fails refuses the run, naming itself. A package's run is
+provided by its action and provides nothing.
+
 ## What a pass is
 
 A program that should end exits 0 within its scenario's bound; one that runs until stopped is still
@@ -140,9 +151,11 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
+from artifact_root import artifact  # noqa: E402  where the checkout's products are
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -2264,6 +2277,67 @@ def batch_words(words: list[str]) -> str:
     return " ".join(f'"{w}"' if " " in w or "\\" in w else w for w in words)
 
 
+# What a run of a host library provides itself: the pinned kconfiglib a profile is resolved with,
+# the stock router at its pin, and, where zenoh-pico built as the same build has the tls/ link, the
+# Mbed TLS 3 its CMake builds over. Each has one script that owns its pin and its checksum and leaves
+# what it finds right as it is, so the run asks each where it needs it, whoever started the run: a
+# slot that holds none of them gives the verdict a provisioned one gives. A run handed a router
+# (`--zenohd`) uses that one.
+KCONFIGLIB_SCRIPT = "scripts/provision-kconfiglib.sh"
+ZENOHD_SCRIPT = "scripts/build-zenohd.sh"
+MBEDTLS_SCRIPT = "scripts/install-mbedtls.sh"
+# Where the router's and the Mbed TLS's scripts put them, under the artifact root.
+ZENOHD_PRODUCT = "target/zenohd/zenohd"
+MBEDTLS_PRODUCT = "target/mbedtls"
+
+
+def run_provider(script: str, env: dict[str, str]) -> int:
+    """Run the provisioning script `script` (its path from the checkout's root) with bash from the
+    root, `env` over the process's environment, its output the run's own: its exit status."""
+    return subprocess.run(["bash", str(ROOT / script)], cwd=ROOT, env={**os.environ, **env}).returncode
+
+
+def provide(script: str, run: Callable[[str, dict[str, str]], int], env: dict[str, str] | None = None) -> None:
+    """Have `script` provide what it owns; refused, naming it, when it fails."""
+    rc = run(script, env or {})
+    if rc != 0:
+        raise Refusal(f"{script} did not provide what the run needs (exit {rc}); its own lines above say why")
+
+
+@dataclass
+class Provisions:
+    """What a run builds over and how it provides what it was not handed. `run` calls a
+    provisioning script; None for a Windows package's run, which provides nothing itself: its
+    action (`.github/actions/pico-upstream-programs`) builds the router with the toolchain the
+    router's release names, and zenoh-pico's port there has no tls/ link to build Mbed TLS for."""
+    zenohd: pathlib.Path | None
+    mbedtls: pathlib.Path | None
+    run: Callable[[str, dict[str, str]], int] | None
+
+    def configuration(self) -> None:
+        """The pinned kconfiglib, which resolving the library's profile reads."""
+        if self.run is not None:
+            provide(KCONFIGLIB_SCRIPT, self.run)
+
+    def router(self) -> pathlib.Path:
+        """The router handed, else the one its script builds at the pin."""
+        if self.zenohd is not None:
+            return self.zenohd
+        if self.run is None:
+            raise Refusal("no router was handed (--zenohd), and a package's run provides none")
+        provide(ZENOHD_SCRIPT, self.run)
+        return artifact(ZENOHD_PRODUCT)
+
+    def tls(self) -> pathlib.Path:
+        """The prefix of the Mbed TLS 3 zenoh-pico's tls/ link builds over: the one handed, else the
+        artifact root's, which its script provides first where the run provides."""
+        if self.run is None:
+            return mbedtls_prefix(self.mbedtls)
+        prefix = self.mbedtls if self.mbedtls is not None else artifact(MBEDTLS_PRODUCT)
+        provide(MBEDTLS_SCRIPT, self.run, {"WZ_MBEDTLS_PREFIX": str(prefix)})
+        return mbedtls_prefix(prefix)
+
+
 def mbedtls_prefix(prefix: pathlib.Path | None) -> pathlib.Path:
     """The prefix of the Mbed TLS 3 zenoh-pico's CMake finds through pkg-config when its build has the
     tls/ link (it refuses Mbed TLS 4, `vendor/zenoh-pico/CMakeLists.txt` @ `Never accept 4.x or newer`),
@@ -2276,13 +2350,13 @@ def mbedtls_prefix(prefix: pathlib.Path | None) -> pathlib.Path:
 
 
 def reference_library(host, features: list[str], target: str, scratch: pathlib.Path,
-                      values: dict[str, int], mbedtls: pathlib.Path | None = None) -> Library:
+                      values: dict[str, int], tls: Callable[[], pathlib.Path]) -> Library:
     """zenoh-pico built as the same build as the library of `features` and the value switches
     `values` (`library_values`): every switch the declaration answers set from those features for
     the library's `target` (`wz_config.pico_reference`, a switch zenoh-pico's port for that target
     has not left off), and each value switch of `values` at its number, a shared library, no
     examples and no tests; its headers are its source tree's with the config.h its CMake generated
-    on top. With the tls/ link it is built over the Mbed TLS 3 under `mbedtls` (`mbedtls_prefix`),
+    on top. With the tls/ link it is built over the Mbed TLS 3 under the prefix `tls` answers,
     whose headers its own then include and whose crypto library a program that calls Mbed TLS itself
     is linked with."""
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
@@ -2291,7 +2365,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
     except KeyError as err:
         raise Refusal(f"the library names a feature this tree's wz-capi-pico does not have: {err}") from None
     switches = {**wz_config.pico_reference(wz_config.load_decl(), enabled, target), **REFERENCE_CORRECTIONS}
-    tls_prefix = mbedtls_prefix(mbedtls) if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
+    tls_prefix = tls() if switches.get("Z_FEATURE_LINK_TLS") == 1 else None
     src = export_pico(scratch / "pico-src")
     build = scratch / "pico-build"
     configure = ["cmake", "-S", str(src), "-B", str(build), "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON",
@@ -3368,10 +3442,7 @@ class Runner:
         return tally
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    zenohd = pathlib.Path(args.zenohd)
-    if not zenohd.is_file():
-        raise Refusal(f"no zenohd at {zenohd}")
+def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
     host_name = "windows" if args.package else "linux"
@@ -3380,6 +3451,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     selected(host_name, sets, None)
     if args.package and sys.platform != "win32":
         raise Refusal("a package is run on a Windows host: its programs are compiled with MSVC's cl")
+    provisions = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None,
+                            pathlib.Path(args.mbedtls) if args.mbedtls else None,
+                            None if args.package else run)
+    provisions.configuration()
+    zenohd = provisions.router()
+    if not zenohd.is_file():
+        raise Refusal(f"no zenohd at {zenohd}")
     # A process the run stopped can hold its log a moment longer on Windows; what is left is a
     # temporary directory's, not a verdict.
     with tempfile.TemporaryDirectory(prefix="pico-upstream-", ignore_cleanup_errors=True) as tmp:
@@ -3401,11 +3479,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
             + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
                "shared": f"on the host's shared network; {network.why}"}[network.mode])
-        mbedtls = pathlib.Path(args.mbedtls) if args.mbedtls else None
         # The control is built at the numbers of the library's own value switches, so a script that
         # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
         values = library_values(subject)
-        reference = reference_library(host, features, target, scratch, values, mbedtls)
+        reference = reference_library(host, features, target, scratch, values, provisions.tls)
         if reference.multi != subject.multi:
             raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
                           f"library its {ARM_WORDS[subject.multi]} one")
@@ -3664,6 +3741,20 @@ def selftest() -> int:
                found)
         found = host_limit_findings(profile, text)
         expect(f"{profile} states each count zenoh-pico's own tests hold a host session to", found == [], found)
+    # A program built against a header that states zenoh-pico's local switches compiles in the
+    # cases that reach its own session (z_api_matching_test's locality cases, the local cases of
+    # z_api_advanced_pubsub_test and z_api_callback_drop_on_undeclare_test, z_api_queryable_test's
+    # local gets), which wait on a delivery the session must make with nothing stated.
+    policies = [pol for pol in decl["policies"] if pol.get("brought_by")]
+    for profile in PROGRAM_PROFILES:
+        kconf = wz_config.resolve([wz_config.PROFILES / f"{profile}.conf"])
+        feats = set(wz_config.resolved_features(decl, "pico", kconf))
+        off = [pol["id"] for pol in policies
+               if feats & set(pol["brought_by"]) and wz_config.resolved_policy(kconf, pol) != "on"]
+        expect(f"{profile} opens its sessions with each delivery its header's local switches state on",
+               off == [], off)
+    expect("the deliveries zenoh-pico's local switches bring are declared as brought by them",
+           {pol["id"] for pol in policies} >= {"local-subscriber", "local-queryable"})
     pushed = push_program_profiles(CI_WORKFLOW.read_text(encoding="utf-8"))
     expect(f"every profile ci.yml's {PUSH_PROGRAMS_JOB} runs zenoh-pico's programs on is held as one they run on",
            pushed != [] and set(pushed) <= set(PROGRAM_PROFILES), pushed)
@@ -3903,6 +3994,65 @@ def selftest() -> int:
     expect("zenoh-pico's build with the tls/ link is refused without the prefix of an Mbed TLS 3",
            refused(lambda: mbedtls_prefix(None)) and refused(lambda: mbedtls_prefix(pathlib.Path("none"))))
 
+    # A slot with no prerequisites: each script that owns one is asked for it, in the order the run
+    # needs them, and what it provides is where the run then reads it.
+    asked: list[tuple[str, dict[str, str]]] = []
+
+    def provider(rc: int = 0, writes_pc: bool = False):
+        def run(script: str, env: dict[str, str]) -> int:
+            asked.append((script, env))
+            if writes_pc and script == MBEDTLS_SCRIPT:
+                pc = pathlib.Path(env["WZ_MBEDTLS_PREFIX"]) / "lib" / "pkgconfig" / "mbedtls.pc"
+                pc.parent.mkdir(parents=True, exist_ok=True)
+                pc.write_text("Version: 3.6.4\n", encoding="utf-8")
+            return rc
+        return run
+
+    empty = Provisions(None, None, provider())
+    empty.configuration()
+    router = empty.router()
+    expect("a slot with no prerequisites provides kconfiglib, then the router at its pin, where the run reads it",
+           [script for script, _ in asked] == [KCONFIGLIB_SCRIPT, ZENOHD_SCRIPT] and router == artifact(ZENOHD_PRODUCT),
+           (asked, router))
+    asked.clear()
+    expect("a router handed to the run is the one it uses, and none is built",
+           Provisions(pathlib.Path("zenohd-given"), None, provider()).router() == pathlib.Path("zenohd-given")
+           and asked == [], asked)
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        handed = pathlib.Path(tmp) / "mbedtls"
+        asked.clear()
+        prefix = Provisions(None, handed, provider(writes_pc=True)).tls()
+        expect("the tls/ link's Mbed TLS is provided in the prefix handed, and read from there",
+               prefix == handed and asked == [(MBEDTLS_SCRIPT, {"WZ_MBEDTLS_PREFIX": str(handed)})], (prefix, asked))
+    asked.clear()
+    expect("with no prefix handed, the Mbed TLS is provided under the artifact root; its failure refuses the run",
+           refused(Provisions(None, None, provider(rc=1)).tls)
+           and asked == [(MBEDTLS_SCRIPT, {"WZ_MBEDTLS_PREFIX": str(artifact(MBEDTLS_PRODUCT))})], asked)
+    asked.clear()
+    expect("a provisioning script that fails refuses the run, naming the script",
+           refused(Provisions(None, None, provider(rc=2)).configuration) and asked == [(KCONFIGLIB_SCRIPT, {})], asked)
+    try:
+        provide(ZENOHD_SCRIPT, provider(rc=3))
+        named = ""
+    except Refusal as err:
+        named = str(err)
+    expect("the refusal names the script that failed", ZENOHD_SCRIPT in named, named)
+    asked.clear()
+    package = Provisions(None, None, None)
+    package.configuration()
+    expect("a package's run provides nothing: a router or an Mbed TLS it is not handed is refused",
+           asked == [] and refused(package.router) and refused(package.tls), asked)
+    expect("a host library's run needs no router handed; a package's does, and one library is named",
+           not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None))
+           and arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd=None))
+           and not arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d"))
+           and arguments_refused(argparse.Namespace(package="z", host_library="p", zenohd="d"))
+           and arguments_refused(argparse.Namespace(package=None, host_library=None, zenohd="d")))
+    wrapper = (ROOT / "scripts" / "pico-upstream-programs.sh").read_text(encoding="utf-8")
+    expect("the wrapper hands the runner a router and a prefix only where its environment names them",
+           "--zenohd" not in wrapper.replace('${WZ_ZENOHD_BIN:+--zenohd', "")
+           and "--mbedtls" not in wrapper.replace('${WZ_MBEDTLS_PREFIX:+--mbedtls', ""), wrapper)
+
     def runner_of(reference_tls: bool) -> Runner:
         return Runner(Linux(), Library(LIBRARY, "w", [], [], [], True), Library(REFERENCE, "p", [], [], [],
                                                                                  reference_tls),
@@ -3973,6 +4123,12 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def arguments_refused(args: argparse.Namespace) -> bool:
+    """Whether a run's arguments name no single library, or a package with no router: a host
+    library's run provides its router where it is handed none (`Provisions`)."""
+    return bool(args.package) == bool(args.host_library) or (bool(args.package) and not args.zenohd)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="zenoh-pico's own programs on a pico C ABI library",
                                      usage=__doc__.split("\n\n")[1])
@@ -3994,7 +4150,7 @@ def main(argv: list[str]) -> int:
             return selftest()
         if args.list:
             return cmd_list()
-        if bool(args.package) == bool(args.host_library) or not args.zenohd:
+        if arguments_refused(args):
             print(__doc__, file=sys.stderr)
             return 2
         return cmd_run(args)

@@ -93,7 +93,8 @@ import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
-import artifact_filenames
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import artifact_filenames  # noqa: E402
 
 #: A per-unit name: `<stem>-<16 hex>` with an optional extension.
 HASH_RE = re.compile(r"-([0-9a-f]{16})(?:\.|$)")

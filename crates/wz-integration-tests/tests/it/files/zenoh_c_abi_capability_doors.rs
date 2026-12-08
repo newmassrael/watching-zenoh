@@ -565,7 +565,6 @@ fn registered_doors() -> BTreeSet<String> {
 
 /// The reader's own control: what it makes of the shapes a `cfg` takes in the
 /// crate, so that a capability read off a door is the one the source states.
-// wz-proves: none -- positive control for the capability door gate
 #[test]
 fn the_wz_capi_c_door_reader_tells_a_feature_needed_on_from_one_needed_off() {
     let read = |cfg: &str| {
@@ -633,7 +632,6 @@ fn the_wz_capi_c_door_reader_tells_a_feature_needed_on_from_one_needed_off() {
 /// together are the register's symbols. So a door that moves under another
 /// feature, a door added under one, and a door added under none each change
 /// this file in the commit that makes them.
-// wz-proves: none -- wz's own doors against wz's own sources and register
 #[test]
 fn every_wz_capi_c_door_stands_under_the_capability_the_table_names() {
     let functions = exported_functions();
@@ -757,98 +755,84 @@ fn the_default_library_exports_none_of(capability: &str) {
     );
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_advanced_exports_none_of_its_doors() {
     the_default_library_exports_none_of("advanced");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_clock_source_exports_none_of_its_doors() {
     the_default_library_exports_none_of("clock-source");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_config_verdict_exports_none_of_its_doors() {
     the_default_library_exports_none_of("config-verdict");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_e2e_sender_exports_none_of_its_doors() {
     the_default_library_exports_none_of("e2e-sender");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_event_ring_exports_none_of_its_doors() {
     the_default_library_exports_none_of("event-ring");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_group_exports_none_of_its_doors() {
     the_default_library_exports_none_of("group");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_identity_make_exports_none_of_its_doors() {
     the_default_library_exports_none_of("identity-make");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_lifecycle_doors_exports_none_of_its_doors() {
     the_default_library_exports_none_of("lifecycle-doors");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_resource_snapshot_exports_none_of_its_doors() {
     the_default_library_exports_none_of("resource-snapshot");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_rx_callback_offload_exports_none_of_its_doors() {
     the_default_library_exports_none_of("rx-callback-offload");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_segment_sender_exports_none_of_its_doors() {
     the_default_library_exports_none_of("segment-sender");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_supervision_exports_none_of_its_doors() {
     the_default_library_exports_none_of("supervision");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_switch_doors_exports_none_of_its_doors() {
     the_default_library_exports_none_of("switch-doors");
 }
 
-// wz-proves: none -- wz's own library against wz's own capabilities, no foreign implementation
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_time_base_exports_none_of_its_doors() {
@@ -864,7 +848,6 @@ fn a_wz_capi_c_library_without_time_base_exports_none_of_its_doors() {
 /// here the same reader must find each door of a capability that is on. The
 /// two features the source names beside a capability on three doors are in the
 /// crate's default, which this library is built over.
-// wz-proves: none -- positive control for the capability door gate, on wz's own library
 #[test]
 #[ignore = "reads wz's libwz_capi_c.so built with capabilities on; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_exports_the_doors_of_the_capabilities_it_was_built_with() {

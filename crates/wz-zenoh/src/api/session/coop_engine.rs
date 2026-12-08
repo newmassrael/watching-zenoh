@@ -385,6 +385,8 @@ impl CoopSession {
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
+            // A client's lookup attaches the face to the node it finds (`scouted::start`).
+            found: None,
         };
         // The links are made of the plan's certificate material, which the engine's config does
         // not carry: material that cannot make a channel refuses the open here.
@@ -468,7 +470,13 @@ impl CoopSession {
             &policy,
             drive.engine_hold(),
         )
-        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
+        .map_err(|refused| match refused {
+            // A client that found no node fails its open in upstream's words (`bail!("timeout")`).
+            wz_capi_coop::scout::scouted::NotStarted::NoneFound(none) => zerror!("{none}"),
+            wz_capi_coop::scout::scouted::NotStarted::Thread(error) => {
+                zerror!("the session's scouting did not start: {error}")
+            }
+        })?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -1347,6 +1355,8 @@ mod tests {
     mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;
+    #[cfg(feature = "unstable")]
+    mod multilink;
 
     /// A loopback port nothing holds, below every platform's ephemeral range, so a session that
     /// listens on port 0 is never handed it between the choice and the use; each number is handed
@@ -1930,7 +1940,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
-        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
 
         let listened = |endpoint: &str, document: &[(&str, &str)]| {
             let port = free_port();
