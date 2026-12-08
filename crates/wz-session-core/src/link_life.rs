@@ -829,9 +829,31 @@ impl UnicastLink {
     /// Have the walk go over the first `rows` of the session's endpoints from its next step on:
     /// what a dial role whose endpoints a lookup writes asks each time the lookup wrote them, so
     /// the walk dials where the node it found answered and no row past those. The row dialled now
-    /// keeps its place.
+    /// keeps its place, and its dial under way, which was the lookup, is owed a report again: the
+    /// dial the owner begins there in the lookup's place is given the open's timeout from its
+    /// report, not what is left of the lookup's.
     pub fn walk_over(&mut self, rows: usize) {
         self.data.endpoints = rows;
+        if self.dial_under_way() {
+            self.data.stage = DialStage::Owed;
+        }
+    }
+
+    /// Have the dial under way given up at `deadline_us` rather than the open's timeout from its
+    /// report: a dial that is a lookup runs for the lookup's budget, as zenoh-pico's open scouts
+    /// for its scouting timeout before it opens (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
+    /// Nothing for a link with no dial under way.
+    pub fn hold_dial_until(&mut self, deadline_us: u64) {
+        if self.dial_under_way() {
+            self.data.deadline_us = deadline_us;
+        }
+    }
+
+    /// Whether a dial is under way: asked for, reported pending, and not answered yet.
+    fn dial_under_way(&self) -> bool {
+        self.data.stage == DialStage::Pending
+            && matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
     }
 
     /// Whether an open that waits for this link waits no more: its link up, or standing by while
@@ -2240,6 +2262,50 @@ mod tests {
         let past = link.input(LinkInput::DialRefused, 3);
         assert_eq!(past.dial(), None);
         assert!(past.ends_session(), "past the third row");
+    }
+
+    /// A dial under way held to a later deadline is given up there and not at the open's
+    /// timeout, and once the walk is told its rows the dial begun in its place is given the open's
+    /// timeout from its own report. Turned red by `hold_dial_until` moving nothing, or by
+    /// `walk_over` leaving the dial's stage as it was.
+    #[test]
+    fn a_dial_held_to_a_lookups_budget_is_given_up_there_and_its_successor_has_its_own() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let control = made(&mut slot, times, 1);
+        control.input(LinkInput::Open, 0);
+        assert!(control.input(LinkInput::DialPending, 0).is_empty());
+        assert_eq!(
+            control.input(LinkInput::Tick, 1000 * MS).gives_up_dial(),
+            Some(0),
+            "CONTROL: given up at the open's timeout"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.input(LinkInput::Open, 0);
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        link.hold_dial_until(3000 * MS);
+        assert_eq!(link.wake_at(2999 * MS), Some(2999 * MS + MS));
+        assert!(link.input(LinkInput::Tick, 2000 * MS).is_empty());
+        link.walk_over(2);
+        assert_eq!(link.wake_at(2000 * MS), Some(2000 * MS), "owed a report");
+        assert!(link.input(LinkInput::DialPending, 2000 * MS).is_empty());
+        assert!(
+            link.input(LinkInput::Tick, 2999 * MS).is_empty(),
+            "the dial in the lookup's place is not held to the lookup's budget"
+        );
+        assert_eq!(
+            link.input(LinkInput::Tick, 3000 * MS).gives_up_dial(),
+            Some(0),
+            "the open's timeout from its report"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let idle = made(&mut slot, times, 1);
+        idle.hold_dial_until(1);
+        assert_eq!(idle.wake_at(0), None, "no dial under way, nothing held");
     }
 
     /// A handshake over at the last endpoint ends its task and backs off once the link has been
