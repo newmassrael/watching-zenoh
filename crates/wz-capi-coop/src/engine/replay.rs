@@ -57,8 +57,6 @@ use super::link_sets;
 use super::CoopLinks;
 use super::LinkActions;
 use super::{DynSink, SinkOf};
-#[cfg(feature = "declaration-refusal-excludes")]
-use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
 use wz_runtime_coop::ClockSource;
 #[cfg(feature = "group")]
@@ -1130,7 +1128,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .place(at)
                     .and_then(|place| place.face.up_wire(place.row))
                 {
-                    wire.abort();
+                    wz_runtime_coop::faces::FaceWire::abort(&wire);
                 }
                 false
             }
@@ -2457,7 +2455,7 @@ fn tell_face<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallba
 // Out of line: the one place a refusal excludes, named by the capability-cost gate.
 #[cfg(feature = "declaration-refusal-excludes")]
 #[inline(never)]
-fn exclude_refusing<W: FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
+fn exclude_refusing<W: wz_runtime_coop::faces::FaceWire + ?Sized>(replay: &mut Replay, wire: &W) {
     replay.excluded = true;
     wire.abort();
 }

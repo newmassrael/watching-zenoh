@@ -45,7 +45,7 @@ use wz_session_core::drive::{check_keepalive_deadline, keepalive_wake_deadline};
 use wz_session_core::lease::KeepAliveCheckOutcome;
 
 use super::replay::SendTo;
-use super::{CoopEngine, CoopLinks, DynSink, LinkActions};
+use super::{CoopEngine, CoopLinks, DynSink, FaceWires, LinkActions, Timing};
 
 /// What a turn of the keep-alives did ([`CoopEngine::lease_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
