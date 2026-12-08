@@ -518,14 +518,11 @@ impl ChunkTable<1> {
         }
         let first = chunk_at(self.base, laid.word.start, laid, 0);
         let mut given: usize = 0;
-        loop {
-            // SAFETY: both lists are over the class's chunks from `first`, reached through `&mut`
-            // alone, and a chunk popped from the share's goes on this table's once.
-            let Some((at, chunk)) =
-                (unsafe { pop(first, shared.size, shared.count, &mut shared.free) })
-            else {
-                break;
-            };
+        // SAFETY: both lists are over the class's chunks from `first`, reached through `&mut` alone,
+        // and a chunk popped from the share's goes on this table's once.
+        while let Some((at, chunk)) =
+            unsafe { pop(first, shared.size, shared.count, &mut shared.free) }
+        {
             // SAFETY: as above.
             unsafe { push(chunk, at, &mut laid.free) };
             laid.word.held = laid.word.held.wrapping_sub(1);
