@@ -212,7 +212,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `build_evidence_lint` |  |  | yes |  |  | git | wired |
 | `build_normalization` |  |  | yes | JSON, MD |  | .rs text, git, cargo | not |
 | `bump_sweep` | via gate_reason_claims | via zenoh_c_archive_arm, zenoh_c_census_arm_reach, ... | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via zenoh_c_archive_arm, upstream_citation_anchor_gate, ... | .rs text (via), git, cargo (via), ELF tools (via) | not |
-| `c1cn_part_binding` |  |  |  |  |  | YAML | not |
+| `c1cn_part_binding` |  |  |  |  |  | YAML | wired |
 | `cache_prune` |  |  |  | JSON |  |  | not |
 | `capability_cost_gate` | via gate_reason_claims | via nondefault_feature_legs_gate, upstream_citation_anchor_gate | via wz_config, build_normalization, ... | TOML, JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo, ELF tools | not |
 | `capacity_text_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools | not |

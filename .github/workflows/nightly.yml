@@ -341,7 +341,7 @@ jobs:
   # nine). The census is a matrix, and every unit of it is listed by exactly one
   # shard; the builds are the `nondefault-builds` job's.
   #
-  # DEALT BY COST, IN UNITS. `census_shard_plan.py --units` deals the census's
+  # DEALT BY COST, IN UNITS. `census_shard_plan --units` deals the census's
   # units by measured cost (`c1cn_census_weights.tsv`): a member's population,
   # and each set of its legs that name one feature set (one build). It used to
   # deal whole members, and run 47633449680 read two of them past what a job
@@ -358,7 +358,7 @@ jobs:
   # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
   # SHARDS but cannot see a missing shard, and a missing shard is a set of
   # units no longer listed. The join names any unit that did not reach it, and
-  # `c1cn_part_binding.py` holds the join to the shards. Change the list and
+  # the `c1cn_part_binding` gate holds the join to the shards. Change the list and
   # the count together.
   nondefault:
     name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/8)
@@ -376,7 +376,7 @@ jobs:
       # Where this shard writes the units it lists, handed to the join below.
       WZ_CENSUS_OUT: census-units
       # The census slice only: the builds of this layer are the next job's
-      # (`nondefault-builds`), and `scripts/lib/c1cn_part_binding.py` holds the
+      # (`nondefault-builds`), and the `c1cn_part_binding` gate holds the
       # two together.
       WZ_C1CN_PART: census
     steps:
@@ -513,7 +513,7 @@ jobs:
   # nothing: no toolchain, no cache, no submodules. What it adds to the run is
   # its own start after the last shard ends (a runner, the checkout and the
   # artifact download), expected under a minute and not yet measured.
-  # `scripts/lib/c1cn_part_binding.py` holds it to the shards.
+  # the `c1cn_part_binding` gate holds it to the shards.
   nondefault-census-join:
     name: census verdict (Layer C1cn, the join of the census shards)
     needs: nondefault
@@ -558,7 +558,7 @@ jobs:
   # positions balances the pair, and the 90% alarm was the thing that said so.
   # Last green run (40057753860): 685s and 1061s.
   #
-  # WHAT STAYS TRUE, and `scripts/lib/c1cn_part_binding.py` holds it: the census
+  # WHAT STAYS TRUE, and the `c1cn_part_binding` gate holds it: the census
   # shards run `WZ_C1CN_PART=census`, this job runs `WZ_C1CN_PART=builds`, and
   # the builds run in exactly one job. A layer whose builds move out of the shard
   # that ran them and into nothing is a set of crates no longer compiled with

@@ -4481,8 +4481,8 @@ layer_c0_test_discipline() {
     # Layer C1cn's two halves (the census shards and the builds job) are one fact
     # in two places: a builds job dropped from the workflow leaves every job green
     # and the crates uncompiled with their features.
-    _runci_leg c1cn_part_binding.selftest -- python3 scripts/lib/c1cn_part_binding.py --selftest
-    _runci_leg c1cn_part_binding --after c1cn_part_binding.selftest -- python3 scripts/lib/c1cn_part_binding.py
+    _runci_leg c1cn_part_binding.selftest -- bash scripts/wz-verify.sh c1cn_part_binding --selftest
+    _runci_leg c1cn_part_binding --after c1cn_part_binding.selftest -- bash scripts/wz-verify.sh c1cn_part_binding
     # The census shards' plan: a partition of the members dealt by measured cost.
     # The selftest holds the partition property and reads the committed weights.
     _runci_leg census_shard_plan.selftest -- bash scripts/wz-verify.sh census_shard_plan --selftest
