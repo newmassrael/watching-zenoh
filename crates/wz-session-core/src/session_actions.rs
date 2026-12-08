@@ -6353,11 +6353,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
-        self.tx.shape_lanes(self.params.tx_queue.shape(
-            self.negotiated_qos(),
-            self.negotiated_batch_mtu(),
-            self.params.effective_batch_size() as usize,
-        ));
+        self.tx.shape_lanes(self.tx_queue_shape());
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6402,13 +6398,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // bounded by is counted in the session's CONFIGURED batch size
         // (`TxQueueShape::queue_unit_bytes` says why).
         if let Some(link) = self.link.tx.hold() {
-            link.shape_tx_queue(self.params.tx_queue.shape(
-                self.negotiated_qos(),
-                self.negotiated_batch_mtu(),
-                self.params.effective_batch_size() as usize,
-            ));
+            link.shape_tx_queue(self.tx_queue_shape());
             link.set_lease(self.adopted_lease_ms());
         }
+    }
+
+    /// The shape this session's link takes at Established: the configured queue at what the
+    /// handshake negotiated, its close waiting the session's keep-alive interval.
+    pub fn tx_queue_shape(&self) -> crate::link::TxQueueShape {
+        self.params.tx_queue.shape(
+            self.negotiated_qos(),
+            self.negotiated_batch_mtu(),
+            self.params.effective_batch_size() as usize,
+            self.keepalive_interval_ms().saturating_mul(1_000),
+        )
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -17547,6 +17550,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
+    }
+
+    /// Tell this link's peer, from outside the session machine, that the link ends: its Close of
+    /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
+    /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
+    /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
+    /// ([`Self::end_link`] for this link alone). A link whose gate is closed already was told,
+    /// by this or by the machine's own close, or was lost: it is told nothing again.
+    pub fn tell_link_end(&self, reason: CloseReason) {
+        if !self.link.tx.transport_available.is_open() {
+            return;
+        }
+        self.send_close_with_reason(reason);
+        self.link.tx.transport_available.close();
+    }
+
+    /// End this link from outside the session machine as the machine's own close ends it: the
+    /// peer is told ([`Self::tell_link_end`]), and the link then writes what it holds and ends its
+    /// stream behind it ([`BoxedLinkDriver::close_blocking`], carried as the machine's close
+    /// intent is, [`Self::carry_link_intents`]). Upstream's link drains its pipeline onto the wire
+    /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    pub fn end_link(&self, reason: CloseReason) {
+        self.tell_link_end(reason);
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
     }
 
     /// R311kx — emit one KeepAlive transport message (the bare MID 0x04

@@ -7281,7 +7281,10 @@ mod link_congestion_tests {
                 qos: false,
                 batch_bytes: 1_024,
                 queue_unit_bytes: 1_024,
-                pipeline: wz_session_core::link::TxPipeline::DEFAULT,
+                pipeline: wz_session_core::link::TxPipeline {
+                    close_wait_us: actions.keepalive_interval_ms() * 1_000,
+                    ..wz_session_core::link::TxPipeline::DEFAULT
+                },
             }]
         );
     }
@@ -7318,7 +7321,12 @@ mod link_congestion_tests {
                 &wz_session_core::policy::SessionPolicy::defaults(),
                 &wz_session_core::limits::SessionLimits::BUILD
             )
-            .shape(true, 65_535, 65_535)]
+            .shape(
+                true,
+                65_535,
+                65_535,
+                actions.keepalive_interval_ms() * 1_000
+            )]
         );
     }
 

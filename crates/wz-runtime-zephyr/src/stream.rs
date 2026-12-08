@@ -34,7 +34,7 @@ use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamS
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::socket::{
     accept, bind, connect, getpeername, getsockname, listen, poll, recv, send, setsockopt,
-    shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_RDWR, SOCK_STREAM,
+    shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR, SOCK_STREAM,
     SOL_SOCKET, SO_REUSEADDR, TCP_NODELAY,
 };
 
@@ -258,10 +258,11 @@ impl StreamSocket for ZephyrTcpSocket {
         Ok(Some(got as usize))
     }
 
+    // The sending half alone: the peer reads what was sent, then the FIN.
     fn shutdown(&self) {
         // SAFETY: plain FFI on this socket's own descriptor. A stream already shut is not an
         // error worth reporting: the link is ending either way.
-        unsafe { shutdown(self.fd, SHUT_RDWR) };
+        unsafe { shutdown(self.fd, SHUT_WR) };
     }
 
     // Any thread may `poll` a descriptor, so the session's owner waits for this stream outside its

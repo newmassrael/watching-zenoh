@@ -31,8 +31,8 @@ use crate::link_cells::{CellRef, CountKind};
 #[cfg(feature = "link-settings")]
 use crate::session_drive::StackWake;
 use crate::session_drive::{
-    Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink, PendingDial,
-    PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
+    CloseTurn, Dialled, DynLink, DynSink, LinkListener, LinkWait, LinkWaits, Locator, OpenedLink,
+    PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump, WaitOn,
 };
 use crate::stream_link::DialPeer;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -438,6 +438,10 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
 
     fn write_owed_now(&self) {
         on_side!(EitherPump, self, link => link.write_owed_now())
+    }
+
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        on_side!(EitherPump, self, link => link.close_turn(now_us))
     }
 
     fn keeps_input(&self) -> bool {
