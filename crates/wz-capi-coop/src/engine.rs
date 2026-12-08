@@ -7175,6 +7175,33 @@ struct UpFacts {
     /// read back as the NICs are.
     #[cfg(feature = "link-accessors")]
     cert_common_name: Option<String>,
+    /// The priorities the link serves, as its handshake settled them ([`link_priorities`]),
+    /// read back as the NICs are.
+    #[cfg(feature = "link-accessors")]
+    priorities: Option<(u8, u8)>,
+}
+
+/// The priorities a link serves, as upstream's link reports them (`zenoh/src/api/info.rs` @
+/// `let priorities = if is_qos {`): for a session whose handshake negotiated QoS, the band it
+/// settled from the `prio=` an endpoint states (`session-extqos`), and every priority from
+/// `Control` to `Background` where it settled none; none for a session that negotiated no QoS.
+/// Each priority is its number on the wire, the first the highest.
+#[cfg(feature = "link-accessors")]
+fn link_priorities<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+) -> Option<(u8, u8)> {
+    use wz_session_core::qos::Priority;
+    if !actions.negotiated_qos() {
+        return None;
+    }
+    #[cfg(feature = "session-extqos")]
+    if let Some(band) = actions.qos_link_metadata().priorities {
+        return Some((band.start().wire_byte(), band.end().wire_byte()));
+    }
+    Some((
+        Priority::Control.wire_byte(),
+        Priority::Background.wire_byte(),
+    ))
 }
 
 /// What a link said of itself as it came up, read back by where its row names it
@@ -7188,6 +7215,9 @@ pub struct SaidLink<'a> {
     /// certificate, a peer that presented none, and a certificate whose subject names none
     /// (`wz_session_core::link::LinkSubject::cert_common_name`).
     pub cert_common_name: Option<&'a str>,
+    /// The first and the last of the priorities it serves, each its number on the wire, the
+    /// first the highest; `None` for a link whose session negotiated no QoS.
+    pub priorities: Option<(u8, u8)>,
 }
 
 impl UpFacts {
@@ -7240,6 +7270,8 @@ impl UpFacts {
             cert_common_name: actions.with_link_subject(|subject| {
                 subject.and_then(|subject| subject.cert_common_name.clone())
             }),
+            #[cfg(feature = "link-accessors")]
+            priorities: link_priorities(actions),
         }
     }
 
@@ -24787,6 +24819,8 @@ mod up_facts_tests {
             interfaces: None,
             #[cfg(feature = "link-accessors")]
             cert_common_name: None,
+            #[cfg(feature = "link-accessors")]
+            priorities: None,
         };
         (facts, texts)
     }

@@ -85,3 +85,70 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
         );
     });
 }
+
+/// What the client's row and the listener's read back of the priorities their links serve.
+#[cfg(feature = "listen")]
+type Settled = (Option<(u8, u8)>, Option<(u8, u8)>);
+
+/// The priorities the links of a client of `offers` and of the listener it dialled serve, as each
+/// end's row reads them back (`SaidLink::priorities`), the client dialling the listener's
+/// endpoint with `tail` after it.
+#[cfg(feature = "listen")]
+fn priorities_over(sim: &Sim, offers: fn() -> CoopConfig, tail: &str) -> Settled {
+    use super::transport_mode::{dialler, listener};
+    let (listener, endpoint) = listener(sim, offers());
+    let client = dialler(sim, &listener, &format!("{endpoint}{tail}"), offers());
+    let read = |engine: &super::sim::HandedSession| {
+        let (row, _) = engine.face_link_at(0).expect("the face's link");
+        engine
+            .with_said_link(row.said, |said| said.priorities)
+            .expect("the link stands")
+    };
+    (read(&client), read(&listener))
+}
+
+/// What a link's row reads back of the priorities the link serves, as upstream's link reports
+/// them (`zenoh/src/api/info.rs` @ `let priorities = if is_qos {`): none at either end of a
+/// session whose handshake negotiated no QoS; every priority, from `Control` (0) to `Background`
+/// (7), where both ends negotiated QoS and no endpoint states a band; and the band an endpoint
+/// states (`prio=6-7`) at both ends, the listener taking the band the client's link offered.
+/// Turned red by a record that keeps no priorities of its link, one that answers a session of no
+/// QoS, or a band read from one end's offer alone.
+#[cfg(feature = "listen")]
+#[test]
+fn a_link_reads_back_the_priorities_its_handshake_settled() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            priorities_over(&sim, super::client_config, ""),
+            (None, None),
+            "seed {seed:#x}: no QoS"
+        );
+    });
+    #[cfg(feature = "transport-qos")]
+    {
+        fn qos() -> CoopConfig {
+            CoopConfig {
+                transport_mode: Some(crate::SessionTransport::Qos),
+                ..super::client_config()
+            }
+        }
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            assert_eq!(
+                priorities_over(&sim, qos, ""),
+                (Some((0, 7)), Some((0, 7))),
+                "seed {seed:#x}: QoS with no band"
+            );
+        });
+        #[cfg(feature = "session-extqos")]
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            assert_eq!(
+                priorities_over(&sim, qos, "?prio=6-7"),
+                (Some((6, 7)), Some((6, 7))),
+                "seed {seed:#x}: the band the dial's endpoint states"
+            );
+        });
+    }
+}

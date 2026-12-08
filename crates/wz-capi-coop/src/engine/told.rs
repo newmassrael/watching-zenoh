@@ -331,6 +331,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             read(SaidLink {
                 interfaces: facts.interfaces.as_ref(),
                 cert_common_name: facts.cert_common_name.as_deref(),
+                priorities: facts.priorities,
             })
         })
     }

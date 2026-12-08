@@ -55,15 +55,15 @@
 //! - `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
 //!   `z_link_priorities` and `z_link_reliability` are stubs in pico (empty
 //!   string, empty array, `false`). In the pico preset they are the same here.
-//!   With `link-accessors` (off by default) four answer what the link said:
-//!   `z_link_interfaces` the NICs its stack named as it came up and
+//!   With `link-accessors` (off by default) each answers what the link said:
+//!   `z_link_interfaces` the NICs its stack named as it came up,
 //!   `z_link_auth_identifier` the common name of the certificate its TLS or QUIC
-//!   peer presented, each asked back of the session by where the link's row names
-//!   them while that link stands, and nothing once it went or another link took
-//!   its place; `z_link_group` a member's group; `z_link_reliability` a unicast
-//!   link's. The link value keeps no block for them, only the words its texts
-//!   leave unused (`LinkReach`). `z_link_priorities` stays a stub: no link of
-//!   the engine states a range of its own.
+//!   peer presented and `z_link_priorities` the band its handshake settled, each
+//!   asked back of the session by where the link's row names them while that link
+//!   stands, and nothing once it went or another link took its place;
+//!   `z_link_group` a member's group; `z_link_reliability` a unicast link's. The
+//!   link value keeps no block for them, only the words its texts leave unused
+//!   (`LinkReach`).
 //!
 //! ## Undeclaring waits for the callback, as pico does
 //!
@@ -687,6 +687,21 @@ impl LinkReach {
             })
             .flatten()
             .unwrap_or_else(z_owned_string_array_t::null_value)
+    }
+
+    /// The first and the last of the priorities the link serves, each its number on the wire, as
+    /// its handshake settled them, asked back of the session that handed the link out while that
+    /// link stands. `None` for a link whose session negotiated no QoS, which is every link of a
+    /// session of the zenoh-pico door, whose config states no QoS mode, for a member of a group,
+    /// once the link went or another link came up at its place, and once the session closed.
+    fn priorities(&self) -> Option<(u8, u8)> {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| engine.with_said_link(self.said, |said| said.priorities))
+            .flatten()
     }
 
     /// Writes into `out` the common name of the end certificate the link's peer presented, as its
@@ -2578,14 +2593,32 @@ pub unsafe extern "C" fn z_link_interfaces(
     *interfaces_out = interfaces;
 }
 
-/// The link's priority range (pico `z_link_priorities`): `false`, as pico's stub answers, with
-/// `link-accessors` too: no link of the engine states a range of its own.
+/// The link's priority range (pico `z_link_priorities`). With `link-accessors`, the band the
+/// link's handshake settled, as upstream's link reports it (`zenoh/src/api/info.rs` @
+/// `let priorities = if is_qos {`), asked back of the session that handed the link out while
+/// that link stands (`LinkReach::priorities`): its first and last priority, each its number on
+/// the wire, written to `min_out` and `max_out` with `true`. `false`, nothing written, for a
+/// link whose session negotiated no QoS, for a member of a group, once the link went, and for a
+/// null link or a null out. Without it `false`, as pico's stub answers.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_priorities(
-    _link: *const z_loaned_link_t,
-    _min_out: *mut u8,
-    _max_out: *mut u8,
+    link: *const z_loaned_link_t,
+    min_out: *mut u8,
+    max_out: *mut u8,
 ) -> bool {
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link
+        .as_ref()
+        .filter(|_| !min_out.is_null() && !max_out.is_null())
+    {
+        if let Some((min, max)) = LinkReach::of(link).priorities() {
+            *min_out = min;
+            *max_out = max;
+            return true;
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = (link, min_out, max_out);
     false
 }
 
@@ -3728,6 +3761,12 @@ mod told_tests {
                 None,
                 "a link of no session names no NIC"
             );
+            let (mut min, mut max) = (9, 9);
+            assert!(
+                !z_link_priorities(&held.0, &mut min, &mut max),
+                "a link of no session states no band"
+            );
+            assert_eq!((min, max), (9, 9), "nothing written");
 
             let mut copy = MaybeUninit::<z_owned_link_t>::uninit();
             assert_eq!(z_link_clone(copy.as_mut_ptr(), &held.0), Z_OK);
@@ -3750,6 +3789,9 @@ mod told_tests {
                 None
             );
             assert_eq!(string_out(|out| z_link_group(core::ptr::null(), out)), None);
+            assert!(!z_link_priorities(core::ptr::null(), &mut min, &mut max));
+            assert!(!z_link_priorities(&held.0, core::ptr::null_mut(), &mut max));
+            assert!(!z_link_priorities(&held.0, &mut min, core::ptr::null_mut()));
             z_link_interfaces(&held.0, core::ptr::null_mut());
             z_link_group(&held.0, core::ptr::null_mut());
         }
