@@ -1421,6 +1421,18 @@ tier = "presubmit"
 cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 
+# E13's legs on the storage host of the cooperative engine, on a demo of its own
+# (`--features engine-coop,storage-backend-filesystem`): the
+# AP-full one turns on `wz/api-compat-rust`, which runs the zenoh crate on the tokio
+# engine, so its `--coop-engine` is refused. Postsubmit until a run of it is measured.
+[[lane]]
+id = "E13c"
+fn = "layer_e13c_storage_plane_coop_pico"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
+
 [[lane]]
 id = "E14"
 fn = "layer_e14_apfull_dynamic_volume_pico"

@@ -29993,6 +29993,38 @@ layer_e13_apfull_storage_plane_pico() {
     done
 }
 
+# ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
+#
+# Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. Its own binary,
+# because the AP-full one cannot run it: `preset-ap-full` turns on `wz/api-compat-rust`, which
+# asks the zenoh crate for the tokio engine, and a build with both runs that one and refuses
+# `--coop-engine`. So the demo is built here with `engine-coop` and the filesystem volume legs 2
+# and 3 discriminate on, over the same shared demo path, and each leg asserts that build first.
+# Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
+# collection from its document and refuses the flags by name.
+layer_e13c_storage_plane_coop_pico() {
+    (cd crates && cargo build -p wz-ap-demo \
+        --features engine-coop,storage-backend-filesystem --quiet) || return 1
+    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
+        _pico_cli_unavailable "Layer E13c" || return 1
+        return 0
+    fi
+    # Named `--exact` one per invocation, like E13: a rename or a silently dropped
+    # test then fails the lane instead of shrinking it quietly.
+    for leg in \
+        coop_storage_plane_serves_a_pico_write_to_a_later_pico_read \
+        coop_storage_plane_survives_a_host_restart_on_a_durable_volume \
+        coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
+        coop_storage_del_stops_serving_a_real_pico_get; do
+        wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
+        _runci_guarded_test "E13c storage plane $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+}
+
 # ─── Layer E15 — §5.21 router-connect-reconcile federation to a real zenoh-pico ───
 #
 # The reconcile's SIX existing proofs (wz_router_hat_connect_reconcile.rs) are all
@@ -31655,6 +31687,7 @@ run_layer E10 layer_e10_close_frame_on_teardown || overall=1
 run_layer E11 layer_e11_apfull_advanced_pubsub_pico || overall=1
 run_layer E12 layer_e12_apfull_adminspace_pico || overall=1
 run_layer E13 layer_e13_apfull_storage_plane_pico || overall=1
+run_layer E13c layer_e13c_storage_plane_coop_pico || overall=1
 run_layer E14 layer_e14_apfull_dynamic_volume_pico || overall=1
 run_layer E15 layer_e15_apfull_reconcile_federation_pico || overall=1
 run_layer E16 layer_e16_fs_backend_shares_a_directory_with_upstream || overall=1
