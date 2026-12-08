@@ -89,7 +89,6 @@ use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
-use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
@@ -2618,15 +2617,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
     for LinkRx<L, C, Abi>
 {
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        sink: &mut F,
-    ) {
-        self.stepped(|pump| pump.walk_datagram(datagram, now_ms, sink));
-    }
-
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         self.stepped(|pump| pump.take_input_now(now_ms, sink))
     }
