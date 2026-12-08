@@ -856,6 +856,7 @@ impl TxQueueConf {
             pipeline: crate::link::TxPipeline {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
+                close_wait_us: self.wait_before_close_us,
             },
         }
     }

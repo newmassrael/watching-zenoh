@@ -595,10 +595,13 @@ impl StreamSocket for WindowsTcpSocket {
         self.posted.standing()
     }
 
+    // The sending half alone: the peer reads what was sent, then the FIN. Winsock resets a
+    // connection whose receiving half is shut while input is queued on it or arrives after
+    // (`SD_RECEIVE`), and a reset throws away what the stream had still to send.
     fn shutdown(&self) {
         // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
         // error worth reporting here: the link is ending either way.
-        unsafe { ws::shutdown(self.socket, ws::SD_BOTH) };
+        unsafe { ws::shutdown(self.socket, ws::SD_SEND) };
     }
 
     wz_runtime_coop::with_heap_link_seams! {

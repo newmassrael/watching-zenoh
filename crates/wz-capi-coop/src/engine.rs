@@ -7884,7 +7884,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
     }
 
     fn end(&self) {
-        self.actions.send_close_with_reason(CloseReason::Generic);
+        self.actions.end_link(CloseReason::Generic);
     }
 
     fn close_reason(&self) -> Option<CloseReason> {

@@ -732,6 +732,14 @@ pub struct TxPipeline {
     pub batching_time_limit_us: u64,
     /// `transport/link/tx/queue/allocation/mode`: when the queue's batches are allocated.
     pub allocation: QueueAllocation,
+    /// How long the link's close waits for its stack to take what its queue still holds and the
+    /// Close behind it, in microseconds, before it ends its stream whatever is left: the
+    /// session's `wait_before_close`, the wait a message that may not be dropped is given for the
+    /// link's room, so a close is given no longer than a blocking put. Upstream's transmit task
+    /// drains its pipeline onto the link before the link goes, each batch's write bounded by the
+    /// keep-alive interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    pub close_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -739,6 +747,7 @@ impl TxPipeline {
     pub const DEFAULT: Self = Self {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
+        close_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 

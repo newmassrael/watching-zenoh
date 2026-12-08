@@ -98,7 +98,9 @@ pub trait FaceSession {
         false
     }
 
-    /// The link ends: an established peer is told so.
+    /// The link ends: an established peer is told so, behind everything the link holds, which
+    /// it writes as far as its stream takes it within its close's wait before its stream ends
+    /// (`SessionLinkActions::end_link`).
     fn end(&self);
 
     /// The reason this end staged for the link's Close, once it staged one

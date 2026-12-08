@@ -17651,6 +17651,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = reason;
     }
 
+    /// End this link from outside the session machine as the machine's own close ends it: its
+    /// Close of `reason` goes behind everything staged ([`Self::send_close_with_reason`]), no data
+    /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
+    /// closes it), and the link then writes what it holds and ends its stream behind it
+    /// ([`BoxedLinkDriver::close_blocking`], carried as the machine's close intent is,
+    /// [`Self::carry_link_intents`]). Upstream's link drains its pipeline onto the wire before
+    /// it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    pub fn end_link(&self, reason: CloseReason) {
+        self.send_close_with_reason(reason);
+        self.link.tx.transport_available.close();
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
+    }
+
     /// R311kx — emit one KeepAlive transport message (the bare MID 0x04
     /// header, zenoh-pico `_zp_unicast_send_keep_alive` /
     /// `_z_t_msg_make_keep_alive`). The wire primitive behind the

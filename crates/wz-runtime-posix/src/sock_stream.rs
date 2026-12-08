@@ -143,10 +143,11 @@ impl FamilySocket for PosixFamilySocket {
         (room, crate::PosixClock.now_us().saturating_sub(started))
     }
 
+    // The sending half alone, as a TCP stream's (`PosixTcpSocket::shutdown`).
     fn shutdown(&self) {
         // SAFETY: plain system call on this socket's own descriptor. A stream already shut is
         // not an error worth reporting here: the link is ending either way.
-        unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+        unsafe { libc::shutdown(self.fd, libc::SHUT_WR) };
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

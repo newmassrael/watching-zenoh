@@ -574,10 +574,14 @@ impl StreamSocket for PosixTcpSocket {
         Ok(Some(got as usize))
     }
 
+    // The sending half alone: the peer reads what was sent, then the FIN, and what it still sends
+    // is taken until the socket is let go of, as upstream's TCP link shuts its stream's writing
+    // half (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @
+    // `self.get_mut_socket().shutdown().await`).
     fn shutdown(&self) {
         // SAFETY: plain system call on this socket's own descriptor. A stream already shut is
         // not an error worth reporting here: the link is ending either way.
-        unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+        unsafe { libc::shutdown(self.fd, libc::SHUT_WR) };
     }
 
     wz_runtime_coop::with_heap_link_seams! {
