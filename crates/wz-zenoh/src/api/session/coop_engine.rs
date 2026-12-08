@@ -1845,8 +1845,6 @@ mod tests {
         );
     }
 
-    /// A document that states a key this engine does not act on is refused by the key, where the
-    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
     /// A document whose `plugins` section configures a plugin opens on this engine in a build
     /// that hosts plugins, and the session keeps the member the plugin reads when it starts on the
     /// node; a key the engine does not act on still refuses the open (the CONTROL). Turned red by
