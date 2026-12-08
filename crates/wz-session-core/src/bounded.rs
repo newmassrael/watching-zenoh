@@ -782,26 +782,34 @@ pub enum KeyUnkept {
     NoRoom,
 }
 
-/// What a row of a text holds, as the policy names it before any key of the text is made
-/// ([`KeyMaker::lookup`]): what a find of the text's row compares each row's key with.
-#[derive(Debug)]
-pub enum KeyLookup<'t, K> {
-    /// The policy's one key of the text, which every row of the text holds.
-    Kept(K),
-    /// The policy's keys are shared ones and none is of the text: no row holds it.
-    Unkept,
-    /// The policy's keys are each their own copy of their text: a row of it holds that text.
-    Text(&'t str),
+/// What a policy finds of a text before any key of it is made ([`KeyMaker::lookup`]): what a find
+/// of the text's row compares each row's key with, and the key a new row of the text holds when
+/// the policy keeps one already.
+pub trait KeyFound<K> {
+    /// Whether `key`, a row's, is a key of the text looked up.
+    fn holds(&self, key: &K) -> bool;
+
+    /// Whether no row holds the text: the policy's keys are shared ones and none is of it.
+    fn held_by_none(&self) -> bool;
+
+    /// The key the policy keeps of the text already, for a new row to hold; `None` where one is
+    /// to be made.
+    fn into_kept(self) -> Option<K>;
 }
 
-impl<K: KeyBacking> KeyLookup<'_, K> {
-    /// Whether `key`, a row's, is a key of the text looked up.
-    pub fn holds(&self, key: &K) -> bool {
-        match self {
-            Self::Kept(kept) => key == kept,
-            Self::Unkept => false,
-            Self::Text(text) => KeyBacking::as_str(key) == *text,
-        }
+/// The text itself, as a policy whose keys are each their own copy of their text looks it up:
+/// a row of it holds that text, and a new row makes its own copy.
+impl<K: KeyBacking> KeyFound<K> for &str {
+    fn holds(&self, key: &K) -> bool {
+        KeyBacking::as_str(key) == *self
+    }
+
+    fn held_by_none(&self) -> bool {
+        false
+    }
+
+    fn into_kept(self) -> Option<K> {
+        None
     }
 }
 
@@ -818,11 +826,12 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 
-    /// What a row of `text` holds, found and not made: taking no room and refusing nothing. The
-    /// provided answer is the text itself, for a policy whose keys are each their own copy of it.
-    fn lookup<'t>(&self, text: &'t str) -> KeyLookup<'t, K> {
-        KeyLookup::Text(text)
-    }
+    /// What the policy finds of a text ([`Self::lookup`]): of its own type, so a find compares
+    /// each row's key as the policy's keys are compared, and by nothing else.
+    type Found<'t>: KeyFound<K>;
+
+    /// What a row of `text` holds, found and not made: taking no room and refusing nothing.
+    fn lookup<'t>(&self, text: &'t str) -> Self::Found<'t>;
 }
 
 /// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
@@ -869,6 +878,12 @@ impl KeyMaker<String> for InlineKeys {
     fn key(&self, text: &str) -> Result<String, KeyUnkept> {
         Ok(String::from(text))
     }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
+    }
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
@@ -882,6 +897,12 @@ impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
         let mut held = heapless::String::new();
         held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
+    }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
     }
 }
 

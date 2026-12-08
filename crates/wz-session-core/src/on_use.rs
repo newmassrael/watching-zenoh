@@ -1227,6 +1227,12 @@ impl KeyMaker<HeapKey> for BudgetKeys {
     fn key(&self, text: &str) -> Result<HeapKey, KeyUnkept> {
         self.bytes(text.as_bytes()).map(HeapKey)
     }
+
+    type Found<'t> = &'t str;
+
+    fn lookup<'t>(&self, text: &'t str) -> &'t str {
+        text
+    }
 }
 
 #[cfg(test)]

@@ -65,7 +65,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
-    Arena, ByteBacking, KeyBacking, KeyLookup, KeyMaker, KeyUnkept, RegionLines, RowCounts,
+    Arena, ByteBacking, KeyBacking, KeyFound, KeyMaker, KeyUnkept, RegionLines, RowCounts,
     TableLender, ZeroEmpty,
 };
 
@@ -832,13 +832,12 @@ impl KeyMaker<KeyRef> for LentKeys {
         keys.key(text).map_err(|_| KeyUnkept::NoRoom)
     }
 
-    /// The block the arena keeps `text` in already, one holder more ([`KeySpace::kept`]); none
+    type Found<'t> = Option<KeyRef>;
+
+    /// The key the arena keeps `text` as already, one holder more ([`KeySpace::kept`]); none
     /// for a text it keeps no block of, which no row holds, and for a table handed no arena.
-    fn lookup<'t>(&self, text: &'t str) -> KeyLookup<'t, KeyRef> {
-        match self.0.as_ref().and_then(|keys| keys.kept(text)) {
-            Some(kept) => KeyLookup::Kept(kept),
-            None => KeyLookup::Unkept,
-        }
+    fn lookup(&self, text: &str) -> Option<KeyRef> {
+        self.0.as_ref().and_then(|keys| keys.kept(text))
     }
 }
 
@@ -965,8 +964,8 @@ pub use interned::KeyRef;
 /// reads as text alone: it can name neither a key's kind of block nor make a key of a block.
 mod interned {
     use super::{
-        held_bytes, held_len, ArenaBytes, KeySpace, KeysExhausted, KeysLocked, LEN_SHIFT, LINK,
-        SIZE,
+        held_bytes, held_len, ArenaBytes, KeyFound, KeySpace, KeysExhausted, KeysLocked, LEN_SHIFT,
+        LINK, NIL, SIZE,
     };
 
     /// What a held block keeps, written in its length word (`held_word`): bytes no one reads as
@@ -1012,9 +1011,19 @@ mod interned {
         /// list, which is in the same order. A key a row or an object outside the owner's lock asks
         /// for then takes no second block for a text the arena keeps already, whoever holds it. A block
         /// of bytes no one reads as text is passed over, whatever bytes it holds.
+        // Out of line: the one walk of the blocks, which a key's making and a find of a row by its
+        // key both call.
+        #[inline(never)]
         pub fn kept(&self, text: &str) -> Option<KeyRef> {
             let store = self.store();
             store.assert_owner_lock();
+            if text.is_empty() {
+                return Some(KeyRef(ArenaBytes {
+                    store: self.store,
+                    at: NIL,
+                    len: 0,
+                }));
+            }
             let (mut at, mut free) = (0, store.free.get());
             while at < store.top.get() {
                 let word = store.word(at, SIZE);
@@ -1102,6 +1111,24 @@ mod interned {
         /// is let go of, for what else it holds.
         pub fn let_go(&mut self) {
             self.0.let_go();
+        }
+    }
+
+    /// The key of the arena a find of a text's row found
+    /// ([`KeyMaker::lookup`](crate::bounded::KeyMaker::lookup)): a row of the text holds its
+    /// block, and no other.
+    impl KeyFound<KeyRef> for Option<KeyRef> {
+        fn holds(&self, key: &KeyRef) -> bool {
+            self.as_ref()
+                .is_some_and(|kept| kept.0.at == key.0.at && kept.0.store == key.0.store)
+        }
+
+        fn held_by_none(&self) -> bool {
+            self.is_none()
+        }
+
+        fn into_kept(self) -> Option<KeyRef> {
+            self
         }
     }
 
@@ -1587,7 +1614,14 @@ mod tests {
             keys.kept("demo/kept/ab").is_none(),
             "a text past a kept key"
         );
-        assert!(keys.kept("").is_none(), "the empty text");
+        let empty = keys
+            .kept("")
+            .expect("the empty key, which every arena keeps");
+        assert_eq!(
+            (empty.as_str(), empty.block_bytes()),
+            ("", 0),
+            "of no block"
+        );
         drop(held);
         assert_eq!(keys.counts().used, used, "the found key holds the block");
         drop(found);

@@ -66,7 +66,7 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    ByteBacking, CapacityFull, Described, KeyBacking, KeyLength, KeyLookup, KeyMaker, KeyUnkept,
+    ByteBacking, CapacityFull, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept,
     Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
@@ -4697,13 +4697,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
         // hold, so the key is declared apart.
-        let found = match lookup {
-            KeyLookup::Unkept => None,
-            _ if apart => None,
-            _ => self
-                .keyexpr_rows()
+        let found = if apart || lookup.held_by_none() {
+            None
+        } else {
+            self.keyexpr_rows()
                 .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
-                .map(|(handle, row)| (handle, row, row.head.count().retain(handle))),
+                .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
         };
         match found {
             Some((handle, row, Ok(()))) => {
@@ -4724,11 +4723,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = match lookup {
-            KeyLookup::Kept(kept) => kept,
-            KeyLookup::Unkept | KeyLookup::Text(_) => {
-                KeyMaker::key(&self.keys, key).map_err(unkept)?
-            }
+        let kept = match lookup.into_kept() {
+            Some(kept) => kept,
+            None => KeyMaker::key(&self.keys, key).map_err(unkept)?,
         };
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
