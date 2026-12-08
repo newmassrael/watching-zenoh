@@ -159,7 +159,7 @@ pub struct SocketOps {
     interfaces_of: InterfacesOf,
     peer_credential_zid: unsafe fn(&SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]>,
     #[cfg(all(
-        feature = "link-interfaces",
+        feature = "peer-cert-names",
         feature = "secure-stream",
         feature = "alloc"
     ))]
@@ -199,7 +199,7 @@ type InterfacesOf = unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> boo
 /// A stream socket's common name of the certificate its peer presented, handed to the reader
 /// (`StreamSocket::peer_common_name`).
 #[cfg(all(
-    feature = "link-interfaces",
+    feature = "peer-cert-names",
     feature = "secure-stream",
     feature = "alloc"
 ))]
@@ -285,7 +285,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             interfaces_of: stream_interfaces_of::<S>,
             peer_credential_zid: stream_peer_credential_zid::<S>,
             #[cfg(all(
-                feature = "link-interfaces",
+                feature = "peer-cert-names",
                 feature = "secure-stream",
                 feature = "alloc"
             ))]
@@ -368,7 +368,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             interfaces_of: no_interfaces,
             peer_credential_zid: no_credential,
             #[cfg(all(
-                feature = "link-interfaces",
+                feature = "peer-cert-names",
                 feature = "secure-stream",
                 feature = "alloc"
             ))]
@@ -456,7 +456,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         interfaces_of: no_interfaces,
         peer_credential_zid: no_credential,
         #[cfg(all(
-            feature = "link-interfaces",
+            feature = "peer-cert-names",
             feature = "secure-stream",
             feature = "alloc"
         ))]
@@ -820,7 +820,7 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     /// The common name of the certificate the peer presented, for a secure channel
     /// (`StreamSocket::peer_common_name`); none for a socket of another flow.
     #[cfg(all(
-        feature = "link-interfaces",
+        feature = "peer-cert-names",
         feature = "secure-stream",
         feature = "alloc"
     ))]
@@ -1150,7 +1150,7 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
 }
 
 #[cfg(all(
-    feature = "link-interfaces",
+    feature = "peer-cert-names",
     feature = "secure-stream",
     feature = "alloc"
 ))]
@@ -1405,7 +1405,7 @@ unsafe fn no_credential(_: &SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
 }
 
 #[cfg(all(
-    feature = "link-interfaces",
+    feature = "peer-cert-names",
     feature = "secure-stream",
     feature = "alloc"
 ))]

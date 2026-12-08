@@ -87,12 +87,12 @@ use wz_session_core::runtime_cell::FlagCell;
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
 /// Whether a link over a stream names its peer by the certificate it presented
-/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build whose links
-/// read their NICs (`link-interfaces`) over a secure channel. Where it does, a stream whose
+/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build that names
+/// them (`peer-cert-names`) over a secure channel. Where it does, a stream whose
 /// peer's end certificate cannot be read as one is refused at its handshake's end, before a link
 /// is made of it, as upstream's links refuse it; a build that names no peer reads no certificate.
 pub const NAMES_PEERS_BY_CERTIFICATE: bool = cfg!(all(
-    feature = "link-interfaces",
+    feature = "peer-cert-names",
     feature = "secure-stream",
     feature = "alloc"
 ));
@@ -1990,7 +1990,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // reports it (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
         // `let auth_identifier = get_server_cert_common_name(tls_conn)?;`).
         #[cfg(all(
-            feature = "link-interfaces",
+            feature = "peer-cert-names",
             feature = "secure-stream",
             feature = "alloc"
         ))]
@@ -3849,7 +3849,7 @@ mod tests {
     /// (`StreamSocket::peer_common_name` unread in `StreamFlow::erased_in`), or an erased socket
     /// that does not pass the question on (`erased_socket::no_common_name` in a stream's table).
     #[cfg(all(
-        feature = "link-interfaces",
+        feature = "peer-cert-names",
         feature = "secure-stream",
         feature = "alloc",
         not(feature = "session-slot")

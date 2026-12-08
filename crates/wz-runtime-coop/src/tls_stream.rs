@@ -457,7 +457,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         // `let auth_identifier = get_server_cert_common_name(tls_conn)?;` and
         // `tracing::warn!("Error getting client cert common name: {e}");`).
         #[cfg(all(
-            feature = "link-interfaces",
+            feature = "peer-cert-names",
             feature = "secure-stream",
             feature = "alloc"
         ))]
@@ -1846,7 +1846,7 @@ mod tests {
     /// opening that does not read the certificate (`TlsStream::learn_peer`), or one that refuses
     /// a peer that presented none.
     #[cfg(all(
-        feature = "link-interfaces",
+        feature = "peer-cert-names",
         feature = "secure-stream",
         feature = "alloc"
     ))]
