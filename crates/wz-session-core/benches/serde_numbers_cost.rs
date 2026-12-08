@@ -20,6 +20,11 @@
 //! `ZDeserializer::deserialize`; `run_write` and `run_read`, the values as one `Vec` through
 //! `z_serialize` and `z_deserialize`, the bulk paths. Each figure is the median of nine runs.
 //!
+//! The `block` table measures what chooses `serde_format::RUN_BLOCK_BYTES`: runs of `u8`, `u32`
+//! and `f64` written by `put_run_in` and read by `take_run_in` at blocks of 16 to 4096 bytes,
+//! beside `copy`, the run written as upstream writes it on a little-endian target, its memory
+//! copied whole, and read back the same way.
+//!
 //! # What it does not do
 //!
 //! It fails on no threshold: a wall-clock figure on a shared machine is not a verdict by itself.
@@ -32,6 +37,7 @@ use std::time::Instant;
 use wz_session_core::serde_codec::{
     z_deserialize, z_serialize, Deserialize, Serialize, ZDeserializer, ZSerializer,
 };
+use wz_session_core::serde_format::{put_run_in, take_run_in, FixedWidth};
 
 const COUNT: usize = 4096;
 const ROUNDS: usize = 64;
@@ -96,6 +102,62 @@ where
     println!("{name}\t{one_write:.2}\t{one_read:.2}\t{run_write:.2}\t{run_read:.2}");
 }
 
+/// The run of `values` written and read at one block of `BLOCK` bytes, nanoseconds per value.
+fn at_block<const BLOCK: usize, T>(name: &str, values: &[T])
+where
+    T: FixedWidth + Default + PartialEq + core::fmt::Debug,
+{
+    let write = per_value(|| {
+        let mut out = Vec::new();
+        let Ok(()) = put_run_in::<BLOCK, T, _>(black_box(values), &mut out);
+        black_box(out);
+    });
+    let mut bytes = Vec::new();
+    let Ok(()) = put_run_in::<BLOCK, T, _>(values, &mut bytes);
+    let mut back = vec![T::default(); values.len()];
+    let read = per_value(|| {
+        let mut source: &[u8] = black_box(&bytes);
+        take_run_in::<BLOCK, T, _>(&mut source, &mut back).expect("written above");
+        black_box(&back);
+    });
+    assert_eq!(back, values);
+    println!("{name}\t{BLOCK}\t{write:.3}\t{read:.3}");
+}
+
+/// The run written and read as upstream does on a little-endian target: its memory copied whole.
+/// The memory of a run of numbers as bytes, as upstream's `align_to` reads it.
+fn as_bytes<T: FixedWidth>(v: &[T]) -> &[u8] {
+    // SAFETY: the numbers measured have no padding and every bit pattern of their bytes is a value
+    // of them, which is what upstream's `align_to` relies on too.
+    unsafe { v.align_to::<u8>().1 }
+}
+
+fn at_copy<T: FixedWidth + Default + Copy>(name: &str, values: &[T]) {
+    let write = per_value(|| {
+        let mut out = Vec::new();
+        out.extend_from_slice(as_bytes(black_box(values)));
+        black_box(out);
+    });
+    let bytes = as_bytes(values).to_vec();
+    let mut back = vec![T::default(); values.len()];
+    let read = per_value(|| {
+        // SAFETY: as above; `back` is as long as the run.
+        let into = unsafe { back.align_to_mut::<u8>().1 };
+        into.copy_from_slice(black_box(&bytes));
+        black_box(&back);
+    });
+    println!("{name}\tcopy\t{write:.3}\t{read:.3}");
+}
+
+fn blocks<T: FixedWidth + Default + PartialEq + Copy + core::fmt::Debug>(name: &str, values: &[T]) {
+    at_copy(name, values);
+    at_block::<16, T>(name, values);
+    at_block::<64, T>(name, values);
+    at_block::<256, T>(name, values);
+    at_block::<1024, T>(name, values);
+    at_block::<4096, T>(name, values);
+}
+
 fn main() {
     // One sequence of 64-bit words for every type, each type taking its own bits of them.
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -127,5 +189,15 @@ fn main() {
         // Finite floats, so a read compares equal to what was written.
         f32 => |w| (w >> 40) as f32 / 3.0,
         f64 => |w| (w >> 11) as f64 / 7.0,
+    );
+    println!("type\tblock\twrite_ns\tread_ns");
+    blocks("u8", &words.iter().map(|w| *w as u8).collect::<Vec<_>>());
+    blocks("u32", &words.iter().map(|w| *w as u32).collect::<Vec<_>>());
+    blocks(
+        "f64",
+        &words
+            .iter()
+            .map(|w| (w >> 11) as f64 / 7.0)
+            .collect::<Vec<_>>(),
     );
 }

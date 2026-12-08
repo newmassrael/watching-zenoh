@@ -1291,9 +1291,10 @@ const _: LimitDomain = AppLinkQueueBytes::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type AppLinkQueueBytesHeld = Limited<AppLinkQueueBytes, { AppLinkQueueBytes::HELD }>;
 
-/// `SERIALIZE_QUOTA_BYTES`: The most bytes one value of the serialization format may take,
-/// written by the fallible door of the codec (`serialize_into`): a value whose encoding
-/// would pass it is refused before its first byte past the quota is written, and counted.
+/// `SERIALIZE_QUOTA_BYTES`: The most bytes the storage of one message's serialized values
+/// takes under the build's quota (`Quota::of_build`): a value written there by
+/// `serialize_into` whose encoding would pass what is left is refused whole, before a byte
+/// of it is written, and counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SerializeQuotaBytes;
 

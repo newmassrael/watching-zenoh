@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The serialization format's rules over any storage: the bytes of a fixed-width number, of a
-//! `VarInt` and of a `bool`, written into a [`Sink`] and read from a [`Source`] by the SCE
-//! documents `sources/algorithms/serde_*.scxml` (docs/design/sce-generic-instances.md).
+//! The serialization format's rules over any storage: the bytes of a fixed-width number, of a run
+//! of them, of a `VarInt` and of a `bool`, written into a [`Sink`] and read from a [`Source`] by
+//! the SCE documents `sources/algorithms/serde_*.scxml` (docs/design/sce-generic-instances.md).
 //!
 //! The codec of this crate ([`crate::serde_codec`]) writes into a `Vec<u8>`, zenoh-ext's into
 //! `ZBytes`, and an image without an allocator into storage it lends ([`Lent`]): each is a sink,
-//! and the rules are one. A document answers a byte at a time; [`Sink::put_each`] is the one place
-//! those bytes are gathered and handed to the storage.
+//! and the rules are one. What a storage refuses is in its type ([`Sink::Refusal`]): storage that
+//! grows refuses nothing (`Infallible`), lent storage refuses a write past its end ([`Full`]), and
+//! a quota is a storage of its own over another ([`Quota`]).
+
+use alloc::vec::Vec;
+use core::convert::Infallible;
+use core::fmt;
 
 /// The documents, generated into `out/wz-session-core/` by the xtask: the fixed-width numbers of
 /// 64 bits or fewer, each document instantiated at the four unsigned widths, the `VarInt` and the
@@ -49,33 +54,39 @@ pub(crate) mod format {
 }
 
 /// The most bytes one `VarInt` takes: ten LEB128 bytes for a value of 2^63 or more, the bound of
-/// `serde_leb128_value`'s bytes, and the longest run [`Sink::put_each`] gathers.
+/// `serde_leb128_value`'s bytes.
 pub const VARINT_MAX: usize = 10;
 
-/// The widest fixed-width number, `i128` and `u128`: what a read from a [`Source`] looks at.
-const FIXED_MAX: usize = 16;
+/// The widest fixed-width number, `i128` and `u128`.
+pub const FIXED_MAX: usize = 16;
 
-/// A write a sink has no room for, refused whole: nothing of it was written.
+/// The bytes a run of fixed-width numbers is gathered into on the stack before one write to the
+/// storage, and taken into before it is read: the block of [`put_run`] and [`take_run`].
+///
+/// It trades the stack a run takes against the calls into the storage: one write per block. The
+/// value is the one the block sweep of `benches/serde_numbers_cost.rs` chooses (the `block` table,
+/// runs of `u8`, `u32` and `f64` written and read at blocks of 16 to 4096 bytes against a plain
+/// copy); a caller with less stack to give takes a smaller block with [`put_run_in`] and
+/// [`take_run_in`].
+pub const RUN_BLOCK_BYTES: usize = 256;
+
+/// A write lent storage has no room for, refused whole: nothing of it was written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
-/// Where the format's bytes are written: the storage a preset gives a serializer.
-pub trait Sink {
-    /// Append `bytes` whole, or refuse them with nothing written.
-    fn put(&mut self, bytes: &[u8]) -> Result<(), Full>;
-
-    /// Append bytes `0` to `n - 1`, each answered by `byte`, whole or not at all: the one place the
-    /// bytes a document answers one at a time are gathered. `n` is at most [`VARINT_MAX`].
-    #[inline]
-    fn put_each(&mut self, n: usize, byte: impl Fn(u32) -> u8) -> Result<(), Full> {
-        let mut run = [0u8; VARINT_MAX];
-        let run = &mut run[..n];
-        // `k` runs below `VARINT_MAX`.
-        for (k, b) in run.iter_mut().enumerate() {
-            *b = byte(k as u32);
-        }
-        self.put(run)
+impl fmt::Display for Full {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the storage has no room for the write")
     }
+}
+
+/// Where the format's bytes are written: the storage a serializer is given.
+pub trait Sink {
+    /// What a refused write answers; [`Infallible`] for storage that takes every write.
+    type Refusal;
+
+    /// Append `bytes` whole, or refuse them with nothing of them written.
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal>;
 
     /// Room for `n` more bytes ahead of a run of them: a hint, which a sink that does not grow
     /// ignores.
@@ -84,23 +95,18 @@ pub trait Sink {
 }
 
 /// Storage that grows: it takes every write.
-impl Sink for alloc::vec::Vec<u8> {
+impl Sink for Vec<u8> {
+    type Refusal = Infallible;
+
     #[inline]
-    fn put(&mut self, bytes: &[u8]) -> Result<(), Full> {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Infallible> {
         self.extend_from_slice(bytes);
         Ok(())
     }
 
     #[inline]
-    fn put_each(&mut self, n: usize, byte: impl Fn(u32) -> u8) -> Result<(), Full> {
-        // `n` is at most `VARINT_MAX`.
-        self.extend((0..n as u32).map(byte));
-        Ok(())
-    }
-
-    #[inline]
     fn reserve(&mut self, n: usize) {
-        alloc::vec::Vec::reserve(self, n);
+        Vec::reserve(self, n);
     }
 }
 
@@ -125,6 +131,8 @@ impl<'a> Lent<'a> {
 }
 
 impl Sink for Lent<'_> {
+    type Refusal = Full;
+
     fn put(&mut self, bytes: &[u8]) -> Result<(), Full> {
         let end = self
             .len
@@ -137,18 +145,167 @@ impl Sink for Lent<'_> {
     }
 }
 
+/// Storage that keeps nothing and counts what it is given: how many bytes a value's encoding
+/// takes, found without writing it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measure {
+    bytes: usize,
+}
+
+impl Measure {
+    /// A count of nothing yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The bytes given so far.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+impl Sink for Measure {
+    type Refusal = Infallible;
+
+    #[inline]
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Infallible> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        Ok(())
+    }
+}
+
+/// What storage under a [`Quota`] refuses: a write past the quota, or what the storage under it
+/// refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaExceeded<R> {
+    /// The write would pass the quota of this many bytes: nothing of it was written.
+    Past {
+        /// The quota, in bytes.
+        quota: usize,
+    },
+    /// The storage under the quota refused the write.
+    Inner(R),
+}
+
+impl<R: fmt::Display> fmt::Display for QuotaExceeded<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Past { quota } => write!(f, "the write passes the quota of {quota} bytes"),
+            Self::Inner(refusal) => refusal.fmt(f),
+        }
+    }
+}
+
+/// Storage held to a quota: it takes at most the quota's bytes from when it was made, and a write
+/// past them is refused whole. The quota is a property of the storage, so the refusal is in its
+/// type ([`QuotaExceeded`]) and nothing of it is kept in the serializer.
+#[derive(Debug)]
+pub struct Quota<S> {
+    inner: S,
+    quota: Option<usize>,
+    taken: usize,
+}
+
+impl<S> Quota<S> {
+    /// `inner` held to `quota` bytes.
+    pub fn new(inner: S, quota: usize) -> Self {
+        Self {
+            inner,
+            quota: Some(quota),
+            taken: 0,
+        }
+    }
+
+    /// `inner` under no quota: it refuses only what `inner` refuses.
+    pub fn unbounded(inner: S) -> Self {
+        Self {
+            inner,
+            quota: None,
+            taken: 0,
+        }
+    }
+
+    /// `inner` under the build's quota (`SERIALIZE_QUOTA_BYTES`); unbounded where the build states
+    /// none, every preset's.
+    pub fn of_build(inner: S) -> Self {
+        match crate::caps::SERIALIZE_QUOTA_BYTES {
+            0 => Self::unbounded(inner),
+            quota => Self::new(inner, quota),
+        }
+    }
+
+    /// The quota, in bytes; none for an unbounded one.
+    pub fn quota(&self) -> Option<usize> {
+        self.quota
+    }
+
+    /// The bytes still to be taken before the quota; none for an unbounded one.
+    pub fn room(&self) -> Option<usize> {
+        self.quota.map(|quota| quota.saturating_sub(self.taken))
+    }
+
+    /// The storage under the quota.
+    pub fn get_ref(&self) -> &S {
+        &self.inner
+    }
+
+    /// The storage under the quota, the quota let go.
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+}
+
+impl<S: Sink> Sink for Quota<S> {
+    type Refusal = QuotaExceeded<S::Refusal>;
+
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Self::Refusal> {
+        let taken = self.taken.saturating_add(bytes.len());
+        if let Some(quota) = self.quota.filter(|quota| taken > *quota) {
+            return Err(QuotaExceeded::Past { quota });
+        }
+        self.inner.put(bytes).map_err(QuotaExceeded::Inner)?;
+        self.taken = taken;
+        Ok(())
+    }
+
+    /// No more than the quota leaves is reserved: a run's length is the payload's word, and the
+    /// quota is what bounds it.
+    #[inline]
+    fn reserve(&mut self, n: usize) {
+        self.inner
+            .reserve(self.room().map_or(n, |room| n.min(room)));
+    }
+}
+
 /// Where the format's bytes are read from.
 pub trait Source {
+    /// The bytes left to read.
+    fn remaining(&self) -> usize;
+
     /// Copy as many of the bytes left as fit into `buf`, from the cursor, without moving it; how
     /// many were copied.
     fn peek(&mut self, buf: &mut [u8]) -> usize;
 
     /// Move the cursor past `n` of the bytes a [`peek`](Self::peek) showed.
     fn advance(&mut self, n: usize);
+
+    /// Fill `buf` from the cursor and move past it, or, where fewer bytes are left, take nothing
+    /// and leave the cursor where it was.
+    fn take(&mut self, buf: &mut [u8]) -> bool {
+        if self.peek(buf) < buf.len() {
+            return false;
+        }
+        self.advance(buf.len());
+        true
+    }
 }
 
 /// A slice read from its start, the slice moving past what was read.
 impl Source for &[u8] {
+    fn remaining(&self) -> usize {
+        self.len()
+    }
+
     fn peek(&mut self, buf: &mut [u8]) -> usize {
         let n = buf.len().min(self.len());
         buf[..n].copy_from_slice(&self[..n]);
@@ -163,13 +320,13 @@ impl Source for &[u8] {
 
 /// A number the format writes in a fixed width, least significant byte first.
 pub trait FixedWidth: Copy {
-    /// The bytes it takes.
+    /// The bytes it takes, at most [`FIXED_MAX`].
     const WIDTH: usize;
 
-    /// Write it into `sink`, whole or not at all.
-    fn put<S: Sink>(self, sink: &mut S) -> Result<(), Full>;
+    /// Its bytes into `out`, which is [`WIDTH`](Self::WIDTH) bytes long.
+    fn encode(self, out: &mut [u8]);
 
-    /// Read it from the first [`WIDTH`](Self::WIDTH) bytes of `bytes`; none where there are
+    /// The value of the first [`WIDTH`](Self::WIDTH) bytes of `bytes`; none where there are
     /// fewer.
     fn read(bytes: &[u8]) -> Option<Self>;
 }
@@ -183,10 +340,13 @@ macro_rules! fixed_by_documents {
             const WIDTH: usize = core::mem::size_of::<$ty>();
 
             #[inline]
-            fn put<S: Sink>(self, sink: &mut S) -> Result<(), Full> {
+            fn encode(self, out: &mut [u8]) {
                 let to: fn($ty) -> $bits = $to;
                 let bits = to(self);
-                sink.put_each(Self::WIDTH, |k| format::$byte::$byte(bits, k))
+                // `k` runs below the width.
+                for (k, b) in out.iter_mut().enumerate() {
+                    *b = format::$byte::$byte(bits, k as u32);
+                }
             }
 
             #[inline]
@@ -229,8 +389,8 @@ macro_rules! fixed_by_hand {
             const WIDTH: usize = core::mem::size_of::<$ty>();
 
             #[inline]
-            fn put<S: Sink>(self, sink: &mut S) -> Result<(), Full> {
-                sink.put(&self.to_le_bytes())
+            fn encode(self, out: &mut [u8]) {
+                out.copy_from_slice(&self.to_le_bytes());
             }
 
             #[inline]
@@ -243,22 +403,94 @@ macro_rules! fixed_by_hand {
 }
 fixed_by_hand!(i128, u128);
 
-/// Read one fixed-width number from `source` and move past it; none, and the cursor where it was,
-/// where fewer bytes than its width are left.
-pub fn take_fixed<T: FixedWidth, R: Source>(source: &mut R) -> Option<T> {
-    let mut window = [0u8; FIXED_MAX];
-    let n = source.peek(&mut window[..T::WIDTH]);
-    let value = T::read(&window[..n])?;
-    source.advance(T::WIDTH);
-    Some(value)
+/// Write one fixed-width number into `sink`, in one write.
+#[inline]
+pub fn put_fixed<T: FixedWidth, S: Sink>(value: T, sink: &mut S) -> Result<(), S::Refusal> {
+    let mut bytes = [0u8; FIXED_MAX];
+    let bytes = &mut bytes[..T::WIDTH];
+    value.encode(bytes);
+    sink.put(bytes)
 }
 
-/// Write `value` as the format's `VarInt`, canonical LEB128, whole or not at all.
-pub fn put_varint<S: Sink>(sink: &mut S, value: u64) -> Result<(), Full> {
+/// Write a run of fixed-width numbers into `sink`: each value's bytes one after the other,
+/// gathered in blocks of [`RUN_BLOCK_BYTES`].
+#[inline]
+pub fn put_run<T: FixedWidth, S: Sink>(run: &[T], sink: &mut S) -> Result<(), S::Refusal> {
+    put_run_in::<RUN_BLOCK_BYTES, T, S>(run, sink)
+}
+
+/// [`put_run`] in blocks of `BLOCK` bytes, at least [`FIXED_MAX`]: one write to the storage per
+/// block. A refusal leaves the blocks before it written.
+pub fn put_run_in<const BLOCK: usize, T: FixedWidth, S: Sink>(
+    run: &[T],
+    sink: &mut S,
+) -> Result<(), S::Refusal> {
+    const { assert!(BLOCK >= FIXED_MAX, "a block holds the widest number") };
+    sink.reserve(run.len().saturating_mul(T::WIDTH));
+    let mut block = [0u8; BLOCK];
+    for values in run.chunks(BLOCK / T::WIDTH) {
+        let bytes = &mut block[..values.len() * T::WIDTH];
+        for (value, out) in values.iter().zip(bytes.chunks_exact_mut(T::WIDTH)) {
+            value.encode(out);
+        }
+        sink.put(bytes)?;
+    }
+    Ok(())
+}
+
+/// Read one fixed-width number from `source` and move past it; none, and the cursor where it was,
+/// where fewer bytes than its width are left.
+#[inline]
+pub fn take_fixed<T: FixedWidth, R: Source>(source: &mut R) -> Option<T> {
+    let mut bytes = [0u8; FIXED_MAX];
+    let bytes = &mut bytes[..T::WIDTH];
+    if !source.take(bytes) {
+        return None;
+    }
+    T::read(bytes)
+}
+
+/// Read a run of `out.len()` fixed-width numbers from `source` into `out`, taken in blocks of
+/// [`RUN_BLOCK_BYTES`]; none, and the cursor where it was, where fewer bytes than the run's are
+/// left.
+#[inline]
+pub fn take_run<T: FixedWidth, R: Source>(source: &mut R, out: &mut [T]) -> Option<()> {
+    take_run_in::<RUN_BLOCK_BYTES, T, R>(source, out)
+}
+
+/// [`take_run`] in blocks of `BLOCK` bytes, at least [`FIXED_MAX`].
+pub fn take_run_in<const BLOCK: usize, T: FixedWidth, R: Source>(
+    source: &mut R,
+    out: &mut [T],
+) -> Option<()> {
+    const { assert!(BLOCK >= FIXED_MAX, "a block holds the widest number") };
+    if source.remaining() < out.len().checked_mul(T::WIDTH)? {
+        return None;
+    }
+    let mut block = [0u8; BLOCK];
+    for values in out.chunks_mut(BLOCK / T::WIDTH) {
+        let bytes = &mut block[..values.len() * T::WIDTH];
+        // The whole run is there: a block is never short.
+        if !source.take(bytes) {
+            return None;
+        }
+        for (value, b) in values.iter_mut().zip(bytes.chunks_exact(T::WIDTH)) {
+            *value = T::read(b)?;
+        }
+    }
+    Some(())
+}
+
+/// Write `value` as the format's `VarInt`, canonical LEB128, in one write.
+pub fn put_varint<S: Sink>(sink: &mut S, value: u64) -> Result<(), S::Refusal> {
+    let mut bytes = [0u8; VARINT_MAX];
+    // At most `VARINT_MAX`, the bound of `serde_leb128_length`.
     let n = format::serde_leb128_length::serde_leb128_length(value) as usize;
-    sink.put_each(n, |k| {
-        format::serde_leb128_byte::serde_leb128_byte(value, k)
-    })
+    let bytes = &mut bytes[..n.min(VARINT_MAX)];
+    for (k, b) in bytes.iter_mut().enumerate() {
+        *b = format::serde_leb128_byte::serde_leb128_byte(value, k as u32);
+    }
+    sink.put(bytes)
 }
 
 /// The value of the `VarInt` at the start of `bytes` and how many bytes it took; none where it is
@@ -292,17 +524,16 @@ pub fn bool_of(byte: u8) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec::Vec;
 
-    /// Lent storage takes what fits and refuses a write past its end whole, a gathered run too.
+    /// Lent storage takes what fits and refuses a write past its end whole.
     #[test]
     fn lent_storage_refuses_a_write_past_its_end_whole() {
         let mut storage = [0u8; 5];
         let mut sink = Lent::new(&mut storage);
-        assert_eq!(0x0201u16.put(&mut sink), Ok(()));
+        assert_eq!(put_fixed(0x0201u16, &mut sink), Ok(()));
         assert_eq!(sink.written(), [0x01, 0x02]);
         // Four more do not fit in the three left: nothing of them is written.
-        assert_eq!(0x0605_0403u32.put(&mut sink), Err(Full));
+        assert_eq!(put_fixed(0x0605_0403u32, &mut sink), Err(Full));
         assert_eq!(sink.written(), [0x01, 0x02]);
         assert_eq!(put_varint(&mut sink, 300), Ok(()));
         assert_eq!(sink.written(), [0x01, 0x02, 0xac, 0x02]);
@@ -312,22 +543,106 @@ mod tests {
         assert_eq!(sink.put(&[]), Ok(()));
     }
 
-    /// Every sink writes the same bytes: what a `Vec` takes, lent storage of room enough takes.
+    /// A quota is the storage's: a write past it is refused whole and named with the quota, one the
+    /// storage under it refuses is named as that storage's, and it reserves no more than it has room
+    /// for.
     #[test]
-    fn a_vec_and_lent_storage_take_the_same_bytes() {
+    fn a_quota_refuses_a_write_past_it_whole() {
+        let mut sink = Quota::new(Vec::new(), 3);
+        assert_eq!(sink.room(), Some(3));
+        assert_eq!(sink.put(&[1, 2]), Ok(()));
+        assert_eq!(sink.put(&[3, 4]), Err(QuotaExceeded::Past { quota: 3 }));
+        assert_eq!(sink.get_ref().as_slice(), [1, 2]);
+        assert_eq!(sink.room(), Some(1));
+        sink.reserve(usize::MAX);
+        assert!(sink.get_ref().capacity() < 64);
+        assert_eq!(sink.put(&[3]), Ok(()));
+        assert_eq!(sink.put(&[]), Ok(()));
+        assert_eq!(sink.put(&[4]), Err(QuotaExceeded::Past { quota: 3 }));
+        assert_eq!(sink.into_inner(), [1, 2, 3]);
+
+        let mut storage = [0u8; 2];
+        let mut lent = Quota::new(Lent::new(&mut storage), 8);
+        assert_eq!(put_fixed(1u32, &mut lent), Err(QuotaExceeded::Inner(Full)));
+        assert_eq!(lent.room(), Some(8));
+
+        let mut unbounded = Quota::unbounded(Measure::new());
+        assert_eq!(unbounded.room(), None);
+        assert_eq!(put_run(&[0u64; 100], &mut unbounded), Ok(()));
+        assert_eq!(unbounded.get_ref().bytes(), 800);
+        // Every preset states no quota.
+        assert_eq!(Quota::of_build(Vec::<u8>::new()).quota(), None);
+    }
+
+    /// A run is its values' bytes one after the other, at any block, for every width; read back
+    /// at any block it is the run again, and a source shorter than the run gives nothing and keeps
+    /// its cursor.
+    #[test]
+    fn a_run_is_its_values_bytes_at_any_block() {
+        fn check<T: FixedWidth + PartialEq + core::fmt::Debug + Default>(make: fn(usize) -> T) {
+            let run: Vec<T> = (0..300).map(make).collect();
+            let mut each = Vec::new();
+            for v in &run {
+                let Ok(()) = put_fixed(*v, &mut each);
+            }
+            let mut small = Vec::new();
+            let Ok(()) = put_run_in::<FIXED_MAX, T, _>(&run, &mut small);
+            let mut large = Vec::new();
+            let Ok(()) = put_run_in::<4096, T, _>(&run, &mut large);
+            let mut chosen = Vec::new();
+            let Ok(()) = put_run(&run, &mut chosen);
+            assert_eq!(small, each);
+            assert_eq!(large, each);
+            assert_eq!(chosen, each);
+            let mut back = alloc::vec![T::default(); run.len()];
+            let mut source: &[u8] = &each;
+            assert_eq!(
+                take_run_in::<FIXED_MAX, T, _>(&mut source, &mut back),
+                Some(())
+            );
+            assert_eq!(back, run);
+            assert!(source.is_empty());
+            let mut source: &[u8] = &each;
+            assert_eq!(take_run(&mut source, &mut back), Some(()));
+            assert_eq!(back, run);
+            let mut short: &[u8] = &each[..each.len() - 1];
+            assert_eq!(take_run(&mut short, &mut back), None);
+            assert_eq!(short.len(), each.len() - 1);
+        }
+        check::<u8>(|i| i as u8);
+        check::<i8>(|i| (i as i8).wrapping_neg());
+        check::<u16>(|i| (i * 251) as u16);
+        check::<i16>(|i| -(i as i16) * 97);
+        check::<u32>(|i| (i as u32).wrapping_mul(0x9E37_79B9));
+        check::<i32>(|i| -(i as i32) * 65_537);
+        check::<u64>(|i| (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        check::<i64>(|i| (-(i as i64)) << 40);
+        check::<u128>(|i| ((i as u128) << 100) | i as u128);
+        check::<i128>(|i| (-(i as i128)) << 90);
+        check::<f32>(|i| i as f32 / 3.0);
+        check::<f64>(|i| -(i as f64) / 7.0);
+    }
+
+    /// Every sink writes the same bytes: what a `Vec` takes, lent storage of room enough takes, and
+    /// a measure counts them.
+    #[test]
+    fn a_vec_lent_storage_and_a_measure_take_the_same_bytes() {
+        fn write_all<S: Sink>(sink: &mut S) -> Result<(), S::Refusal> {
+            put_fixed(-2i16, sink)?;
+            put_fixed(1.0f32, sink)?;
+            put_fixed(u128::MAX, sink)?;
+            put_varint(sink, u64::MAX)?;
+            sink.put(&[bool_byte(true)])
+        }
         let mut grown = Vec::new();
+        let Ok(()) = write_all(&mut grown);
         let mut storage = [0u8; 64];
         let mut lent = Lent::new(&mut storage);
-        fn write_all<S: Sink>(sink: &mut S) {
-            assert_eq!((-2i16).put(sink), Ok(()));
-            assert_eq!(1.0f32.put(sink), Ok(()));
-            assert_eq!(u128::MAX.put(sink), Ok(()));
-            assert_eq!(put_varint(sink, u64::MAX), Ok(()));
-            assert_eq!(sink.put(&[bool_byte(true)]), Ok(()));
-        }
-        write_all(&mut grown);
-        write_all(&mut lent);
+        assert_eq!(write_all(&mut lent), Ok(()));
         assert_eq!(lent.written(), grown.as_slice());
+        let mut measure = Measure::new();
+        let Ok(()) = write_all(&mut measure);
+        assert_eq!(measure.bytes(), grown.len());
         assert_eq!(grown.len(), 2 + 4 + 16 + 10 + 1);
     }
 
@@ -335,9 +650,9 @@ mod tests {
     #[test]
     fn a_slice_source_reads_back_and_keeps_its_cursor_on_a_refusal() {
         let mut bytes = Vec::new();
-        let _ = (-2i16).put(&mut bytes);
-        let _ = put_varint(&mut bytes, 300);
-        let _ = u128::MAX.put(&mut bytes);
+        let Ok(()) = put_fixed(-2i16, &mut bytes);
+        let Ok(()) = put_varint(&mut bytes, 300);
+        let Ok(()) = put_fixed(u128::MAX, &mut bytes);
         bytes.push(bool_byte(false));
         bytes.push(2);
         let mut source: &[u8] = &bytes;
@@ -346,7 +661,7 @@ mod tests {
         assert_eq!(take_fixed::<u128, _>(&mut source), Some(u128::MAX));
         // Two bytes left: no u32 is there, and the cursor stays.
         assert_eq!(take_fixed::<u32, _>(&mut source), None);
-        assert_eq!(source.len(), 2);
+        assert_eq!(source.remaining(), 2);
         assert_eq!(bool_of(source[0]), Some(false));
         assert_eq!(bool_of(source[1]), None);
         let mut cut: &[u8] = &[0x80];

@@ -64,8 +64,11 @@ the storage policy axis (owner, 2026-11-27):
 - **AP preset: storage that grows.** The serializer's buffer grows on use. A build may declare a
   quota, a limit of `deploy/wz-config.toml` added with the code; past it the write is refused and
   counted, as wz's other limits are.
-- **One door below both.** The session core's door is a fallible write into the storage the
-  preset gives (`serialize_into`, added with the code); the MCU form and the AP form call it alike.
+- **One door below both.** `Serialize` writes into any storage (`serde_format::Sink`), and what
+  a storage refuses is in its type: storage that grows refuses nothing (`Infallible`), lent
+  storage refuses a write past its end (`Lent`, `Full`), and a quota is a storage over another
+  (`Quota`, refusing `QuotaExceeded`). `serialize_into` writes a value under a quota whole or not
+  at all, measuring it under the quota first; the MCU form and the AP form call it alike.
 - **The upstream preset declares no quota.** Its `z_serialize(&T) -> ZBytes` keeps upstream's
   signature and never fails, as upstream's does not: the preset's quota is unbounded by default,
   and only a build that declares one sees `serialize_into` refuse. A failure to grow is then the
