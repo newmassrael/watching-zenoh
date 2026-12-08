@@ -1,6 +1,6 @@
 # The read of a face stops for room, at the record that owes it
 
-Status: design, 2026-12-08. Branch `zcrash-1208`. Decided with the coordinator by message
+Status: implemented, 2026-12-08. Branch `zcrash-1208`. Decided with the coordinator by message
 (direction B, rulings D1 and D2). The red test is
 `tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
 (`crates/wz-capi-coop`).
@@ -40,15 +40,15 @@ Both originals answer in the task that reads, and both block it until the transm
 
 The cooperative engine reads every face and runs every timer on one thread, so a reader that
 blocked for one link's room would stop all of them. What stops here is the READ OF ONE LINK,
-not a thread: the decided deviation (`docs/upstream-parity.md`, 4).
+not a thread: the decided deviation (`docs/upstream-parity.md`, section 7).
 
 ## 3. Invariants
 
 1. An answer owed (a reply, a Final) is never dropped or refused silently.
 2. The reader never blocks the engine. With no room, only the read of that link stops, at the
    record that owes, and goes on from there when the room comes back. Other faces and links run.
-3. A reply a callback makes on the reader that its link has no room for is held in its query's
-   row, of fixed size; the read of that link stays stopped until what is held is sent.
+3. A reply a callback makes on the reader that its link has no room for is held, in a store of
+   fixed size named by its query; the read of that link stays stopped until what is held is sent.
 4. A read stopped past `wait_before_close` is settled by the expiry policy, as upstream
    settles a mutual fill. The rule for a put from the reader (`reader_room.rs`) is unchanged.
 
@@ -61,8 +61,8 @@ A unit (a batch) is walked a record at a time. The hand of a face's read answers
 next record, and the stream link keeps the batch where it lies (`SessionDatagramLink::keep`)
 with the transport's resume point (`UnicastRx::resumes_datagram`: the unit's offset and the next
 record's), the mechanism a read that runs out of delivery room already uses. While the face owes,
-its read takes no unit (`FaceRx::take_held` answers `false` and `holds_input` is `false`),
-and its told facts carry `waits_for_room`. Its wait is for ROOM ALONE (`LinkWait::room`), not
+its walk takes no unit (it is served alone when its own time comes, and otherwise only its facts
+are told), and its told facts carry `waits_for_room` with `holds_input` `false`. Its wait is for ROOM ALONE (`LinkWait::room`), not
 for input: input it will not read would wake a level wait at once, a spin. A face that waits for
 room goes to no owner thread and to no kept set, as one waiting for a receive buffer does not.
 When the step finds room, it writes what the link owes, then sends the held replies and Finals,
@@ -71,9 +71,11 @@ and the read goes on from the kept batch.
 ### The held rows
 
 - A Final the link had no room for stays in its query's row (stage `Unsent`), as now.
-- A reply a callback makes on the reader with no room is written into its query's row: a fixed
-  store laid out at the open from the session's arena, `MAX_PENDING_REPLIES` replies of
-  `MAX_REPLY_PAYLOAD_BYTES` and their head. The row's Final leaves after its held replies. A reply
+- A reply a callback makes on the reader with no room is written whole, as the network message its
+  link is handed, into a fixed store made in the engine's place at the open
+  (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): `MAX_PENDING_REPLIES` replies of
+  `MAX_REPLY_PAYLOAD_BYTES` and their head, each named by its query (link generation, request id,
+  place). The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
   past the store is refused to the callback with an explicit error and counted (ruling D2); a
   program that answers more on the reader takes the query and answers it outside the callback,
   where a send may wait.
@@ -84,7 +86,8 @@ and the read goes on from the kept batch.
 
 ### The expiry
 
-A face records when its read stopped. Past `wait_before_close` the session's
+A face records when its read stopped (`DirectFace::owed_since_us`), and its walk is due again
+when the wait ends. Past `wait_before_close` (never past the lease) the session's
 `tx-expiry-keeps-session` policy settles it as a blocking message's expiry: off, the link is
 closed, as zenoh closes the transport; on, what the face holds is dropped, counted, and the read
 goes on.
