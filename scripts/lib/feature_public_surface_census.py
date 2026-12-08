@@ -462,17 +462,14 @@ ABI_MACRO_CALL = re.compile(
 #: non-dev edges. Empty means no library consumes it at all.
 TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-codecs-test-support": frozenset(),
-    # `wz-integration-tests` (a `publish = false` library) became a consumer
-    # through a normal edge when `PortReservation` began drawing its numbers
-    # from `bind_unautoselected`, so that the child reservations and `free_port`
-    # share one picker; `wz-host-interop-tests` reaches it through that library.
-    # Both are test-only crates and the predicate above holds them.
-    "wz-runtime-tokio-test-support": frozenset(
-        {"wz-e2e-harness", "wz-integration-tests", "wz-host-interop-tests"}
-    ),
+    "wz-runtime-tokio-test-support": frozenset({"wz-e2e-harness"}),
     # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
     # naming no engine; that crate re-exports them through a normal edge, so its closure is
-    # this one's too, and it is a test-only crate the predicate above holds.
+    # this one's too, and it is a test-only crate the predicate above holds. `wz-integration-tests`
+    # (a `publish = false` library) consumes it through a normal edge: `PortReservation` draws
+    # its numbers from `bind_unautoselected`, so that the child reservations and `free_port`
+    # share one picker; `wz-host-interop-tests` reaches it through that library. Both are
+    # test-only crates and the predicate above holds them.
     "wz-host-test-support": frozenset(
         {
             "wz-runtime-tokio-test-support",
