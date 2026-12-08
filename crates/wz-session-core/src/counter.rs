@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The router's witnesses: counts that rise as it works, readable from any thread.
+//! Witnesses: counts that rise as a node works, readable from any thread.
 //!
 //! The router counted with `Cell<usize>`, which is right while one task drives every face and wrong
 //! the moment two do: a `Cell` is not `Sync`, so the forwarder that holds one cannot be shared, and
 //! `x.set(x.get() + 1)` from two threads loses an increment (read, read, write, write). The counters
 //! are the first thing the data path writes that cannot live under a read lock, so each is its own
-//! atomic (`docs/router-task-per-face.md`, phase 1). The route memo's count of what it computed
-//! (`route_cache`) is the same kind of witness and uses the same type, which is why this is a module
-//! of the crate and not of the forwarder.
+//! atomic (`docs/router-task-per-face.md`, phase 1). The route memo's count of what it computed and
+//! the serialization codec's count of the values its quota refused are the same kind of witness and
+//! use the same type, which is why it lives here, below both, and the router names it from here.
 //!
 //! `Relaxed` throughout, and that is the whole of the memory-ordering argument: a counter publishes
 //! nothing. No other data is made visible by reading it, no decision is taken on its value that

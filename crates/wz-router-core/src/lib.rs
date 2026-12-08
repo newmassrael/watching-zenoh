@@ -61,9 +61,10 @@ pub mod tick;
 pub mod face_io;
 
 // The router's witnesses and the route memo's: counts that rise and are read from any thread,
-// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1).
+// each an atomic with `Relaxed` ordering (`docs/router-task-per-face.md`, phase 1). The type is the
+// session core's, which its codec counts with too.
 #[cfg(feature = "routing-peer")]
-pub mod counter;
+pub use wz_session_core::counter;
 
 // A persistent hash map (a hash array mapped trie with path copying), so that a copy of the
 // router's tables shares its stores and a write copies only the path it changes

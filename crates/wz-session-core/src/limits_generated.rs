@@ -1291,6 +1291,28 @@ const _: LimitDomain = AppLinkQueueBytes::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type AppLinkQueueBytesHeld = Limited<AppLinkQueueBytes, { AppLinkQueueBytes::HELD }>;
 
+/// `SERIALIZE_QUOTA_BYTES`: The most bytes one value of the serialization format may take,
+/// written by the fallible door of the codec (`serialize_into`): a value whose encoding
+/// would pass it is refused before its first byte past the quota is written, and counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SerializeQuotaBytes;
+
+impl LimitSpec for SerializeQuotaBytes {
+    type Value = usize;
+    const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
+    const DRIVEN: Option<Driven> = None;
+    const READ_FROM_SNAPSHOT: bool = false;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain =
+        LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: usize = caps::SERIALIZE_QUOTA_BYTES;
+}
+
+const _: LimitDomain = SerializeQuotaBytes::DOMAIN;
+
+/// How `SERIALIZE_QUOTA_BYTES` is held: in no byte when its domain is one value.
+pub type SerializeQuotaBytesHeld = Limited<SerializeQuotaBytes, { SerializeQuotaBytes::HELD }>;
+
 /// `EVENT_RING_SLOTS`: How many event records the node's event ring holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventRingSlots;
@@ -1901,6 +1923,7 @@ impl SessionLimits {
         limits.keep(&QueryAttachmentMaxBytesHeld::build_default());
         limits.keep(&PicoTxQueueSizeHeld::build_default());
         limits.keep(&AppLinkQueueBytesHeld::build_default());
+        limits.keep(&SerializeQuotaBytesHeld::build_default());
         limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&ReplayDepthMaxHeld::build_default());
         limits.keep(&InstanceKeyFieldsHeld::build_default());
@@ -2876,6 +2899,23 @@ impl SessionLimits {
         Ok(())
     }
 
+    /// `SERIALIZE_QUOTA_BYTES` as this snapshot holds it.
+    pub const fn serialize_quota_bytes(&self) -> usize {
+        self.serialize_quota_bytes_held().get()
+    }
+
+    /// `SERIALIZE_QUOTA_BYTES` as the snapshot keeps it, for a machine that keeps the value beside
+    /// its own state: in no byte where the build allows one value.
+    pub const fn serialize_quota_bytes_held(&self) -> SerializeQuotaBytesHeld {
+        self.limit()
+    }
+
+    /// Selects `SERIALIZE_QUOTA_BYTES`, when the build's domain holds `value`.
+    pub fn select_serialize_quota_bytes(&mut self, value: usize) -> Result<(), OutsideLimitDomain> {
+        self.keep(&SerializeQuotaBytesHeld::select(value)?);
+        Ok(())
+    }
+
     /// `E2E_SENDER_SLOTS` as this snapshot holds it.
     pub const fn e2e_sender_slots(&self) -> Quota {
         self.e2e_sender_slots_held().get()
@@ -3582,8 +3622,14 @@ unsafe impl LimitField<SessionLimits> for AppLinkQueueBytes {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for E2eSenderSlots {
+unsafe impl LimitField<SessionLimits> for SerializeQuotaBytes {
     const WORD: usize = word_after::<AppLinkQueueBytes, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for E2eSenderSlots {
+    const WORD: usize = word_after::<SerializeQuotaBytes, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3701,7 +3747,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 71;
+pub const SESSION_LIMIT_COUNT: usize = 72;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3758,6 +3804,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "QUERY_ATTACHMENT_MAX_BYTES",
     "PICO_TX_QUEUE_SIZE",
     "APP_LINK_QUEUE_BYTES",
+    "SERIALIZE_QUOTA_BYTES",
     "E2E_SENDER_SLOTS",
     "REPLAY_DEPTH_MAX",
     "INSTANCE_KEY_FIELDS",
@@ -3834,6 +3881,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<QueryAttachmentMaxBytes>(),
     LimitEntry::of::<PicoTxQueueSize>(),
     LimitEntry::of::<AppLinkQueueBytes>(),
+    LimitEntry::of::<SerializeQuotaBytes>(),
     LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<ReplayDepthMax>(),
     LimitEntry::of::<InstanceKeyFields>(),

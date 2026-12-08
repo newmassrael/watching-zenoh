@@ -6103,6 +6103,31 @@ derived = true
 reason = "zenoh-pico reads a link into one buffer of one batch and queues nothing in front of it (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`). The preset holds the least the bound is, one batch of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES at their presets with the two bytes of a stream's length before it: the most the session reads of a link at once and the most a writer that cannot wait hands over. A link's storage, taken at its open, is that and one datagram's head and locator."
 
 [[limit]]
+id = "SERIALIZE_QUOTA_BYTES"
+kconfig = "WZ_LIMIT_SERIALIZE_QUOTA_BYTES"
+kind = "parameter"
+range = [0, 4294967295]
+default = 0
+storage = "quota"
+scope = "message"
+binding_heap = "open"
+binding_fixed = "none"
+read = "build"
+wire = "none"
+help = '''
+The most bytes one value of the serialization format may take, written by the
+fallible door of the codec (`serialize_into`): a value whose encoding would pass
+it is refused before its first byte past the quota is written, and counted. 0
+states no quota, so every write fits, as in upstream's codec, whose
+`z_serialize` fails on no value; every preset states none. A build that serializes
+values a peer or the program does not bound states one.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: upstream's serialization grows without a bound, which a quota of 0 keeps."
+
+[[limit]]
 id = "EVENT_RING_SLOTS"
 kconfig = "WZ_LIMIT_EVENT_RING_SLOTS"
 kind = "parameter"
