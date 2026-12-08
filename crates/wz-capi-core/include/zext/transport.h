@@ -224,7 +224,10 @@ typedef uint32_t zext_datagram_facts_t;
  * program's header declares it, and the table is read no further (THE SIZE
  * OF A TABLE, below). datagram_facts, optional, is what the program hands
  * with every group datagram, 0 (none) in a table built before it: with a fact
- * stated, a group datagram handed without it is refused with Z_EINVAL. */
+ * stated, a group datagram handed without it is refused with Z_EINVAL.
+ * reserved is 0: it holds the bytes a 64-bit target would leave as padding
+ * after datagram_facts, so every byte of the table is a member the library
+ * reads, and a table that sets it is refused (ZEXT_ERR_UNSUPPORTED). */
 typedef struct zext_transport_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -238,6 +241,7 @@ typedef struct zext_transport_t {
   void (ZEXT_CALL *drained)(void *context, zext_link_t link);
   void (ZEXT_CALL *drop)(void *context);
   zext_datagram_facts_t datagram_facts; /* ZEXT_DATAGRAM_FACT_*, or 0 */
+  uint32_t reserved;                    /* zero */
 } zext_transport_t;
 
 typedef struct zext_owned_transport_t {
@@ -250,12 +254,27 @@ typedef struct zext_moved_transport_t {
   zext_owned_transport_t _this;
 } zext_moved_transport_t;
 
+/* What the program hands with one datagram: the locator it came from, the
+ * address it was sent to ("udp/<group>:<port>", SEVERAL GROUPS) and the
+ * interface it arrived on, named as the program reads #iface=; each
+ * NUL-terminated, or NULL. Sized by the program as every zext struct is:
+ * struct_size first, sizeof(zext_datagram_meta_t) when written; its base
+ * ends after source, and destination and iface read as NULL past a shorter
+ * struct_size. iface is not named interface, which a Windows SDK header
+ * defines as a macro. */
+typedef struct zext_datagram_meta_t {
+  size_t struct_size;
+  const char *source;      /* required on a group link */
+  const char *destination; /* or NULL */
+  const char *iface;       /* or NULL */
+} zext_datagram_meta_t;
+
 /* A transport over the calls in transport, which is copied. this_ holds the
  * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or transport,
  * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
  * of close, or a datagram_facts bit no ZEXT_DATAGRAM_FACT_* names;
- * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
- * whose bytes past it are not all zero.
+ * ZEXT_ERR_UNSUPPORTED for a reserved that is not 0, or for a struct_size past
+ * this library's table whose bytes past it are not all zero.
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
  * zext_time_base_t) is read no further than its struct_size; a call past it
@@ -291,21 +310,6 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_transport_received(const zext_loaned_transport_t *transport,
                         zext_link_t link, const uint8_t *data, size_t len,
                         const char *source);
-
-/* What the program hands with one datagram: the locator it came from, the
- * address it was sent to ("udp/<group>:<port>", SEVERAL GROUPS) and the
- * interface it arrived on, named as the program reads #iface=; each
- * NUL-terminated, or NULL. Sized by the program as every zext struct is:
- * struct_size first, sizeof(zext_datagram_meta_t) when written; its base
- * ends after source, and destination and iface read as NULL past a shorter
- * struct_size. iface is not named interface, which a Windows SDK header
- * defines as a macro. */
-typedef struct zext_datagram_meta_t {
-  size_t struct_size;
-  const char *source;      /* required on a group link */
-  const char *destination; /* or NULL */
-  const char *iface;       /* or NULL */
-} zext_datagram_meta_t;
 
 /* zext_transport_received with what meta (read no further than its
  * struct_size) hands beside the bytes. On a group link a datagram with a

@@ -1051,6 +1051,7 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) {
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: 0,
+        reserved: 0,
     };
     pipe.transports.make(side.index(), &calls);
 }
