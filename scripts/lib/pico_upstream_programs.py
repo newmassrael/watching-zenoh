@@ -94,7 +94,8 @@ latency pair plays as two peers on one link and no router, the way its querier c
 THE TLS LINK is played where the library's header states it (`ZEXT_FEATURE_LINK_TLS`; zenoh-pico's own
 switch is 0 in every header of wz, `tls_guard`): the two TLS examples against a router that also
 listens on tls/ with the material they carry (`inline_pems`), the TLS configuration test alone, with
-the crypto library of the vendored Mbed TLS beside it for its own call of Mbed TLS (`vendored_crypto`),
+the crypto library of the vendored Mbed TLS beside it for its own call of Mbed TLS (`vendored_crypto`;
+a build of it that fails leaves that test NOT-MEASURED, `provide_crypto`),
 and the cases of `tls_verify.sh` and of `routed.sh`'s TLS arm, with the certificates their text makes
 with openssl. zenoh-pico's control has the link where its build does: on Linux over the Mbed TLS 3 of
 `scripts/install-mbedtls.sh` (`--mbedtls`), and on Windows, where its port has none, not at all, so
@@ -188,8 +189,12 @@ One verdict line per scenario and library (`pico-upstream on <host> <width>: <id
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
 when that is set, with the tail of each process's output (or of the compiler's, for a program that
 did not build) under a line that is not PASS. Exit 0 every
-scenario passed on the library or is NOT-CARRIED, 1 one failed or was not measured, 2 a refusal (an
-input that is not what it claims, or a build that did not happen).
+scenario passed on the library or is NOT-CARRIED and at least one passed, so a run that played
+nothing, or whose every scenario its host is declared not to carry, is no pass; 1 one failed or was
+not measured, or none passed; 2 a refusal (an input that is not what it claims, or a build every
+scenario needs that did not happen). A build only some scenarios need (the Mbed TLS crypto library
+beside the TLS configuration test, `provide_crypto`) that does not happen refuses nothing: those
+scenarios are NOT-MEASURED with its reason, and the rest are judged.
 """
 
 from __future__ import annotations
@@ -2114,8 +2119,10 @@ class Library:
     # value handed in the place of another would read as the build's state.
     _: KW_ONLY
     # The Mbed TLS crypto library a program that calls Mbed TLS itself is built with beside it (None:
-    # no such program is built against it).
+    # no such program is built against it), and why it is not there where its build did not happen
+    # (`provide_crypto`), which the line of each scenario that needed it says.
     crypto: Crypto | None = None
+    crypto_missing: str = ""
     # Its threading arm, as its header states it (`header_multi_thread`).
     multi: bool = True
     # The pico switches its header states on (`wz_config.pico_flag_states`).
@@ -3122,6 +3129,19 @@ def control_library(label: str, includes: list[pathlib.Path], link: list[str], r
                    multi=header_multi_thread(header, "zenoh-pico's config.h"))
 
 
+def provide_crypto(lib: Library, build: Callable[[], Crypto], where: str) -> None:
+    """The Mbed TLS crypto library `build` makes, beside `lib`. It serves the one program that calls
+    Mbed TLS itself, so a build that does not happen is that program's and not the run's: `lib.crypto`
+    stays None with the refusal kept as why (`Library.crypto_missing`), each scenario that starts the
+    program is NOT-MEASURED with it, and every other scenario is played and judged."""
+    try:
+        lib.crypto = build()
+    except Refusal as err:
+        lib.crypto, lib.crypto_missing = None, str(err)
+        say(f"pico-upstream on {where}: no Mbed TLS crypto library beside {lib.label} ({err}); the scenarios "
+            "of a program that calls Mbed TLS itself are not measured, and the rest play")
+
+
 def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
     """The crypto library of the Mbed TLS the library vendors (`vendor/mbedtls` over
     `vendor/tf-psa-crypto`, as `crates/wz-tls-mbedtls/build.rs` builds it, at their default
@@ -4066,8 +4086,10 @@ class Runner:
             self.built[key] = done
             return done
         if program.crypto and self.libs[letter].crypto is None:
+            missing = self.libs[letter].crypto_missing
             done = Built(None, f"{program.path} calls Mbed TLS itself, and no Mbed TLS crypto library is built "
-                               f"beside {self.libs[letter].label}", measured=False)
+                               f"beside {self.libs[letter].label}" + (f" ({missing})" if missing else ""),
+                         measured=False)
             self.built[key] = done
             return done
         compiled = self.host.compile(program, self.libs[letter], work)
@@ -4390,7 +4412,7 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
                           f"library its {ARM_WORDS[subject.multi]} one")
         if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
                for _, proc in order_of(sc)):
-            subject.crypto = vendored_crypto(host, scratch)
+            provide_crypto(subject, lambda: vendored_crypto(host, scratch), f"{host.name} {host.width}")
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
                         library_group_batch(wz_config.load_decl(), values), args.until)
         tally = runner.tally(scenarios)
@@ -4798,6 +4820,29 @@ def selftest() -> int:
                    and f"--- {carried.subject.program} against {label}" in out.getvalue()
                    and "cl line 5\n" not in out.getvalue(), (got, runner.lines, out.getvalue()))
     expect("a compiler that printed nothing is said so", compiler_said("t.c", "w", " \n").endswith("printed nothing"))
+    # Red if a crypto build that fails refuses the whole run, or leaves its program's line without why.
+    def no_crypto() -> Crypto:
+        raise Refusal("the vendored Mbed TLS did not build")
+
+    unbuilt = Library(LIBRARY, "w", [], [], [])
+    summary_was = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            provide_crypto(unbuilt, no_crypto, "linux x86_64")
+    finally:
+        if summary_was is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary_was
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        tls_config = Uncompiled(False, pathlib.Path(tmp))
+        tls_config.libs[LIBRARY] = unbuilt
+        lacking = tls_config.build("tests/z_tls_config_test.c", LIBRARY)
+    expect("a crypto build that fails leaves the program that calls Mbed TLS unbuilt, not measured, and says why",
+           unbuilt.crypto is None and lacking.exe is None and not lacking.measured
+           and "the vendored Mbed TLS did not build" in lacking.why, (unbuilt.crypto_missing, lacking))
+    built_crypto = Library(LIBRARY, "w", [], [], [])
+    provide_crypto(built_crypto, lambda: Crypto([pathlib.Path("inc")], ["tfpsacrypto.lib"]), "linux x86_64")
+    expect("a crypto build that happens is kept beside the library",
+           built_crypto.crypto is not None and built_crypto.crypto_missing == "", built_crypto)
     # Red if a host without a compiler fails the library, or plays anything. Its lines are said, and a
     # selftest run in a hosted step does not write them to that step's summary.
     summary_was = os.environ.pop("GITHUB_STEP_SUMMARY", None)
