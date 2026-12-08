@@ -47,7 +47,7 @@ text = '''
 id = "zext_link_address_family_t"
 source = "78f8cf52022966e2"
 text = '''
-그룹 바인딩 주소의 주소 체계(IPv4 또는 IPv6)입니다(zext_link_address_t).
+그룹 바인딩 주소의 주소 체계입니다(zext_link_address_t).
 '''
 
 [[entry]]
