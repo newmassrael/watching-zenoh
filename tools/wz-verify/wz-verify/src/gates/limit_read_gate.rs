@@ -111,11 +111,6 @@ pub const ALLOWED: &[Site] = &[
         "a refusal read with its endpoint's text prints the text cut to a LocatorText row of the session's endpoints, whose length is the build's MAX_LOCATOR_LEN, so one refused for its length reads as the part of it a row holds",
     ),
     Site::new(
-        "crates/wz-session-core/src/round.rs",
-        "_",
-        "a build-time assertion on the storage the constant sizes: a record names its callbacks by a u32",
-    ),
-    Site::new(
         "crates/wz-runtime-coop/src/faces.rs",
         "ENDPOINT_TEXT_ROWS",
         "a constant that sizes the rows of either role's endpoint texts, the larger of the build's two bounds; a session's config holds each role to its own count",

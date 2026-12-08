@@ -100,15 +100,45 @@ fn holds_flag(tree: &Tree, id: usize) -> bool {
     }
 }
 
+/// An `add_argument` call one of whose positional arguments `reads` holds.
+fn adds_argument(tree: &Tree, id: usize, reads: impl Fn(usize) -> bool) -> bool {
+    matches!(tree.kind(id), K::Call { func, args, .. }
+        if matches!(tree.kind(*func), K::Attribute { attr, .. } if attr == "add_argument")
+            && args.iter().any(|&a| reads(a)))
+}
+
+/// A loop over a literal holding the constant whose body adds its variable as an argument
+/// (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`): the same reading
+/// as an `add_argument` per flag, written once.
+fn adds_each_flag(tree: &Tree, id: usize) -> bool {
+    let K::For {
+        target,
+        iter,
+        body,
+        is_async: false,
+        ..
+    } = tree.kind(id)
+    else {
+        return false;
+    };
+    let K::Name { id: name, .. } = tree.kind(*target) else {
+        return false;
+    };
+    let is_target = |arg: usize| matches!(tree.kind(arg), K::Name { id, .. } if id == name);
+    holds_flag(tree, *iter)
+        && body.iter().any(|&stmt| {
+            tree.walk(stmt)
+                .into_iter()
+                .any(|inner| adds_argument(tree, inner, is_target))
+        })
+}
+
 /// The shapes of `ARMS` in which a tree reads the constant.
 fn arms_in(tree: &Tree) -> Vec<&'static str> {
     let mut found = Vec::new();
     for node in tree.walk(tree.root) {
         let arm = match tree.kind(node) {
-            K::Call { func, args, .. }
-                if matches!(tree.kind(*func), K::Attribute { attr, .. } if attr == "add_argument")
-                    && args.iter().any(|&a| is_flag(tree, a)) =>
-            {
+            _ if adds_argument(tree, node, |a| is_flag(tree, a)) || adds_each_flag(tree, node) => {
                 "argparse"
             }
             K::Compare {
@@ -226,6 +256,14 @@ fn fixture_sources() -> Vec<(String, String)> {
             "p.add_argument(\"--selftest\", action=\"store_true\")\n",
         ),
         (
+            "scripts/lib/a_loop.py",
+            "for flag in (\"--selftest\", \"--check\"):\n    p.add_argument(flag, action=\"store_true\")\n",
+        ),
+        (
+            "scripts/lib/a_loop_other.py",
+            "for flag in (\"--selftest\", \"--check\"):\n    p.add_argument(other, action=\"store_true\")\n",
+        ),
+        (
             "scripts/lib/a_in.py",
             "import sys\nif \"--selftest\" in sys.argv:\n    pass\n",
         ),
@@ -269,6 +307,7 @@ fn population_rows() -> Vec<(&'static str, bool)> {
     };
     let shapes: Vec<Option<Arm>> = [
         "scripts/lib/a_argparse.py",
+        "scripts/lib/a_loop.py",
         "scripts/lib/a_in.py",
         "scripts/lib/a_list.py",
         "scripts/lib/a_dispatch.py",
@@ -289,17 +328,20 @@ fn population_rows() -> Vec<(&'static str, bool)> {
                     "scripts/lib/a_dispatch.py",
                     "scripts/lib/a_in.py",
                     "scripts/lib/a_list.py",
+                    "scripts/lib/a_loop.py",
                     "scripts/lib/a_match.py",
                 ],
         ),
         (
-            "the constant in no shape this reads is a finding, never skipped",
-            unread == ["scripts/lib/a_passes.py"],
+            "the constant in no shape this reads is a finding, never skipped, and a loop over it \
+             that adds another name reads no flag",
+            unread == ["scripts/lib/a_loop_other.py", "scripts/lib/a_passes.py"],
         ),
         (
             "the shapes are named",
             shapes
                 == [
+                    Some(Arm::Read("argparse")),
                     Some(Arm::Read("argparse")),
                     Some(Arm::Read("compare")),
                     Some(Arm::Read("compare")),
