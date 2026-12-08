@@ -1,5 +1,6 @@
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
+# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
+# section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script

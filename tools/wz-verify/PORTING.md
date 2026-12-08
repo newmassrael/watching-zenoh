@@ -364,7 +364,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `publish_selector_paths` |  |  |  |  |  | git | wired |
 | `python_floor_lint` |  |  | yes | TOML |  |  | not |
 | `python_selftest_determinism` |  |  |  |  |  | git | not |
-| `python_selftest_layer_gate` |  |  |  |  |  | git | not |
+| `python_selftest_layer_gate` |  |  |  |  |  | git | wired |
 | `qemu_guest_clock_gate` | yes |  |  | MD |  | .rs text, git | wired |
 | `reason_citation_gate` |  |  |  | JSON | yes | .rs text, git | not |
 | `reason_review_pin_gate` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML (via), JSON, MD | via depth_axis_census, upstream_citation_anchor_gate, ... | .rs text, git, cargo (via), ELF tools (via) | not |

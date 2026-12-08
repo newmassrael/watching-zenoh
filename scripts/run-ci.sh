@@ -2567,8 +2567,8 @@ layer_c0_test_discipline() {
     # reaches no wall clock, process, socket, thread of its own or unseeded randomness, through
     # its own functions or the scripts/lib modules it imports, unless its row of
     # docs/deterministic-tests/python-system-layer.tsv declares it with a reason.
-    _runci_leg python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --selftest
-    _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- python3 scripts/lib/python_selftest_layer_gate.py --check
+    _runci_leg python_selftest_layer_gate.selftest -- bash scripts/wz-verify.sh python_selftest_layer_gate --selftest
+    _runci_leg python_selftest_layer_gate --after python_selftest_layer_gate.selftest -- bash scripts/wz-verify.sh python_selftest_layer_gate --check
     # Every Python selftest run twice (section 9) is Layer C0det, judged once a night.
     # The completeness scoreboard (docs/completeness-scoreboard.md): four criteria by which wz is
     # held to be more complete than zenoh-pico, each a figure read from the gate or the lane that

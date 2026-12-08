@@ -807,8 +807,9 @@ Rust test module is (sections 4 and 5).
 - the host's randomness: the functions of `random`, `random.Random()` built with no seed (one
   the test seeds is its own), `secrets`, `os.urandom`, `uuid.uuid1`, `uuid.uuid4`.
 
-`scripts/lib/python_selftest_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
-at the lowest, standard library only, a read by `ast` with nothing run:
+`tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs`, run as
+`scripts/wz-verify.sh python_selftest_layer_gate` with `--check`, `--selftest` or `--rows`, a
+read of each script's syntax tree with nothing run:
 
 - **Population**, derived: every tracked `.py` file below `scripts/` with a selftest entry: a
   top-level function named `selftest` or `_selftest`; what the `--selftest` branch of `main` or
@@ -818,11 +819,14 @@ at the lowest, standard library only, a read by `ast` with nothing run:
 - **Reach**, derived: from the entries, a call whose dotted name, every import alias resolved
   (`import subprocess as sp`, `from time import sleep`), is one of a source's. The read follows,
   to a fixed point, what each unit it reaches names: a function or class of its own file, a
-  method by its name (of its own file or of a file it imports), and a function or class of a
-  module it imports from its own directory or from `scripts/lib` (`from m import f`, `import m`
-  then `m.f`, `from m import *`). A class reaches what its body and its dunder methods call; a
-  file reached runs its top level; a name a function binds itself hides its file's item of that
-  name. Each source a script reaches carries the trail from an entry to the call, and the finding
+  method of its own file or of a file it imports, and a function or class of a module it imports
+  from its own directory or from `scripts/lib` (`from m import f`, `import m` then `m.f`,
+  `from m import *`). A method call is read by the method's name and reaches that method of each
+  class of the file the reach has named (through a call, a base or a value), one it inherits
+  included. A class reaches what its body and its dunder methods call; a file reached runs its
+  top level; a name a function binds itself hides its file's item of that name; in a file that
+  postpones its annotations (`from __future__ import annotations`), what an annotation names is
+  no reach. Each source a script reaches carries the trail from an entry to the call, and the finding
   of a script with no row prints it.
 - **Table**: `docs/deterministic-tests/python-system-layer.tsv`, a header (`path`, `kind`,
   `sources`, `reason`) and one row per system-layer script. `pending`: owed the split of its
@@ -845,19 +849,21 @@ at the lowest, standard library only, a read by `ast` with nothing run:
   `scripts/lib` by name, by module and by star, a method of the file and of an imported class, a
   dunder method, a subclass of a thread class, the `--selftest` branch of `main`, a mode table
   and the `__main__` block, an imported module's top level, a `test_*` function, an import from
-  the file's own directory, a generator built with no seed; and, held to reach nothing, the
+  the file's own directory, a generator built with no seed, a method of a class named after the
+  call, an inherited method, an annotation the file evaluates; and, held to reach nothing, the
   CONTROL (a selftest that calls no source, its source in a comment and a string, the other
   branch of `main` naming one), a nested function hiding the file's function of its name, an
-  imported function that reaches nothing, and a seeded generator. Against a table that declares
+  imported function that reaches nothing, a seeded generator, a method of a class nothing names
+  and a postponed annotation. Against a table that declares
   them it is green; each finding above is driven from it, and an empty population and a table of
   no row are each refused.
 
 What the read does not see: a dynamic call (`getattr`, a function looked up in a table built at
 run time, `importlib`), `exec` and `eval`; a source bound to a plain name by assignment or handed
 on as a value and called under another name; a read of the environment; a write to the file
-system; the code of `main` outside its `--selftest` branch. A method is joined by its name alone,
-so a method of the same name on another type joins it too: the read errs to reaching, and a
-`pending` row it gives is the review's to confirm.
+system; the code of `main` outside its `--selftest` branch. A method call is joined by its name to every
+named class of its file that has the method, so a method of the same name on another named class
+joins it too: the read errs to reaching, and a `pending` row it gives is the review's to confirm.
 
 ## 11. What the system-layer modules keep
 
