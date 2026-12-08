@@ -138,6 +138,9 @@ _GUARD_CALL = re.compile(r"""_runci_guarded_test\s+("[^"]*"|'[^']*'|\S+)\s+(\S+)
 # a match: an unescaped one is a fixture of libtest's output, which parsers of it test against.
 _PASSED_COUNT = re.compile(r"ok\\{0,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w+\}?)\s+passed")
 _PASSED_COUNT_PY = re.compile(r"ok\\{1,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w+\}?|\{\w+\})\s+passed")
+# A count of libtest's listing (`grep -c ': test'`) held equal to a positive number written by hand.
+# A count of none says the build has no such test, which no listing of names can say.
+_LISTED_COUNT = re.compile(r"""grep\s+-c\s+["']?:\s*test\$?["']?\s*\)\s*["']?\s*(?:==?|-eq)\s*["']?0*[1-9]""")
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +575,9 @@ def guard_findings(path: str, text: str) -> list[str]:
             if _COUNT_ARG.match(m.group(2)):
                 out.append(f"{path}:{n}: _runci_guarded_test is given a count ({m.group(2)}); the "
                            "leg is judged by the names its harness lists (scripts/lib/test_sets.py)")
+        if not path.endswith(".py") and _LISTED_COUNT.search(code):
+            out.append(f"{path}:{n}: a listing's tests are counted against a number; run the command "
+                       "through _runci_guarded_test, which holds it to the names it lists")
         if passed_count.search(code):
             out.append(f"{path}:{n}: a libtest summary is matched for a number of passed tests; run "
                        "the command through _runci_guarded_test, which judges the names it lists")
@@ -928,10 +934,14 @@ def selftest() -> int:
              f"    # the old {count} C1g 3 cargo test, in prose\n"
              "    grep -qE '^test result: ok\\. 2 passed' <<<\"$out\"\n"
              "    grep -q '^test result: ok. 1 passed' log\n"
-             f"    n=\"$({_SUMMARY_READER_NAME} <<<\"$out\")\"\n")
+             f"    n=\"$({_SUMMARY_READER_NAME} <<<\"$out\")\"\n"
+             "    && test \"$(cargo test -p a -- --list 2>/dev/null | grep -c ': test')\" = \"5\" \\\n"
+             "    && test \"$(cargo test -p a -- --list | grep -c ': test')\" -eq 1 \\\n"
+             "    && test \"$(cargo test -p a -- --list 2>/dev/null | grep -c ': test')\" = \"0\")\n")
     found = guard_findings("x.sh", shell)
-    expect("a count before the command and a matched number of passed tests are refused",
-           [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11"], found)
+    expect("a count before the command, a matched number of passed tests and a listing counted "
+           "against a positive number are refused; a listing held to none is not",
+           [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11", "12", "13"], found)
     fixture = ('    OUT = "test result: ok. 2 passed; 0 failed"\n'
                "    PAT = r'^test result: ok\\. 2 passed'\n"
                "    PAT = f'^test result: ok\\\\. {n} passed'\n")

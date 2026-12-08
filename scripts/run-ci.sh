@@ -4392,11 +4392,11 @@ layer_c0_test_discipline() {
     # Item 861 -- its BINDGEN_FREE arm drives the same code over fixtures first.
     _runci_leg apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py --selftest
     _runci_leg apt_package_census --after apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py
-    # The other half of what the guard is for: a `cargo test <filter>` that
-    # asserts no count at all exits 0 having selected nothing, and the lane's
+    # A `cargo test <filter>` exits 0 having selected nothing, and the lane's
     # summed decline reading cannot see one zero-selecting leg beside legs that
-    # ran. Every filtered run is wrapped, counted by hand, or an exemption row
-    # with its reason; the rows only shrink. Read off this file, no build.
+    # ran. Every filtered run is wrapped in `_runci_guarded_test`, which holds it
+    # to the names its listing gives; there is no exemption. Read off this file,
+    # no build.
     _runci_leg unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --selftest
     _runci_leg unguarded_test_filter_lint --after unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --check
     # R2138 (unregistered open-debt item 224) — the CONFIG-KEY-to-FIXTURE gate.
@@ -7870,7 +7870,7 @@ layer_c1v_cargo_test_ws() {
 # `^test result: ok\. 3 passed` / `2 passed` count-guards (were bare). A unix
 # socket loopback needs no kernel module -> pure cargo, hostable.
 layer_c1aa_cargo_test_unixsock() {
-    (cd crates && cargo test -p wz-session-core --features alloc --lib locator --quiet) \
+    _runci_guarded_test "C1aa locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
         || return 1
     _runci_guarded_test C1aa cargo test -p wz-runtime-tokio --features transport-link-unixsock --lib unixsock_pipeline --quiet \
         || return 1
@@ -7932,11 +7932,16 @@ layer_c1aa_cargo_test_unixsock() {
 # the exact defect this round closed. `_runci_guarded_test` refuses 0 by
 # construction.
 layer_c1ab_cargo_test_vsock() {
+    _runci_guarded_test "C1ab locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
+        || return 1
+    _runci_guarded_test "C1ab vsock_pipeline" \
+        cargo test -p wz-runtime-tokio --features transport-link-vsock --lib vsock_pipeline --quiet \
+        || return 1
+    wz_test_args wz-runtime-tokio vsock_e2e || return 1
+    _runci_guarded_test "C1ab vsock_e2e" \
+        cargo test -p wz-runtime-tokio --features transport-link-vsock "${WZ_TEST_ARGS[@]}" --quiet \
+        || return 1
     (cd crates \
-        && cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        && cargo test -p wz-runtime-tokio --features transport-link-vsock --lib vsock_pipeline --quiet \
-        && wz_test_args wz-runtime-tokio vsock_e2e \
-        && cargo test -p wz-runtime-tokio --features transport-link-vsock "${WZ_TEST_ARGS[@]}" --quiet \
         && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-vsock --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-vsock --quiet -- -D warnings) \
         || return 1
@@ -8004,7 +8009,7 @@ layer_c1ab_cargo_test_vsock() {
 # hosted), and this whole lane is now HOSTED on ci.yml's feature-gates job (see
 # that step's comment for the never-hosted-gate rationale).
 layer_c1ac_cargo_test_quic() {
-    (cd crates && cargo test -p wz-session-core --features alloc --lib locator --quiet) \
+    _runci_guarded_test "C1ac locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
         || return 1
     wz_test_args wz-runtime-tokio quic_e2e
     # 5 -> 10, counted from the source: the file holds eleven tests and one of them is gated
@@ -8365,11 +8370,16 @@ layer_c1bc_cargo_test_mcast_qos() {
 #     every "binding to lo works" and "absent device gives ENODEV" test;
 #   - the multicast honor rides Layer M (it needs real group sockets), not here.
 layer_c1bd_locator_iface() {
+    _runci_guarded_test "C1bd locator" cargo test -p wz-session-core --lib locator::tests --quiet \
+        || return 1
+    _runci_guarded_test "C1bd link_interfaces" \
+        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-udp --lib link_interfaces --quiet \
+        || return 1
+    wz_test_args wz-runtime-tokio quic_e2e || return 1
+    _runci_guarded_test "C1bd quic_e2e" \
+        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet \
+        || return 1
     (cd crates \
-        && cargo test -p wz-session-core --lib locator::tests --quiet \
-        && cargo test -p wz-runtime-tokio --features locator-iface,transport-link-udp --lib link_interfaces --quiet \
-        && wz_test_args wz-runtime-tokio quic_e2e \
-        && cargo test -p wz-runtime-tokio --features locator-iface,transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet \
         && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-udp,transport-link-ws --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-tls --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-quic,transport-link-quic-datagram --quiet -- -D warnings \
@@ -10226,7 +10236,7 @@ layer_c1ai_cargo_test_liveliness_history() {
 # assertion, and it is what this commit's control reds again. The number is
 # what this exact command PRINTED (`test result: ok. 4 passed`).
 layer_c1aj_cargo_test_quic_datagram() {
-    (cd crates && cargo test -p wz-session-core --features alloc --lib locator --quiet) \
+    _runci_guarded_test "C1aj locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
         || return 1
     wz_test_args wz-runtime-tokio quic_datagram_e2e
     _runci_guarded_test C1aj cargo test -p wz-runtime-tokio --features transport-link-quic-datagram "${WZ_TEST_ARGS[@]}" --quiet \
@@ -10493,10 +10503,11 @@ layer_c1ak_cargo_test_transport_stats() {
 # success by silence" hazard, the exact reason that job exists), mirroring how y409
 # hosted C1w. The vsock twin C1ab stays local-only (out of y410 scope).
 layer_c1al_cargo_test_unixpipe() {
-    (cd crates \
-        && cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        && wz_test_args wz-runtime-tokio unixpipe_e2e \
-        && cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet) \
+    _runci_guarded_test "C1al locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
+        || return 1
+    wz_test_args wz-runtime-tokio unixpipe_e2e || return 1
+    _runci_guarded_test "C1al unixpipe_e2e" \
+        cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     wz_test_args wz-runtime-tokio link_endpoints_pairing
     _runci_guarded_test C1al cargo test -p wz-runtime-tokio --features transport-link-unixpipe "${WZ_TEST_ARGS[@]}" --quiet \
@@ -11751,7 +11762,7 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
 # (`tests::router_links`). tcp and a unixsock path are the family's own; udp, streamed quic and
 # quic datagrams are named, each a feature off by default there.
 layer_c1w_cargo_test_routing_accept() {
-    (cd crates && cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet) \
+    _runci_guarded_test "C1w accept_loop" cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet \
         || return 1
     _runci_guarded_test C1w cargo test -p wz-runtime-tokio --features routing-accept,transport-link-udp --lib mesh_accept_loop_holds_two_udp_peers --quiet \
         || return 1
@@ -12899,11 +12910,22 @@ layer_c1bi_cargo_test_pubsub_qos() {
     # `local-subscriber` puts `on` in the domain of its policy: without it a session the tests open as
     # zenoh's delivers none of its own puts to its own subscribers, as zenoh-pico's default build
     # does, which no leg here is about.
+    # The outer extensions are built in each arm: with the QoS atom, with neither atom, and with
+    # the express atom; each run is held to the names its listing gives.
+    local outer=push_build::tests::build_push_outer_extensions
+    _runci_guarded_test "C1bi outer extensions qos" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib "$outer" --quiet \
+        || return 1
+    _runci_guarded_test "C1bi outer extensions" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib "$outer" --quiet \
+        || return 1
+    _runci_guarded_test "C1bi outer extensions express" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib "$outer" --quiet \
+        || return 1
+    _runci_guarded_test "C1bi runtime qos" \
+        cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet \
+        || return 1
     (cd crates \
-        && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib push_build::tests::build_push_outer_extensions --quiet \
-        && test "$(cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib push_build::tests::build_push_outer_extensions -- --list 2>/dev/null | grep -c ': test')" = "1" \
-        && cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib push_build::tests::build_push_outer_extensions --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet \
         && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
 }
@@ -12970,9 +12992,11 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
         echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
         return 1
     fi
-    (cd crates \
-        && cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings) || return 1
+    _runci_guarded_test "C1bk pub_field" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet \
+        || return 1
+    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings) \
+        || return 1
     # R311y836 — the OFF arm of the consolidation RESOLUTION, which belongs in
     # this lane for the reason this lane's own header gives: the guard is
     # `not(feature = "query-consolidation")`-gated, `query-consolidation` is a
@@ -13012,16 +13036,24 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
 # each NEG runs in exactly one arm. The final arm omits all of them at once
 # and also clippy-gates that subset.
 layer_c1bj_cargo_test_loopback_metadata_gates() {
-    (cd crates \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-encoding,pubsub-source-info,pubsub-attachment,pubsub-qos --lib loopback_drops_ --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-timestamp,pubsub-source-info,pubsub-attachment,pubsub-qos --lib loopback_drops_ --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-timestamp,pubsub-encoding,pubsub-attachment,pubsub-qos --lib loopback_drops_ --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos --lib loopback_drops_ --quiet \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment --lib loopback_drops_ --quiet \
-        && test "$(cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --lib loopback_drops_ -- --list 2>/dev/null | grep -c ': test')" = "5" \
-        && cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --lib push_metadata_drops_qos --quiet \
-        && test "$(cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --lib push_metadata_drops_qos -- --list 2>/dev/null | grep -c ': test')" = "1" \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
+    local base=transport-unicast,codec-push,pubsub-put,pubsub-allow-loop arm
+    # Each metadata atom off in turn, then all of them off: the drops each build has are held to
+    # the names its listing gives.
+    for arm in \
+        pubsub-encoding,pubsub-source-info,pubsub-attachment,pubsub-qos \
+        pubsub-timestamp,pubsub-source-info,pubsub-attachment,pubsub-qos \
+        pubsub-timestamp,pubsub-encoding,pubsub-attachment,pubsub-qos \
+        pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-qos \
+        pubsub-timestamp,pubsub-encoding,pubsub-source-info,pubsub-attachment \
+        ""; do
+        _runci_guarded_test "C1bj loopback drops ${arm:-none}" \
+            cargo test -p wz-runtime-tokio --no-default-features --features "$base${arm:+,$arm}" --lib loopback_drops_ --quiet \
+            || return 1
+    done
+    _runci_guarded_test "C1bj push metadata drops qos" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$base" --lib push_metadata_drops_qos --quiet \
+        || return 1
+    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$base" --quiet -- -D warnings)
 }
 
 # ─── Layer C1e — cargo test -p wz-session-core (query dispatch plane) ──
@@ -13495,8 +13527,10 @@ layer_c1own_own_space_witnesses() {
     # compiled only there, so its witness pair would be in the source and never in
     # the executed list under the first leg alone, which `--executed` reads as a
     # witness that did not run.
-    if ! (cd crates && cargo test -p wz-session-core --features "$union" own_space) >"$log" 2>&1 ||
-        ! (cd crates && cargo test -p wz-session-core --features "$union,bounded-heapless" own_space) >>"$log" 2>&1; then
+    if ! _runci_guarded_test "C1own own_space" \
+            cargo test -p wz-session-core --features "$union" own_space >"$log" 2>&1 ||
+        ! _runci_guarded_test "C1own own_space bounded-heapless" \
+            cargo test -p wz-session-core --features "$union,bounded-heapless" own_space >>"$log" 2>&1; then
         cat "$log" >&2
         rm -f "$log"
         return 1
@@ -17212,8 +17246,8 @@ layer_c1bw_analyze_cli() {
     local codecs
     codecs=codec-init-body,codec-open-body,codec-close,codec-keep-alive
     codecs=$codecs,codec-frame,reassembly,codec-join,codec-scout,codec-hello
-    (cd crates && cargo test -p wz-session-core --features "$codecs" \
-        --lib kind_name --quiet) || {
+    _runci_guarded_test "C1bw kind_name" \
+        cargo test -p wz-session-core --features "$codecs" --lib kind_name --quiet || {
         echo "  C1bw FAIL: the kind_name pins do not pass with the codecs on"
         return 1; }
 
@@ -27672,18 +27706,19 @@ layer_e7b_router_connect_reconcile() {
         wz_router_hat_reconcile_dials_new_endpoint \
         wz_router_hat_reconcile_dedups_already_dialed \
         wz_router_hat_reconnect_redials_dropped_peer; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
-        (cd crates && cargo test -p wz-integration-tests \
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        _runci_guarded_test "E7b reconcile" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-            --exact "${WZ_TEST_PREFIX}$e7b_test") || return 1
+            --exact "${WZ_TEST_PREFIX}$e7b_test" || return 1
     done
     # NEGATIVE (feature OFF): --connect-after inert on the router-hat-router-only
     # binary (rebuilt here so it never shares the reconcile build).
     (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
-    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature
-    (cd crates && cargo test -p wz-integration-tests \
+    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature \
+        || return 1
+    _runci_guarded_test "E7b requires feature" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --exact --quiet) || return 1
+        -- --ignored --exact --quiet || return 1
 }
 
 # ─── Layer E7b2 — router-connect-reconcile: the connect list told over the WIRE ──
@@ -27746,11 +27781,11 @@ layer_e7b2_router_connect_add_over_the_wire() {
         wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire \
         wz_router_hat_config_key_write_is_denied_without_the_write_permit \
         wz_router_hat_config_key_delete_restores_the_default_over_the_wire; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
-        (cd crates && cargo test -p wz-integration-tests \
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        _runci_guarded_test "E7b2 connect add" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --test-threads=1 --quiet \
-            --exact "${WZ_TEST_PREFIX}$e7b2_test") || return 1
+            --exact "${WZ_TEST_PREFIX}$e7b2_test" || return 1
     done
 }
 
