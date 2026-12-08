@@ -427,16 +427,9 @@ pub mod uring_reactor;
 mod test_fixtures;
 
 // Open-debt item 776 — the door for a unit test whose fixture is ANOTHER workspace
-// member's cdylib (the example plugin and volume). Its absence is a skip unless the
+// member's cdylib (the example plugin). Its absence is a skip unless the
 // lane that builds it declares the fixture required; see the module docs.
-#[cfg(all(
-    test,
-    unix,
-    any(
-        feature = "plugin-dynamic-loading",
-        feature = "storage-mgr-dynamic-volume-loading"
-    )
-))]
+#[cfg(all(test, unix, feature = "plugin-dynamic-loading"))]
 mod built_fixture;
 
 // R311il — the `script_bind` module (the generic Lua `bind_unit` /
@@ -2328,14 +2321,6 @@ pub use wz_node_time::time_base;
 // profile without storage never compiles the driver.
 #[cfg(feature = "storage-backend")]
 pub mod storage_service;
-
-// R311y497 — the `storage-mgr-dynamic-volume-loading` atom (§5.24): a `dlopen`ed
-// storage `Volume` (`wz_storage::storage_volume::Volume`), the storage-side
-// twin of `plugin`. R311y256 deprecated this atom on an explicit CONDITION —
-// "if `plugin-dynamic-loading` is ever built, this returns with it" — which
-// R311y492 fired; see the module doc. AP/std/unix-only and opt-in.
-#[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
-pub mod dynamic_volume;
 
 // R311y69 — `ext-pubsub-advanced-cache` (§5.25): the publisher-side
 // sample ring + the `@adv` queryable answering `_sn` / `_max` recovery

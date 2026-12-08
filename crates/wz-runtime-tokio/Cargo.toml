@@ -343,6 +343,10 @@ adminspace-config-hotreload = [
     # (`wz_storage::storage_plugin_config`); `storage-mgr-multi-storage-host`
     # above already pulls the crate.
     "wz-storage/adminspace-config-hotreload",
+    # The volume a document declares is built by the builder every engine's host resolves
+    # volumes with.
+    "dep:wz-storage-volumes",
+    "wz-storage-volumes/adminspace-config-hotreload",
 ]
 # adminspace-router-linkstate (§5.23) — the ROUTER-tier admin introspection legs
 # (`@/<zid>/router/linkstate/{routers,peers}` petgraph-DOT + `.../route/successor/**`),
@@ -614,9 +618,14 @@ storage-backend = [
 # is usable end-to-end. Implies storage-backend.
 storage-history = ["storage-backend", "wz-storage/storage-history"]
 # `storage-backend-filesystem` (§5.24): the durable volume over a directory tree, a crate of its
-# own (`wz-storage-filesystem`) since it names no engine. This crate takes it for the `fs` backend
-# its storage manager builds by name (`storage_manager_service::build_volume`).
-storage-backend-filesystem = ["dep:wz-storage-filesystem"]
+# own (`wz-storage-filesystem`) since it names no engine. The `fs` backend a document or a
+# `volume-add` names resolves to it through `wz-storage-volumes`, and the manager's tests host a
+# storage on it.
+storage-backend-filesystem = [
+    "dep:wz-storage-filesystem",
+    "dep:wz-storage-volumes",
+    "wz-storage-volumes/storage-backend-filesystem",
+]
 # Round 311vm — storage-replication (§5.11 storage, replication driver). The
 # digest publisher/subscriber DRIVER (`storage_replication_service`). Forwards
 # the no_std kernel digest stack (wz-storage/storage-replication =
@@ -686,10 +695,9 @@ storage-mgr-garbage-collection = [
     "wz-storage/storage-mgr-garbage-collection",
     "storage-backend",
 ]
-# R311y497 — storage-mgr-dynamic-volume-loading (§5.24): the `dlopen`ed storage
-# Volume host (`dynamic_volume`), the storage-side twin of plugin-dynamic-loading.
-# Pulls the same `libloading` the plugin host does (both are optional, so a build
-# without either is byte-identical) plus the new `wz-volume-abi` contract crate.
+# R311y497 — storage-mgr-dynamic-volume-loading (§5.24): the storage volume loaded
+# from a library at run time, `wz-storage-volumes`' `dynamic_volume`, which every
+# engine's host resolves a declared library to. A forward.
 #
 # It pulls only the kernel SEAM (wz-storage's StorageBackend / Volume / StoredData /
 # StorageConfig), NOT the runtime
@@ -698,9 +706,9 @@ storage-mgr-garbage-collection = [
 # StorageService, its queryable or the pub/sub wire. A host that also wants to
 # SERVE the volume pulls the driver itself (preset-ap-full does).
 storage-mgr-dynamic-volume-loading = [
-    "dep:libloading",
-    "dep:wz-volume-abi",
     "dep:wz-storage",
+    "dep:wz-storage-volumes",
+    "wz-storage-volumes/storage-mgr-dynamic-volume-loading",
 ]
 # R311y106 — §5.21 routing-namespace active flip: forward the per-participant
 # keyexpr namespace decorator. The egress seam lives in this crate's unicast
@@ -1997,12 +2005,6 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 # R311y492 — the host<->plugin C ABI contract, linked here and, INDEPENDENTLY,
 # by every plugin cdylib. Optional + pulled only by `plugin-dynamic-loading`.
 wz-plugin-abi = { path = "../wz-plugin-abi", optional = true }
-# R311y497 — the host<->volume C ABI contract, linked here and, INDEPENDENTLY, by
-# every volume cdylib. Optional + pulled only by
-# `storage-mgr-dynamic-volume-loading`. A SEPARATE crate from wz-plugin-abi on
-# purpose: see that crate's manifest header for why one merged ABI would tie two
-# unrelated version numbers together.
-wz-volume-abi = { path = "../wz-volume-abi", optional = true }
 # The floor is the first release this tree builds with: `link_pipeline.rs` registers a duplicated
 # socket through `AsyncFd::register_with_interest`, which tokio added in 1.54.0 (backported to
 # 1.53.3 and 1.51.6). With "1" a graph that starts from an older lock, as Layer Z8 starts from
@@ -2183,6 +2185,9 @@ wz-auth = { path = "../wz-auth", optional = true }
 wz-storage = { path = "../wz-storage", optional = true }
 # The durable volume the `fs` backend names, pulled by `storage-backend-filesystem`.
 wz-storage-filesystem = { path = "../wz-storage-filesystem", optional = true }
+# The volume a backend's name or a declared volume resolves to, the same on either engine.
+# Optional, pulled by the features that forward to it.
+wz-storage-volumes = { path = "../wz-storage-volumes", optional = true }
 # The host's lock a hosted storage's data is shared under. wz-storage takes the platform naming no
 # host; this engine runs on one, so it names the host's. Pulled by `storage-backend`.
 wz-platform = { path = "../wz-platform", optional = true }

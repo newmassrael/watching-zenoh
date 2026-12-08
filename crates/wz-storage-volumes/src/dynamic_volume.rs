@@ -20,8 +20,8 @@
 //! [`DynamicVolume`] implements the same runtime-agnostic
 //! [`Volume`] trait
 //! [`MemoryVolume`](wz_storage::storage_volume::MemoryVolume) and
-//! `wz_storage_filesystem::FilesystemVolume` do, so
-//! `RuntimeStorageManager::register_volume` takes it with no change and every
+//! `wz_storage_filesystem::FilesystemVolume` do, so a manager's
+//! `register_volume` takes it with no change on either engine and every
 //! storage-manager feature above it — strip-prefix, the complete flag, GC,
 //! wildcard updates — composes over a loaded volume for free. A dynamic volume
 //! that needed its own registry would have made all of that conditional.
@@ -50,7 +50,7 @@
 //!
 //! ## Lifetime: `Arc<Library>`, not a leak
 //!
-//! `crate::plugin` leaks its registry because a plugin's effects (a thread it
+//! The tokio host's plugin module (`wz_runtime_tokio::plugin`) leaks its registry because a plugin's effects (a thread it
 //! spawned, a `&'static str` it returned) can outlive any handle the host holds,
 //! so there is no moment at which `dlclose` is provably safe. A volume is
 //! different in one specific way: every pointer into its library that the host
