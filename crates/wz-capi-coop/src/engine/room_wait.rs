@@ -26,8 +26,8 @@ const PROGRAM_SENDER: u64 = u64::MAX;
 /// `wait_before_close`, within the lease (`blocking_wait_us`), and under
 /// `tx-no-progress-deadline` no longer than its window with nothing of it leaving: the window is
 /// whole again after any pass in which something of the message left on any face, a fragment of
-/// a chain a face's link keeps for it or the leg of a face that took it, and the whole wait never
-/// is. A droppable one waits its `wait_before_drop`, extended for each fragment that left of such
+/// a chain a face's link keeps for it or the leg of a face whose link took it, never a face whose
+/// link is down, and the whole wait never is. A droppable one waits its `wait_before_drop`, extended for each fragment that left of such
 /// a chain (`PushDeadline::fragments_out`), as upstream's queue extends a droppable message's
 /// deadline for each fragment it pushed
 /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
@@ -70,9 +70,22 @@ impl SendWait {
         }
     }
 
-    /// A face's link took what was left of the send's leg.
-    pub(super) fn went_out(&self) {
-        self.left.set(true);
+    /// What a face's link made of a send of the message (`LegFate`), the link keeping `before`
+    /// fragments of the send's chain ahead of the send and `after` once it was made, read only of
+    /// a link that had no room: a link that took the leg is something of the message leaving, one
+    /// with no room is where the chain went on or did not, and one that took nothing, being down
+    /// or refusing the send, gives the window nothing back.
+    pub(super) fn answered(
+        &self,
+        fate: LegFate,
+        before: Option<usize>,
+        after: impl FnOnce() -> Option<usize>,
+    ) {
+        match fate {
+            LegFate::Took => self.left.set(true),
+            LegFate::NoRoom => self.kept(before, after()),
+            LegFate::TookNothing => {}
+        }
     }
 
     /// Whether something of the message left since the last reading, which this one ends.
@@ -495,7 +508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 #[cfg(test)]
 mod tests {
-    use super::{SendWait, Spending};
+    use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::session_init_params::TxQueueConf;
@@ -544,7 +557,7 @@ mod tests {
         );
     }
 
-    /// A face that took what was left of the send's leg while another still has no room is
+    /// A face whose link took what was left of the send's leg while another still has no room is
     /// something of the message leaving: the window is whole again. Red if only a kept chain's
     /// fragments count.
     #[test]
@@ -553,9 +566,42 @@ mod tests {
         let mut spending = windowed(&wait);
         spending.after_pass(400, &wait);
         assert_eq!(spending.left_us(), 110);
-        wait.went_out();
+        wait.answered(LegFate::Took, None, || None);
         spending.after_pass(450, &wait);
         assert_eq!(spending.left_us(), 500);
+    }
+
+    /// A face whose link is down took nothing of the leg, though the publish skips it as it passes
+    /// a face that took it (`leg_outcome`): the window is not given back, and the wait ends at it.
+    /// CONTROL: a face that took its leg on the same pass gives it back. Red if a send to a link
+    /// that is down reads as a leg taken.
+    #[test]
+    fn a_face_whose_link_is_down_gives_the_window_nothing_back() {
+        use wz_session_core::send_wire_error::SendWireError;
+        let wait = SendWait::of(false);
+        let mut spending = windowed(&wait);
+        let down = LegFate::of(&Err(SendWireError::TransportUnavailable));
+        assert_eq!(down, LegFate::TookNothing);
+        wait.answered(down, Some(4), || Some(4));
+        spending.after_pass(400, &wait);
+        assert_eq!(
+            spending.left_us(),
+            110,
+            "a link that is down gave nothing back"
+        );
+        wait.answered(down, None, || None);
+        spending.after_pass(510, &wait);
+        assert_eq!(spending.left_us(), 0, "the wait ends at its window");
+
+        let control = SendWait::of(false);
+        let mut taken = windowed(&control);
+        control.answered(LegFate::of(&Ok(())), None, || None);
+        taken.after_pass(400, &control);
+        assert_eq!(
+            taken.left_us(),
+            500,
+            "CONTROL: a leg taken gives the window back"
+        );
     }
 
     /// With nothing of the message leaving on any face, the wait ends at its window, the whole wait

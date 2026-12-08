@@ -404,3 +404,100 @@ fn a_droppable_put_beside_the_wait_loses_no_answered_blocking_put() {
         }
     });
 }
+
+/// Where the second face's peer accepts, beside the first stand-in's address.
+#[cfg(feature = "listen")]
+const SECOND_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+    7447,
+);
+
+/// A blocking put that leaves as a chain of fragments longer than a lane of two batches, on each
+/// face.
+#[cfg(feature = "listen")]
+static CHAIN: [u8; 8_000] = [b'c'; 8_000];
+
+/// How far into the put's wait the second face's peer reads one write: within the window.
+#[cfg(feature = "listen")]
+const SECOND_READS_AT_US: u64 = 300_000;
+
+/// Set `act` beside the first wait for room withheld at or past `at_us` of `clock`, by setting
+/// itself beside each wait before it.
+#[cfg(feature = "listen")]
+fn at_the_clock(clock: super::sim::SetClock, at_us: u64, act: impl FnOnce() + 'static) {
+    super::sim::beside_the_next_withheld_room(move || {
+        if clock.now_us() >= at_us {
+            act();
+        } else {
+            at_the_clock(clock, at_us, act);
+        }
+    });
+}
+
+/// A publisher with two faces, each a stream whose peer reads nothing, makes a blocking put that
+/// leaves as a chain on each, under a no-progress window. The first face's link took one write
+/// more before the put, so its chain is kept further than the second's; inside the window the
+/// second face's peer reads one write, and only the second face's chain goes on. The put is
+/// refused a whole window after that and not before, and before its whole wait is spent, the
+/// session kept. CONTROL: the second face's peer read its write within the put's wait. Turned red
+/// by a wait that reads the window off the furthest chain alone, or by a call site that does not
+/// tell the wait what its face's link made of the send (`SendWait::answered`), each of which ends
+/// the put at the window counted from its first wait.
+#[cfg(feature = "listen")]
+#[test]
+fn a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _first = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let _second = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+        let publisher = publisher(
+            &sim,
+            TxQueueConf {
+                sizes: [2; wz_session_core::qos::Priority::NUM],
+                batching: false,
+                ..keeping(Some(NO_PROGRESS_US))
+            },
+        );
+        publisher
+            .attach_face(&format!("tcp/{SECOND_AT}"))
+            .expect("the second stand-in is dialled");
+        sim.steps_until(&publisher, 0, "both faces to be up", || {
+            publisher.faces_up() == 2
+        });
+        sim.rest(&publisher);
+        sim.withhold_room(STAND_IN_AT);
+        sim.withhold_room(SECOND_AT);
+        super::sim::room_for_one_write(STAND_IN_AT);
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let read_at: Rc<RefCell<Option<u64>>> = Rc::default();
+        let into = Rc::clone(&read_at);
+        let at = clock.clone();
+        at_the_clock(clock.clone(), started + SECOND_READS_AT_US, move || {
+            super::sim::room_for_one_write(SECOND_AT);
+            *into.borrow_mut() = Some(at.now_us() - started);
+        });
+        let answer = publisher
+            .publish_on_wire_all(KEY, &WireKey::literal(), &CHAIN, &blocking())
+            .map(drop);
+        let took_us = clock.now_us() - started;
+        let read_us = read_at
+            .borrow_mut()
+            .take()
+            .expect("CONTROL: the second face's peer read a write within the put's wait");
+        assert_eq!(answer, Err(FanoutError::Expired), "took {took_us} us");
+        assert!(
+            took_us >= read_us + NO_PROGRESS_US,
+            "the put was refused after {took_us} us, less than a window after the second face \
+             went on at {read_us} us"
+        );
+        assert!(
+            took_us < CLOSE_WAIT_US,
+            "the put was refused after {took_us} us, its whole wait"
+        );
+        assert!(
+            !SessionDrive::is_closed(&*publisher),
+            "the policy closed the session"
+        );
+    });
+}
