@@ -276,7 +276,8 @@ raweth-transport = [
 link-udp = []
 # `scout` (`Z_FEATURE_SCOUTING`): `z_scout`, the one-shot survey of the group and the
 # `z_hello` family that reads its answers, and the lookup `z_open` runs when its config names no
-# locator. A scout needs no session: it turns the engine's window on, which is how a client finds
+# locator, which the engine's dial walk runs (`wz-capi-coop`'s `lookup-walk`), on the window's
+# sockets. A scout needs no session: it turns the engine's window on, which is how a client finds
 # a router. The
 # session's own scouting vocabulary is named because the plane reads the locator grammar and the
 # defaults from it. The window's sockets are the host's, one for each interface that can carry
@@ -288,6 +289,7 @@ scout = [
     "wz-session-core/codec-scout",
     "wz-session-core/codec-hello",
     "wz-capi-coop?/scout",
+    "wz-capi-coop?/lookup-walk",
 ]
 # `scout-mcu`: the same capability where the build has no host network (`Z_FEATURE_SCOUTING` in an
 # image): the window is one datagram socket of the stack the engine runs on, the Scout written to
@@ -300,6 +302,7 @@ scout-mcu = [
     "wz-session-core/codec-scout",
     "wz-session-core/codec-hello",
     "wz-capi-coop?/scout-datagram",
+    "wz-capi-coop?/lookup-walk",
 ]
 # `query`: `z_get` and the querier, the requesting end of a query: the engine asks a get and
 # watches whether a queryable matches. Every get and querier holds a

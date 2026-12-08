@@ -253,38 +253,50 @@ fn a_lookup_ends_at_the_first_answer() {
     assert_eq!(list.hellos().len(), 1, "the window stopped at the first");
 }
 
+/// The answers a window over one datagram socket of a stack hands over for `ask`, each Hello read
+/// into the buffer `buffer` lends: its zid's first byte and its locators, in the order delivered.
+fn datagram_answers(ask: ScoutAsk, buffer: &mut [u8]) -> Vec<(u8, Vec<String>)> {
+    let mut seen = Vec::new();
+    let delivered = crate::scout_datagram::run_scout::<host::UdpSocket, _>(
+        &host::Clock,
+        ask,
+        &mut table(),
+        buffer,
+        |hello| {
+            let (summary, locators) = read(hello);
+            seen.push((summary.zid[0], locators));
+        },
+    );
+    assert_eq!(
+        delivered,
+        seen.len(),
+        "the count is of the Hellos handed over"
+    );
+    seen
+}
+
 /// The window over one datagram socket of a stack (`scout_datagram`, zenoh-pico's on a platform with
 /// no interface iterator) asks once from a socket the stack binds, reads the responders' unicast
-/// Hellos back on it, and ends at the first for a lookup; a survey collects every answer.
+/// Hellos back on it, and hands each over after the window, the last responder first.
 #[test]
 fn the_window_over_one_datagram_socket_finds_who_answers() {
     let responder = Responder::start(vec![
         hello_datagram(0, &[0x11; 4], &["udp/10.0.0.1:7447"]),
         hello_datagram(1, &[0x22; 4], &["tcp/10.0.0.2:7447"]),
     ]);
-    let mut first_table = table();
-    let first = crate::scout_datagram::scout_first::<host::UdpSocket, _>(
-        &host::Clock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut first_table,
-        &mut [0u8; 2048],
-    )
-    .expect("the responder answered");
-    let (first, locators) = read(first);
-    assert_eq!(first.zid[0], 0x11);
-    assert_eq!(locators, ["udp/10.0.0.1:7447"]);
-
-    let mut seen = Vec::new();
-    let delivered = crate::scout_datagram::run_scout::<host::UdpSocket, _>(
-        &host::Clock,
+    let seen = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut table(),
         &mut [0u8; 2048],
-        |hello| seen.push(read(hello).0.zid[0]),
     );
-    assert_eq!(delivered, 2);
-    assert_eq!(seen, [0x22, 0x11], "after the window, last responder first");
-    assert_eq!(responder.scouts(), 2, "one Scout for each window");
+    assert_eq!(
+        seen,
+        [
+            (0x22, vec!["tcp/10.0.0.2:7447".to_owned()]),
+            (0x11, vec!["udp/10.0.0.1:7447".to_owned()]),
+        ],
+        "after the window, last responder first"
+    );
+    assert_eq!(responder.scouts(), 1, "one Scout for the window");
 }
 
 /// A window reads past a Hello's unknown mandatory extension only where its host asks (the
@@ -333,32 +345,23 @@ fn the_window_over_one_datagram_socket_asks_an_ipv6_responder() {
         vec![hello_datagram(1, &[0x66; 4], &["tcp/[::1]:7447"])],
     );
     assert!(responder.at.is_ipv6());
-    let mut first_table = table();
-    let first = crate::scout_datagram::scout_first::<host::UdpSocket, _>(
-        &host::Clock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut first_table,
+    let seen = datagram_answers(
+        ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut [0u8; 2048],
-    )
-    .expect("the IPv6 responder answered");
-    let (first, locators) = read(first);
-    assert_eq!(first.zid[0], 0x66);
-    assert_eq!(locators, ["tcp/[::1]:7447"]);
+    );
+    assert_eq!(seen, [(0x66, vec!["tcp/[::1]:7447".to_owned()])]);
     assert_eq!(responder.scouts(), 1);
 }
 
 /// A window over a datagram socket that nobody answers ends with nothing.
 #[test]
 fn the_window_over_one_datagram_socket_finds_nothing_when_nobody_answers() {
-    let mut none_table = table();
-    let none = crate::scout_datagram::scout_first::<host::UdpSocket, _>(
-        &host::Clock,
+    let seen = datagram_answers(
         // The discard port: nothing listens there on a test host.
         ask(SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), None, 100),
-        &mut none_table,
         &mut [0u8; 2048],
     );
-    assert!(none.is_none());
+    assert!(seen.is_empty());
 }
 
 /// A window nobody answers ends at its deadline with nothing, and says it asked once.
@@ -581,17 +584,6 @@ fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
         "a public window nobody answers runs to its deadline, ended within {} us",
         after - before
     );
-    assert!(scout_first::<host::UdpSocket, _>(
-        &host::Clock,
-        ask(
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 77)), 47_477),
-            Some([0x77; 16].into()),
-            100
-        ),
-        &mut table(),
-        &mut [0u8; 2048]
-    )
-    .is_none());
 }
 
 /// The Rust preset's window keeps zenoh's collection: it records every Hello, past what a table
@@ -710,23 +702,20 @@ fn a_window_reads_verdicts_only_where_its_host_asks() {
 #[test]
 fn the_window_reads_into_the_buffer_its_caller_lends() {
     let responder = Responder::start(vec![hello_datagram(1, &[0x55; 4], &["tcp/10.0.0.5:7447"])]);
-    let mut short_table = table();
-    let short = crate::scout_datagram::scout_first::<host::UdpSocket, _>(
-        &host::Clock,
+    let short = datagram_answers(
         ask(responder.at, Some([0xAA, 0xBB].into()), 300),
-        &mut short_table,
         &mut [0u8; 8],
     );
-    assert!(short.is_none(), "a Hello cut to the buffer is no Hello");
-    let mut whole_table = table();
-    let whole = crate::scout_datagram::scout_first::<host::UdpSocket, _>(
-        &host::Clock,
-        ask(responder.at, Some([0xAA, 0xBB].into()), 5_000),
-        &mut whole_table,
+    assert!(short.is_empty(), "a Hello cut to the buffer is no Hello");
+    let whole = datagram_answers(
+        ask(responder.at, Some([0xAA, 0xBB].into()), 300),
         &mut [0u8; 2048],
-    )
-    .expect("CONTROL: a buffer of the batch reads the whole Hello");
-    assert_eq!(read(whole).0.zid[0], 0x55);
+    );
+    assert_eq!(
+        whole.first().map(|(zid, _)| *zid),
+        Some(0x55),
+        "CONTROL: a buffer of the batch reads the whole Hello"
+    );
 }
 
 /// A survey asks again at the start of each window and lends each Hello of a role it asked for as

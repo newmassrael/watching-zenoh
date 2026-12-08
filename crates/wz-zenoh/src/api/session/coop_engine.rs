@@ -385,8 +385,6 @@ impl CoopSession {
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
-            // A client's lookup attaches the face to the node it finds (`scouted::start`).
-            found: None,
         };
         // The links are made of the plan's certificate material, which the engine's config does
         // not carry: material that cannot make a channel refuses the open here.
@@ -470,13 +468,7 @@ impl CoopSession {
             &policy,
             drive.engine_hold(),
         )
-        .map_err(|refused| match refused {
-            // A client that found no node fails its open in upstream's words (`bail!("timeout")`).
-            wz_capi_coop::scout::scouted::NotStarted::NoneFound(none) => zerror!("{none}"),
-            wz_capi_coop::scout::scouted::NotStarted::Thread(error) => {
-                zerror!("the session's scouting did not start: {error}")
-            }
-        })?;
+        .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -1331,6 +1323,16 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
     };
     match (error, scope.dialled, unbound) {
         (_, _, Some(unbound)) => unbound,
+        // A client whose lookup found no node within `scouting/timeout`, in upstream's words for
+        // it (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("timeout")`).
+        (
+            OpenError::Unreachable(EndpointRefusal {
+                why: Refusal::NoNodeFound,
+                ..
+            }),
+            _,
+            None,
+        ) => zerror!("timeout").into(),
         (OpenError::Unreachable(_), Some(peers), None) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }

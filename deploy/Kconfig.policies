@@ -2154,7 +2154,7 @@ config WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON
 
 config WZ_POLICY_LOOKUP_AFTER_LOSS
 	bool "lookup-after-loss"
-	default n
+	default y
 	help
 	  What a client that states no endpoint and found its node by scouting does once
 	  it loses that node. Off, as upstream, it stays open without a node and looks
@@ -2162,8 +2162,8 @@ config WZ_POLICY_LOOKUP_AFTER_LOSS
 	  node that answers, which may be another node than the one it lost; a locator
 	  it reached before is not dialled again for its own sake, so a node that moved
 	  is found where it answers now. The open's own lookup is the same either way.
-	  Only the cooperative engine looks again, and only in a build whose sessions
-	  hold a link beside the one they opened with; a build without it refuses on.
+	  Only the cooperative engine looks again, as the first dial of the walk its
+	  session starts again after the loss, over sockets its arena holds.
 	  Upstream: A client that found its node by scouting does not look for one again
 	  once it loses it: a lost session is dialled again only at the endpoints the
 	  config connects to (`zenoh/src/net/runtime/orchestrator.rs` @

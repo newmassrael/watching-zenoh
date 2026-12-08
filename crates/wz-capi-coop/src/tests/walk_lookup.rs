@@ -35,6 +35,11 @@ static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
 /// A client of the world that states nothing to dial and looks its node up, looking again after a
 /// loss where `after_loss`, its walk started again at once after a loss.
 fn looking(sim: &Sim, after_loss: bool) -> CoopConfig {
+    looking_as(sim, after_loss, false)
+}
+
+/// [`looking`], each Scout naming the session's own zid where `names_session`.
+fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> CoopConfig {
     CoopConfig {
         endpoints: Vec::new(),
         dial_from: DialFrom::LookedUp(LookAsk {
@@ -52,6 +57,7 @@ fn looking(sim: &Sim, after_loss: bool) -> CoopConfig {
                 ttl: None,
                 loopback: MulticastLoopback::OsDefault,
             },
+            names_session,
             asks_again: false,
             after_loss,
         }),
@@ -71,7 +77,7 @@ fn opened(sim: &Sim, config: CoopConfig) -> Result<crate::EngineHold<SimEngine>,
 /// Scout; with nobody answering, the open ends at the lookup's budget, refused as no node found
 /// (the CONTROL, read first). Turned red by a lookup that writes no row (`step_look`'s `Found`),
 /// a walk that ends at the lookup's row before it is looked up (`walk_over` at the look's start
-/// left out), or a refusal named as a dial's.
+/// left out), a refusal named as a dial's, or a dialled text that is not the row the walk wrote.
 #[test]
 fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
     let sim = Sim::new(SEED);
@@ -94,6 +100,11 @@ fn a_walk_that_looks_its_node_up_opens_to_the_node_that_answers() {
     let engine = opened(&sim, looking(&sim, false)).expect("the walk opens to the node found");
     assert_eq!(engine.faces_up(), 1);
     assert_eq!(node.scouts(), 1, "one Scout, answered at once");
+    assert_eq!(
+        engine.dialled_text(),
+        Some(format!("udp/{STAND_IN_AT}")),
+        "the dial role's link is to where the node answered"
+    );
 }
 
 /// A node that answers for another node than the one reached where it says is not opened to: the
@@ -151,6 +162,11 @@ fn a_lost_node_is_looked_up_again_under_the_policy() {
                 "CONTROL: no look again without the policy"
             );
             assert_eq!(engine.faces_up(), 0);
+            assert_eq!(
+                engine.dialled_text(),
+                None,
+                "no link of the dial role is up"
+            );
             assert!(
                 !SessionDrive::is_closed(&*engine),
                 "CONTROL: the session goes on without its node"
@@ -187,4 +203,26 @@ fn a_walk_that_looks_its_node_up_again_allocates_nothing() {
         "CONTROL: the reads looked again"
     );
     assert_eq!(allocations, 0, "a look again takes no memory of the heap");
+}
+
+/// The Scouts of a walk whose look names the session name its own zid, the one its InitSyn
+/// carries, as zenoh-pico's lookup names its session's; one whose look does not names none (the
+/// CONTROL). Turned red by a look that names the ask's zid where it names the session's
+/// (`begin_look`'s `asker`).
+#[test]
+fn a_look_that_names_the_session_scouts_with_its_zid() {
+    let named = |names_session: bool| {
+        let sim = Sim::new(SEED);
+        let _router = sim.stand_in(CatchAll::None);
+        let node = sim.hello_responder(GROUP, Some((ROUTER_ZID, STAND_IN_AT)));
+        let config = looking_as(&sim, false, names_session);
+        let engine = opened(&sim, config).expect("the walk opens");
+        let zid = engine.session_zid();
+        let scout = node.last_scout();
+        scout
+            .windows(zid.as_slice().len())
+            .any(|bytes| bytes == zid.as_slice())
+    };
+    assert!(!named(false), "CONTROL: a Scout that names no zid");
+    assert!(named(true), "the Scout names the session's zid");
 }

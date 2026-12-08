@@ -227,9 +227,7 @@ mod window {
             }
         }
 
-        /// Let the table go and wake its waiters. Out of line: a scout and an open's lookup each
-        /// let go of a claim, and a lock with a wake inlined at each was a copy of both.
-        #[inline(never)]
+        /// Let the table go and wake its waiters.
         fn release() {
             *THREAD.get().lock() = None;
             FREED.get().notify_all();
@@ -271,59 +269,31 @@ mod window {
     /// socket of the stack the links run on with `scout-mcu` alone, as zenoh-pico scouts where it
     /// has no interface iterator.
     #[cfg(feature = "scout")]
-    fn host_window(
-        clock: &Clock,
-        ask: ScoutAsk,
-        exit_on_first: bool,
-        table: &mut HelloTable,
-        buffer: &mut [u8],
-    ) {
+    fn host_window(clock: &Clock, ask: ScoutAsk, table: &mut HelloTable, buffer: &mut [u8]) {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
-            clock,
-            ask,
-            exit_on_first,
-            table,
-            buffer,
+            clock, ask, table, buffer,
         );
     }
 
     /// See the host's window with `scout`.
     #[cfg(not(feature = "scout"))]
-    fn host_window(
-        clock: &Clock,
-        ask: ScoutAsk,
-        exit_on_first: bool,
-        table: &mut HelloTable,
-        buffer: &mut [u8],
-    ) {
-        crate::coop_host::scout_window(clock, ask, exit_on_first, table, buffer);
+    fn host_window(clock: &Clock, ask: ScoutAsk, table: &mut HelloTable, buffer: &mut [u8]) {
+        crate::coop_host::scout_window(clock, ask, table, buffer);
     }
 
     /// One window of `ask` on `clock`, run on the table once it is held and for what is left of
-    /// the budget then, ending at the first Hello when `exit_on_first`: the table holding what the
-    /// window recorded, or `None` when another thread's window held it for the whole budget. The
-    /// one body a scout and an open's lookup both run, as zenoh-pico's `z_scout` and its open's
-    /// lookup both run `_z_scout_inner` (`vendor/zenoh-pico/src/net/session.c` @
-    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
-    /// Out of line, so each of them holds a call and not a copy of it.
-    #[inline(never)]
+    /// the budget then, to its end: the table holding what the window recorded, or `None` when
+    /// another thread's window held it for the whole budget.
     fn held_window(
         clock: &Clock,
         ask: ScoutAsk,
         limits: &SessionLimits,
-        exit_on_first: bool,
     ) -> Result<Option<table::Claim>, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(None);
         };
         let (table, buffer) = claim.parts(limits);
-        host_window(
-            clock,
-            ScoutAsk { budget_ms, ..ask },
-            exit_on_first,
-            table,
-            buffer,
-        );
+        host_window(clock, ScoutAsk { budget_ms, ..ask }, table, buffer);
         Ok(Some(claim))
     }
 
@@ -336,57 +306,8 @@ mod window {
         limits: &SessionLimits,
         on_hello: impl FnMut(TableHello<'_>),
     ) -> Result<usize, ZResult> {
-        Ok(held_window(clock, ask, limits, false)?
+        Ok(held_window(clock, ask, limits)?
             .map_or(0, |claim| claim.table().deliver_in_upstream_order(on_hello)))
-    }
-
-    /// Scout until the first node answers, which the table holds while the open reads it; `None`
-    /// when none does in the window.
-    pub(super) fn first(
-        clock: &Clock,
-        ask: ScoutAsk,
-        _policy: &SessionPolicy,
-        limits: &SessionLimits,
-    ) -> Result<Option<super::FirstHello>, ZResult> {
-        Ok(held_window(clock, ask, limits, true)?
-            .filter(|claim| claim.table().first().is_some())
-            .map(|claim| super::FirstHello { claim }))
-    }
-}
-
-/// The first node an open's lookup found, read where the window's table keeps it: the table is
-/// held until this is let go of, so the open checks the node's locators and the engine writes them
-/// into its rows with no copy of them in between, as zenoh-pico copies them once into its connect
-/// list (`vendor/zenoh-pico/src/net/session.c` @ `_z_string_svec_copy(locators, &hello->_locators, true);`).
-pub(crate) struct FirstHello {
-    claim: window::table::Claim,
-}
-
-impl FirstHello {
-    /// The node's Hello, where the window's table keeps it.
-    fn hello(&self) -> Option<TableHello<'_>> {
-        self.claim.table().first()
-    }
-
-    /// Whether the node named a locator to dial: one the open can lend.
-    fn names_a_locator(&self) -> bool {
-        self.views(&mut [""]) != 0
-    }
-
-    /// The node's zid in the sixteen-byte form, for which each link the open dials to it is
-    /// dialled (`CoopConfig::dial_for`), so a locator another node answers at opens nothing;
-    /// `None` where the Hello no longer reads.
-    pub(crate) fn node(&self) -> Option<[u8; 16]> {
-        let read = self.hello()?.read(&mut [])?;
-        wz_session_core::credential_identity::zid_from_wire(read.zid)
-    }
-
-    /// The node's locators written into `out` as views of its Hello, in the order it carried
-    /// them, as many as `out` holds; how many were written (`TableHello::read`).
-    pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {
-        self.hello()
-            .and_then(|hello| hello.read(out))
-            .map_or(0, |read| read.kept)
     }
 }
 
@@ -962,22 +883,6 @@ pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t
     unsafe { crate::option_defaults::write_defaults(options.cast(), &SCOUT_DEFAULTS) };
 }
 
-/// A fresh random scouting identity, from the same entropy source the session plane mints its
-/// per-session zid with, or `None` when there is none to draw (a profile that cannot open a
-/// session either), which asks as nobody.
-fn fresh_scout_zid() -> Option<SessionZid> {
-    let mut zid = [0u8; 16];
-    draw_zid_bytes(&mut zid)?;
-    SessionZid::new(&zid).ok()
-}
-
-/// The cooperative engine's sessions draw from the random source the build's host hands the engine
-/// (`crate::coop_host`): the host's kernel, or a Zephyr image's board, which has no `getrandom`.
-fn draw_zid_bytes(zid: &mut [u8; 16]) -> Option<()> {
-    use wz_session_core::entropy::EntropySource;
-    crate::coop_host::entropy().try_fill_bytes(zid).ok()
-}
-
 /// What a scout reads from a pico config: each key's value, or pico's default for it.
 /// `z_scout` with NULL options and `z_open`'s lookup read the same four keys
 /// (`vendor/zenoh-pico/src/net/session.c` @ `static z_result_t _z_locators_by_scout(`), so
@@ -1032,49 +937,53 @@ fn config_number(text: Option<&str>) -> Option<u32> {
     text?.parse::<u32>().ok()
 }
 
-/// The locators a `z_open` whose config names none opens on: pico's `_z_locators_by_scout`,
-/// which scouts with the config's `what`, group and budget, stops at the first Hello, and
-/// hands that node's locators to the open as its connect locators
+/// The sockets a session's lookup asks by: a socket for each interface, as the window's, where
+/// the build scouts by them (`scout`), and one datagram socket of the stack the links run on
+/// otherwise (`scout-mcu`), as zenoh-pico's open scouts where it has no interface iterator.
+#[cfg(feature = "scout")]
+type LookupSockets = wz_capi_coop::scout::LookMembers<crate::coop_host::Multicast>;
+/// See the twin with `scout`.
+#[cfg(not(feature = "scout"))]
+type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::Datagram>;
+
+/// The calls of the sockets a session's lookup asks by ([`LookupSockets`]).
+pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
+    wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
+
+/// The place a session's lookup holds its sockets in, which the session's arena lays out
+/// (`crate::object_slot::held_places`).
+pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
+    wz_capi_coop::look_up::LookupPort::of::<LookupSockets>().layout();
+
+/// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
+/// pico's `_z_locators_by_scout`, which scouts with the config's `what`, group and budget in one
+/// window, stops at the first Hello, and dials that node's locators
 /// (`vendor/zenoh-pico/src/net/session.c` @
-/// `ret = _z_locators_by_scout(config, zid, &connect_locators);`). Nobody answering, or a
-/// node that answered with no locator, is `Z_ERR_SCOUT_NO_RESULTS`, as there; a group this
-/// crate cannot scout on is `Z_EINVAL`, as `z_scout` answers it.
-///
-/// pico's lookup names the session's zid, which it minted when the config stated none; the
-/// engine mints this session's later, so a config that states none asks with a fresh one.
-///
-/// `policy` and `limits` are the snapshots the open resolved, which the lookup's window is run
-/// under.
-pub(crate) fn locators_by_scout(
+/// `ret = _z_locators_by_scout(config, zid, &connect_locators);`), each Scout naming the session's
+/// zid. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
+/// a loss, as pico's reopen runs the whole open again (`vendor/zenoh-pico/src/net/session.c` @
+/// `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`). A group this crate cannot
+/// scout on is `Z_EINVAL`, as `z_scout` answers it.
+pub(crate) fn look_ask(
     cfg: &ConfigState,
     policy: &SessionPolicy,
-    limits: &SessionLimits,
-) -> Result<ScoutedNode, ZResult> {
+) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let Some((group, port)) = parse_multicast_locator(read.locator) else {
+    let Some(group) = parse_multicast_locator(read.locator) else {
         return Err(crate::result::Z_EINVAL);
     };
-    let zid = read.zid.or_else(fresh_scout_zid);
-    // On the time base the config names, which `cfg` holds for the window, as the session opened
-    // from it will run on.
-    let clock = window::clock_of(Some(cfg));
-    window::first(
-        &clock,
-        ScoutAsk::under((group, port), read.what, zid, read.budget_ms, policy),
-        policy,
-        limits,
-    )?
-    .and_then(node_of)
-    .ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)
-}
-
-/// See the tokio engine's twin.
-pub(crate) type ScoutedNode = FirstHello;
-
-/// See the tokio engine's twin.
-fn node_of(hello: FirstHello) -> Option<ScoutedNode> {
-    let named = hello.names_a_locator();
-    named.then_some(hello)
+    Ok(wz_capi_coop::look_up::LookAsk {
+        port: &LOOKUP,
+        scout: ScoutAsk::under(group, read.what, None, read.budget_ms, policy),
+        sockets: wz_capi_coop::look_up::LookSockets {
+            interface: None,
+            ttl: None,
+            loopback: policy.multicast_loopback(),
+        },
+        names_session: true,
+        asks_again: false,
+        after_loss: policy.lookup_after_loss(),
+    })
 }
 
 /// Active multicast scouting (pico `z_scout`).
@@ -1673,16 +1582,6 @@ mod tests {
     /// return value on the stack would pass a same-statement read and dangle
     /// the moment the caller stored it — this holds the pointer across a
     /// second call before reading through it.
-    /// A scout that names no id asks as a fresh one, drawn from the source the build's sessions
-    /// mint theirs from: two draws are two ids, and neither is the all-zero id no node has.
-    #[test]
-    fn a_scout_without_an_id_draws_a_fresh_one_each_time() {
-        let first = fresh_scout_zid().expect("the build's random source gave no id");
-        let second = fresh_scout_zid().expect("the build's random source gave no second id");
-        assert_eq!(first.as_slice().len(), 16);
-        assert!(first != second, "two draws gave one id");
-    }
-
     #[test]
     fn hello_lends_a_locator_array_that_outlives_the_call() {
         let state = OwnedHello::new(
@@ -1880,30 +1779,6 @@ mod tests {
             .expect("the table is given back");
         assert!(left < 5_000, "the wait is taken from the budget");
         assert!(left > 3_000, "the waiter was woken, not timed out");
-    }
-
-    /// An open's lookup that nobody answers finds no node and gives the table back as it returns:
-    /// the thread that asked holds it again at once, where a kept claim would refuse it as a scout
-    /// re-entered. Over the host's sockets, on a group nobody answers. Turned red by a lookup that
-    /// answers a node it did not find, or keeps the table when it found none.
-    #[cfg(feature = "os-host")]
-    #[test]
-    fn a_lookup_nobody_answers_finds_no_node_and_gives_the_table_back() {
-        let (policy, limits) =
-            crate::session::resolve_snapshots(&PolicyStatements::none()).expect("pico's defaults");
-        let clock = window::clock_of(None);
-        let at = (core::net::IpAddr::from([239, 255, 91, 81]), 47_481);
-        let found = window::first(
-            &clock,
-            ScoutAsk::under(at, 3, None, 100, &policy),
-            &policy,
-            &limits,
-        )
-        .expect("a window that ran");
-        assert!(found.is_none(), "nobody answered");
-        let epoch = std::time::Instant::now();
-        let again = window::table::Claim::within(5_000, move || epoch.elapsed().as_millis() as u64);
-        assert!(again.is_ok(), "the table was given back");
     }
 
     /// Two threads that scout at once both complete: the second waits for the table the first

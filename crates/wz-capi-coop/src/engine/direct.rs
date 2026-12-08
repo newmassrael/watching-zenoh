@@ -4178,7 +4178,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(place) = session.faces.get_mut(at) {
             place.row.life.walk_over(1);
         }
-        if lookup.begin(ask, now_us) {
+        // The session's own zid where the look names it, as zenoh-pico's does, or the ask's.
+        let asker = if ask.names_session {
+            Some(half.transport.wire_zid)
+        } else {
+            ask.scout.zid
+        };
+        if lookup.begin(ask, asker, now_us) {
             return Some(LinkInput::DialPending);
         }
         keep_refusal(session, at, EndpointAt::Dial(0), Refusal::NoNodeFound);

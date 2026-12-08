@@ -161,6 +161,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
                 ttl: scouting.ttl,
                 loopback: policy.multicast_loopback(),
             },
+            names_session: false,
             asks_again: true,
             after_loss: policy.lookup_after_loss(),
         }))

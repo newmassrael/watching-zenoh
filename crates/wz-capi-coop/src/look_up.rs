@@ -26,13 +26,17 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_capi_port::ScoutAsk;
+
+use crate::open_source::{as_written, EndpointReading};
 use wz_runtime_coop::faces::NodeZid;
 use wz_session_core::caps;
 use wz_session_core::credential_identity::zid_from_wire;
+use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::hello_table::{FirstHello, FIRST_HELLO_BYTES};
 use wz_session_core::scouting_host::window::ScoutWindow;
 use wz_session_core::scouting_host::{ScoutParams, SCOUT_INITIAL_PERIOD_MS, SCOUT_MAX_PERIOD_MS};
+use wz_session_core::session_zid::SessionZid;
 
 /// What a session whose node is looked up asks of its walk (`DialFrom::LookedUp`).
 #[derive(Clone)]
@@ -45,6 +49,11 @@ pub struct LookAsk {
     pub scout: ScoutAsk,
     /// How a host's sockets are opened.
     pub sockets: LookSockets,
+    /// Whether each Scout names the session's own zid, as zenoh-pico's lookup names its session's
+    /// (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`);
+    /// `false` for the zid the Scout itself names (`scout`), none in zenoh's client's.
+    pub names_session: bool,
     /// Whether a look asks again within its budget, a Scout at the start of each window and each
     /// window twice the last, as zenoh's lookup surveys (`crate::scout::survey`); `false` for one
     /// window of the whole budget, as zenoh-pico's.
@@ -224,6 +233,9 @@ pub(crate) struct Lookup {
     record: FirstHello,
     buffer: [u8; FIRST_HELLO_BYTES],
     found: Option<NodeZid>,
+    /// How each locator a node answered with is read into the text the walk dials: the ABI's
+    /// reading of the endpoints it states (`OpenEndpoints::reading`).
+    reading: EndpointReading,
 }
 
 // SAFETY: the place is the session's arena's, laid out for this lookup alone, and reached only
@@ -236,6 +248,8 @@ unsafe impl Sync for Lookup {}
 /// of that window, which the next one doubles where the look asks again.
 struct Looking {
     window: ScoutWindow,
+    /// The zid each Scout of the look names.
+    asker: Option<SessionZid>,
     until_ms: u64,
     window_end_ms: u64,
     period_ms: u64,
@@ -312,13 +326,20 @@ impl Lookup {
             record: FirstHello::new(),
             buffer: [0; FIRST_HELLO_BYTES],
             found: None,
+            reading: as_written,
         }
     }
 
-    /// Begin a look as `ask` says at `now_us`: the node a look before found forgotten, the
-    /// sockets opened and the first Scout sent. `false` where no socket opens: the look ends at
-    /// once with no node.
-    pub(crate) fn begin(&mut self, ask: &LookAsk, now_us: u64) -> bool {
+    /// Read each locator a node answers with as `reading` reads it: the ABI's reading of the
+    /// endpoints its open states, so a found locator is dialled as a stated one would be.
+    pub(crate) fn read_found_by(&mut self, reading: EndpointReading) {
+        self.reading = reading;
+    }
+
+    /// Begin a look as `ask` says at `now_us`, its Scouts naming `asker`: the node a look before
+    /// found forgotten, the sockets opened and the first Scout sent. `false` where no socket
+    /// opens: the look ends at once with no node.
+    pub(crate) fn begin(&mut self, ask: &LookAsk, asker: Option<SessionZid>, now_us: u64) -> bool {
         self.end();
         self.found = None;
         self.record.clear();
@@ -336,9 +357,10 @@ impl Lookup {
         } else {
             budget_ms
         };
-        let window = Self::window_of(self.port, self.place, ask, now_ms, period_ms);
+        let window = Self::window_of(self.port, self.place, ask, asker, now_ms, period_ms);
         self.looking = Some(Looking {
             window,
+            asker,
             until_ms: now_ms.saturating_add(budget_ms),
             window_end_ms: now_ms.saturating_add(period_ms),
             period_ms,
@@ -385,24 +407,27 @@ impl Lookup {
         }
         let period_ms = looking.period_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
         let window_ms = period_ms.min(looking.until_ms.saturating_sub(now_ms));
-        looking.window = Self::window_of(self.port, self.place, ask, now_ms, window_ms);
+        looking.window =
+            Self::window_of(self.port, self.place, ask, looking.asker, now_ms, window_ms);
         looking.period_ms = period_ms;
         looking.window_end_ms = now_ms.saturating_add(window_ms);
         LookStep::Waiting
     }
 
     /// A window of `window_ms` from `now_ms` over the sockets `port` holds at `place`, its Scout
-    /// sent from them: read apart from the look under way, which the caller replaces.
+    /// naming `asker` sent from them: read apart from the look under way, which the caller
+    /// replaces.
     fn window_of(
         port: &'static LookupPort,
         place: NonNull<u8>,
         ask: &LookAsk,
+        asker: Option<SessionZid>,
         now_ms: u64,
         window_ms: u64,
     ) -> ScoutWindow {
         let mut window = ScoutWindow::new(ScoutParams {
             what: ask.scout.what,
-            zid: ask.scout.zid,
+            zid: asker,
             timeout_ms: window_ms,
             exit_on_first: true,
         });
@@ -429,9 +454,10 @@ impl Lookup {
         unsafe { (self.port.close)(self.place) };
     }
 
-    /// Hand each locator of the node the last look found to `write`, in the order its Hello
-    /// names them, as many as a Hello's row holds: the number `write` took. The node is kept for
-    /// each link dialled to it ([`Self::found`]).
+    /// Hand each locator of the node the last look found to `write`, read as the ABI reads its
+    /// endpoints ([`Self::read_found_by`]), in the order its Hello names them, as many as a
+    /// Hello's row holds: the number `write` took. The node is kept for each link dialled to it
+    /// ([`Self::found`]).
     pub(crate) fn write_rows(&mut self, mut write: impl FnMut(&str) -> bool) -> usize {
         let Some(hello) = self.record.hello() else {
             return 0;
@@ -441,11 +467,15 @@ impl Lookup {
             return 0;
         };
         self.found = zid_from_wire(summary.zid);
+        let reading = self.reading;
         views
             .get(..summary.kept)
             .unwrap_or_default()
             .iter()
-            .filter(|text| write(text))
+            .filter(|text| {
+                let mut kept = LocatorText::new();
+                write(reading(text, &mut kept))
+            })
             .count()
     }
 

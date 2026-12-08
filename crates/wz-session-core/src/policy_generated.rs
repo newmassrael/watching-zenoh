@@ -1287,6 +1287,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("interest-future", Original::Zenoh, "on"),
     ("interest-answer", Original::ZenohC, "on"),
     ("interest-answer", Original::Zenoh, "on"),
+    ("lookup-after-loss", Original::ZenohPico, "on"),
     ("listen-in-background", Original::ZenohC, "on"),
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
@@ -1729,6 +1730,7 @@ impl SessionPolicy {
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
+            lookup_after_loss: Bound::inside(LookupAfterLoss::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
@@ -7955,6 +7957,11 @@ impl PolicyValue for LookupAfterLoss {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -7968,6 +7975,37 @@ impl PolicyValue for LookupAfterLoss {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl LookupAfterLoss {
+    /// Whether the build's environment states `lookup-after-loss` (`WZ_POLICY_LOOKUP_AFTER_LOSS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 

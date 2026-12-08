@@ -139,22 +139,8 @@ pub fn run_scout<U: DatagramSocket<Net = ()>, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    scout_window::<U, C>(clock, ask, false, table, buffer);
+    scout_window::<U, C>(clock, ask, table, buffer);
     table.deliver_in_upstream_order(on_hello)
-}
-
-/// Scout `group` for `budget_ms` and answer the FIRST node that replies, as `table` keeps it, or
-/// `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when
-/// its config names no locator. `table` is where the window records it and `buffer` what it
-/// reads into, as [`run_scout`]'s.
-pub fn scout_first<'t, U: DatagramSocket<Net = ()>, C: ClockSource>(
-    clock: &C,
-    ask: ScoutAsk,
-    table: &'t mut HelloTable,
-    buffer: &mut [u8],
-) -> Option<TableHello<'t>> {
-    scout_window::<U, C>(clock, ask, true, table, buffer);
-    table.first()
 }
 
 /// What the window's socket is bound to: the unspecified address of the group's family, on a port
@@ -165,14 +151,12 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 }
 
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears, ending at the first Hello when `exit_on_first`: the one body a scout and an open's
-/// lookup both run, as both of zenoh-pico's run `_z_scout_inner`. A socket that cannot be bound
+/// clears, to the end of its budget, as zenoh-pico's scout runs `_z_scout_inner`. A socket that cannot be bound
 /// is a window nobody answers. The window opens its own socket by the host's calls, so `U` is a
 /// socket of a host whose network is no value (`()`).
 pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    exit_on_first: bool,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) {
@@ -185,7 +169,7 @@ pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
         what: ask.what,
         zid: ask.zid,
         timeout_ms: ask.budget_ms,
-        exit_on_first,
+        exit_on_first: false,
     };
     let mut io = SocketIo {
         socket,

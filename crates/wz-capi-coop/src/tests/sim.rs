@@ -2186,6 +2186,7 @@ impl Sim {
             socket,
             hello: answer.map(|(zid, at)| hello_of(zid, format!("udp/{at}"))),
             scouts: Cell::new(0),
+            last_scout: RefCell::new(Vec::new()),
             net: self.net.clone(),
         });
         WORLD.with(|world| {
@@ -2967,6 +2968,11 @@ impl HelloResponder {
     pub(super) fn scouts(&self) -> usize {
         self.inner.scouts.get()
     }
+
+    /// The last Scout it read, empty before one.
+    pub(super) fn last_scout(&self) -> Vec<u8> {
+        self.inner.last_scout.borrow().clone()
+    }
 }
 
 /// What a node that answers Scouts holds: its socket at the group, the Hello it answers with, if
@@ -2976,6 +2982,7 @@ struct ResponderInner {
     socket: SimUdpSocket,
     hello: Option<Vec<u8>>,
     scouts: Cell<usize>,
+    last_scout: RefCell<Vec<u8>>,
     net: Net,
 }
 
@@ -2997,6 +3004,11 @@ impl ResponderInner {
                 continue;
             }
             self.scouts.set(self.scouts.get() + 1);
+            uncounted(|| {
+                let mut last = self.last_scout.borrow_mut();
+                last.clear();
+                last.extend_from_slice(&buffer[..len]);
+            });
             if let Some(hello) = &self.hello {
                 let _ = self.socket.send_to(from, hello);
             }

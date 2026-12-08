@@ -107,36 +107,17 @@ pub fn run_scout<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    scout_window::<S, C>(clock, ask, false, table, buffer);
+    scout_window::<S, C>(clock, ask, table, buffer);
     table.deliver_in_upstream_order(on_hello)
 }
 
-/// Scout for `budget_ms` and answer the FIRST node that replies, as `table` keeps it, or `None`
-/// when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when its
-/// config names no locator (`vendor/zenoh-pico/src/net/session.c` @
-/// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`). The
-/// `true` is `exit_on_first`: the window ends at the first Hello. `table` is where the window
-/// records it and `buffer` what it reads into, as [`run_scout`]'s. The Hello is read where the
-/// table keeps it, so its locators are copied once, by whoever writes them where they go.
-pub fn scout_first<'t, S: MulticastSocket + ReadableAmong, C: ClockSource>(
-    clock: &C,
-    ask: ScoutAsk,
-    table: &'t mut HelloTable,
-    buffer: &mut [u8],
-) -> Option<TableHello<'t>> {
-    scout_window::<S, C>(clock, ask, true, table, buffer);
-    table.first()
-}
-
 /// One window over the host's sockets `S` for `ask`, recording the Hellos that answer in `table`,
-/// which it clears, each datagram read into `buffer`: the one body a scout and an open's lookup
-/// both run, ending at the first Hello when `exit_on_first`, as both of zenoh-pico's run
-/// `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
+/// which it clears, each datagram read into `buffer`, to the end of its budget, as zenoh-pico's
+/// scout runs `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
 pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
-    exit_on_first: bool,
     table: &mut HelloTable,
     buffer: &mut [u8],
 ) {
@@ -148,7 +129,7 @@ pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
         // The caller's whole budget IS the window: upstream hands its `timeout` straight to its
         // scout's `while elapsed < timeout`.
         timeout_ms: ask.budget_ms,
-        exit_on_first,
+        exit_on_first: false,
     };
     // The table reads each Hello's chain, and the window each datagram it does not take, as the
     // session's policies ask.
@@ -561,8 +542,10 @@ pub mod autoconnect;
 pub struct LookMembers<S: MulticastSocket + ReadableAmong>(ScoutMembers<S>);
 
 #[cfg(feature = "lookup-walk")]
-impl<S: MulticastSocket + ReadableAmong + Send + 'static> crate::look_up::LookupSockets
-    for LookMembers<S>
+impl<S> crate::look_up::LookupSockets for LookMembers<S>
+where
+    S: MulticastSocket + ReadableAmong + Send + 'static,
+    S::Entry: Send,
 {
     fn open(ask: &crate::look_up::LookAsk) -> Option<Self> {
         let members = look_members::<S>(ask);

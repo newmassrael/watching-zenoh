@@ -21,6 +21,8 @@ std::thread_local! {
     static LIVE: Cell<usize> = const { Cell::new(0) };
     /// The Scouts sent.
     static SENT: Cell<usize> = const { Cell::new(0) };
+    /// The last Scout sent.
+    static LAST_SCOUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// What the open sockets have to read.
     static INBOX: RefCell<VecDeque<Vec<u8>>> = const { RefCell::new(VecDeque::new()) };
     /// Whether the open socket's read has failed.
@@ -40,8 +42,9 @@ impl LookupSockets for Held {
         })
     }
 
-    fn send(&mut self, _scout: &[u8]) -> bool {
+    fn send(&mut self, scout: &[u8]) -> bool {
         SENT.with(|sent| sent.set(sent.get() + 1));
+        LAST_SCOUT.with(|last| *last.borrow_mut() = scout.to_vec());
         true
     }
 
@@ -117,6 +120,7 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
             ttl: None,
             loopback: MulticastLoopback::OsDefault,
         },
+        names_session: false,
         asks_again,
         after_loss: false,
     }
@@ -148,7 +152,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
     let mut place = Place([0; 64]);
     let mut lookup = lookup(&mut place);
     assert_eq!(live(), 0, "no socket is open before a look");
-    assert!(lookup.begin(&ask, 0));
+    assert!(lookup.begin(&ask, None, 0));
     assert_eq!((live(), sent()), (1, 1), "one socket, one Scout");
     assert_eq!(lookup.step(&ask, 1_000), LookStep::Waiting, "CONTROL");
     assert_eq!(
@@ -183,7 +187,7 @@ fn a_look_nobody_answers_ends_at_its_budget() {
     let ask = ask(50, false);
     let mut place = Place([0; 64]);
     let mut lookup = lookup(&mut place);
-    assert!(lookup.begin(&ask, 0));
+    assert!(lookup.begin(&ask, None, 0));
     assert_eq!(lookup.until_us(), Some(50_000));
     assert_eq!(lookup.step(&ask, 49_000), LookStep::Waiting);
     assert_eq!(lookup.step(&ask, 50_000), LookStep::NoneFound);
@@ -202,7 +206,7 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
         let ask = ask(3000, asks_again);
         let mut place = Place([0; 64]);
         let mut lookup = lookup(&mut place);
-        assert!(lookup.begin(&ask, 0));
+        assert!(lookup.begin(&ask, None, 0));
         assert_eq!(lookup.step(&ask, 1_000_000), LookStep::Waiting);
         assert_eq!(lookup.step(&ask, 2_999_000), LookStep::Waiting);
         assert_eq!(lookup.step(&ask, 3_000_000), LookStep::NoneFound);
@@ -220,11 +224,11 @@ fn a_look_with_no_socket_ends_with_no_node() {
     let mut place = Place([0; 64]);
     let mut lookup = lookup(&mut place);
     OPENS.with(|opens| opens.set(false));
-    assert!(!lookup.begin(&ask, 0), "no socket opens");
+    assert!(!lookup.begin(&ask, None, 0), "no socket opens");
     assert_eq!(lookup.step(&ask, 1_000), LookStep::Idle);
 
     OPENS.with(|opens| opens.set(true));
-    assert!(lookup.begin(&ask, 0), "CONTROL: a socket opens");
+    assert!(lookup.begin(&ask, None, 0), "CONTROL: a socket opens");
     LOST.with(|lost| lost.set(true));
     assert_eq!(lookup.step(&ask, 1_000), LookStep::NoneFound);
     assert_eq!(live(), 0);
@@ -239,13 +243,61 @@ fn a_look_given_up_or_dropped_lets_its_socket_go() {
     let mut place = Place([0; 64]);
     let mut lookup = lookup(&mut place);
     assert!(!lookup.give_up(), "no look is under way");
-    assert!(lookup.begin(&ask, 0));
+    assert!(lookup.begin(&ask, None, 0));
     assert!(lookup.give_up());
     assert_eq!(live(), 0);
     assert_eq!(lookup.step(&ask, 1_000), LookStep::Idle);
-    assert!(lookup.begin(&ask, 0));
+    assert!(lookup.begin(&ask, None, 0));
     drop(lookup);
     assert_eq!(live(), 0, "the drop let the socket go");
+}
+
+/// Each locator a node answered with is written as the ABI's reading of its endpoints reads it, and
+/// as written where it was told no reading (the CONTROL). Turned red by a found locator written as
+/// the Hello carried it whatever the ABI reads.
+#[test]
+fn a_found_locator_is_read_as_the_abis_endpoints_are() {
+    fn up_to_hash<'t>(text: &'t str, _kept: &'t mut LocatorText) -> &'t str {
+        text.split('#').next().unwrap_or(text)
+    }
+    let rows = |reading: Option<EndpointReading>| {
+        reset();
+        let ask = ask(1000, false);
+        let mut place = Place([0; 64]);
+        let mut lookup = lookup(&mut place);
+        if let Some(reading) = reading {
+            lookup.read_found_by(reading);
+        }
+        assert!(lookup.begin(&ask, None, 0));
+        answer(0x11, "tcp/10.0.0.1:7447#iface=lo");
+        assert_eq!(lookup.step(&ask, 1_000), LookStep::Found);
+        let mut rows = Vec::new();
+        lookup.write_rows(|text| {
+            rows.push(String::from(text));
+            true
+        });
+        rows
+    };
+    assert_eq!(rows(None), ["tcp/10.0.0.1:7447#iface=lo"], "CONTROL");
+    assert_eq!(rows(Some(up_to_hash)), ["tcp/10.0.0.1:7447"]);
+}
+
+/// Each Scout of a look names the zid it is begun with, as zenoh-pico's lookup names its session's,
+/// and one begun with none names none (the CONTROL). Turned red by a window that names the ask's
+/// zid over the one the look was begun with.
+#[test]
+fn a_looks_scouts_name_the_zid_it_was_begun_with() {
+    let scout_names = |asker: Option<SessionZid>| {
+        reset();
+        let ask = ask(1000, false);
+        let mut place = Place([0; 64]);
+        let mut lookup = lookup(&mut place);
+        assert!(lookup.begin(&ask, asker, 0));
+        let scout = LAST_SCOUT.with(|last| last.borrow().clone());
+        scout.windows(4).any(|bytes| bytes == [0x5a; 4])
+    };
+    assert!(!scout_names(None), "CONTROL: a Scout that names no zid");
+    assert!(scout_names(Some(SessionZid::from([0x5a; 4]))));
 }
 
 /// A place too small for the port's sockets, or aligned short of them, is refused. Turned red by
