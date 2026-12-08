@@ -232,6 +232,12 @@ impl SealedChannel for MbedChannel {
         self.state.call(|state| state.session.peer_zid())
     }
 
+    // A session borrowed elsewhere in a build of one thread lends nothing, as a peer with no
+    // certificate does: the single loop asks it between its own calls, never inside one.
+    fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        let _ = self.state.with(|state| state.session.lend_peer_end(read));
+    }
+
     fn suite(&self) -> Option<&'static str> {
         self.state
             .with(|state| state.session.suite())

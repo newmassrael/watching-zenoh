@@ -25,6 +25,7 @@ use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
 };
 use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_session_core::credential_identity::end_common_name;
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
 use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
@@ -150,6 +151,23 @@ impl Conn {
             input: false,
             held,
             expiry: None,
+        }
+    }
+
+    /// The common name of the end certificate the peer presented, the first of the chain the
+    /// handshake hands over, as upstream's QUIC link names its peer
+    /// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub fn get_cert_common_name(`); none for a
+    /// peer that presented no chain, or whose end certificate names none
+    /// (`wz_session_core::credential_identity::end_common_name`).
+    fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        let chain = self
+            .conn
+            .crypto_session()
+            .peer_identity()
+            .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok());
+        let end = chain.as_deref().and_then(|chain| chain.first());
+        if let Some(name) = end.and_then(|end| end_common_name(end.as_ref())) {
+            read(name);
         }
     }
 
@@ -809,6 +827,10 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
     // A connection is on the NICs of the endpoint's socket.
     fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.shared.socket.interfaces_of(address, each)
+    }
+
+    fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        self.peek(|conn| conn.peer_common_name(read));
     }
 
     fn write(&self, bytes: &[u8]) -> Result<usize, QuicError> {
