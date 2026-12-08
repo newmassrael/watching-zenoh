@@ -265,19 +265,58 @@ mod window {
         crate::coop_host::clock()
     }
 
-    /// One window of the host's: over a socket for each interface with `scout`, over one datagram
-    /// socket of the stack the links run on with `scout-mcu` alone, as zenoh-pico scouts where it
-    /// has no interface iterator.
+    /// What a window's Scout leaves by: with `scout`, the sockets of the interface the locator's
+    /// `#iface=` names, or of every interface, each set under the session's `multicast-loopback`
+    /// policy.
     #[cfg(feature = "scout")]
-    fn host_window(clock: &Clock, ask: ScoutAsk, table: &mut HelloTable, buffer: &mut [u8]) {
+    pub(super) type Leaving<'a> = wz_capi_coop::scout::AskSockets<'a>;
+    /// With `scout-mcu` alone, nothing: the window's one datagram socket leaves by the stack's
+    /// route, as zenoh-pico's link does where it has no interface iterator, whatever interface the
+    /// locator names (`vendor/zenoh-pico/src/link/transport/udp/udp_zephyr.c` @
+    /// `_ZP_UNUSED(iface);`).
+    #[cfg(not(feature = "scout"))]
+    pub(super) type Leaving<'a> = core::marker::PhantomData<&'a str>;
+
+    /// What a window of a scout whose locator names `iface` leaves by under `policy`.
+    #[cfg(feature = "scout")]
+    pub(super) fn leaving<'a>(iface: Option<&'a str>, policy: &SessionPolicy) -> Leaving<'a> {
+        wz_capi_coop::scout::AskSockets {
+            interface: iface,
+            ttl: None,
+            loopback: policy.multicast_loopback(),
+        }
+    }
+
+    /// See the twin with `scout`.
+    #[cfg(not(feature = "scout"))]
+    pub(super) fn leaving<'a>(_iface: Option<&'a str>, _policy: &SessionPolicy) -> Leaving<'a> {
+        core::marker::PhantomData
+    }
+
+    /// One window of the host's: over a socket for each interface the window `leaving` asks by
+    /// with `scout`.
+    #[cfg(feature = "scout")]
+    fn host_window(
+        clock: &Clock,
+        ask: ScoutAsk,
+        leaving: Leaving<'_>,
+        table: &mut HelloTable,
+        buffer: &mut [u8],
+    ) {
         wz_capi_coop::scout::scout_window::<crate::coop_host::Multicast, _>(
-            clock, ask, table, buffer,
+            clock, ask, leaving, table, buffer,
         );
     }
 
-    /// See the host's window with `scout`.
+    /// Over one datagram socket of the stack the links run on with `scout-mcu` alone ([`Leaving`]).
     #[cfg(not(feature = "scout"))]
-    fn host_window(clock: &Clock, ask: ScoutAsk, table: &mut HelloTable, buffer: &mut [u8]) {
+    fn host_window(
+        clock: &Clock,
+        ask: ScoutAsk,
+        _leaving: Leaving<'_>,
+        table: &mut HelloTable,
+        buffer: &mut [u8],
+    ) {
         crate::coop_host::scout_window(clock, ask, table, buffer);
     }
 
@@ -287,26 +326,27 @@ mod window {
     fn held_window(
         clock: &Clock,
         ask: ScoutAsk,
+        leaving: Leaving<'_>,
         limits: &SessionLimits,
     ) -> Result<Option<table::Claim>, ZResult> {
         let Some((mut claim, budget_ms)) = hold_table(clock, ask.budget_ms)? else {
             return Ok(None);
         };
         let (table, buffer) = claim.parts(limits);
-        host_window(clock, ScoutAsk { budget_ms, ..ask }, table, buffer);
+        host_window(clock, ScoutAsk { budget_ms, ..ask }, leaving, table, buffer);
         Ok(Some(claim))
     }
 
-    /// Scout for the whole budget and hand each peer that answered to `on_hello` after the window,
-    /// last responder first; the number delivered.
+    /// Scout for the whole budget, the Scout leaving as `leaving` states, and hand each peer that
+    /// answered to `on_hello` after the window, last responder first; the number delivered.
     pub(super) fn run(
         clock: &Clock,
         ask: ScoutAsk,
-        _policy: &SessionPolicy,
+        leaving: Leaving<'_>,
         limits: &SessionLimits,
         on_hello: impl FnMut(TableHello<'_>),
     ) -> Result<usize, ZResult> {
-        Ok(held_window(clock, ask, limits)?
+        Ok(held_window(clock, ask, leaving, limits)?
             .map_or(0, |claim| claim.table().deliver_in_upstream_order(on_hello)))
     }
 }
@@ -960,7 +1000,7 @@ pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
 /// window, stops at the first Hello, and dials that node's locators
 /// (`vendor/zenoh-pico/src/net/session.c` @
 /// `ret = _z_locators_by_scout(config, zid, &connect_locators);`), each Scout naming the session's
-/// zid. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
+/// zid and leaving by the interface the group's `#iface=` names, or by every interface. Under `policy`'s `lookup-after-loss` it looks again each time the walk starts again after
 /// a loss, as pico's reopen runs the whole open again (`vendor/zenoh-pico/src/net/session.c` @
 /// `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`). A group this crate cannot
 /// scout on is `Z_EINVAL`, as `z_scout` answers it.
@@ -969,14 +1009,14 @@ pub(crate) fn look_ask(
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let Some(group) = parse_multicast_locator(read.locator) else {
+    let Some(locator) = parse_multicast_locator(read.locator) else {
         return Err(crate::result::Z_EINVAL);
     };
     Ok(wz_capi_coop::look_up::LookAsk {
         port: &LOOKUP,
-        scout: ScoutAsk::under(group, read.what, None, read.budget_ms, policy),
+        scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
         sockets: wz_capi_coop::look_up::LookSockets {
-            interface: None,
+            interface: locator.iface.map(alloc::string::String::from),
             ttl: None,
             loopback: policy.multicast_loopback(),
         },
@@ -1089,11 +1129,12 @@ unsafe fn scout_for(
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-    let Some((group, port)) = parse_multicast_locator(locator) else {
+    let Some(scouting) = parse_multicast_locator(locator) else {
         return crate::result::Z_EINVAL;
     };
-    let ask = ScoutAsk::under((group, port), what, zid, budget_ms, &policy);
-    match run_scout(&clock, ask, &policy, &limits, on_hello) {
+    let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
+    let leaving = window::leaving(scouting.iface, &policy);
+    match run_scout(&clock, ask, leaving, &limits, on_hello) {
         Ok(_) => crate::result::Z_OK,
         Err(code) => code,
     }
@@ -1115,16 +1156,16 @@ unsafe fn scout_for(
 /// upstream rather than twice here and there.
 ///
 /// All this side keeps is the ABI mapping: a scouted hello becomes the `HelloState` behind
-/// pico's `z_loaned_hello_t`. `policy` and `limits` are the scout's snapshots, handed to the
-/// window.
+/// pico's `z_loaned_hello_t`. The Scout leaves as `leaving` states, and `limits` is the
+/// scout's snapshot, handed to the window.
 fn run_scout(
     clock: &window::Clock,
     ask: ScoutAsk,
-    policy: &SessionPolicy,
+    leaving: window::Leaving<'_>,
     limits: &SessionLimits,
     mut on_hello: impl FnMut(&mut HelloState),
 ) -> Result<usize, ZResult> {
-    window::run(clock, ask, policy, limits, |hello| {
+    window::run(clock, ask, leaving, limits, |hello| {
         lend_hello(hello, &mut on_hello)
     })
 }

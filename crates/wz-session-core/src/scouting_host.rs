@@ -336,20 +336,49 @@ pub const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
 /// address text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s
 /// `FromStr` reads, so a scout links no second reader of either.
 ///
-/// `None` for anything a UDP scouting window cannot bind, a `?` or `#` part among them, so an
-/// unsupported locator FAILS the scout rather than silently falling back to the default group: a
-/// scout that searches somewhere the caller did not ask about is worse than an error.
+/// The config may name the interface the Scout leaves by, `#iface=<name>`, as zenoh-pico's scout
+/// opens its one link on the interface its locator names
+/// (`vendor/zenoh-pico/src/session/scout.c` @
+/// `const char *iface = _z_str_intmap_get(&endpoint._config, UDP_CONFIG_IFACE_KEY);`) and that link
+/// binds and sends by it (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+/// `static z_result_t _z_udp_posix_configure_interface(`).
+///
+/// `None` for anything a UDP scouting window cannot bind: metadata, an empty config, an empty
+/// `iface`, or a key of the config the window does not read, so an unsupported locator FAILS the
+/// scout rather than silently falling back to the default group or interface: a scout that
+/// searches somewhere the caller did not ask about is worse than an error.
 ///
 /// Out of line: a scout and an open's lookup each read their group, and the reader inlined into
 /// the scout was a second copy of it.
 #[inline(never)]
-pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
+pub fn parse_multicast_locator(locator: &str) -> Option<ScoutingLocator<'_>> {
+    use crate::group_locator::IFACE_KEY;
+    use crate::locator_grammar::{config_value, names_only};
     let parts = crate::endpoint::read_endpoint(locator);
-    if parts.scheme != crate::endpoint::Scheme::Udp || parts.tail {
+    if parts.scheme != crate::endpoint::Scheme::Udp || !parts.metadata.is_empty() {
+        return None;
+    }
+    let iface = config_value(parts.config, IFACE_KEY);
+    if parts.tail
+        && !(iface.is_some_and(|iface| !iface.is_empty()) && names_only(parts.config, &[IFACE_KEY]))
+    {
         return None;
     }
     let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())?;
-    Some((addr.ip(), addr.port()))
+    Some(ScoutingLocator {
+        group: (addr.ip(), addr.port()),
+        iface,
+    })
+}
+
+/// A scouting locator as [`parse_multicast_locator`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScoutingLocator<'a> {
+    /// The group the Scout is sent to and its port.
+    pub group: (core::net::IpAddr, u16),
+    /// The interface the Scout leaves by, as the locator's `#iface=` names it; `None` for every
+    /// interface the window walks.
+    pub iface: Option<&'a str>,
 }
 
 /// Hand the window's peers to `on_hello` in UPSTREAM'S DELIVERY ORDER, which is the REVERSE of

@@ -489,14 +489,24 @@ fn no_member_is_no_window() {
     );
 }
 
-/// A window whose host has no list of interfaces to walk (Windows) asks by the IPv4 wildcard,
-/// whatever the session's `scout-wildcard-ask` policy says, as zenoh-pico's scout opens its one
-/// link on no interface where it has no interface iterator; one whose walk found no interface asks
-/// by it only under that policy, and one whose walk found an interface asks by that alone. An IPv6
-/// group is asked by no window. Turned red by a window that asks nobody where the walk could not
-/// be made (`stand_in` dropped in `members_over`), the window an open with no locator scouts
-/// with on Windows, which then fails at once instead of after its budget; and by a stand-in asked
-/// beside an address found (`stand_in = None` dropped).
+/// Sockets that name no interface, so a scout asks by what the host's walk finds, each set as the
+/// system sets it.
+fn auto() -> AskSockets<'static> {
+    AskSockets {
+        interface: None,
+        ttl: None,
+        loopback: MulticastLoopback::OsDefault,
+    }
+}
+
+/// A window whose host has no list of interfaces to walk (Windows) asks by the wildcard, whatever
+/// the session's `scout-wildcard-ask` policy says, as zenoh-pico's scout opens its one link on no
+/// interface where it has no interface iterator; one whose walk found no interface of the group's
+/// family asks by it only under that policy, and one whose walk found an interface asks by that
+/// alone. Turned red by a window that asks nobody where the walk could not be made (the `None` arm
+/// of `members_walked`'s walk), the window an open with no locator scouts with on Windows, which
+/// then fails at once instead of after its budget; by the wildcard asked beside an address found;
+/// and by an address asked of a group of the other family.
 #[test]
 fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
     let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 81)), 47_481);
@@ -505,31 +515,33 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         wildcard: true,
         ..pico
     };
-    let over = |asked: &ScoutAsk, found: Option<bool>, walked: &[Ipv4Addr]| {
-        let stand_in = asks_by_the_wildcard(found, asked.wildcard);
-        members_over::<host::UdpSocket>(asked, &mut walked.iter().copied(), stand_in)
+    let over = |asked: &ScoutAsk, walked: Option<&[Ipv4Addr]>| {
+        members_walked::<host::UdpSocket>(asked, &auto(), |open| {
+            walked.map(|walked| open(&mut walked.iter().copied()))
+        })
     };
     for asked in [&pico, &zenoh] {
         assert_eq!(
-            over(asked, None, &[]).askers(),
+            over(asked, None).askers(),
             1,
             "wildcard policy {}: no list to walk, one ask socket on the wildcard",
             asked.wildcard
         );
+        assert_eq!(
+            over(asked, Some(&[Ipv4Addr::LOCALHOST])).askers(),
+            1,
+            "wildcard policy {}: an interface found is asked by alone",
+            asked.wildcard
+        );
     }
     assert!(
-        over(&pico, Some(false), &[]).is_empty(),
+        over(&pico, Some(&[])).is_empty(),
         "a walk that found no interface asks nobody under the default policy"
     );
     assert_eq!(
-        over(&zenoh, Some(false), &[]).askers(),
+        over(&zenoh, Some(&[])).askers(),
         1,
         "a walk that found no interface asks by the wildcard under the policy"
-    );
-    assert_eq!(
-        over(&zenoh, Some(false), &[Ipv4Addr::LOCALHOST]).askers(),
-        1,
-        "an interface found is asked by alone"
     );
     let v6 = ask(
         SocketAddr::new(
@@ -540,8 +552,8 @@ fn a_window_with_no_list_to_walk_asks_by_the_wildcard() {
         100,
     );
     assert!(
-        over(&v6, None, &[]).is_empty(),
-        "an IPv6 group is asked by no window"
+        over(&v6, Some(&[Ipv4Addr::LOCALHOST])).is_empty(),
+        "an IPv4 interface asks no IPv6 group"
     );
 }
 
@@ -573,6 +585,7 @@ fn the_public_window_finds_nothing_on_a_group_nobody_answers() {
             Some([0x77; 16].into()),
             150,
         ),
+        auto(),
         &mut table(),
         &mut [0u8; 2048],
         |_| seen += 1,
@@ -865,46 +878,10 @@ fn a_survey_ends_when_its_hand_off_declines() {
     assert_eq!(responder.scouts(), 1, "no Scout after the decline");
 }
 
-/// A survey asks by the interfaces it found of its group's family and, where it found none, by
-/// the family's wildcard only under the session's policy, or where the walk could not be made
-/// at all; an interface of the other family is none. Turned red by a survey that asked by the
-/// wildcard beside an interface, by an address its group cannot leave by, or found nobody where
-/// the policy asks on the wildcard.
-#[cfg(feature = "scout-survey")]
-#[test]
-fn a_survey_asks_by_the_wildcard_only_where_it_has_no_interface() {
-    let v4 = IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224));
-    let v6 = IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x224));
-    let one = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
-    let six = IpAddr::V6(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 1));
-    assert_eq!(ask_locals(Some(vec![one, six]), v4, true), [one]);
-    assert_eq!(ask_locals(Some(vec![one, six]), v4, false), [one]);
-    assert_eq!(ask_locals(Some(vec![one, six]), v6, false), [six]);
-    assert_eq!(
-        ask_locals(Some(Vec::new()), v4, true),
-        [IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
-        "no interface, and the policy asks on the wildcard"
-    );
-    assert_eq!(
-        ask_locals(Some(vec![one]), v6, true),
-        [IpAddr::V6(Ipv6Addr::UNSPECIFIED)],
-        "no interface of the group's family, and the policy asks on the wildcard"
-    );
-    assert!(
-        ask_locals(Some(vec![one]), v6, false).is_empty(),
-        "no interface of the group's family, and the policy asks nobody"
-    );
-    assert_eq!(
-        ask_locals(None, v4, false),
-        [IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
-        "a host that cannot walk its interfaces"
-    );
-}
-
 /// `scouting/multicast/interface` names its interfaces by address of either family or by name,
-/// comma-separated and trimmed; a name the host does not know names none, and the group's family
-/// keeps its own. Turned red by a reading that kept the spaces, dropped an IPv6 address, asked by
-/// an address its group cannot leave by, or fell back on the wildcard where the names name none.
+/// comma-separated and trimmed; a name the host does not know names none. Turned red by a reading
+/// that kept the spaces, dropped an IPv6 address, or fell back on the wildcard where the names
+/// name none.
 #[cfg(feature = "scout-survey")]
 #[test]
 fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
@@ -917,10 +894,17 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
             six,
         ]
     );
-    let v6 = IpAddr::V6(Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0x224));
-    assert_eq!(asked_by(Some("127.0.0.1, ::1"), v6, true), [six]);
+    let group = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 91, 82)), 47_482);
+    let zenoh = ScoutAsk {
+        wildcard: true,
+        ..ask(group, None, 100)
+    };
+    let none = AskSockets {
+        interface: Some("wz-no-such-interface"),
+        ..auto()
+    };
     assert!(
-        asked_by(Some("wz-no-such-interface"), v6, true).is_empty(),
+        members_by::<host::UdpSocket>(&zenoh, &none).is_empty(),
         "a name that names none is not the wildcard"
     );
     #[cfg(target_os = "linux")]
@@ -932,9 +916,9 @@ fn a_survey_names_its_interfaces_by_address_and_leaves_out_what_names_none() {
 }
 
 /// A survey of an IPv6 group named by the IPv6 address of an interface asks by that interface and
-/// lends the Hello its responder answers with; an IPv4 address it is named by asks nobody. Needs
-/// the host's IPv6 loopback, which stands in for the group. Turned red by a survey that asked an
-/// IPv6 group by no socket, or by an IPv4 one.
+/// lends the Hello its responder answers with; an IPv4 address it is named by asks nobody, beside
+/// the IPv6 one or alone. Needs the host's IPv6 loopback, which stands in for the group. Turned red
+/// by a survey that asked an IPv6 group by no socket, or by an IPv4 one.
 #[cfg(feature = "scout-survey")]
 #[test]
 fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
@@ -949,11 +933,16 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
     };
     let scout = ask(responder.at, None, 300);
     assert_eq!(
-        survey_members::<host::UdpSocket>(&scout, &sockets("127.0.0.1")).askers(),
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1")).askers(),
         0,
         "an IPv4 address asks no IPv6 group"
     );
-    let members = survey_members::<host::UdpSocket>(&scout, &sockets("::1"));
+    assert_eq!(
+        members_by::<host::UdpSocket>(&scout, &sockets("127.0.0.1, ::1")).askers(),
+        1,
+        "the IPv6 address of the two asks"
+    );
+    let members = members_by::<host::UdpSocket>(&scout, &sockets("::1"));
     assert_eq!(members.askers(), 1);
     let mut lent = Vec::new();
     survey_over(

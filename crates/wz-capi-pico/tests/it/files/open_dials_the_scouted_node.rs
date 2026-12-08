@@ -8,8 +8,13 @@
 //! `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`).
 //!
 //! The Hello is the test's own, sent from a socket of the scouting group in answer to the open's
-//! Scout, so it can name a node other than the one listening at its locator.
-#![cfg(all(any(feature = "scout", feature = "scout-mcu"), feature = "peer"))]
+//! Scout, so it can name a node other than the one listening at its locator. The group's locator
+//! names the loopback interface (`#iface=lo`), where the test's socket joins it, so the Scout
+//! reaches it whatever route the host gives the group; a host whose loopback carries no multicast
+//! is refused by name before anything is asked. Only with `scout`: a `scout-mcu` window leaves by
+//! the stack's route, whatever interface the locator names, as zenoh-pico's link does where it has
+//! no interface iterator.
+#![cfg(all(feature = "scout", target_os = "linux", feature = "peer"))]
 
 use std::ffi::{c_void, CString};
 use std::net::{Ipv4Addr, UdpSocket};
@@ -29,6 +34,47 @@ use wz_host_test_support::free_port;
 
 /// The scouting group of the test, one no other test of the crate scouts on.
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 226);
+
+/// The scouting locator of the group at `port`, its Scout leaving by the loopback interface.
+fn group_at(port: u16) -> String {
+    format!("udp/{GROUP}:{port}#iface=lo")
+}
+
+/// A socket of the group at `port`, joined on the loopback interface, read with `timeout`. Before
+/// it is handed out, a datagram sent to the group by the loopback interface must reach it: a host
+/// whose loopback carries no multicast cannot hold what these tests read, and is refused by name
+/// rather than read as a client that sent no Scout.
+fn group_socket(port: u16, timeout: Duration) -> UdpSocket {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
+    socket
+        .join_multicast_v4(&GROUP, &Ipv4Addr::LOCALHOST)
+        .expect("the group is joined on the loopback interface");
+    // Linux sends a group's datagram from a socket bound to a local address out of that address's
+    // interface when the socket names none (net/ipv4/route.c, `ip_route_output_key_hash_rcu`).
+    let probe = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("the probe binds the loopback");
+    probe
+        .send_to(PROBE, (GROUP, port))
+        .expect("the probe is sent");
+    socket
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .expect("a read timeout");
+    let mut buffer = [0u8; 16];
+    let carried = socket
+        .recv_from(&mut buffer)
+        .is_ok_and(|(read, _)| buffer.get(..read) == Some(PROBE));
+    assert!(
+        carried,
+        "NOT-MEASURED: this host's loopback interface carries no multicast to a socket joined on it, \
+         so a Scout that leaves by it cannot be read here"
+    );
+    socket
+        .set_read_timeout(Some(timeout))
+        .expect("a read timeout");
+    socket
+}
+
+/// What the probe of [`group_socket`] sends, which no Scout begins with.
+const PROBE: &[u8] = b"\0wz-probe";
 
 /// A config of `entries`, opened: the session, or the code `z_open` returned.
 unsafe fn open_with(entries: &[(u8, &str)]) -> Result<z_owned_session_t, i8> {
@@ -66,13 +112,7 @@ fn hello(zid: &[u8], locator: &str) -> Vec<u8> {
 /// the socket that asked; whether one came.
 fn answer_one_scout(port: u16, hello: Vec<u8>) -> JoinHandle<bool> {
     const S_MID_SCOUT: u8 = 0x01;
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
-    socket
-        .join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)
-        .expect("the group is joined");
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a read timeout");
+    let socket = group_socket(port, Duration::from_secs(5));
     std::thread::spawn(move || {
         let mut buffer = [0u8; 1024];
         while let Ok((read, asker)) = socket.recv_from(&mut buffer) {
@@ -93,7 +133,7 @@ fn a_scouted_open_dials_the_node_that_answered_and_no_other() {
     let _program = crate::programs::admit();
     let listen = format!("tcp/127.0.0.1:{}", free_port());
     let port = free_port();
-    let group = format!("udp/{GROUP}:{port}");
+    let group = group_at(port);
     unsafe {
         let mut listener =
             open_with(&[(Z_CONFIG_MODE_KEY, "peer"), (Z_CONFIG_LISTEN_KEY, &listen)])
@@ -136,14 +176,7 @@ struct Answering {
 impl Answering {
     fn on(port: u16) -> Self {
         const S_MID_SCOUT: u8 = 0x01;
-        let socket =
-            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
-        socket
-            .join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED)
-            .expect("the group is joined");
-        socket
-            .set_read_timeout(Some(Duration::from_millis(50)))
-            .expect("a read timeout");
+        let socket = group_socket(port, Duration::from_millis(50));
         let hello = Arc::new(Mutex::new(Vec::new()));
         let scouts = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
@@ -243,7 +276,7 @@ unsafe fn listening_peer() -> (z_owned_session_t, [u8; 16], Vec<u8>, String) {
 fn a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to() {
     let _program = crate::programs::admit();
     let port = free_port();
-    let group = format!("udp/{GROUP}:{port}");
+    let group = group_at(port);
     let answering = Answering::on(port);
     unsafe {
         let (mut first, first_id, first_wire, first_at) = listening_peer();
