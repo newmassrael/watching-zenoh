@@ -76,7 +76,8 @@ Change-Id: I<40 hex digits>
   moved between two jobs or families of the case, the one lowered by at
   least what the other is raised), `Size-Profile: <case>` (the change moves
   the profile the case's features are read from) or `Size-Rebase: <case>`
-  (the case's one rebase, with its `rebase` record). Main takes no landing
+  (a rebase, with the record it adds to the case's `rebases`; each after
+  the first names the owner's decision, `approved_by`). Main takes no landing
   that raises a ceiling no trailer accounts for (pre-push gate 0s,
   `scripts/lib/size_ledger_gate.py --ceilings`).
 - Work nobody wants is abandoned on the record (`bx-wt abandon <name>

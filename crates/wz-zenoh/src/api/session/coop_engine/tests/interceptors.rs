@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard, put_until_heard};
+use super::{free_port, heard, loopback_nics, put_until_heard};
 use crate::api::config::Config;
 use crate::qos::Priority;
 
@@ -121,6 +121,55 @@ fn a_put_the_access_rules_deny_is_handed_nowhere() {
         policies: [{ rules: ["secret"], subjects: ["anyone"] }],
     }"#;
     assert_eq!(heard_of(denying, "", &puts), ["lab/coop/open Put o"]);
+}
+
+/// The access rules of a listener that deny, on ingress, a put on `lab/coop/secret` over a link
+/// that sits on one of `interfaces`, the NICs its subject is narrowed to.
+fn denying_the_secret_on(interfaces: &[String]) -> String {
+    let names: Vec<String> = interfaces.iter().map(|name| format!("{name:?}")).collect();
+    format!(
+        r#"access_control: {{
+        enabled: true,
+        default_permission: "allow",
+        rules: [{{ id: "secret", messages: ["put"], flows: ["ingress"], permission: "deny",
+                  key_exprs: ["lab/coop/secret"] }}],
+        subjects: [{{ id: "nic", interfaces: [{}] }}],
+        policies: [{{ rules: ["secret"], subjects: ["nic"] }}],
+    }}"#,
+        names.join(", ")
+    )
+}
+
+/// A deny rule whose subject is narrowed to the loopback NIC refuses a put that comes over
+/// loopback, and the same rule narrowed to a NIC the host does not have leaves the put heard: a
+/// subject's `interfaces` is matched against the NICs the link's local address sits on, which
+/// the link keeps from its making. The CONTROL is the host naming a NIC for its loopback address.
+/// Turned red by a link that names no NIC (its subject undetermined, which every rule narrowed by
+/// `interfaces` applies to, so the rule narrowed to another NIC denies the put too), or by one
+/// that names another NIC than its stack's (the rule narrowed to the loopback then lets it
+/// through).
+#[test]
+fn a_rule_narrowed_to_the_loopback_nic_governs_a_put_over_loopback_alone() {
+    let loopback = loopback_nics();
+    assert!(
+        !loopback.is_empty(),
+        "CONTROL: the host names a NIC for its loopback address"
+    );
+    let puts = [("lab/coop/secret", "s"), ("lab/coop/open", "o")];
+    assert_eq!(
+        heard_of(
+            &denying_the_secret_on(&["wz-no-such-nic".to_owned()]),
+            "",
+            &puts
+        ),
+        ["lab/coop/secret Put s", "lab/coop/open Put o"],
+        "a rule narrowed to another NIC is not applied"
+    );
+    assert_eq!(
+        heard_of(&denying_the_secret_on(&loopback), "", &puts),
+        ["lab/coop/open Put o"],
+        "a rule narrowed to the loopback NIC refuses the put over loopback"
+    );
 }
 
 /// Three puts of a key inside one interval of the dialler's egress downsampling leave its link

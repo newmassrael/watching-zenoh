@@ -27,12 +27,9 @@ use wz_session_core::WhatAmI;
 
 use super::multilink_offer::holding;
 use super::sim::{each_seed, HandedSession, Sim, SESSION_HOST};
-use super::transport_mode::{dialler, hear, listener};
+use super::transport_mode::{dialler, hear, listener, Heard};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
-
-/// What a subscriber hears, each sample's key and payload.
-type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// A listener of `at_listener` and a client of `at_client` that dialled it once, each holding the
 /// face of the other, and the listener's endpoint.

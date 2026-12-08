@@ -224,6 +224,11 @@ const _: () = assert!(
 /// count in its head is what says when the last one let it go. Laid out in cells of
 /// [`Self::stride_for`] its buffers' length.
 ///
+/// Not a class of a [`ChunkTable`](crate::chunks::ChunkTable): a buffer's last holder may be a
+/// payload of the C ABI let go on any thread, which knows the head alone, and a count of 0 is the
+/// whole give back, with no lock and no word of the table's beside the head; a free list would ask
+/// that holder for the table's place, a word more per buffer of the session's memory.
+///
 /// A handle, as a lent table is: a copy names the same buffers.
 #[derive(Debug)]
 pub struct CountedByteCells<F: CellFlag = Cell<bool>> {

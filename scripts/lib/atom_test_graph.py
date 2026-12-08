@@ -90,11 +90,12 @@
 
 import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import rust_comments  # noqa: E402  -- after the path insert that finds it
 
 _CFG_START = re.compile(r"#\[cfg(?:_attr)?\(")

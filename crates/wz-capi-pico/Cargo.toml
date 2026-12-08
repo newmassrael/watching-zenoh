@@ -1495,6 +1495,8 @@ pinning-lock = [
     "host-std",
     "transport-link-tls",
     "link-tls",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "tls-mbedtls",
     "transport-link-ws",
     "transport-link-serial",

@@ -174,7 +174,7 @@ fn the_close_lets_go_of_every_rows_callback() {
 ///
 /// # Control
 ///
-/// A close whose walk left out a kind the build keeps (the engine's `CALLED_TABLES`) reds
+/// A close whose walk left out a kind the build keeps (the engine's `let_go_of_rows`) reds
 /// `each kind's`.
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
 #[test]

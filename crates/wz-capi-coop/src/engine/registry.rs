@@ -1340,12 +1340,13 @@ impl<'a> Peers<'a> {
     }
 
     /// These peers, a write filter that asked them for an aggregated answer counting their
-    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals` only one
-    /// on the filter's own key, which is the key a router's aggregated answer names, as zenoh-pico
-    /// hands a declaration to an aggregate Interest
-    /// (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`); with `Intersects` every one whose
-    /// key meets the filter's, as every other filter counts them.
+    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals`, of a
+    /// peer that answers the session's Interests only one on the filter's own key, which is the key
+    /// a router's aggregated answer names, as zenoh-pico hands a declaration to an aggregate
+    /// Interest (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and of a peer that answers none,
+    /// which aggregates nothing, every one whose key meets the filter's (`KeyRule::Aggregated`);
+    /// with `Intersects` every one whose key meets the filter's, as every other filter counts them.
     pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
         // The session's value is inside the build's domain, which its policy was selected in.
         match Bound::select(rule) {
@@ -1436,7 +1437,7 @@ impl PeerDeclarations for Peers<'_> {
 
     fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
         let rule = match (aggregate, self.aggregate.get()) {
-            (true, AggregateFilterMatch::Equals) => KeyRule::Equals,
+            (true, AggregateFilterMatch::Equals) => KeyRule::Aggregated,
             _ => KeyRule::Meets,
         };
         self.declares_by(plane, key, rule)
@@ -1640,7 +1641,7 @@ impl Departed {
         feature = "listen",
         all(test, feature = "group", any(wz_face_spans, wz_on_use))
     ))]
-    pub(super) fn remove_face<Abi: EngineCallbacks>(
+    pub(super) fn remove_face<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
         #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
         matching: &MatchingRead,
@@ -1657,7 +1658,9 @@ impl Departed {
     /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
     /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
     /// session's own stay.
-    pub(super) fn faces_ended<Abi: EngineCallbacks>(
+    pub(super) fn faces_ended<
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] Abi: EngineCallbacks,
+    >(
         &mut self,
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         tables: &mut super::CoopTables<Abi>,
@@ -2944,7 +2947,7 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
+        state.departed.remove_face(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -2963,7 +2966,7 @@ pub(super) mod test_faces {
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
+        state.departed.remove_face(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -3053,9 +3056,9 @@ pub(super) mod test_faces {
         #[cfg(any(feature = "listen", feature = "group"))]
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
             // A test's gets are rows of tables of its own, apart from what its faces hold.
-            departed.remove_face::<wz_capi_port::PortCallbacks>(
+            departed.remove_face(
                 #[cfg(feature = "query")]
-                &mut super::super::CoopTables::new(),
+                &mut super::super::CoopTables::<wz_capi_port::PortCallbacks>::new(),
                 &MatchingRead::default(),
                 face,
             );

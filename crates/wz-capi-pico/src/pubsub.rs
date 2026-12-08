@@ -901,7 +901,7 @@ unsafe fn held_liveliness(
 pub(crate) fn make_subscriber_callback(
     closure: Arc<CClosure>,
 ) -> impl FnMut(&wz_session_core::sink::SampleRef<'_>) + Send + 'static {
-    move |view: &wz_session_core::sink::SampleRef<'_>| hand_sample(&closure, &*view)
+    move |view: &wz_session_core::sink::SampleRef<'_>| hand_sample(&closure, view)
 }
 
 /// Hand `sample` to the C callback of `closure`, marshalled into the borrowed `z_loaned_sample_t`

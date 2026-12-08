@@ -55,7 +55,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-import test_sources
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 # The two roles. A file needs one of each to be able to have the window at all.
 #

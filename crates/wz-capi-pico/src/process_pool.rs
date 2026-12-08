@@ -84,7 +84,7 @@ use core::ptr::NonNull;
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
-use wz_session_core::chunks::{ChunkClass, ChunkTable};
+use wz_session_core::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(any(test, feature = "object-pool"))]
@@ -431,7 +431,7 @@ pub(crate) enum Unplanned {
     /// A count left at zero whose limit holds no bound.
     #[cfg(any(test, feature = "object-pool"))]
     Unbounded,
-    /// More slots, or more bytes, than the address space holds.
+    /// More slots, or more bytes, than the address space or a table of chunks holds.
     TooLarge,
     /// No slot at all.
     Empty,
@@ -619,6 +619,9 @@ const fn put_class(row: &mut [ChunkClass], at: usize, count: usize, size: Option
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     classes: [ChunkClass; POOLS],
+    /// The table the classes lay, made when the plan is checked ([`Self::checked`]), which for
+    /// the build's plan is when the library is compiled; a table of no chunk before.
+    table: ChunkPlan<POOLS>,
 }
 
 impl Plan {
@@ -628,8 +631,9 @@ impl Plan {
         Self::laid(objects).checked()
     }
 
-    /// This plan, where it holds a slot and its pools' bytes fit the address space.
-    const fn checked(self) -> Result<Self, Unplanned> {
+    /// This plan, where it holds a slot and its pools' bytes fit the address space and a table of
+    /// chunks, with the table its classes lay.
+    const fn checked(mut self) -> Result<Self, Unplanned> {
         let mut holds = false;
         let mut rest: &[ChunkClass] = &self.classes;
         while let [class, tail @ ..] = rest {
@@ -640,6 +644,10 @@ impl Plan {
             return Err(Unplanned::Empty);
         }
         planned!(self.bytes());
+        self.table = match ChunkPlan::of(&self.classes) {
+            Some(table) => table,
+            None => return Err(Unplanned::TooLarge),
+        };
         Ok(self)
     }
 
@@ -651,6 +659,7 @@ impl Plan {
         let listed = Self::listed(objects);
         let mut plan = Self {
             classes: Self::SIZES,
+            table: ChunkPlan::NONE,
         };
         let mut rows: (&mut [ChunkClass], &[ChunkClass]) = (&mut plan.classes, &listed.classes);
         while let ([class, rest @ ..], [listed, listed_rest @ ..]) = rows {
@@ -669,6 +678,7 @@ impl Plan {
     const fn listed(objects: &Counts) -> Self {
         let mut plan = Self {
             classes: [ChunkClass { size: 0, count: 0 }; POOLS],
+            table: ChunkPlan::NONE,
         }
         .with_payloads(&objects.payload_blocks);
         // An entity of the cooperative engine lies in its own session's arena, as many as the
@@ -745,15 +755,9 @@ impl Plan {
     }
 
     /// The bytes the pools take together: their slots and nothing beside them, the span of the
-    /// table of [`Self::classes`] ([`ChunkTable::span`]).
+    /// table of its classes ([`ChunkTable::span`]).
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
         self.slot_bytes()
-    }
-
-    /// The classes of the table the pools are laid as: a class for each pool, its slots' bytes and
-    /// their count, in the order of the pools.
-    fn classes(&self) -> &[ChunkClass; POOLS] {
-        &self.classes
     }
 
     /// Each pool's count of slots, in the order of the pools.
@@ -876,30 +880,25 @@ impl Pools {
         }
     }
 
-    /// Lay `plan` out over the pools' memory as the table of its classes ([`Plan::classes`]),
-    /// every slot free: none of them written over memory its origin says is zero, one link in each
-    /// over any other. A plan no table is laid by leaves the pools of no slot; a checked plan
-    /// ([`Plan::bytes`]) is always laid.
+    /// Lay `plan` out over the pools' memory as the table its classes lay, made when it was
+    /// checked ([`Plan::checked`]), every slot free: none of them written over memory its origin
+    /// says is zero, one link in each over any other. A plan not checked lays pools of no slot.
     ///
     /// # Safety
     /// The pools are [`Self::unlaid`] and hold no object. Before a slot is taken their `base` is
     /// aligned to `SLOT_ALIGN`, the plan's bytes from it are writable and used by nothing else
     /// while the pools live, and their `origin` says where they came from.
     unsafe fn lay(&mut self, plan: &Plan) {
-        let classes = plan.classes();
         // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
         // their origin says so.
         let laid = unsafe {
             if self.origin.zeroed() {
-                self.table.lay(self.base, classes)
+                self.table.lay(self.base, &plan.table)
             } else {
-                self.table.lay_dirty(self.base, classes)
+                self.table.lay_dirty(self.base, &plan.table)
             }
         };
-        debug_assert!(
-            laid || plan.bytes().is_err(),
-            "a checked plan is always laid"
-        );
+        debug_assert!(laid, "the pools' memory is aligned to a slot");
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
@@ -1884,10 +1883,18 @@ mod tests {
     fn plan_of(kinds: &[(Kind, usize, usize)]) -> Plan {
         let mut plan = Plan {
             classes: [ChunkClass::default(); POOLS],
+            table: ChunkPlan::NONE,
         };
         for &(kind, slots, size) in kinds {
             plan.classes[kind as usize] = ChunkClass { size, count: slots };
         }
+        with_table(plan)
+    }
+
+    /// `plan` with the table its classes lay, as checking it makes it, or a table of no chunk
+    /// for classes no table is laid by, whatever else it holds.
+    fn with_table(mut plan: Plan) -> Plan {
+        plan.table = ChunkPlan::of(&plan.classes).unwrap_or(ChunkPlan::NONE);
         plan
     }
 
@@ -2685,6 +2692,7 @@ mod tests {
         for (at, (size, slots)) in payloads.into_iter().enumerate() {
             plan.classes[KINDS + at] = ChunkClass { size, count: slots };
         }
+        let plan = with_table(plan);
         assert!(plan.bytes().expect("small") <= memory.0.len());
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.

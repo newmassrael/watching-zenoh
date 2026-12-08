@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use zenoh_core::Wait;
 
-use super::{free_port, heard, put_until_heard};
+use super::{free_port, heard, loopback_nics, put_until_heard};
 use crate::api::config::Config;
 
 /// A peer that looks for nobody, listening on `listen` and dialling `connect`.
@@ -97,4 +97,35 @@ fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
     assert_eq!(settled(&listener), (1, 1), "the listener");
     assert!(crosses(&dialler, &listener, "lab/coop/links/in"));
     assert!(crosses(&listener, &dialler, "lab/coop/links/out"));
+}
+
+/// Each end of a link over loopback lists the NICs the host names for its loopback address, the
+/// names its stack gave the link's local address when the link was made. The CONTROL is the host
+/// naming a NIC for its loopback address. Turned red by a link that keeps no NIC of its making,
+/// listed as none (upstream's reading of a lookup that failed), or one that names another NIC
+/// than its stack's.
+#[test]
+fn a_link_over_loopback_lists_the_nics_its_stack_names() {
+    let loopback = loopback_nics();
+    assert!(
+        !loopback.is_empty(),
+        "CONTROL: the host names a NIC for its loopback address"
+    );
+    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+    let listener = crate::open(peer(&endpoint, ""))
+        .wait()
+        .expect("the listener opens");
+    let dialler = crate::open(peer("", &endpoint))
+        .wait()
+        .expect("the dialler opens");
+    for (end, session) in [("the dialler", &dialler), ("the listener", &listener)] {
+        assert_eq!(settled(session), (1, 1), "{end}");
+        let listed: Vec<Vec<String>> = session
+            .info()
+            .links()
+            .wait()
+            .map(|link| link.interfaces().to_vec())
+            .collect();
+        assert_eq!(listed, [loopback.clone()], "{end}");
+    }
 }
