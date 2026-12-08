@@ -17095,10 +17095,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         no_room.insert(at);
                         return Ok(0);
                     }
+                    let kept = alone.actions.kept_chain_sent(sender);
                     let mut sent = Ok(0);
                     if self.send_alone(leg, alone, how, sender, &mut sent) {
-                        wait.kept(alone.actions.kept_chain_sent(sender));
+                        wait.kept(kept, alone.actions.kept_chain_sent(sender));
                         no_room.insert(at);
+                    } else if sent.is_ok() {
+                        wait.went_out();
                     }
                     sent
                 };
@@ -17902,6 +17905,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            // What the face's link kept of the send's chain before this send, read only for a send
+            // that waits for its room.
+            let kept = fan
+                .wait
+                .and_then(|_| kept_chain_through(&wire, tx, fan.sender));
             // A link not lent to the put skips it, as a link that is down does.
             let Some(sent) = publish_through(&wire, tx, leg, fan.how, fan.sender) else {
                 continue;
@@ -17920,8 +17928,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     no_room.insert(at);
                 }
                 if let Some(wait) = fan.wait {
-                    wait.kept(kept_chain_through(&wire, tx, fan.sender));
+                    wait.kept(kept, kept_chain_through(&wire, tx, fan.sender));
                 }
+            } else if let Some(wait) = fan.wait.filter(|_| sent.outcome.is_ok()) {
+                wait.went_out();
             }
         }
         // A put so dropped is counted once and its caller told as its profile says. A publish

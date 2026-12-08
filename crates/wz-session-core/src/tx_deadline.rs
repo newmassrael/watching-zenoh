@@ -383,6 +383,16 @@ impl PushDeadline {
         }
     }
 
+    /// Something of the message went out: under the `tx-no-progress-deadline` policy a blocking
+    /// message's window is whole again, its total wait not, and a droppable message, which has no
+    /// window, is not moved. What a sender that sends the message over several faces reads of any
+    /// face, beside the fragments [`Self::fragments_out`] counts of one chain.
+    pub fn progressed(&mut self) {
+        if let Some(window_us) = self.window_us {
+            self.window_left_us = window_us;
+        }
+    }
+
     /// How long the message may still wait for room: what is left of its total wait, and, under
     /// the `tx-no-progress-deadline` policy, no more than what is left of its window. Zero once
     /// either is spent.
@@ -418,9 +428,7 @@ impl PushDeadline {
     /// one to the end of its chain ([`Self::probe`]).
     pub fn next_fragment(&mut self) {
         if !self.droppable {
-            if let Some(window_us) = self.window_us {
-                self.window_left_us = window_us;
-            }
+            self.progressed();
             return;
         }
         self.step_us = self.step_us.saturating_mul(2);
@@ -572,6 +580,28 @@ mod tests {
         assert_eq!(drop.left_us(), 700, "100 + 200 + 400");
         drop.fragments_out(9);
         assert_eq!(drop.left_us(), 1_100, "the cap reached and held");
+    }
+
+    /// Something of the message going out makes a blocking message's window whole again and
+    /// gives none of its total back, and moves no droppable message. Red if `progressed`
+    /// touches the total wait, or extends a droppable wait.
+    #[test]
+    fn progress_restarts_only_a_blocking_window() {
+        let mut block = PushDeadline::new(false, &blocking_conf(Some(400)));
+        block.spend(300);
+        block.progressed();
+        assert_eq!(block.left_us(), 400);
+        block.spend(400);
+        block.progressed();
+        assert_eq!(
+            block.left_us(),
+            300,
+            "the total, 700 of it spent, bounds it"
+        );
+        let mut drop = PushDeadline::new(true, &blocking_conf(Some(400)));
+        let before = drop;
+        drop.progressed();
+        assert_eq!(drop, before);
     }
 
     /// A covered deadline is the ordinary one of the same message apart from the mark, which
