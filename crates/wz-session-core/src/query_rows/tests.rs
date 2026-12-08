@@ -272,6 +272,61 @@ fn a_final_kept_leaving_stays_until_its_link_takes_it() {
     );
 }
 
+/// A place owes its link while a Final of a query that came by it is leaving or left unsent, and
+/// no more once the link took it; a query still held, and a Final of another place, owe nothing
+/// there. Turned red by an `owes_at` that reads a live row as owed, reads another place's row, or
+/// keeps a row the link took.
+#[test]
+fn a_place_owes_while_a_final_of_its_queries_is_leaving_or_unsent() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 3));
+    assert!(holds.arrive(1, 8, 4));
+    assert!(holds.admit(1, 7));
+    holds.owe(1, 7, QosLevel::DEFAULT);
+    assert_eq!(holds.end_arrival(1, 7), None, "the call holds the Final");
+    assert!(
+        !holds.owes_at(3),
+        "CONTROL: a query still held owes nothing"
+    );
+    let due = holds.keeping_finals(|holds| holds.release(1, 7));
+    assert_eq!(due, Some(QosLevel::DEFAULT));
+    assert!(holds.owes_at(3), "a Final leaving");
+    assert!(!holds.owes_at(4), "and nothing of the other place");
+    assert!(holds.final_left(1, 7, false), "the link had no room");
+    assert!(holds.owes_at(3), "a Final left unsent");
+    let unsent = holds.take_unsent().expect("the Final left unsent");
+    holds.unsent_left(&unsent, true);
+    assert!(!holds.owes_at(3), "the link took it");
+}
+
+/// A Final no row holds carries the QoS of the table's dialect: the query's in zenoh's, none of
+/// it in zenoh-pico's. Turned red by a `final_qos` that reads past the dialect.
+#[test]
+fn a_final_no_row_holds_carries_the_qos_of_the_tables_dialect() {
+    let block = crate::declare_ext_qos::QOS_DECLARE;
+    let mut holds = holds(1);
+    assert_eq!(holds.final_qos(block), block, "zenoh's carries the query's");
+    holds.write_finals_in(WireDialect::Pico);
+    assert_eq!(holds.final_qos(block), QosLevel::DEFAULT, "pico's none");
+    let unsent = UnsentFinal::of(1, 7, 3, block);
+    assert_eq!((unsent.rid(), unsent.qos(), unsent.place()), (7, block, 3));
+    assert!(unsent.is_of(1) && !unsent.is_of(2));
+    let reply = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
+    assert!(
+        unsent.same_query(&reply),
+        "a reply of the same query, whatever its QoS"
+    );
+    assert!(!unsent.same_query(&UnsentFinal::of(2, 7, 3, block)));
+    assert!(!unsent.same_query(&UnsentFinal::of(1, 8, 3, block)));
+    assert!(!unsent.same_query(&UnsentFinal::of(1, 7, 4, block)));
+    assert!(
+        unsent.same_link(&UnsentFinal::of(1, 8, 3, block)),
+        "another query of the link"
+    );
+    assert!(!unsent.same_link(&UnsentFinal::of(2, 7, 3, block)));
+    assert!(!unsent.same_link(&UnsentFinal::of(1, 7, 4, block)));
+}
+
 /// A Request by the id of a query whose Final is leaving takes a row of its own, and the leaving
 /// row goes on its own word. Turned red by an arrival that takes the leaving row back, whose Final
 /// would then never be told of.

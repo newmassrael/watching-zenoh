@@ -1,4 +1,4 @@
-# The hosted verdict of main: what holds it, and three changes
+# The hosted verdict of main: what holds it, and the changes
 
 Status: design, 2026-12-08, on `origin/main` `d345eaa3e5`, branch `ciflow-1208`. Every figure
 below was read with the Actions API between 07:38Z and 07:52Z that day; nothing here was built.
@@ -63,30 +63,124 @@ by `workflow_run` `requested` of CI, Nightly and Platform on `main`: a stall hol
 while a later run of it waits, and a later run being requested is that moment, an event GitHub does
 not drop the way it drops a schedule. The schedule stays as the net.
 
-### 2.3 The landing judge compiles the shipped library
+### 2.3 The shipped library compiles before it lands, as a presubmit lane
 
-Pre-push gate 1g: on a push that moves `main` (the queue's integrator), when the landing moves the
-digest of lane C1pw (`lane_digest.py --digest C1pw` at the base and at the commit for `main`), the
-lane runs in the fleet (`bx --checks ci -- python3 scripts/lib/runci_plan.py --only C1pw`: each
-release profile's library, its debug and its release build, `cargo check` for x64 Windows,
-`pico_windows_package.py --type-check-release`) and a red refuses the landing. The lane is the one
-definition the night runs; the judge does not define a second. A landing that moves nothing the
-library reads pays the two digest reads and no build.
+Lane C1pw (`pico_windows_package.py --type-check-release`: each release profile's library, its
+debug and its release build, `cargo check` for x64 Windows) is the one check that compiles the
+release profiles, and it is postsubmit, nightly, because it was never measured
+(`scripts/lib/lanes.toml`). A landing that breaks only the release profile therefore reaches
+`main` (bea2eb31a3, paid by 84c336916d). The check belongs in the presubmit tier
+(`docs/design/two-tier-verification.md`, section 4), which runs a lane on a branch before it
+lands, only when the branch moves the lane's digest, and keeps the pass as a receipt. It does not
+belong in the integrator's pre-push hook:
 
-Cost: not measured. A `bx` call costs 40 s on a quiet workstation to 300 s under load before its
-command starts (2026-12-04), so this row can pass the owner's bound of about 120 s for the hook and
-five minutes for a landing (2026-12-05) on the landings that move the library. The bound is the
-owner's; the measured cost of the first landings that run the gate is the record it is decided on.
+- The integrator's clone does not share the submitter's receipt store (two-tier section 10), so a
+  hook row would run again what the branch's presubmit run already judged, and a red found there
+  returns an item after it waited its turn in the queue.
+- The queue lands one item at a time (`[land] window_max = 1`), so what a hook row costs every
+  later item waits for. Each `bx` call costs 40 s to 300 s before cargo starts (2026-12-04); at
+  08:30Z on 2026-12-08 every fleet host had no free core, the integrator's host 1 GB of its 5 GB
+  free with a run of this repository waiting there for 2 GB. The landing's five minutes
+  (2026-12-05) is spent by the call's own cost under load before one check runs.
+
+What moves it, in order:
+
+1. A postsubmit run of C1pw on `main` records its time (`unit_times.py`): presubmit is earned by
+   a measurement (rule 3).
+2. At most 300 s: its entry declares `tier = "presubmit"`. Over: it is parted by profile, each
+   part a unit of its own, and each part is measured again.
+3. Its interpreter is the pinned kconfiglib bx's tool store provides (`[tools.kconfiglib]`, the
+   copy the landing's `abi-file` action already uses), so its reason line goes with the move.
+
+The landing then pays nothing for it, and a branch that moves nothing the library reads pays
+nothing either.
+
+### 2.4 The night is started by main's runs, not by a schedule
+
+Measured 2026-12-08 09:00Z over the runs on `main` since 2026-12-04 00:00Z (4.4 days):
+
+| stream | asked | given |
+|---|---|---|
+| `nightly.yml`, `13 0 * * *` | 5 | 1 (47775651872, 2026-12-07 07:54Z, 7 h 41 min late) |
+| `ci.yml`'s night, `13 12 * * *` | 4 | 1 (47966963280, 2026-12-08 01:58Z, 13 h 45 min late) |
+| `platform.yml`, `43 2 * * *` | 4 | 1 (47816658022, 2026-12-07 12:06Z) |
+| `ci.yml`'s record run, `47 */3 * * *`, since 2026-12-07 14:14Z | 6 | 2 |
+| `stalled-run-watch.yml`, `*/15 * * * *` | about 420 | 12 |
+| `cache-prune.yml`, twice a day | 9 | 8 |
+
+A night that is not given leaves every nightly lane's red unjudged for another day, and nothing
+says so. The given fraction is not a rate to plan by: it ran from 3 % to 89 % in the same days.
+
+The night is started by an event GitHub does not drop: a run of `ci.yml` on `main` that ended
+(`workflow_run` `completed`), the moment `main` has moved. A small workflow,
+`night-dispatch.yml`, asks `scripts/lib/night_dispatch.py` whether the night is due and
+dispatches `nightly.yml` on `main` when it is (`workflow_dispatch`, which a run's
+`GITHUB_TOKEN` may start: docs.github.com, "Triggering a workflow from a workflow"). The night is
+due when all three hold:
+
+1. no run of `nightly.yml` on `main` is in flight (queued, waiting, pending or in progress), so a
+   dispatch never queues a second night behind the first;
+2. the newest night that ran (a run with a job; a pending run replaced with none ran nothing) did
+   not judge the commit `main` is at now: a night of the same tree says nothing new;
+3. that night was created at least 24 hours ago, the period the schedule asked for.
+
+The rule reads the runs, not the event that made them, so a manual dispatch counts as a night as a
+scheduled one does. `nightly.yml` loses its schedule: with two starters a night could run twice
+in a day, and the rule is the one place that says when it runs. A day with no landing runs no
+night, which judges nothing new; a run of `ci.yml` that ended cancelled does not start the
+dispatcher's job (its `if`), so it takes a runner for under a minute about 13 times a day (59
+runs of `ci.yml` on `main` started in the 4.4 days above), not on each of the 531 replaced ones.
+
+The dispatcher also has an hourly schedule, as the net, not the trigger: a landing whose `ci.yml`
+run ended while a night was in flight, or under a day after one, is asked about by no later event
+when no landing follows it. A schedule given one hour in thirty still starts that night within a
+day and a half; one that is not given costs nothing, and the next landing asks again.
+
+Two readers read the night by its event and would miss a dispatched one: `ci.yml`'s
+`nightly-verdict` job (`event=schedule`) and `soft_job_gate.py --hosted` (`MAIN_EVENTS`). Every
+run of `nightly.yml` is a whole night (its dispatch takes no input), so the job reads its runs by
+no event; the gate reads the dispatched runs of every workflow whose dispatch takes no input
+(`main_events`), and a dispatch that takes inputs, which may narrow its run, stays unread.
+
+**Cost against the pool.** The account has 20 concurrent hosted jobs, 28,800 job-minutes a day.
+The other repository held at least 15 of them at 07:41Z and 10, with 5 more runs queued, at 09:00Z;
+what is left to this tree is about 5 runners, 7,200 job-minutes a day. Measured runs:
+
+| run | jobs | job-minutes | wall, from creation |
+|---|---|---|---|
+| `nightly.yml` 47775651872 | 49 | 860 | 417 min |
+| `ci.yml` night 47966963280 | 46 | 374 | 245 min |
+| `platform.yml` 47816658022 | 24 | 160 | 128 min |
+| `ci.yml` record run 47988135513 / 47839459083 | 36 (6 run) | 69 / 90 | 114 / 72 min |
+| `ci.yml` push run 47990191600 | 36 (6 run) | 70 | 170 min |
+
+One night of `nightly.yml` a day is 860 job-minutes, 12 % of the 7,200 left, and at 5 runners it
+takes at least 172 minutes of wall time. The dispatcher moves no cost: it runs the night the
+schedule asked for, once a day at most, and only when `main` moved.
+
+**Not yet moved, the same defect:** `ci.yml`'s night and `platform.yml`. A dispatch of `ci.yml`
+runs every job, the push tier with the night (`lanes_gate.py` `NIGHTLY_RUN`), so its night needs
+a dispatch input the jobs' `if` read, a change of those words in `lanes_gate.py` and
+`soft_job_gate.py` and of every nightly job's `if`. `platform.yml`'s dispatch takes inputs that
+narrow a run, so a reader must tell a whole run from a narrowed one, and
+`platform_trigger_paths_gate.py` holds that the workflow keeps its schedule. Each is a step of its
+own on this rule, with its own period.
 
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
   the other repository holds; the lever is in that repository (latest-only groups and a push tier
   of its own), and this tree can only ask for it.
-- **The record run.** It is a schedule, so a best effort, and when it is given a run it takes the
-  same six runners as a push run, on nearly the same commit. With 2.1 the push group's run ends at
-  its verdict and the newest landing's run starts then. Whether the record run stays is the owner's
-  (2026-12-07).
+- **The record run: the recommendation is to remove it.** It was added because `main` had no
+  successful push run in 60 (2026-12-07); section 1 shows why: every push run that started ran to
+  its end (59 of 59) and each found a content red, and none was cut. A record run judges the push
+  tier on the commit `main` is at, which the next push run judges too: the push run in flight is
+  never cancelled and the newest landing's run starts when it ends (2.1). It costs what a push run
+  costs, 69 to 90 job-minutes on six runners for 72 to 114 minutes, eight times a day asked (550 to
+  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It adds no
+  verdict a push run does not give and takes runners from the push runs that do. Removing it is the
+  owner's decision (2026-12-07); with it go `RECORD_CRON` in `lanes_gate.py` and
+  `soft_job_gate.py` and the `run-name` that names it.
 - **One run per landing.** At the landing rate measured in `docs/verdicts-in-the-fleet.md` (Hosted
   runs on main) a group per commit needs more runners than the pool has; the group judges the
   newest landing each time its run ends, and that run answers for every landing it contains.

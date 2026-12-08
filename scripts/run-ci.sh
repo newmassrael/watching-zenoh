@@ -3873,6 +3873,9 @@ layer_c0_test_discipline() {
     # above, read from the jobs, so its selftest leans on the classifier's.
     _runci_leg stalled_run_watch.selftest --after hosted_pending_kind.selftest -- \
         python3 scripts/lib/stalled_run_watch.py --selftest
+    # The night dispatcher (`.github/workflows/night-dispatch.yml`) starts nightly.yml once main
+    # has moved and the last night is a day old; its rule is read from runs, offline here.
+    _runci_leg night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --selftest
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #

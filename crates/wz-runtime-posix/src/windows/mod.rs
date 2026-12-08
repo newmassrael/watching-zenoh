@@ -797,9 +797,12 @@ impl WindowsWaits {
             look |= !port.hold(*socket);
         }
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
+        // A socket waited on for its room alone is not ended by its input, which its read leaves
+        // where it lies: its key stays ready until that read, and would end every wait at once.
         port.wait_for(timeout_ms, |state| {
             on.iter().any(|wait| {
-                Self::key_of(port, wake, wait).is_some_and(|key| port.ready(state, key))
+                wait.input
+                    && Self::key_of(port, wake, wait).is_some_and(|key| port.ready(state, key))
             })
         });
         Some(port)
@@ -845,7 +848,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
                 let Some(key) = Self::key_of(port, wake, wait) else {
                     return true;
                 };
-                let ready = port.ready(state, key);
+                let ready = wait.input && port.ready(state, key);
                 took_wake |= ready && key == completion::WAKE_KEY;
                 ready
                     || (wait.room

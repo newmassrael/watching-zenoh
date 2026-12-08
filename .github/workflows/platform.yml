@@ -39,7 +39,7 @@ on:
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
   # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
-  # off the hour every schedule asks for and apart from nightly.yml's 00:13 run. A red is printed
+  # off the hour every schedule asks for. A red is printed
   # on the push runs that follow it by ci.yml's `nightly-verdict` job.
   schedule:
     - cron: "43 2 * * *"
@@ -1581,40 +1581,14 @@ jobs:
         run: python scripts/lib/pico_windows_package.py --measure --arch "$WZ_PACKAGE_ARCH"
 
       # The release DLL's text against zenoh-pico's, both built on this runner in this job, held to the
-      # width's row of the ceiling (docs/upstream-parity.md D9), which only refuses growth: the
-      # release DLL carries wz's own doors and has no win target (D9 rule 10). The plan derives the reference from the
-      # package's own manifest; the reference is built from an archive of the pinned submodule, as a
-      # Windows host given the same plan by hand builds it, and linked by the pinned Rust toolchain's
-      # lld-link, the linker the release DLL is linked with; the judge reads both DLLs and grades the
-      # ratio. A finding, an unfilled row or a ratio over its ratchet fails the step.
+      # width's row of the ceiling by the action `package-windows-pinned-library` runs too, so a
+      # package of another library name is graded by the same step and row (its header says how).
       - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-          WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
-        run: |
-          out="$(cygpath -u "$WZ_PACKAGE_OUT")"
-          set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          zip="$(cygpath -w "$1")"
-          work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
-          rm -rf "$work"
-          mkdir -p "$work"
-          python scripts/lib/pico_windows_package.py --size-plan "$zip" "$(cygpath -w "$work/plan.json")"
-          git -C vendor/zenoh-pico archive --format=zip --prefix=zenoh-pico/ -o "$(cygpath -w "$work/zenoh-pico.zip")" HEAD
-          sysroot="$(cygpath -u "$(rustc --print sysroot)")"
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          linker="$sysroot/lib/rustlib/$host/bin/gcc-ld/lld-link.exe"
-          if [ ! -f "$linker" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the Rust toolchain ships no $linker: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/host-bench/windows/size_ceiling.ps1 -Plan "$(cygpath -w "$work/plan.json")" -PicoSource "$(cygpath -w "$work/zenoh-pico.zip")" -Linker "$(cygpath -w "$linker")" -Work "$(cygpath -w "$work/build")" -Out "$(cygpath -w "$work/reading")"
-          python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: ${{ matrix.arch }}
+          directory: ${{ steps.package.outputs.directory }}
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
@@ -1804,7 +1778,10 @@ jobs:
   # --manifest-path examples/pinned-library/Cargo.toml`), and tested as every package is: the proof
   # that a repository which pins wz ships the same checked package under its own name, by reference
   # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
-  # form a release ships; no release carries it. No Rust cache, as for `package-windows`.
+  # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's
+  # own x64 package by the same action, so the plan and the judge are shown to read a package of
+  # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
+  # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
     runs-on: windows-latest
@@ -1842,6 +1819,14 @@ jobs:
             ${{ steps.package.outputs.directory }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
+
+      # After the upload, as in `package-windows`, so a size red never keeps the package from it.
+      - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: x64
+          directory: ${{ steps.package.outputs.directory }}
 
   # zenoh-pico's own API tests and example programs on the DLL a release ships
   # (scripts/lib/pico_upstream_programs.py; docs/release-proof-pico-windows.md, item W03): the

@@ -87,9 +87,78 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
     }
 }
 
+/// The queries of a face as its dispatch tells of their Finals (`QueryPlane::arrivals`), with the
+/// one Request of the dispatch refused for want of a row kept beside them, and the QoS its Final
+/// carries, for the engine to answer once the dispatch is over (`CoopEngine::answer_refused`).
+pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
+    arrivals: wz_session_core::query_plane::Arrivals<'a, crate::calls::CoopCalls<Abi>>,
+    refused: Option<(wz_session_core::wire_id::RequestId, QosLevel)>,
+}
+
+impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
+    /// The queries the face `records` reads, as the session's plane `plane` keeps them.
+    pub(super) fn of(plane: &'a QueryPlane<Abi>, records: &dyn QueryFace) -> Self {
+        Self {
+            arrivals: plane.arrivals(records.generation(), records.face().at()),
+            refused: None,
+        }
+    }
+}
+
+impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriving<'_, Abi> {
+    fn arrive(&mut self, rid: wz_session_core::wire_id::RequestId) -> bool {
+        self.arrivals.arrive(rid)
+    }
+
+    fn owe_final(&mut self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+        self.arrivals.owe_final(rid, qos);
+    }
+
+    fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        self.arrivals.close(rid);
+    }
+
+    fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
+        self.arrivals.forget(rid);
+    }
+
+    fn refused(&mut self, rid: wz_session_core::wire_id::RequestId, qos: QosLevel) {
+        self.refused = Some((rid, qos));
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
+    /// Answer the Request `arriving` kept as refused for want of a row, if one was, with its Final
+    /// alone: no callback runs for it, and its requester is told the query is over rather than
+    /// left to its own timeout. zenoh-pico sends nothing for a query it cannot build
+    /// (`vendor/zenoh-pico/src/session/queryable.c` @
+    /// `z_result_t ret = _Z_RC_IS_NULL(&query) ? _Z_ERR_SYSTEM_OUT_OF_MEMORY : _Z_RES_OK;`), a
+    /// difference this engine decides (`docs/upstream-parity.md` section 7). Where the build keeps Finals in
+    /// their rows the Final waits with what the reader owes the face's link, to be sent once the
+    /// session's lock is let go of (`CoopEngine::send_answers_owed`); elsewhere it is sent as a
+    /// Final no row holds is, at once.
+    pub(super) fn answer_refused(&self, records: &dyn QueryFace, arriving: &Arriving<'_, Abi>) {
+        let Some((rid, qos)) = arriving.refused else {
+            return;
+        };
+        #[cfg(wz_finals_kept)]
+        {
+            let qos = self.plane.with_holds(|holds| holds.final_qos(qos));
+            let _ = self
+                .answers_owed
+                .refuse(wz_session_core::query_plane::UnsentFinal::of(
+                    records.generation(),
+                    rid,
+                    records.face().at(),
+                    qos,
+                ));
+        }
+        #[cfg(not(wz_finals_kept))]
+        records.owe_query_final(rid, qos);
+    }
+
     /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
     /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
@@ -118,16 +187,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         let mut room = QueryRoom::default();
         let mut hand = held.0.hand();
-        let pinned = hand.pin_owned_query(
-            records.face(),
-            request,
-            &mut room,
-            &mut self
-                .plane
-                .arrivals(records.generation(), records.face().at()),
-        );
+        let mut arriving = Arriving::of(&self.plane, records);
+        let pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
         let Some(query) = pinned else {
             records.end_arrivals();
+            self.answer_refused(records, &arriving);
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this

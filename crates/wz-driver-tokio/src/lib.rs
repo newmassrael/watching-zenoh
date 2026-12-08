@@ -128,6 +128,7 @@ fn asked_of(waits: &[DriveHandle], ms: u32) -> (Vec<(RawFd, Interest)>, u32) {
             DriveHandle::Socket { handle, room: true } => {
                 (handle, Interest::READABLE.add(Interest::WRITABLE))
             }
+            DriveHandle::Room { handle } => (handle, Interest::WRITABLE),
             DriveHandle::Unnamed => {
                 bound = bound.min(LOOK_AGAIN_MS);
                 continue;
