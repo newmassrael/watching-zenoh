@@ -353,6 +353,9 @@ impl NetState {
         if wait.room && self.has_room(wait.on) {
             return true;
         }
+        if !wait.input {
+            return false;
+        }
         match wait.on {
             WaitOn::Socket(id) => {
                 self.ends

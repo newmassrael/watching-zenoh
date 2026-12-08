@@ -115,6 +115,10 @@ fn poll_on(waits: &[DriveHandle], ms: u32, polled: &mut Vec<libc::pollfd>) {
                 },
                 ..input(handle)
             }),
+            DriveHandle::Room { handle } => polled.push(libc::pollfd {
+                events: libc::POLLOUT,
+                ..input(handle)
+            }),
             DriveHandle::Wake { handle } | DriveHandle::Set { handle } => {
                 polled.push(input(handle));
             }
