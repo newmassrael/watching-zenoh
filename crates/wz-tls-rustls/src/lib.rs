@@ -50,7 +50,8 @@ pub enum RustlsError {
     /// and a handshake whose clock stops is refused, never run without the dates.
     NoClock,
     /// The peer's certificate did not verify: an unknown authority, a date outside its validity,
-    /// a name it does not cover, or none presented where one is required.
+    /// a name it does not cover, or none presented where one is required; or its end certificate
+    /// does not read as a certificate where the link names its peer by it.
     Certificate,
     /// The handshake or a record failed otherwise: an alert the peer sent, a message out of
     /// place, a record that did not decrypt.
@@ -67,6 +68,7 @@ pub enum RustlsError {
 impl ChannelError for RustlsError {
     const TRANSPORT: Self = RustlsError::Transport;
     const OUT_OF_MEMORY: Self = RustlsError::OutOfMemory;
+    const UNREAD_CERTIFICATE: Self = RustlsError::Certificate;
 
     /// A heap with no room is worth a later try as a full table is; a policy that cannot make a
     /// session is permanent; anything else is the other end not taking the link.

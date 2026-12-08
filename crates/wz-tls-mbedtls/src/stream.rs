@@ -67,6 +67,8 @@ pub type TlsListener<L, A = AcceptBudget> = tls::TlsListener<L, MbedPolicy, A>;
 impl ChannelError for TlsError {
     const TRANSPORT: Self = TlsError::Transport;
     const OUT_OF_MEMORY: Self = TlsError::OutOfMemory;
+    // Mbed TLS's own code for a certificate it cannot parse.
+    const UNREAD_CERTIFICATE: Self = TlsError::Code(crate::ffi::X509_INVALID_FORMAT);
 
     /// An arena with no room is worth a later try as a full table is; a policy that cannot make a
     /// session is permanent; anything else is the other end not taking the link.
@@ -230,6 +232,12 @@ impl SealedChannel for MbedChannel {
 
     fn peer_zid(&self) -> Result<Zid, TlsError> {
         self.state.call(|state| state.session.peer_zid())
+    }
+
+    // A session borrowed elsewhere in a build of one thread lends nothing, as a peer with no
+    // certificate does: the single loop asks it between its own calls, never inside one.
+    fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        let _ = self.state.with(|state| state.session.lend_peer_end(read));
     }
 
     fn suite(&self) -> Option<&'static str> {

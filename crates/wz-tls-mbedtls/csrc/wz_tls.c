@@ -782,6 +782,20 @@ int wz_tls_session_peer_zid(const struct wz_tls_session *s, uint8_t zid[WZ_TLS_Z
 	return zid_of(&peer->pk, zid);
 }
 
+int wz_tls_session_peer_end(const struct wz_tls_session *s, const unsigned char **der, size_t *len)
+{
+	/* The session keeps the certificate itself (MBEDTLS_SSL_KEEP_PEER_CERTIFICATE), its DER
+	 * as the peer sent it in `raw`. */
+	const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&s->ssl);
+
+	if (peer == NULL || peer->raw.p == NULL) {
+		return WZ_TLS_E_NO_PEER_CERT;
+	}
+	*der = peer->raw.p;
+	*len = peer->raw.len;
+	return 0;
+}
+
 const char *wz_tls_session_suite(const struct wz_tls_session *s)
 {
 	if (!mbedtls_ssl_is_handshake_over((mbedtls_ssl_context *)&s->ssl)) {
