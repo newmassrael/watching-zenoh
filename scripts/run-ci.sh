@@ -992,6 +992,40 @@ _runci_leg() {
     return 0
 }
 
+# Which of a pool of children this script started has ended: waits for one and
+# writes its id to the variable named. `wait -n -p` over ids is not one behaviour
+# across the bash this runs on: 5.1 refuses an id whose child ended before the call
+# and leaves the variable unset. So each child names itself on a pipe of the pool's
+# as it exits (`trap 'printf "%s\n" "$BASHPID" >&"$fd"' EXIT` in its subshell) and
+# the one it names is waited for alone; one killed before its trap ran is found
+# gone by a check every 5 s, so the wait cannot outlive its children.
+# Usage: _runci_pool_wait <fd> <variable> <id>...
+_runci_pool_wait() {
+    local _rpw_fd="$1" _rpw_out="$2" _rpw_line _rpw_p
+    shift 2
+    (( $# > 0 )) || return 1
+    while :; do
+        if read -r -t 5 -u "$_rpw_fd" _rpw_line; then
+            for _rpw_p in "$@"; do
+                if [[ "$_rpw_p" == "$_rpw_line" ]]; then
+                    wait "$_rpw_p"
+                    printf -v "$_rpw_out" '%s' "$_rpw_p"
+                    return 0
+                fi
+            done
+            # A child the check below found gone names itself late: nothing to wait for.
+            continue
+        fi
+        for _rpw_p in "$@"; do
+            if ! kill -0 "$_rpw_p" 2>/dev/null; then
+                wait "$_rpw_p"
+                printf -v "$_rpw_out" '%s' "$_rpw_p"
+                return 0
+            fi
+        done
+    done
+}
+
 # The close of a ledger at a width: run the held legs, as many at once as the
 # width, and settle each as the order written would have. A leg's state is
 # `held`, `running`, its exit code, `after:<leg>` when a leg it leans on did not
@@ -1001,12 +1035,18 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved _rl_note=""
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
         _rl_index["${_RUNCI_LEGS_HELD[_rl_i]}"]=$_rl_i
     done
+    # The pipe each leg's subshell names itself on as it exits (_runci_pool_wait).
+    if ! mkfifo "$_rl_dir/ended" || ! exec {_rl_note}<>"$_rl_dir/ended"; then
+        # No leg is started, and each is settled lost below.
+        echo "  ${_rl_lane} FAIL: no pipe for its legs to say they ended (mkfifo)" >&2
+        _rl_note=""
+    fi
     while (( _rl_settled < _rl_total )); do
         _rl_moved=0
         for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
@@ -1034,10 +1074,11 @@ _runci_legs_run_held() {
                 _rl_moved=1
                 continue
             fi
-            if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )); then
+            if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )) || [[ -z "$_rl_note" ]]; then
                 continue
             fi
             (
+                trap 'printf "%s\n" "$BASHPID" >&"$_rl_note"' EXIT
                 if [[ -n "${_RUNCI_LEGS_HELD_OUT[_rl_i]}" ]]; then
                     exec 1>&"${_RUNCI_LEGS_HELD_OUT[_rl_i]}"
                 else
@@ -1058,18 +1099,10 @@ _runci_legs_run_held() {
             _rl_moved=1
         done
         if (( ${#_rl_active[@]} > 0 )); then
-            # By id, never a bare `wait -n`: that would also answer for a child the
+            # By id, never a bare `wait`: that would also answer for a child the
             # ledger did not start, the run's own log tee among them.
-            _rl_done=""
-            wait -n -p _rl_done "${_rl_active[@]}"
-            if [[ -n "$_rl_done" ]]; then
-                _rl_ended=("$_rl_done")
-            else
-                # No id came back (a signal, or a bash older than 5.1 without
-                # `-p`): wait for every running leg, which always ends.
-                wait "${_rl_active[@]}"
-                _rl_ended=("${_rl_active[@]}")
-            fi
+            _runci_pool_wait "$_rl_note" _rl_done "${_rl_active[@]}"
+            _rl_ended=("$_rl_done")
             _rl_kept=()
             for _rl_p in "${_rl_active[@]}"; do
                 if ! _runci_legs_member "$_rl_p" "${_rl_ended[@]}"; then
@@ -1088,8 +1121,9 @@ _runci_legs_run_held() {
             _rl_active=(${_rl_kept[@]+"${_rl_kept[@]}"})
         elif (( ! _rl_moved )); then
             # Nothing runs and nothing became ready. A leg leans only on earlier
-            # legs, so this is not reached; were it, the legs left are red and the
-            # close ends, where a loop that turned forever would judge nothing.
+            # legs, so this is reached only where the pipe could not be made; there,
+            # and anywhere else, the legs left are red and the close ends, where a
+            # loop that turned forever would judge nothing.
             for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
                 if [[ "${_rl_state[_rl_i]}" == held ]]; then
                     _rl_state[_rl_i]=lost
@@ -1131,7 +1165,7 @@ _runci_legs_run_held() {
     done
     for _rl_p in ${_RUNCI_LEGS_HELD_OUT[@]+"${_RUNCI_LEGS_HELD_OUT[@]}"} \
                  ${_RUNCI_LEGS_HELD_ERR[@]+"${_RUNCI_LEGS_HELD_ERR[@]}"} \
-                 "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR"; do
+                 "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR" "$_rl_note"; do
         if [[ -n "$_rl_p" ]]; then
             exec {_rl_p}>&-
         fi
@@ -22197,8 +22231,14 @@ layer_g_cross_compile_cortex_m() {
     (( cores < width )) && width=$cores
     local jobs=$(( (cores + width - 1) / width ))
 
-    local logs
+    local logs note
     logs="$(mktemp -d)" || return 1
+    # The pipe each triple's subshell names itself on as it exits (_runci_pool_wait).
+    if ! mkfifo "$logs/ended" || ! exec {note}<>"$logs/ended"; then
+        echo "  Layer G FAIL: no pipe for its triples to say they ended (mkfifo)" >&2
+        rm -rf -- "$logs"
+        return 1
+    fi
     local -a active=() kept=()
     local -A triple_of=()
     local next=0 finished=0 done_pid="" p
@@ -22210,6 +22250,7 @@ layer_g_cross_compile_cortex_m() {
             # reach this triple's cargo and no other, and the triple's verdict
             # is the file it writes last, so a run cut short leaves none.
             (
+                trap 'printf "%s\n" "$BASHPID" >&"$note"' EXIT
                 CARGO_TARGET_DIR="$WZ_ARTIFACTS/crates/target/layer-g/$t" \
                     CARGO_BUILD_JOBS="$jobs" _layer_g_target "$t"
                 echo "$?" >"$logs/$t.rc"
@@ -22219,21 +22260,9 @@ layer_g_cross_compile_cortex_m() {
             triple_of[$p]="$t"
             continue
         fi
-        # By id, never a bare `wait -n`: that would also answer for a child
+        # By id, never a bare `wait`: that would also answer for a child
         # this lane did not start, the run's own log tee among them.
-        done_pid=""
-        wait -n -p done_pid "${active[@]}"
-        if [[ -z "$done_pid" ]]; then
-            # No id came back (a signal, or a bash older than 5.1 without
-            # `-p`): wait for every running triple, which always ends.
-            wait "${active[@]}"
-            for p in "${active[@]}"; do
-                finished=$((finished + 1))
-                echo "  Layer G: ${triple_of[$p]} finished ($finished of ${#runnable[@]})"
-            done
-            active=()
-            continue
-        fi
+        _runci_pool_wait "$note" done_pid "${active[@]}"
         finished=$((finished + 1))
         echo "  Layer G: ${triple_of[$done_pid]} finished ($finished of ${#runnable[@]})"
         kept=()
@@ -22258,6 +22287,7 @@ layer_g_cross_compile_cortex_m() {
         fi
         [[ "$rc" == "0" ]] || red+=("$t")
     done
+    exec {note}>&-
     rm -rf -- "$logs"
     if (( ${#red[@]} > 0 )); then
         echo "  Layer G FAIL: ${#red[@]} of ${#runnable[@]} triple(s) red: ${red[*]}" >&2
