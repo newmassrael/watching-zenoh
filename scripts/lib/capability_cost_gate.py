@@ -388,11 +388,16 @@ SHIPPED_PICO = pathlib.Path("shipped") / "libzenohpico.so"
 
 def v0_body(module: str, names: str) -> str:
     """A body called one of `names` (an alternation) defined under `module`, as v0 names it: a
-    function of the module or of one below it (`module::m::f`), or a method of a type defined there,
-    inherent or of a trait (`<module::T<..>>::f`, `<module::T as Tr>::f`). v0 names a method by its
-    type's path alone, never by the module its impl block is written in, and the type must lead
-    the name: a type of another crate whose generic arguments name one of `module` is not it."""
-    return rf"^(?:<{module}(?:::\w+)+\b.*>|{module}(?:::\w+)*)::(?:{names})\b"
+    function of the module or of one below it (`module::m::f`), a method of a type defined there,
+    inherent or of a trait (`<module::T<..>>::f`, `<module::T as Tr>::f`), or a method of a trait
+    defined there on a type of anywhere (`<T as module::Tr<..>>::f`). v0 names a method by its
+    type's path, and a trait's method by its trait's path too, never by the module its impl block is
+    written in. Either path is read where it qualifies the name: a type of another crate whose
+    generic arguments name one of `module` is not it, nor is a qualified path of `module` in the
+    generic arguments of another crate's type or trait (no ` as ` and no `>::` follows the trait)."""
+    return (rf"^(?:<{module}(?:::\w+)+\b.*>"
+            rf"|<.* as {module}(?:::\w+)+\b(?:(?! as |>::).)*>"
+            rf"|{module}(?:::\w+)*)::(?:{names})\b")
 
 
 def v0_method(type_path: str, names: str) -> str:
@@ -4371,14 +4376,16 @@ def cmd_selftest() -> int:
         (HELD_REPLY, "<wz_capi_coop::engine::Session<L, C>>::release_held"),
         (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
         (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
-        (FAN_OUT, "<wz_capi_coop::engine::Core<L, C, A>>::fan_out"),
-        (TRANSFER, "<wz_capi_coop::engine::EngineHalf<L, C, A>>::transfer"),
+        (FAN_OUT, "<wz_capi_coop::engine::Session<L, C, A>>::fan_out"),
+        (TRANSFER, "<wz_session_core::session_state::SessionState<wz_capi_coop::engine::CoopSession<"
+                   "R, A, E, H>> as wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer"),
         (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing::<F>"),
-        (TURN_BODIES, "<wz_capi_coop::engine::Core<L, C>>::tell_turn"),
+        (TURN_BODIES, "<wz_capi_coop::engine::Session<L, C>>::tell_turn"),
         (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
-        (RETRACT_AT, "<wz_capi_coop::engine::Core<L, C>>::retract_at"),
+        (RETRACT_AT, "<wz_capi_coop::engine::Session<L, C>>::retract_at"),
         (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
-        (TELL_LAP, "<wz_capi_coop::engine::Core<L, C>>::tell_lap"),
+        (TELL_LAP, "<wz_session_core::session_state::SessionState<S> as "
+                   "wz_capi_coop::engine::replay::Replays<L, C, A>>::tell_lap"),
         (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::ask_filter"),
         (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::retract_keyexpr"),
         (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
@@ -4419,6 +4426,19 @@ def cmd_selftest() -> int:
                (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_some"))))
     expect("the scan of a transfer is not the transfer it serves",
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
+    expect("a method of a trait of the module is read on a type of anywhere, as is a type's own",
+           all(re.search(TRANSFER, s) for s in (
+               "<wz_session_core::session_state::SessionState<S> as "
+               "wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer",
+               "<wz_session_core::session_state::SessionState<S> as wz_capi_coop::engine::Tr>::transfer",
+               "<wz_capi_coop::engine::Session<L, C, A> as core::ops::Tr>::transfer")))
+    expect("the module named in another crate's type or trait arguments is not a trait of it",
+           not any(re.search(TRANSFER, s) for s in (
+               "<a::B<wz_capi_coop::engine::Session<L>> as c::Tr>::transfer",
+               "<a::B as c::Tr<<d::E as wz_capi_coop::engine::replay::Replays<L>>::Out>>::transfer",
+               "<a::B<<d::E as wz_capi_coop::engine::Tr>::Out> as c::Tr>::transfer",
+               "<a::B as c::Tr<wz_capi_coop::engine::Session<L>>>::transfer",
+               "<a::B as wz_capi_coop::enginex::Tr>::transfer")))
     expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "<wz_capi_coop::engine::Session<L, C>>::read_direct",

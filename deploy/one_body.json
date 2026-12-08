@@ -16,7 +16,7 @@
           "why": "the host lock let go of in one body for every lock of the library"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
+          "helper": "<wz_capi_coop::engine::Session>::lock_called",
           "count": 1,
           "why": "the session's lock taken in one body at the sites off a message's path; where threads take it; on its path the take is in line"
         },
@@ -296,7 +296,7 @@
           "why": "a departed member's declarations taken out in one cold body, the empty check in line (6572e0b9c0)"
         },
         {
-          "helper": "<wz_capi_coop::engine::Core>::tell_groups",
+          "helper": "<wz_session_core::session_state::SessionState as wz_capi_coop::engine::replay::Replays>::tell_groups",
           "count": 1,
           "why": "every change told to the groups by one walk, in the groups' own words (the declaration lane's GroupFace::tell)"
         },
@@ -326,7 +326,7 @@
           "why": "the host lock let go of in one body for every lock of the library"
         },
         {
-          "helper": "<wz_capi_coop::engine::CoreLock>::lock_called",
+          "helper": "<wz_capi_coop::engine::Session>::lock_called",
           "count": 0,
           "why": "on one thread the flag's take is in line at every site, smaller than a call"
         },
