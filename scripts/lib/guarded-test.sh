@@ -34,6 +34,18 @@ _wz_gt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _RUNCI_GUARDED_RAN=0
 
 _runci_guarded_test() {
+    local rc=0
+    if [[ -n "${WZ_PYTHON:-}" ]]; then
+        # The calls of the leg spell `python3`, the word a reader of this file takes for the
+        # interpreter; the shim lives for this call only.
+        python3() { command "$WZ_PYTHON" "$@"; }
+    fi
+    _runci_guarded_leg "$@" || rc=$?
+    [[ -z "${WZ_PYTHON:-}" ]] || unset -f python3
+    return "$rc"
+}
+
+_runci_guarded_leg() {
     local label="$1"
     shift
     local work word rc=0 layer="${_RUNCI_TEST_LAYER:-}" sets="${_RUNCI_TEST_SETS:-}"
@@ -46,10 +58,6 @@ _runci_guarded_test() {
     if [[ -z "$layer" || -z "$sets" ]]; then
         layer=none
         sets="$work/sets"
-    fi
-    if [[ -n "${WZ_PYTHON:-}" ]]; then
-        # The calls below spell `python3`, which a reader of this file takes for the interpreter.
-        python3() { command "$WZ_PYTHON" "$@"; }
     fi
     while IFS= read -r -d '' word; do list_argv+=("$word"); done \
         < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --argv-list -- "$@")
