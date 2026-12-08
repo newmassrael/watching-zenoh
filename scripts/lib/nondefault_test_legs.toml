@@ -5422,12 +5422,13 @@
 "wz-session-core:pool_gauge:::b9f8ec49 pool-monitor" = ""
 
 # The rows of the process's limits a capability's machines alone read: the sender slots of a
-# receiving judge, a keyer's fields and instances, and a serializer's quota, each a row only
-# with its feature.
-"wz-session-core:process_limits:::62ba7371" = "wz-session-core|hook|process_limits::|"
-"wz-session-core:process_limits:::62ba7371 e2e-sender-demux" = ""
-"wz-session-core:process_limits:::62ba7371 instance-key" = ""
-"wz-session-core:process_limits:::62ba7371 serialize-quota" = ""
+# receiving judge, a keyer's fields and instances, a serializer's quota and the event log's
+# slots, each a row only with its feature.
+"wz-session-core:process_limits:::0e024cd6" = "wz-session-core|hook|process_limits::|"
+"wz-session-core:process_limits:::0e024cd6 e2e-sender-demux" = ""
+"wz-session-core:process_limits:::0e024cd6 event-ring" = ""
+"wz-session-core:process_limits:::0e024cd6 instance-key" = ""
+"wz-session-core:process_limits:::0e024cd6 serialize-quota" = ""
 
 # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
 # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
