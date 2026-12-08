@@ -1201,24 +1201,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(turn) = face.up.replay.plan(now_ms, pacing, legs.turn_room()) else {
             return TurnEnd::Kept;
         };
-        let link = link_sets::face_link(&*held.row);
-        let done = transfer_rows::<C, L, Abi>(
+        let walk = TransferWalk::new(
             tables,
+            link_sets::face_link(&*held.row),
+            #[cfg(feature = "liveliness")]
+            self.engine
+                .config
+                .wire_dialect
+                .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client),
+            turn.places.clone(),
+            turn.end,
+        );
+        let done = transfer_rows::<C, L, Abi>(
+            walk,
             TransferTo {
                 wire: face.link.wire(),
                 at,
-                link,
-                #[cfg(feature = "liveliness")]
-                asks: self
-                    .engine
-                    .config
-                    .wire_dialect
-                    .asks_each_new_link(self.engine.config.whatami == WhatAmI::Client),
                 #[cfg(feature = "interest-answer")]
                 asked: asked_by(asks, face.up.facts.as_ref(), held.row),
             },
-            turn.places.clone(),
-            turn.end,
             legs,
         );
         face.up
@@ -1997,116 +1998,170 @@ enum Place {
     Gone(usize),
 }
 
-/// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
-/// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
-/// ask, what it `asked`.
+/// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, and, where a peer
+/// is told only what its kept Interests ask, what it `asked`.
 struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> {
     wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
+    #[cfg(feature = "interest-answer")]
+    asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
+}
+
+/// The walk of one turn of a transfer over its places in the replay's order, then its `end` when
+/// there is one: the change each place tells a face whose link is `link`, read off its row in
+/// `tables` as it is reached, over the tables in [`ORDER`] ([`Scan`]). Which change comes next
+/// and where the walk stops is the walk's; the telling is its caller's ([`transfer_rows`]), which
+/// hands it each answer before it asks for the next change. A place with nothing to send, and a
+/// declaration whose links do not admit `link`, count as taken: the latter's retraction is not
+/// told to the face either (`fan_out`). One stop rule: the walk ends at the first change the link
+/// does not take, refused, with no wire to go through, or with no room left in a plan; the places
+/// end at the last declaration the tables hold, so a lap names no length.
+struct TransferWalk<'t, Abi: EngineCallbacks> {
+    tables: &'t super::CoopTables<Abi>,
+    scan: Scan<'t, Abi>,
     link: FaceLink,
     /// Whether the face's peer is asked for what the session's liveliness subscribers hear, as
     /// the session's dialect says of a link that comes up (`WireDialect::asks_each_new_link`).
     #[cfg(feature = "liveliness")]
     asks: bool,
-    #[cfg(feature = "interest-answer")]
-    asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
+    /// The place of the change last handed out, or of the next to read.
+    place: usize,
+    /// The end of the places: the turn's, or the place past the last declaration the tables hold.
+    last: usize,
+    end: Option<Delta<'static>>,
+    /// Whether the link took any declaration of the walk.
+    told: bool,
 }
 
-/// Tell the peer of the face `to` the declarations at `places` in the replay's order,
-/// then `end` when there is one, through the face's `wire` and `legs` ([`Legs::tell`]), each
-/// read off its row in `tables` as it is told: the one loop of every transfer, a lap's of the
-/// whole sequence and a paced turn's of its burst alike, over the tables in [`ORDER`] ([`Scan`]),
-/// with one send for every change it tells. A place with nothing to send, and a declaration whose
-/// links do not admit the face's `link`, count as taken: the latter's retraction is not told to
-/// the face either (`fan_out`). One stop rule: the transfer ends at the first change the link does
-/// not take, refused, with no wire to go through, or with no room left in a plan; the places end
-/// at the last declaration the tables hold, so a lap names no length. A turn the hold already says
-/// reaches no link (`Legs::lends_no_link`), or whose face holds none, stops at its first place,
-/// where a stop at its first declaration would resume too: the places before it hold nothing to
-/// send.
+impl<'t, Abi: EngineCallbacks> TransferWalk<'t, Abi> {
+    /// The walk of `places`, then of `end`, for a face whose link is `link`.
+    fn new(
+        tables: &'t super::CoopTables<Abi>,
+        link: FaceLink,
+        #[cfg(feature = "liveliness")] asks: bool,
+        places: Range<usize>,
+        end: Option<Delta<'static>>,
+    ) -> Self {
+        Self {
+            tables,
+            scan: Scan::new(tables),
+            link,
+            #[cfg(feature = "liveliness")]
+            asks,
+            place: places.start,
+            last: places.end,
+            end,
+            told: false,
+        }
+    }
+
+    /// The next change to tell and the declaration it is read off, where it is one: `None` once
+    /// every place and the end are told.
+    // Out of line: the walk's one body, whatever link its caller tells the changes over.
+    #[inline(never)]
+    fn next(&mut self) -> Option<(Option<DeclaredRow>, Delta<'t>)> {
+        loop {
+            if self.place >= self.last {
+                return self.end.take().map(|end| (None, end));
+            }
+            let Some(declared) = self.scan.at(self.place) else {
+                // Past the last declaration the tables hold.
+                self.last = self.place;
+                continue;
+            };
+            let tables = self.tables;
+            let row = declared.filter(|declared| tables.links_of(*declared).admits(self.link));
+            let delta = row.and_then(|declared| declared_value(tables, declared, None));
+            // A liveliness subscriber's Interest where the dialect asks a new link nothing is a
+            // place with nothing to send.
+            #[cfg(feature = "liveliness")]
+            let delta = delta.filter(|delta| self.asks || !matches!(delta, Delta::Ask { .. }));
+            match delta {
+                Some(delta) => return Some((row, delta)),
+                None => self.place = self.place.saturating_add(1),
+            }
+        }
+    }
+
+    /// The link answered the change [`Self::next`] handed out as [`Legs::tell`] does: what the
+    /// walk did, where it stops at that change, which one the link took does not.
+    fn answer(&mut self, took: Option<bool>) -> Option<Transferred> {
+        if took == Some(true) {
+            self.told = true;
+            self.place = self.place.saturating_add(1);
+            return None;
+        }
+        Some(Transferred {
+            told: self.told,
+            stopped: Some(Stopped {
+                at: self.place,
+                refused: took.is_some(),
+            }),
+        })
+    }
+
+    /// What a walk that told every change it handed out did.
+    fn done(&self) -> Transferred {
+        Transferred {
+            told: self.told,
+            stopped: None,
+        }
+    }
+
+    /// What a walk did that could tell nothing, its face holding no wire or the caller's hold
+    /// lending none: it stops at its first place, where a stop at its first declaration would
+    /// resume too, the places before it holding nothing to send.
+    fn unlinked(&self) -> Transferred {
+        Transferred {
+            told: false,
+            stopped: Some(Stopped {
+                at: self.place,
+                refused: false,
+            }),
+        }
+    }
+}
+
+/// Tell the face `to` each change `walk` hands out, through the face's `wire` and `legs`
+/// ([`Legs::tell`]), one send for every change, each answer handed back to the walk before the
+/// next change: the one loop of every transfer, a lap's of the whole sequence and a paced turn's of
+/// its burst alike. A turn the hold already says reaches no link (`Legs::lends_no_link`), or whose
+/// face holds none, tells nothing.
 fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    tables: &super::CoopTables<Abi>,
+    mut walk: TransferWalk<'_, Abi>,
     to: TransferTo<'_, C, L, Abi>,
-    places: Range<usize>,
-    mut end: Option<Delta<'static>>,
     legs: &mut Legs<'_, C, L, Abi>,
 ) -> Transferred {
     let TransferTo {
         wire,
         at,
-        link,
-        #[cfg(feature = "liveliness")]
-        asks,
         #[cfg(feature = "interest-answer")]
         mut asked,
     } = to;
     let Some(wire) = wire.filter(|_| !legs.lends_no_link()) else {
-        return Transferred {
-            told: false,
-            stopped: Some(Stopped {
-                at: places.start,
-                refused: false,
-            }),
-        };
+        return walk.unlinked();
     };
-    let mut scan = Scan::new(tables);
-    let mut told = false;
-    let mut place = places.start;
-    let mut last = places.end;
-    loop {
-        // The change at `place` and the row it is read off: the declaration there, none for a
-        // place with nothing to send, and the end once the places are told.
-        let (row, delta) = if place < last {
-            let Some(declared) = scan.at(place) else {
-                // Past the last declaration the tables hold.
-                last = place;
-                continue;
-            };
-            let row = declared.filter(|declared| tables.links_of(*declared).admits(link));
-            let delta = row.and_then(|declared| declared_value(tables, declared, None));
-            // A liveliness subscriber's Interest where the dialect asks a new link nothing is a
-            // place with nothing to send.
-            #[cfg(feature = "liveliness")]
-            let delta = delta.filter(|delta| asks || !matches!(delta, Delta::Ask { .. }));
-            (row, delta)
-        } else {
-            let Some(end) = end.take() else {
-                return Transferred {
-                    told,
-                    stopped: None,
-                };
-            };
-            (None, Some(end))
-        };
-        if let Some(delta) = &delta {
-            #[cfg(feature = "interest-answer")]
-            let took = tell_face(
-                legs,
-                at,
-                &wire,
-                row,
-                delta,
-                &mut None,
-                asked.as_mut().map(|peer| (peer.reborrow(), tables)),
-            )
-            .took();
-            #[cfg(not(feature = "interest-answer"))]
-            let took = legs.tell(at, &wire, row, delta, &mut None);
-            match took {
-                Some(true) => told = true,
-                taken => {
-                    return Transferred {
-                        told,
-                        stopped: Some(Stopped {
-                            at: place,
-                            refused: taken.is_some(),
-                        }),
-                    }
-                }
-            }
+    #[cfg(feature = "interest-answer")]
+    let tables = walk.tables;
+    while let Some((row, delta)) = walk.next() {
+        #[cfg(feature = "interest-answer")]
+        let took = tell_face(
+            legs,
+            at,
+            &wire,
+            row,
+            &delta,
+            &mut None,
+            asked.as_mut().map(|peer| (peer.reborrow(), tables)),
+        )
+        .took();
+        #[cfg(not(feature = "interest-answer"))]
+        let took = legs.tell(at, &wire, row, &delta, &mut None);
+        if let Some(done) = walk.answer(took) {
+            return done;
         }
-        place = place.saturating_add(1);
     }
+    walk.done()
 }
 
 /// Tell `delta`, when there is one, to each face of `faces` that is up, through `legs`, where the
@@ -3532,6 +3587,100 @@ mod tests {
                 declared_value(tables, row, None).is_none(),
                 "a row the tables hold no more names no declaration"
             );
+        });
+    }
+
+    /// A turn's walk hands out each declaration of its places in the replay's order, then its end,
+    /// and stops at the first change its link does not take: at the refused one with a refusal, at
+    /// one with no room or wire without, and at its first place where nothing could be told. The
+    /// CONTROL is the walk whose every change is taken, which hands out the end and then nothing.
+    /// Turned red by a walk that skips a declaration, hands one out twice, moves past a change the
+    /// link did not take, or stops at another place than the one it was refused at.
+    #[cfg(not(wz_on_use))]
+    #[test]
+    fn a_turns_walk_stops_at_the_first_change_its_link_does_not_take() {
+        use wz_capi_port::{SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        with_placed_tables(|tables| {
+            let mut ids = [Default::default(); 2];
+            for (key, id) in ["demo/a", "demo/b"].into_iter().zip(&mut ids) {
+                // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+                let sink =
+                    unsafe { SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None) };
+                *id = tables
+                    .declare_subscriber(
+                        key,
+                        Locality::Any,
+                        KeyForm::default(),
+                        super::super::SubscriberRow::<wz_capi_port::PortCallbacks>::new(
+                            WireKey::literal().into_anchor(),
+                            sink,
+                            false,
+                        ),
+                    )
+                    .map_err(|refused| refused.why)
+                    .expect("the subscriber is declared")
+                    .id;
+            }
+            let walk = |start: usize| {
+                TransferWalk::new(
+                    tables,
+                    FaceLink::UNNAMED,
+                    #[cfg(feature = "liveliness")]
+                    true,
+                    start..usize::MAX,
+                    Some(Delta::Final(7)),
+                )
+            };
+            let entity = |change: Option<(Option<DeclaredRow>, Delta<'_>)>| match change {
+                Some((Some(_), Delta::Entity { id, .. })) => id,
+                _ => panic!("a declaration of the tables is handed out with its row"),
+            };
+
+            let mut taken = walk(0);
+            assert_eq!(entity(taken.next()), ids[0]);
+            assert!(taken.answer(Some(true)).is_none());
+            assert_eq!(entity(taken.next()), ids[1]);
+            assert!(taken.answer(Some(true)).is_none());
+            assert!(
+                matches!(taken.next(), Some((None, Delta::Final(7)))),
+                "CONTROL: the end follows the last declaration"
+            );
+            assert!(taken.answer(Some(true)).is_none());
+            assert!(taken.next().is_none(), "CONTROL: nothing after the end");
+            let done = taken.done();
+            assert!(done.told && done.stopped.is_none());
+
+            let mut refused = walk(0);
+            assert_eq!(entity(refused.next()), ids[0]);
+            assert!(refused.answer(Some(true)).is_none());
+            assert_eq!(entity(refused.next()), ids[1]);
+            let done = refused
+                .answer(Some(false))
+                .expect("a refusal stops the walk");
+            let stopped = done.stopped.expect("stopped short");
+            assert!(done.told, "the first declaration was taken");
+            assert_eq!(stopped.at, 1, "at the refused declaration's place");
+            assert!(stopped.refused);
+
+            let mut roomless = walk(1);
+            assert_eq!(
+                entity(roomless.next()),
+                ids[1],
+                "a walk begins at its first place"
+            );
+            let done = roomless.answer(None).expect("no room stops the walk");
+            let stopped = done.stopped.expect("stopped short");
+            assert!(!done.told);
+            assert_eq!(stopped.at, 1);
+            assert!(!stopped.refused, "with no refusal");
+
+            let unlinked = walk(1).unlinked();
+            let stopped = unlinked.stopped.expect("a walk with no link stops at once");
+            assert_eq!(stopped.at, 1, "at its first place");
+            assert!(!unlinked.told && !stopped.refused);
         });
     }
 
