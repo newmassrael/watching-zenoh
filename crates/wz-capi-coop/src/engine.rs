@@ -909,10 +909,11 @@ impl DialFrom {
 }
 
 /// The rows of endpoints to dial a session of `config` holds: those its config lists, or, for one
-/// whose node is looked up, as many as a Hello names within those a session dials at most.
+/// whose node is looked up, those its look asks for (`look_up::LookAsk::dials`).
 pub(crate) fn dial_rows<E: EndpointList>(config: &CoopConfig<E>) -> usize {
-    if config.looks_up() {
-        return caps::SCOUT_HELLO_LOCATORS.min(caps::MAX_STATIC_CONNECT);
+    #[cfg(feature = "lookup-walk")]
+    if let Some(ask) = config.look_ask() {
+        return ask.dials;
     }
     config.endpoints.count()
 }

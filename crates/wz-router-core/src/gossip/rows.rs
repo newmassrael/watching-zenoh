@@ -39,7 +39,7 @@ use wz_codecs::vle::{encode_zint, VLE_LEN};
 use wz_routing_graph::{AutoConnect, WhatAmI, Zid};
 use wz_session_core::extbound::{region_and_bound_of, Bound};
 use wz_session_core::linkstate_oam::{read_linkstate_oam, LinkstateOamIn};
-use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::locator_directory::{LocatorText, LOCATOR_TEXT_BYTES};
 use wz_session_core::text_out::TextOut;
 use wz_session_core::zid_hex::write_zenoh_hex;
 
@@ -700,11 +700,12 @@ const DIAL_HEAD: usize = 5;
 const ROW_VLE: usize = 3;
 /// The longest zid an entry carries.
 const ZID_BYTES: usize = 16;
-/// The longest locator a locator row keeps (`KeptLocators::keep`).
-const LOCATOR_BYTES: usize = if MAX_DECODED_LOCATOR_LEN < wz_session_core::caps::MAX_LOCATOR_LEN {
+/// The longest locator a locator row keeps (`KeptLocators::keep`): the shorter of the longest a
+/// locator decodes to and the row's own text.
+const LOCATOR_BYTES: usize = if MAX_DECODED_LOCATOR_LEN < LOCATOR_TEXT_BYTES {
     MAX_DECODED_LOCATOR_LEN
 } else {
-    wz_session_core::caps::MAX_LOCATOR_LEN
+    LOCATOR_TEXT_BYTES
 };
 
 /// The most bytes one node's entry takes in a list a table of `nodes` node rows, each keeping

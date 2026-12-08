@@ -291,11 +291,20 @@ fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules)
     )
 }
 
-/// The bytes a lookup keeps the Hello of the node it found in ([`FirstHello`]): one Hello of
-/// `SCOUT_HELLO_LOCATORS` locators of the build's `MAX_LOCATOR_LEN`, the largest a row of a
-/// table is sized for.
-pub const FIRST_HELLO_BYTES: usize =
-    hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN);
+/// The storage a lookup keeps the Hello of the node it found in ([`FirstHello`]), which only the
+/// build can size, so its length reads the build's bounds: one Hello of `SCOUT_HELLO_LOCATORS`
+/// locators of the build's `MAX_LOCATOR_LEN`, the largest a row of a table is sized for. It judges
+/// no locator, as a table's arena judges none.
+pub type FirstHelloBytes = [u8; {
+    // The bounds named in the length's own block, where a reader of limits sees them size the
+    // array and nothing else.
+    let locators = caps::SCOUT_HELLO_LOCATORS;
+    let locator_len = caps::MAX_LOCATOR_LEN;
+    hello_wire_bytes(locators, locator_len)
+}];
+
+/// The bytes of a lookup's record of one Hello ([`FirstHelloBytes`]).
+pub const FIRST_HELLO_BYTES: usize = core::mem::size_of::<FirstHelloBytes>();
 
 /// The record of a window that looks for one node: the first Hello it takes, kept whole as it
 /// arrived, and every later one passed over. What a dial walk that looks its node up lends its
@@ -303,7 +312,7 @@ pub const FIRST_HELLO_BYTES: usize =
 /// advance the window, so a window that ends at its first Hello waits for one it can keep, where a
 /// table's would end with nothing kept.
 pub struct FirstHello {
-    bytes: [u8; FIRST_HELLO_BYTES],
+    bytes: FirstHelloBytes,
     /// The length of the Hello kept, zero for none.
     kept: usize,
     /// The length of the Hello staged, zero for none.
