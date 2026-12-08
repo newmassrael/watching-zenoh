@@ -301,6 +301,15 @@ impl fmt::Display for NewError {
     }
 }
 
+/// The bytes a keyer keeps for each of its key fields, the field's numbers and listed values
+/// beside it. A report of memory counts it for each field `INSTANCE_KEY_FIELDS` lends a keyer.
+pub const KEY_FIELD_BYTES: usize = core::mem::size_of::<KeyField>();
+
+/// The bytes [`LastValues`] keeps for each instance, the length of its last value; the value itself
+/// is in the caller's storage. A report of memory counts it for each instance
+/// `INSTANCES_PER_MESSAGE` lends a keyer.
+pub const INSTANCE_BYTES: usize = core::mem::size_of::<Option<usize>>();
+
 /// The instance index of one message's samples, read from fields of the
 /// payload.
 #[derive(Debug)]
