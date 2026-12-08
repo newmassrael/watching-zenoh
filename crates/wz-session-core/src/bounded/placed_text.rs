@@ -31,6 +31,10 @@ pub struct PlacedBytes<const N: usize> {
 unsafe impl<const N: usize> ZeroEmpty for PlacedBytes<N> {}
 
 impl<const N: usize> PlacedBytes<N> {
+    /// The bytes the storage holds, read off its type: what a bound derived from the storage
+    /// reads.
+    pub const BYTES: usize = N;
+
     /// No bytes, nothing of the storage written. `const`, so one can sit in a `static`.
     pub const fn new() -> Self {
         Self {

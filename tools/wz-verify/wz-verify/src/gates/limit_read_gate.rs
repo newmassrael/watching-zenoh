@@ -76,11 +76,6 @@ pub const ALLOWED: &[Site] = &[
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
     ),
     Site::new(
-        "crates/wz-session-core/src/lent_control.rs",
-        "NAMED_KEYEXPR_BYTES",
-        "the length of the body array a NamedKeyexpr holds (header, widest id, a key of the build's capacity); the constructor refuses past the session's quota, which the domain keeps at most that capacity",
-    ),
-    Site::new(
         "crates/wz-runtime-coop/src/session_drive.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: the cooperative engine's locator text holds every IPv4 locator",
@@ -91,34 +86,9 @@ pub const ALLOWED: &[Site] = &[
         "a compile-time check of the endpoints a fixed image names against the endpoint and locator rows the build sizes; the fixed connect manager holds no snapshot",
     ),
     Site::new(
-        "crates/wz-session-mcu/src/connect_manager.rs",
-        "PEERS",
-        "a constant that sizes the fixed connect manager's peer and dial tables from the endpoint rows the build sizes",
-    ),
-    Site::new(
-        "crates/wz-admin/src/admin_connect.rs",
-        "push_entry",
-        "the admin write fills a heapless list of the build's endpoint rows on every backing, and refuses the entry that list has no row for",
-    ),
-    Site::new(
         "crates/wz-capi-coop/src/arena.rs",
         "MAX_FACE_SETS",
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
-    ),
-    Site::new(
-        "crates/wz-runtime-coop/src/faces.rs",
-        "ENDPOINT_TEXT_ROWS",
-        "a constant that sizes the rows of either role's endpoint texts, the larger of the build's two bounds; a session's config holds each role to its own count",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/reply_hold.rs",
-        "HOLD_ROW_BYTES",
-        "a constant that sizes a held reply's row, its key and its payload at the build's lengths; a session's reply quota holds the replies to fewer",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "FILTER_ROWS",
-        "a constant that sizes the write filters' table and the Interests' from the build's publishers and queriers; a session's limits hold each kind to fewer",
     ),
     Site::new(
         "crates/wz-capi-pico/src/process_pool.rs",
@@ -131,49 +101,9 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the largest block of the process's payload pools by the build's longest key beside its largest message; the pools are reserved once for the process, apart from any session's limits",
     ),
     Site::new(
-        "crates/wz-capi-pico/src/session.rs",
-        "REGION_DIALS",
-        "a constant that sizes the dial rows of the regions the build lays out when it is compiled for every shape of session it opens, a text row for each endpoint the build dials at most; a config that dials more than the region's rows is refused at the open (admit_shape)",
-    ),
-    Site::new(
         "crates/wz-capi-port/src/cancellation.rs",
         "TOKEN_PLACES",
         "a constant that sizes the process's places for cancellation tokens from the build's engine rows and the gets each session's tables hold at most; the places are reserved for the process, apart from any session's limits",
-    ),
-    Site::new(
-        "crates/wz-runtime-coop/src/faces.rs",
-        "OWING_WAITS",
-        "a constant that sizes the table of waits for an outbound slot, the fewer of the build's outbound slots and its faces",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/face_plane.rs",
-        "MAX_WATCHERS",
-        "a constant that sizes a face plane's list of watchers from the build's listeners of transports and of links; a session's limits hold each kind to fewer",
-    ),
-    Site::new(
-        "crates/wz-capi-pico/src/connectivity.rs",
-        "init_at",
-        "the connectivity hub's rows are sized by the build's listeners of transports and of links, so each plane is held to the fewer of its session's quota and the build's listeners of it, which a heap build's unbounded quota would pass",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/match_set.rs",
-        "SET_WORDS",
-        "a constant that sizes a subscriber set's words, a bit for each row of a table of the build's MAX_SUBSCRIPTIONS",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "PENDING_GET_ROWS",
-        "a constant that sizes the gets' one table from the build's pending queries and liveliness snapshots; a session's limits hold each kind to fewer (TableRows::pending_queries, TableRows::pending_snapshots)",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/ext_listeners.rs",
-        "EXT_LISTENER_ROWS",
-        "a constant that sizes the extension listener rows a table holds in its own place, the build's advanced subscribers each with its sample-miss listeners; a session's advanced subscribers are held to its limits where their places are taken, and a table on the heap adds blocks past those rows",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "SUBSCRIBER_ROWS",
-        "a constant that sizes the one table of entities (a const-generic argument of Subscribers) from the build's bounds of the kinds it lays out; a session's limits hold each kind to its own rows (TableRows, SubscriberBounds)",
     ),
     Site::new(
         "crates/wz-session-core/src/session_tables.rs",
@@ -181,39 +111,9 @@ pub const ALLOWED: &[Site] = &[
         "a kind's build bound is its share of the one table's rows (SUBSCRIBER_ROWS is the sum of the four), which holds a table no open has limited yet, one of zero bytes in a region before the open's limit_to; an open's TableRows bound is under it and is the one read once given (subscriber_kind_has_room takes the smaller)",
     ),
     Site::new(
-        "crates/wz-session-mcu/src/group_drive.rs",
-        "ENTRIES",
-        "a constant that sizes the entries a session's open lends the multicast reply queue, the length of its table (a const-generic argument of the BoundedVec it is handed) and the bytes the session's memory counts for it; the session's limits hold the replies to fewer (MulticastReplyQueue::limit_to)",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/session_tables.rs",
-        "PINNED_ROWS",
-        "a constant that sizes the stack array one pin of the one table of entities fills, the largest of the build's bounds of the kinds a pin reaches (subscribers, liveliness subscribers, queryables); a pin that finds it full leaves the rest of its walk to the next pin",
-    ),
-    Site::new(
-        "crates/wz-capi-coop/src/engine/decl_watch.rs",
-        "init_at",
-        "the table's rows are an array of the build's MAX_DECL_WATCHES, each written in place where it stays, and the session's quota of watches is held to at most those rows; the session's limit is the one the table answers by (its field most)",
-    ),
-    Site::new(
-        "crates/wz-capi-pico/src/connectivity.rs",
-        "ROWS",
-        "a constant that sizes a hub's rows in their own place (a const-generic argument of PlacedRows), one for each listener the build admits of the two planes together; a session makes as many of them as its own limits admit (Table::write_in)",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/decl_sink.rs",
-        "places",
-        "the description of the rows a pair's two lists are lent, the capacity of each column the build sizes; a pair is held to the session's limit once lent (DeclObserverPair::limit_to)",
-    ),
-    Site::new(
         "crates/wz-session-core/src/reply_hold.rs",
         "_",
         "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/reply_hold.rs",
-        "place",
-        "the description of the rows a hold is lent, the capacity of the column the build sizes; a session's reply quota holds the replies to fewer (HeldReplies::count_to)",
     ),
 ];
 

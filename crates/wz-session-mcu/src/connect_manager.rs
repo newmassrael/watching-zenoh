@@ -968,8 +968,9 @@ impl NodeKey for Infallible {
     }
 }
 
-/// How many peers the machines hold: the endpoints the control names and the nodes asked for.
-const PEERS: usize = caps::MAX_STATIC_CONNECT + MAX_PEER_NODES;
+/// How many peers the machines hold: the endpoints the control names and the nodes asked for, a
+/// row of the manager's table each ([`Rows`]).
+const PEERS: usize = Rows::<()>::ROWS;
 
 /// How many dials can be in flight for the peers, with the ones a peer stopped wanting while
 /// they ran: each of the peers dials once at a time.
@@ -1331,7 +1332,7 @@ impl<S> Row<S> {
 /// is the profile's (`BoundedVec`): the growable one where there is a heap, a fixed
 /// table of that many rows under `bounded-heapless`, where a row past the bound could
 /// only be a defect and is hung up and refused rather than grown (`reconcile`).
-type Rows<S> = BoundedVec<Row<S>, PEERS>;
+type Rows<S> = BoundedVec<Row<S>, { caps::MAX_STATIC_CONNECT + MAX_PEER_NODES }>;
 
 /// The retry schedule a manager runs: upstream's default. No door sets another, so it is a
 /// constant of the build, and a period of it is the index of its next wait.

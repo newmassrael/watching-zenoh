@@ -454,7 +454,7 @@ struct Hearing {
 struct Table<W> {
     /// A row for each watch the build holds at most, of which the session's limit admits the
     /// first `most`.
-    rows: [Row<W>; caps::MAX_DECL_WATCHES],
+    rows: WatchRows<W>,
     most: usize,
     observers: PlaneObservers,
     next_id: DeclWatchId,
@@ -467,7 +467,18 @@ struct Table<W> {
     telling: bool,
 }
 
+/// The rows of a table: one for each watch the build holds at most.
+type WatchRows<W> = [Row<W>; caps::MAX_DECL_WATCHES];
+
+/// The rows an array holds, read off its type.
+const fn rows_of<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
+    N
+}
+
 impl<W> Table<W> {
+    /// The rows the table holds ([`WatchRows`]).
+    const ROWS: usize = rows_of(core::marker::PhantomData::<WatchRows<W>>);
+
     /// Make a table of no watch at `at`, `most` of whose rows hold one (all of them when `most`
     /// is more), each row's cell made where it stays.
     ///
@@ -480,12 +491,12 @@ impl<W> Table<W> {
         // place within the rows' array.
         unsafe {
             let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
-            for n in 0..caps::MAX_DECL_WATCHES {
+            for n in 0..Self::ROWS {
                 let row = rows.add(n);
                 addr_of_mut!((*row).watch).write(None);
                 Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
             }
-            addr_of_mut!((*at).most).write(most.min(caps::MAX_DECL_WATCHES));
+            addr_of_mut!((*at).most).write(most.min(Self::ROWS));
             addr_of_mut!((*at).observers).write(PlaneObservers::default());
             addr_of_mut!((*at).next_id).write(0);
             addr_of_mut!((*at).hearing).write(None);

@@ -46,6 +46,9 @@ struct RowsHead {
 }
 
 impl<T, const N: usize> PlacedRows<T, N> {
+    /// The rows the storage holds, read off its type: what a bound derived from the storage reads.
+    pub const ROWS: usize = N;
+
     /// No row made.
     pub const fn new() -> Self {
         Self {

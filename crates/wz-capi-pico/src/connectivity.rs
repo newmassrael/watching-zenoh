@@ -1238,10 +1238,16 @@ impl ListenerRow {
 
 /// The storage of a hub's rows: one for each listener the build's limits of the two planes admit
 /// together. A session makes as many of them as its own limits admit (`Table::write_in`).
-const ROWS: usize = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-    + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
+type ListenerRows = PlacedRows<
+    ListenerRow,
+    {
+        wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
+            + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS
+    },
+>;
 
-type ListenerRows = PlacedRows<ListenerRow, ROWS>;
+/// The rows of a hub ([`ListenerRows`]).
+const ROWS: usize = ListenerRows::ROWS;
 
 /// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, the
 /// most listeners of each plane its session holds, and the id the next listener of either plane is
@@ -1249,9 +1255,10 @@ type ListenerRows = PlacedRows<ListenerRow, ROWS>;
 struct Table {
     rows: ListenerRows,
     /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
-    /// build's.
+    /// table's rows.
     transports: Quota,
-    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the build's.
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the table's
+    /// rows.
     links: Quota,
     last_id: u64,
 }
@@ -1437,17 +1444,15 @@ impl Connectivity {
     /// the hub stands.
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
-        // The rows are sized by the build's listeners of each plane, so a plane holds no more than
-        // those, which a session whose limits a heap build leaves unbounded would pass.
+        // A plane holds no more listeners than the table has rows, which a session whose limits
+        // a heap build leaves unbounded would pass; within them its limits alone bound it.
         let (transports, links) = (
             limits
                 .max_transport_events_listeners()
-                .tighter(Quota::at_most(
-                    wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
-                )),
-            limits.max_link_events_listeners().tighter(Quota::at_most(
-                wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
-            )),
+                .tighter(Quota::at_most(ROWS)),
+            limits
+                .max_link_events_listeners()
+                .tighter(Quota::at_most(ROWS)),
         );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
         // inside the place, and its table is made where it stays.

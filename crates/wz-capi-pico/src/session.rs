@@ -3173,7 +3173,7 @@ fn unicast_endpoints<'a>(
 // One walk: the open reads its stated dials here alone, each read checked as pico's open reads it.
 fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
-    views: &'v mut [&'a str; REGION_DIALS],
+    views: &'v mut DialViews<'a>,
 ) -> (&'v [&'a str], wz_capi_coop::open_source::Counted) {
     let mut written: usize = 0;
     let counted = wz_capi_coop::open_source::Counted::of(stated.inspect(|&text| {
@@ -3265,7 +3265,16 @@ mod unicast_endpoint_tests {
 /// region the build lays out when it is compiled holds a text row for, so a session of the
 /// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
 /// open by that limit.
-const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
+const REGION_DIALS: usize = dial_rows(core::marker::PhantomData::<DialViews<'static>>);
+
+/// The views of the endpoints a session dials, as the open reads them: one for each endpoint the
+/// build dials at most.
+type DialViews<'a> = [&'a str; wz_session_core::caps::MAX_STATIC_CONNECT];
+
+/// The rows an array holds, read off its type.
+const fn dial_rows<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
+    N
+}
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
@@ -4286,7 +4295,7 @@ unsafe fn open_on_coop(
     // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
-    let mut dial_views = [""; REGION_DIALS];
+    let mut dial_views: DialViews<'_> = [""; REGION_DIALS];
     let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
     let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
