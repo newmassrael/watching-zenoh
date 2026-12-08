@@ -448,13 +448,16 @@ impl PicoQueryable {
 
     /// A Rust closure, shared.
     #[cfg(feature = "admin-space")]
-    pub(crate) fn shared(call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static) -> Self {
+    pub(crate) fn shared(
+        call: impl Fn(&QueryRef<'_>, QueryRow, wz_capi_port::QblId) + Send + Sync + 'static,
+    ) -> Self {
         Self::Shared(alloc::sync::Arc::new(call))
     }
 }
 
 // zenoh-pico names entity id 0 as the responder of every reply (`crate::query`,
-// `name_the_responder`), so the id the session hands is not read.
+// `name_the_responder`), so a C program's closure is not handed the id the session hands; the
+// library's own closure is, as the port's shared callback is (`SharedQueryFn`).
 #[cfg(feature = "queryable")]
 impl QueryableCallback for PicoQueryable {
     #[inline]
@@ -462,8 +465,11 @@ impl QueryableCallback for PicoQueryable {
         &self,
         query: &QueryRef<'_>,
         row: QueryRow,
-        _queryable: wz_session_core::wire_id::EntityId,
+        queryable: wz_session_core::wire_id::EntityId,
     ) {
+        // Only the library's own closure reads the id, and a build without it has none.
+        #[cfg(not(feature = "admin-space"))]
+        let _ = queryable;
         match self {
             Self::C(closure) => {
                 if let Some(call) = closure.parts.call {
@@ -484,7 +490,7 @@ impl QueryableCallback for PicoQueryable {
             #[cfg(feature = "advanced")]
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },
             #[cfg(feature = "admin-space")]
-            Self::Shared(call) => call(query, row),
+            Self::Shared(call) => call(query, row, queryable),
         }
     }
 }
