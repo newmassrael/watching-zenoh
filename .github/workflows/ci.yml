@@ -80,7 +80,9 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 #                         programs on them (owner, 2026-12-07: the Windows DLL is kept ready
 #                         ahead of size and speed, so it took capability-cost's place); observed
 #   nightly-verdict       the newest nights' reds
-# evict-superseded waits for every saver, so it never holds a runner beside them. What a push
+# No job of a run keeps house: the superseded cache generations a run's saves leave are deleted
+# by cache-prune.yml, which the run's end starts (workflow_run), so the run and its concurrency
+# group end when its verdicts do (docs/design/hosted-verdict-flow.md, 2.1). What a push
 # still judges of each job the night took is written per job in that document. Every lane of a
 # nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
 # there still gates, in the fleet, the landing of each branch that moves it.
@@ -109,7 +111,7 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 # carries the cron), which no push and no night replaces, and it is never cancelled in progress;
 # one every three hours of a run under 60 minutes never waits behind another. It runs the push
 # tier and nothing else, so it holds the six runners and the 60 minutes a push run holds, on the
-# account's free hosted runners; `nightly-verdict` and `evict-superseded` are a push's alone.
+# account's free hosted runners; `nightly-verdict` is a push's alone.
 # Its runs are named "CI record run of main" (`run-name`).
 
 # Latest-only, and a run in flight is never cancelled (owner decision,
@@ -230,8 +232,6 @@ jobs:
     # version keeps Layer 2 byte-golden output deterministic across
     # SCE codegen invocations.
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
 
     steps:
@@ -346,14 +346,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # cmake + libclang-dev are needed by zenoh-pico-sys (cmake
@@ -807,8 +799,6 @@ jobs:
     name: validate (Layers A + C0)
     if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Checkout (with submodules)
@@ -855,14 +845,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # R3016 — this line was written for Layers B and B2 (the sce-codegen and
@@ -1142,8 +1124,6 @@ jobs:
     name: codegen verify (Layers B + B2 + Bc)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Checkout (with submodules)
@@ -1165,14 +1145,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # What `sce-codegen` and `xtask` need, as `validate-codegen` recorded it
@@ -1320,8 +1292,6 @@ jobs:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 20
     steps:
       - name: Budget stamp — start this job's own clock
@@ -1344,14 +1314,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The baseline pair and pkg-config, which `scripts/lib/apt_package_census.py`
@@ -1487,8 +1449,6 @@ jobs:
     name: session-core observer plane (Layer C1g)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 20
     steps:
       - name: Budget stamp — start this job's own clock
@@ -1511,14 +1471,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The baseline pair and pkg-config, which `scripts/lib/apt_package_census.py`
@@ -1647,8 +1599,6 @@ jobs:
     name: default-off builds (Layer C1cf)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -1695,14 +1645,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
@@ -1757,8 +1699,6 @@ jobs:
     name: gate provenance (Layer C0)
     if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -1791,14 +1731,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # R4290 — protobuf-compiler is mnemosyne-server's build script, for the
@@ -1921,8 +1853,6 @@ jobs:
     # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -1948,14 +1878,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # `cmake`: the gate builds zenoh-pico from the submodule as the same build as each pico
@@ -2197,8 +2119,6 @@ jobs:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 90
     steps:
       - name: Checkout (with submodules)
@@ -2214,14 +2134,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # `gcc-multilib`: the C compiler's 32-bit mode (`cc -m32`) and the 32-bit C library to
@@ -2341,8 +2253,6 @@ jobs:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     # R311y388 — SHARDED. F was ~13min as ONE job (13 codec lanes + baseline +
     # minus-all-codecs + handshake-only, each a release+LTO build in its own
     # --target-dir). It is now a matrix: each shard builds baseline + its
@@ -2416,14 +2326,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # perl included, and libclang for the reason the old comment here gave
@@ -2514,11 +2416,9 @@ jobs:
   # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
-    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E14 + E15 + C1bp + Z)
+    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E13c + E14 + E15 + C1bp + Z)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     # A cold cache must build: the zenoh-pico CMake tree, the whole zenoh workspace in
     # release (zenohd AND the storage-manager plugin), four differently-featured
     # wz-ap-demo builds, the six wz-e2e-* subset binaries, and then Layer Z's serial
@@ -2581,14 +2481,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # cmake + libclang-dev: zenoh-pico-sys (cmake crate + bindgen), which the
@@ -3188,6 +3080,13 @@ jobs:
         # not. Leg 2 alone passes just as well if the value never left memory.
         run: bash scripts/run-ci.sh --layer E13
 
+      - name: Layer E13c — storage plane on the cooperative engine against a real zenoh-pico
+        # E13's legs 1 to 4 on `--coop-engine --storage-host`, the storage manager a plugin
+        # of the node. Its own demo build (engine-coop + storage-backend-filesystem): the
+        # AP-full binary turns on wz/api-compat-rust, so its zenoh crate runs the tokio
+        # engine and refuses --coop-engine. In THIS job, which provisions the pico CLI.
+        run: bash scripts/run-ci.sh --layer E13c
+
       - name: Layer E14 — §5.24 dynamic storage volume against a real zenoh-pico
         # R311y497. Wired in the SAME commit that adds the lane, and into THIS job
         # because this is the one that provisions the pico CLI — the R311y495 rule.
@@ -3610,8 +3509,6 @@ jobs:
   cross-mcu:
     name: cross-compile + QEMU (Layer G + Q + Qa)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 45
     # R2842 — AFTER `interop`, because Layer Qa restores the zenohd that job
     # caches and the cache is written when that job ENDS. Run in parallel, the
@@ -3665,14 +3562,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # libclang for the sce-codegen / *-sys build scripts. `cmake` used to
@@ -3797,8 +3686,6 @@ jobs:
     name: Zephyr cooperative profile boot (Layer Qz)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 60
     env:
       # Pinned to the exact pair the dev host booted (boot banner
@@ -3846,14 +3733,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # arm-none-eabi-gcc = the lwip-sys cross cc (CC_thumbv7m_none_eabi) +
@@ -4110,8 +3989,6 @@ jobs:
   zephyr-admin:
     name: Zephyr admin node vs a stock zenohd (Layer Qza)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 60
     # AFTER `interop`, for the reason `cross-mcu` is: the zenohd oracle is a run
     # artifact that job publishes mid-job. `!cancelled()` so an interop red does
@@ -4140,14 +4017,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The set `zephyr-mcu` installs: cmake/ninja/dtc drive west, libclang and
@@ -4312,8 +4181,6 @@ jobs:
     name: feature-gate NEG lanes (subsets no other job composes)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     # Its OWN runner, deliberately NOT the `ci` job. R311y415 — the COST half
     # of this rationale had gone stale and is corrected here. It used to read
     # "that job is at BOTH of its ceilings: 26m22s against
@@ -4450,14 +4317,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # R2165 — `tcpdump`, `libpcap-dev` and `netbase` are NO LONGER here.
@@ -4898,8 +4757,6 @@ jobs:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -4922,14 +4779,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `cmake`, for the reason in the header above. No `libxml2-dev`
@@ -5040,8 +4889,6 @@ jobs:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
     if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -5064,14 +4911,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The `feature-gates` list, which C2's workspace build needs for the
@@ -5207,8 +5046,6 @@ jobs:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 45
     steps:
       - name: Budget stamp — start this job's own clock
@@ -5280,14 +5117,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `cmake`: this job's lanes reach neither `zenoh-pico-sys` nor
@@ -5365,8 +5194,6 @@ jobs:
     name: adminspace lanes (handlers, no-default-features, config mutate)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -5387,14 +5214,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         run: |
@@ -5438,8 +5257,6 @@ jobs:
     name: transport-MODE lanes (the §5.1 mode axis)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     # Its OWN runner, for the reason the feature-gates job states above: every
     # lane below is a DISTINCT off-default feature set, hence a distinct set of
     # `crates/target` artifacts, and the `ci` job declares it has no disk
@@ -5617,14 +5434,6 @@ jobs:
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
 
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
       - name: Install system dependencies
         # cmake + clang/libclang are for those two C builds (bindgen included);
         # perl matches the sibling job's set. No `libxml2-dev` (R3009): only the
@@ -5718,8 +5527,6 @@ jobs:
     name: isolated-crate lanes (what --workspace unification cannot express)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     # Its OWN runner, for the reason the two sibling genre jobs state: every
     # lane here is a DISTINCT feature set and so a distinct set of
     # `crates/target` artifacts, and the `ci` job declares it has no disk
@@ -5845,14 +5652,6 @@ jobs:
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
 
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
       - name: Install system dependencies
         # The sibling genre jobs' set, carried over verbatim rather than
         # minimised. Only the clang half is KNOWN to be load-bearing here —
@@ -5944,8 +5743,6 @@ jobs:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Free runner disk space (headroom for the matrix feature sets)
@@ -5985,14 +5782,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # clang and libclang serve bindgen; perl and pkg-config are the sibling
@@ -6060,8 +5849,6 @@ jobs:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 16
     strategy:
       fail-fast: false
@@ -6114,14 +5901,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The `reduced-docs` job's set: the same members in the same largest configurations
@@ -6177,8 +5956,6 @@ jobs:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Free runner disk space (headroom for the analyzer feature sets)
@@ -6217,14 +5994,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The set `isolated-crates` ran these lanes with, less `cmake`: the only lane here that
@@ -6310,8 +6079,6 @@ jobs:
     name: analyzer-crate docs (Layer C1bz)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Free runner disk space (headroom for the documented feature sets)
@@ -6347,14 +6114,6 @@ jobs:
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
 
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
       - name: Install system dependencies
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
@@ -6387,8 +6146,6 @@ jobs:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -6448,14 +6205,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # cmake + pkg-config are what `build-zenoh-pico-cli.sh` and the pinned
@@ -6927,8 +6676,6 @@ jobs:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 15
     steps:
       - name: Budget stamp — start this job's own clock
@@ -6977,14 +6724,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
@@ -7123,8 +6862,6 @@ jobs:
     name: demo-spawning pico e2e lane (Layer E)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 18
     steps:
       - name: Budget stamp — start this job's own clock
@@ -7148,14 +6885,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The package list `e2e-demo` carries: the integration tests link the
@@ -7224,8 +6953,6 @@ jobs:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Checkout (with submodules)
@@ -7243,14 +6970,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The package list `e2e-demo-pico` carries: the integration tests link the
@@ -7555,129 +7274,3 @@ jobs:
               echo "::warning title=nightly red::$line"
             done < "$RUNNER_TEMP/nightly-red.txt"
           done
-
-
-  # Open-debt item 945: a manifest change makes every rust-cache saver write a new
-  # generation while the previous one stays until `cache-prune.yml` runs, which is
-  # after the WHOLE run (workflow_run `completed`) or on its six-hour schedule. On
-  # 2026-11-14 that left 10,960 MB held against a 10,000 MB cap, past the point
-  # where GitHub's own LRU starts evicting. This job deletes the superseded
-  # generations as soon as the savers have finished.
-  #
-  # LEAST PRIVILEGE, and why the token cannot reach this repository's code:
-  #   * only this job holds `actions: write`; every other job keeps its token;
-  #   * it checks out nothing and runs no file of the repository: its one step is
-  #     the inline script below, with `gh api` and `jq` from the runner image;
-  #   * what the savers hand over (`needs.<job>.outputs.cache_spec`, written by
-  #     `cache_prune.py --saver-spec`) arrives through `env` and is read by `jq`
-  #     as data, as prefixes and as regular expressions, never as shell text; a
-  #     cache id is used only after it matches `^[0-9]+$`;
-  #   * it runs only for a `push` to `refs/heads/main`. A fork's pull request is
-  #     a `pull_request` event, which this condition never accepts, and a push
-  #     to a fork runs in the fork's repository with the fork's token.
-  # The rule is the pruner's superseded pass, restricted to the series a saver
-  # names and to a series whose newest entry was created after this run attempt
-  # started: a save that did not happen deletes nothing. `cache-prune.yml` stays
-  # as the net under it, and `workflow_cache_budget_gate.py` holds this job's
-  # shape (needs, permissions, condition, no `uses`, one script for every
-  # workflow that carries it).
-  evict-superseded:
-    name: evict superseded cache generations
-    needs:
-      - ci
-      - validate-codegen
-      - codegen-verify
-      - session-planes
-      - session-observer
-      - defaults-off
-      - gate-provenance
-      - capability-cost
-      - footprint
-      - interop
-      - cross-mcu
-      - zephyr-mcu
-      - zephyr-admin
-      - feature-gates
-      - feature-gates-peel
-      - feature-gates-peel-2
-      - routing-adminspace
-      - adminspace-lanes
-      - transport-modes
-      - isolated-crates
-      - tokio-matrices
-      - allfeat-clippy
-      - analyzer-crates
-      - analyzer-docs
-      - capi-c-arms
-      - e2e-demo
-      - e2e-demo-pico
-      - e2e-router-scale
-      - pico-i686
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-    steps:
-      - name: Delete the generations this run's saves superseded
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEEDS: ${{ toJSON(needs) }}
-          # What each saver handed over: its job name and its classes' series.
-          SAVERS_JQ: >-
-            to_entries[]
-            | select((.value.outputs.cache_spec // "") != "")
-            | {job: .key, spec: (.value.outputs.cache_spec | fromjson)}
-          # The pruner's superseded pass (cache_prune.py `plan`, pass 3) over the
-          # series the savers name: group a class's default-branch keys by the key
-          # with its generation suffix removed, keep the newest `keep`, and only
-          # in a series whose newest entry this run attempt created.
-          EVICT_JQ: >-
-            def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-            [ $savers[] as $s
-              | $s.spec[] as $c
-              | [ $caches[]
-                  | select(.key as $k | any($c.prefixes[]; . as $p | $k | startswith($p)))
-                  | select(.key as $k | all($c.stale[]; . as $re | ($k | test($re)) | not)) ]
-              | group_by(if $c.suffix then (.key | sub($c.suffix; "")) else $c.cls end)[]
-              | sort_by([(.created_at | t), .id]) | reverse
-              | select((.[0].created_at | t) >= ($started | t))
-              | .[$c.keep:][]
-            ] | unique_by(.id)[] | "\(.id)\t\(.size_in_bytes)\t\(.key)"
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/evict"
-          mkdir -p "$work"
-          printf '%s' "$NEEDS" | jq -c "$SAVERS_JQ" >"$work/savers.jsonl"
-          if [ ! -s "$work/savers.jsonl" ]; then
-            echo "no saving job handed over a series definition; nothing to evict"
-            exit 0
-          fi
-          if ! started="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" --jq .run_started_at)" \
-            || ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?ref=refs/heads/main&per_page=100" \
-              --jq '.actions_caches[]' >"$work/caches.jsonl"; then
-            echo "::warning title=evict-superseded::the run or the cache list could not be read; nothing deleted, cache-prune.yml will apply the same rule after the run"
-            exit 0
-          fi
-          jq -rn --arg started "$started" \
-            --slurpfile savers "$work/savers.jsonl" --slurpfile caches "$work/caches.jsonl" \
-            "$EVICT_JQ" >"$work/evict.tsv"
-          deleted=0
-          failed=0
-          while IFS=$'\t' read -r id size key; do
-            if ! [[ "$id" =~ ^[0-9]+$ ]]; then
-              echo "::warning title=evict-superseded::refusing a cache id that is not a number: $id"
-              failed=$((failed + 1))
-              continue
-            fi
-            echo "superseded: $id ($((size / 1000000)) MB) $key"
-            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" >/dev/null; then
-              deleted=$((deleted + 1))
-            else
-              failed=$((failed + 1))
-            fi
-          done <"$work/evict.tsv"
-          echo "evicted $deleted superseded generation(s) right after the saves"
-          if [ "$failed" -gt 0 ]; then
-            echo "::warning title=evict-superseded::$failed deletion(s) failed; cache-prune.yml applies the same rule after the run"
-          fi

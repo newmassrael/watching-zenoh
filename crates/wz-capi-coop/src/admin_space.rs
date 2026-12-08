@@ -171,6 +171,8 @@ impl AdminSpace {
             whatami,
             linkstate: &linkstate,
             successors: &[],
+            // This engine routes through no router tables, so it holds no plane to report.
+            limits: &[],
             read: stated.read,
         };
         engine.answer_query(row, query.keyexpr, &mut |out| {

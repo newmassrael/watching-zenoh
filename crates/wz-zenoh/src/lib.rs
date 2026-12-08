@@ -489,6 +489,10 @@ pub mod internal {
     /// ([`Session::start_plugin`](crate::Session::start_plugin)).
     #[cfg(feature = "plugins")]
     pub mod plugins {
+        /// Where a node places a storage added without a volume
+        /// ([`Session::place_unnamed_storages`](crate::Session::place_unnamed_storages)).
+        #[cfg(feature = "storage-placement")]
+        pub use crate::api::plugins::UnnamedStorageVolume;
         pub use crate::api::plugins::{Response, RunningPlugin, RunningPluginTrait};
     }
     #[zenoh_macros::unstable]

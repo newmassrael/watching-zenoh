@@ -255,7 +255,6 @@ the night takes is the second, hosted judgement on main.
 | `feature-gates-peel-2` | push | clippy `-D warnings` over the workspace (C2), with C4, C4b, C1i, C1bo, C1cj |
 | `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL is kept ready ahead of its size and speed); the night's package rows had stood red a week |
 | `nightly-verdict` | push | prints the nights' reds on the push run |
-| `evict-superseded` | push | waits for every saver, so it never holds a runner beside them |
 | `capture-shard` | nightly | C1cap; the other crates' tests run in C1 (`ci`) |
 | `codegen-verify` | nightly | B, B2, Bc; the generated code is built and tested with the workspace (C1) and linted (C2) |
 | `session-planes`, `session-observer` | nightly | each session feature plane (C1c to C1h, C1sb, C1g); the session crates at their defaults run in C1 and C2 |

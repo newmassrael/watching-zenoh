@@ -1744,8 +1744,9 @@ mod tests {
             panic!("storage-add must Apply: {out:?}");
         };
         let config = intent
-            .to_storage_config()
-            .expect("AddStorage -> StorageConfig");
+            .to_storage_config(&wz_admin::adminspace::UnnamedStorageVolume::Memory)
+            .expect("AddStorage -> StorageConfig")
+            .expect("on the in-memory volume");
         assert_eq!(config.name, "demo");
         assert_eq!(config.key_expr, "demo/**");
         mgr.add_storage(&session, &config, SessionZid::from([0x01]))

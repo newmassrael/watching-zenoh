@@ -623,15 +623,16 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
         # E0599, not the E0432/E0433 this axis adjudicates, so there is no path to probe. The
         # rest of their sites are trait-impl methods (`face_forwarder.rs`,
         # `router_engine.rs`), statements, tests and compound cfgs on crate-private items.
-        # `adminspace-router-linkstate` was probed off its view type until 11b8f4574a moved
-        # the type to the router core; the other three left `DEFERRED` with ea2f0de167.
+        # `adminspace-router-linkstate` LEAVES this list again: it gates
+        # `router_forward::RouterTableLimits`, the view of the router tables' limits a host
+        # holds, a `pub struct` under a simple cfg, so the probe derived off the module tree is
+        # its decision. The other three left `DEFERRED` with ea2f0de167.
         f: (
             "no `#[cfg]` in this package attaches this feature to an item written `pub`; "
             "the public methods it gates are `RouterForwarder`'s entry points, written as "
             "`fn` in the `entry_points!` call, which the census re-derives every run"
         )
         for f in (
-            "adminspace-router-linkstate",
             "router-multicast-faces",
             "routing-token-tables",
             "transport-fragmentation",

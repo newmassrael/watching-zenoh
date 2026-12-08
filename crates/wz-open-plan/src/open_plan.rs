@@ -143,9 +143,6 @@ pub struct EngineCarries {
     /// A peer that routes by the linkstate graph (`routing/peer/mode` `linkstate`). Without it the
     /// key is [`KeyState::Unmapped`], so only upstream's default, peer-to-peer, opens.
     pub peer_linkstate: bool,
-    /// A host of the plugins the `plugins` section configures. Without it the section is
-    /// [`KeyState::Unmapped`].
-    pub plugin_host: bool,
     /// The socket buffers the document states for every `tcp/` and `tls/` link
     /// (`transport/link/tcp/so_rcvbuf` and its three siblings), which the engine's open lays under
     /// each endpoint's own on every socket of the kind it dials or binds
@@ -176,7 +173,6 @@ impl EngineCarries {
         interest_timeout: false,
         link_weights: false,
         peer_linkstate: false,
-        plugin_host: false,
         link_socket_buffers: false,
     };
 
@@ -200,7 +196,6 @@ impl EngineCarries {
         interest_timeout: true,
         link_weights: true,
         peer_linkstate: true,
-        plugin_host: true,
         link_socket_buffers: true,
     };
 }
@@ -287,6 +282,10 @@ pub struct SessionReach {
     pub shared_memory: bool,
     /// The messages whose large payload the session copies into its provider.
     pub promotion: PromotedMessages,
+    /// The session hosts the plugins the `plugins` section configures: each plugin started on its
+    /// node reads its own member of the section from the session's configuration, which no plan
+    /// of the engine reads.
+    pub plugin_host: bool,
 }
 
 /// The state the engine `E` gives a key the reader honours where the engine, and not the reader,
@@ -305,8 +304,6 @@ pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
         "routing/interests/timeout" => E::CARRIES.interest_timeout,
         "routing/router/linkstate/transport_weights" => E::CARRIES.link_weights,
         "routing/peer/mode" => E::CARRIES.peer_linkstate,
-        "plugins" => E::CARRIES.plugin_host,
-        _ if path.starts_with("plugins/") => E::CARRIES.plugin_host,
         "scouting/timeout" => return (!E::CARRIES.scout).then_some(KeyState::Inert),
         _ if path.starts_with("scouting/multicast/") => {
             return (!E::CARRIES.scout).then_some(KeyState::Inert)
@@ -392,11 +389,15 @@ pub fn config_key_disposition_of<E: EngineBuild>(
 }
 
 /// The keys of [`HONOURED_CONFIG_KEYS`] a library of this build whose sessions run on the engine
-/// `E` acts on, in that list's order: [`honoured_config_keys_in_build`] less the keys the engine
-/// drops ([`engine_key_state`]), each of which [`config_key_disposition_of`] answers as not
-/// honoured.
-pub fn honoured_config_keys_of<E: EngineBuild>() -> impl Iterator<Item = &'static str> + Clone {
-    honoured_config_keys_in_build().filter(|key| engine_key_state::<E>(key).is_none())
+/// `E` and reach `reach` acts on, in that list's order: [`honoured_config_keys_in_build`] less
+/// the keys the engine drops ([`engine_key_state`]) and the keys its sessions do not apply
+/// ([`session_key_state`]), the keys [`config_key_disposition_of`] answers as not honoured.
+pub fn honoured_config_keys_of<E: EngineBuild>(
+    reach: SessionReach,
+) -> impl Iterator<Item = &'static str> + Clone {
+    honoured_config_keys_in_build().filter(move |key| {
+        config_key_disposition_of::<E>(key, reach) == ConfigKeyDisposition::Honoured
+    })
 }
 
 /// The keys of [`HONOURED_KEY_PROBES`] whose effect needs a setting the document states as well,
@@ -475,7 +476,8 @@ const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
 /// ([`PROBES_IN_THEIR_SETTING`]) against the setting alone; a setting the engine refuses gives the
 /// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
 /// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
-/// they print, so every part of a plan, a refusal among them, tells the two apart.
+/// they print, so every part of a plan, a refusal among them, tells the two apart. A key a session
+/// applies itself ([`session_key_state`]) is the session's to read and is not judged here.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
 ) -> Vec<&'static str> {
@@ -496,6 +498,7 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     let unstated = format!("{:?}", plan("{}"));
     HONOURED_KEY_PROBES
         .iter()
+        .filter(|(key, _)| session_key_state::<E>(key, reach).is_none())
         .filter(|(key, _)| matches!(key_state::<E>(key, reach), Some(KeyState::Mapped)))
         .filter(|(key, probe)| {
             match PROBES_IN_THEIR_SETTING
@@ -527,8 +530,9 @@ pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] =
     &["plugins_loading/search_dirs", "stats/filters"];
 
 /// The state of `path` for a session that reaches `reach` when it is a key only a session applies
-/// ([`SESSION_HONOURED_KEYS`](crate::zenoh_config::SESSION_HONOURED_KEYS)), and `None`
-/// for any other key.
+/// ([`SESSION_HONOURED_KEYS`](crate::zenoh_config::SESSION_HONOURED_KEYS), and the keys of the
+/// `plugins` section the reader honours, whose plugins the session hosts or does not), and
+/// `None` for any other key.
 ///
 /// A shared-memory key the session does not act on is [`KeyState::Inert`] in a build without
 /// shared memory, as upstream's built so ignores it, and [`KeyState::Unmapped`] in one with it,
@@ -537,6 +541,19 @@ pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] =
 /// document names uncopied.
 pub fn session_key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyState> {
     let acted_on = match path {
+        // A plugin the session does not host is upstream's to load, so stating one asks for
+        // something that will not happen here. A key of the section the reader does not honour
+        // (a member it declares unhonoured, or one no plugin has) keeps the reader's answer.
+        _ if path == "plugins" || path.starts_with("plugins/") => {
+            if config_key_disposition(path) != ConfigKeyDisposition::Honoured {
+                return None;
+            }
+            return Some(if reach.plugin_host {
+                KeyState::Mapped
+            } else {
+                KeyState::Unmapped
+            });
+        }
         "qos/publication" => {
             return Some(if reach.publication_qos {
                 KeyState::Mapped
@@ -2896,12 +2913,18 @@ mod tests {
             config_key_disposition_of::<Everything>("qos/publication", publishing),
             D::Honoured
         );
+        let whole = SessionReach {
+            publication_qos: true,
+            shared_memory: true,
+            promotion: PromotedMessages::ALL,
+            plugin_host: true,
+        };
         assert_eq!(
-            honoured_config_keys_of::<Everything>().collect::<Vec<_>>(),
+            honoured_config_keys_of::<Everything>(whole).collect::<Vec<_>>(),
             honoured_config_keys_in_build().collect::<Vec<_>>(),
             "CONTROL: an engine that carries everything drops nothing"
         );
-        let nothing: Vec<_> = honoured_config_keys_of::<Nothing>().collect();
+        let nothing: Vec<_> = honoured_config_keys_of::<Nothing>(reach).collect();
         assert!(nothing.contains(&LEASE), "CONTROL");
         assert!(!nothing.contains(&DROPPED));
         assert!(!nothing.contains(&SCOUT_WAIT));
@@ -2936,8 +2959,8 @@ mod tests {
 
     /// A routing key whose capability the engine does not carry is `Unmapped` for it and among
     /// the plan's ignored keys, and acted on by an engine that carries it (the CONTROL): the wait
-    /// for an interest's answers, a linkstate router's link weights, a linkstate peer, and a host
-    /// of plugins. Turned red by `engine_key_state` leaving one of them to the reader.
+    /// for an interest's answers, a linkstate router's link weights and a linkstate peer. Turned
+    /// red by `engine_key_state` leaving one of them to the reader.
     #[test]
     fn a_routing_key_is_acted_on_only_by_an_engine_that_carries_its_capability() {
         let reach = SessionReach::default();
@@ -2945,8 +2968,6 @@ mod tests {
             "routing/interests/timeout",
             "routing/router/linkstate/transport_weights",
             "routing/peer/mode",
-            "plugins",
-            "plugins/storage_manager/storages",
         ] {
             assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
             assert_eq!(
@@ -2976,6 +2997,70 @@ mod tests {
             )),
             vec!["routing/interests/timeout".to_owned()]
         );
+    }
+
+    /// The `plugins` section is acted on by a session that hosts plugins, whatever its engine, and
+    /// by no other (the CONTROL is the hosting session): no engine decides it, so no plan lists it
+    /// among its ignored keys or reads it, and the doors that answer for a library answer it by
+    /// what its sessions reach. Turned red by `session_key_state` leaving the section to the
+    /// engine or the reader, or by `honoured_config_keys_of` listing a key its sessions leave.
+    #[test]
+    fn the_plugins_section_is_acted_on_by_a_session_that_hosts_plugins() {
+        use ConfigKeyDisposition as D;
+        let hosting = SessionReach {
+            plugin_host: true,
+            ..SessionReach::default()
+        };
+        let other = SessionReach::default();
+        for key in ["plugins", "plugins/storage_manager/storages"] {
+            assert_eq!(engine_key_state::<Nothing>(key), None, "{key}");
+            assert_eq!(engine_key_state::<Everything>(key), None, "{key}");
+            for (state, reach) in [(KeyState::Mapped, hosting), (KeyState::Unmapped, other)] {
+                assert_eq!(key_state::<Nothing>(key, reach), Some(state), "{key}");
+                assert_eq!(key_state::<Everything>(key, reach), Some(state), "{key}");
+            }
+            assert_eq!(
+                config_key_disposition_of::<Nothing>(key, hosting),
+                D::Honoured,
+                "CONTROL: {key}"
+            );
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, other),
+                D::DeclaredUnhonoured,
+                "{key}"
+            );
+        }
+        assert!(
+            honoured_config_keys_of::<Nothing>(hosting).any(|key| key == "plugins"),
+            "CONTROL"
+        );
+        assert!(!honoured_config_keys_of::<Everything>(other).any(|key| key == "plugins"));
+        // A member the reader declares unhonoured, and one it does not know, keep its answer
+        // whatever the session hosts.
+        for (key, word) in [
+            (
+                "plugins/storage_manager/storages/demo/replication",
+                D::DeclaredUnhonoured,
+            ),
+            (
+                "plugins/storage_manager/storages/demo/typo_field",
+                D::Unknown,
+            ),
+        ] {
+            assert_eq!(session_key_state::<Everything>(key, hosting), None, "{key}");
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, hosting),
+                word,
+                "{key}"
+            );
+        }
+        let document = format!(
+            r#"{{ {OFF}, plugins: {{ storage_manager: {{ storages: {{ demo:
+                {{ key_expr: "demo/**", volume: "memory" }} }} }} }} }}"#
+        );
+        let plan = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &document).expect("a plan");
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+        assert!(!mapped_keys_the_plan_does_not_read::<Everything>(hosting).contains(&"plugins"));
     }
 
     /// The keys that shape a multicast scout are `Inert` for an engine that never scouts, and left

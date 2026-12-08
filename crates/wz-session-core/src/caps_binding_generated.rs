@@ -982,6 +982,54 @@ pub const MAX_ACCEPT_PENDING: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::ROUTER_MAX_SUBSCRIBERS`] is bound.
+pub const ROUTER_MAX_SUBSCRIBERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::ROUTER_MAX_QUERYABLES`] is bound.
+pub const ROUTER_MAX_QUERYABLES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::ROUTER_MAX_TOKENS`] is bound.
+pub const ROUTER_MAX_TOKENS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::ROUTER_MAX_INTERESTS`] is bound.
+pub const ROUTER_MAX_INTERESTS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::RX_POOL_BUFFERS`] is bound.
 pub const RX_POOL_BUFFERS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,

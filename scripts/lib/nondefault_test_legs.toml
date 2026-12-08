@@ -6516,6 +6516,7 @@
 "wz-storage-host:*:8338adeb storage-aligner" = ""
 "wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+"wz-storage-host:*:8338adeb storage-placement" = ""
 
 # The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
 # of a named backend and of a declared volume, and the volume loaded from a library at run time
@@ -6670,6 +6671,7 @@
 "zenoh:*:bd4b4d4f declaration-watch" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
+"zenoh:*:bd4b4d4f storage-placement" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
 
 # The span witness on the tokio engine with `tracing-instrument` on, where its test and the

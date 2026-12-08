@@ -82,12 +82,10 @@ const CLASS_FIELDS: [&str; 13] = [
 const KINDS: [&str; 2] = ["actions-cache", "rust-cache"];
 const CHURN: [&str; 3] = ["pinned", "manifest", "run"];
 const TARGET_FRACTION: f64 = 0.85;
+/// The workflows whose runs judge main, each followed by cache-prune.yml's `workflow_run`.
+const FOLLOWED_WORKFLOWS: [&str; 3] = ["ci.yml", "nightly.yml", "platform.yml"];
+/// The name the job that deleted a run's superseded generations inside the run had.
 const EVICT_JOB: &str = "evict-superseded";
-const EVICTING_WORKFLOWS: [&str; 3] = ["ci.yml", "nightly.yml", "platform.yml"];
-/// The events whose run on the default branch the eviction job may take: a push, or a workflow's
-/// schedule (nightly.yml and platform.yml run on a schedule alone). Neither reaches a pull request.
-const MAIN_EVENTS: [&str; 2] = ["push", "schedule"];
-const SPEC_OUTPUT: &str = "${{ steps.cache-series.outputs.spec }}";
 
 static EXPR: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\{\{(.*?)\}\}", pyre::NONE));
 static PRIMARY_KEY: LazyLock<Re> = LazyLock::new(|| {
@@ -97,6 +95,9 @@ static PRIMARY_KEY: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static ISO_DATE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\d{4}-\d{2}-\d{2}", pyre::NONE));
+/// A step that deletes an Actions cache entry through the REST API.
+static CACHE_DELETE: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"-X\s+DELETE\b[^\n]*actions/caches", pyre::NONE));
 
 // ── Python's view of a value ────────────────────────────────────────────────
 
@@ -1239,114 +1240,62 @@ pub fn check_prune(doc: Option<&Y>) -> Vec<String> {
     fails
 }
 
-/// Rule 8: the job that deletes superseded generations right after the saves.
-pub fn check_evict(docs: &Docs, rows: &[Row]) -> Vec<String> {
+/// The workflow names cache-prune.yml's `workflow_run` trigger follows.
+fn workflow_run_followed(prune: Option<&Y>) -> BTreeSet<String> {
+    let Some(prune) = prune else {
+        return BTreeSet::new();
+    };
+    let on = get_true(prune).unwrap_or_else(|| get(prune, "on"));
+    if !matches!(on, Y::Map(_)) {
+        return BTreeSet::new();
+    }
+    match get(get(on, "workflow_run"), "workflows") {
+        names @ Y::List(_) => items(names).into_iter().map(s).collect(),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Rule 8: a run's superseded generations are deleted after the run, not in it.
+pub fn check_followed(docs: &Docs, prune: Option<&Y>) -> Vec<String> {
     let mut fails = Vec::new();
-    let mut scripts: BTreeMap<&str, String> = BTreeMap::new();
-    for base in EVICTING_WORKFLOWS {
+    let followed = workflow_run_followed(prune);
+    for base in FOLLOWED_WORKFLOWS {
         let path = format!(".github/workflows/{base}");
         let doc = docs.get(&path).unwrap_or(&NULL);
         let jobs = get(doc, "jobs");
         if !matches!(doc, Y::Map(_)) || !matches!(jobs, Y::Map(_)) {
             fails.push(format!(
-                "{path}: not read, so its `{EVICT_JOB}` job cannot be checked"
+                "{path}: not read, so where its superseded cache generations go cannot be checked"
             ));
             continue;
         }
-        let savers: BTreeSet<String> = rows
-            .iter()
-            .filter(|r| r.file == base && r.role == "save")
-            .map(|r| r.job.clone())
-            .collect();
-        let job = get(jobs, EVICT_JOB);
-        if !matches!(job, Y::Map(_)) {
-            fails.push(format!(
-                "{path}: no `{EVICT_JOB}` job; the superseded generations of its {} saving \
-                 job(s) stay until cache-prune.yml runs after the whole run",
-                savers.len()
-            ));
-            continue;
-        }
-        let needs: BTreeSet<String> = match get(job, "needs") {
-            Y::Str(one) => BTreeSet::from([one.clone()]),
-            other => items(other).into_iter().map(s).collect(),
+        let name = get(doc, "name");
+        let is_followed = match name {
+            Y::Str(n) => followed.contains(n),
+            _ => false,
         };
-        if needs != savers {
+        if !is_followed {
             fails.push(format!(
-                "{path} [{EVICT_JOB}]: needs {} but the jobs that save are {} (extra {}, missing {})",
-                sorted_repr(&needs),
-                sorted_repr(&savers),
-                sorted_repr(&needs.difference(&savers).cloned().collect()),
-                sorted_repr(&savers.difference(&needs).cloned().collect())
+                "{path}: {PRUNE_WORKFLOW}'s workflow_run does not follow {}, so the superseded \
+                 generations its saves leave wait for the pruner's schedule",
+                repr(name)
             ));
         }
-        let perms = get(job, "permissions");
-        if !py_eq(perms, &ymap(&[("actions", "write")])) {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: permissions must be exactly `actions: write`, found {}",
-                repr(perms)
-            ));
-        }
-        let cond = s_or_empty(get(job, "if"));
-        let main_event = MAIN_EVENTS
-            .iter()
-            .any(|e| cond.contains(&format!("github.event_name == '{e}'")));
-        if !main_event || !cond.contains(MAIN_ONLY) {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` or \
-                 `== 'schedule'`, and `{MAIN_ONLY}`; a pull request, a fork's included, must \
-                 never get this token"
-            ));
-        }
-        let steps: Vec<&Y> = items(get(job, "steps"))
-            .into_iter()
-            .filter(|step| matches!(step, Y::Map(_)))
-            .collect();
-        if steps.len() != 1 || has(steps[0], "uses") || !get(steps[0], "run").truthy() {
-            fails.push(format!(
-                "{path} [{EVICT_JOB}]: must be one inline `run` step and no `uses`: a \
-                 checkout or an action would put code beside a token that can delete caches"
-            ));
-        } else {
-            let env = get(steps[0], "env");
-            let mut lines = vec![s(get(steps[0], "run"))];
-            for k in ["SAVERS_JQ", "EVICT_JQ"] {
-                lines.push(format!("{k}={}", s(get(env, k))));
-            }
-            scripts.insert(base, lines.join("\n"));
-        }
-        for name in &savers {
-            let sj = get(jobs, name);
-            let spec = get(get(sj, "outputs"), "cache_spec");
-            if spec.as_str() != Some(SPEC_OUTPUT) {
-                fails.push(format!(
-                    "{path} [{name}]: a saving job without `outputs.cache_spec: {SPEC_OUTPUT}`; \
-                     `{EVICT_JOB}` cannot know its series"
-                ));
-            }
-            let spec_steps: Vec<&Y> = items(get(sj, "steps"))
+        for (key, job) in pairs(jobs) {
+            let job_name = s(key);
+            let runs: Vec<String> = items(get(job, "steps"))
                 .into_iter()
-                .filter(|step| {
-                    matches!(step, Y::Map(_)) && get(step, "id").as_str() == Some("cache-series")
-                })
+                .filter(|step| matches!(step, Y::Map(_)))
+                .map(|step| s_or_empty(get(step, "run")))
                 .collect();
-            let want = format!("--saver-spec \"{base}:${{GITHUB_JOB}}\"");
-            if spec_steps.len() != 1 || !s_or_empty(get(spec_steps[0], "run")).contains(&want) {
+            if job_name == EVICT_JOB || CACHE_DELETE.search(&runs.join("\n")).is_some() {
                 fails.push(format!(
-                    "{path} [{name}]: needs one step `id: cache-series` running \
-                     `cache_prune.py {want}`, the pruner's own series definition"
+                    "{path} [{job_name}]: a job of the run deletes caches; it waits for the \
+                     savers, then holds the run and its concurrency group open for a runner of \
+                     its own. {PRUNE_WORKFLOW} applies the superseded pass when the run completes"
                 ));
             }
         }
-    }
-    let distinct: BTreeSet<&String> = scripts.values().collect();
-    if distinct.len() > 1 {
-        let names: Vec<&str> = scripts.keys().copied().collect();
-        fails.push(format!(
-            "the `{EVICT_JOB}` script differs between {}; it is one rule, written once and \
-             copied verbatim, since the job may run no file of the repository",
-            py_str_list(&names)
-        ));
     }
     fails
 }
@@ -1359,11 +1308,11 @@ pub fn check(docs: &Docs, reg: &Y, prune: Option<&Y>) -> (Vec<String>, usize) {
     }
     fails.extend(check_prune(prune));
     if docs.keys().any(|p| {
-        EVICTING_WORKFLOWS
+        FOLLOWED_WORKFLOWS
             .iter()
             .any(|b| p.ends_with(&format!("/{b}")))
     }) {
-        fails.extend(check_evict(docs, &rows));
+        fails.extend(check_followed(docs, prune));
     }
     (fails, rows.len())
 }
@@ -1766,166 +1715,104 @@ fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
     cases.to_vec()
 }
 
-fn evict_docs() -> Docs {
-    let saver = |base: &str| {
+fn followed_docs() -> Docs {
+    let workflow = |name: &str, job: &str| {
         load(&format!(
-            "outputs: {{cache_spec: '{SPEC_OUTPUT}'}}\nsteps:\n  - id: cache-series\n    run: \
-             'python3 scripts/lib/cache_prune.py --saver-spec \"{base}:${{GITHUB_JOB}}\"'\n  - uses: \
-             Swatinem/rust-cache@v2\n    name: rs\n    with: {{shared-key: main, save-if: \
-             \"${{{{ github.ref == 'refs/heads/main' }}}}\"}}\n"
+            "name: {name}\njobs:\n  {job}:\n    steps:\n      - uses: Swatinem/rust-cache@v2\n        \
+             name: rs\n        with: {{shared-key: main, save-if: \"${{{{ github.ref == \
+             'refs/heads/main' }}}}\"}}\n"
         ))
-    };
-    let evict = |needs: &str| {
-        load(&format!(
-            "needs: [{needs}]\nif: \"always() && github.event_name == 'push' && github.ref == \
-             'refs/heads/main'\"\npermissions: {{actions: write}}\nsteps:\n  - run: gh api ...\n    \
-             env: {{SAVERS_JQ: s, EVICT_JQ: e}}\n"
-        ))
-    };
-    let workflow = |job: &str, base: &str| {
-        Y::Map(vec![(
-            ys("jobs"),
-            Y::Map(vec![(ys(job), saver(base)), (ys(EVICT_JOB), evict(job))]),
-        )])
     };
     Docs::from([
-        (
-            ".github/workflows/ci.yml".to_string(),
-            workflow("j", "ci.yml"),
-        ),
+        (".github/workflows/ci.yml".to_string(), workflow("CI", "j")),
         (
             ".github/workflows/nightly.yml".to_string(),
-            workflow("n", "nightly.yml"),
+            workflow("Nightly", "n"),
         ),
         (
             ".github/workflows/platform.yml".to_string(),
-            workflow("leg", "platform.yml"),
+            workflow("Platform", "leg"),
         ),
     ])
 }
 
-type EvictMutation = fn(&mut Docs);
+fn followed_prune(names: &[&str]) -> Y {
+    Y::Map(vec![(
+        Y::Bool(true),
+        Y::Map(vec![(
+            ys("workflow_run"),
+            Y::Map(vec![
+                (
+                    ys("workflows"),
+                    Y::List(names.iter().map(|n| ys(n)).collect()),
+                ),
+                (ys("types"), Y::List(vec![ys("completed")])),
+                (ys("branches"), Y::List(vec![ys("main")])),
+            ]),
+        )]),
+    )])
+}
 
-fn evict_job<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
+/// A job that deletes a cache entry, as the eviction job did.
+const DELETING_JOB: &str =
+    "needs: [j]\npermissions: {actions: write}\nsteps:\n  - run: 'gh api -X \
+                            DELETE \"repos/$R/actions/caches/$id\"'\n";
+
+const THREE: &[&str] = &["CI", "Nightly", "Platform"];
+
+type FollowedMutation = fn(&mut Docs);
+
+fn followed_jobs<'d>(d: &'d mut Docs, file: &str) -> &'d mut Y {
     at(
         d.get_mut(&format!(".github/workflows/{file}"))
             .expect("a fixture workflow"),
-        &["jobs", EVICT_JOB],
+        &["jobs"],
     )
 }
 
-fn evict_cases() -> Vec<(&'static str, EvictMutation, Option<&'static str>)> {
-    let cases: [(&'static str, EvictMutation, Option<&'static str>); 11] = [
+fn followed_cases() -> Vec<(
+    &'static str,
+    FollowedMutation,
+    &'static [&'static str],
+    Option<&'static str>,
+)> {
+    let cases: [(
+        &'static str,
+        FollowedMutation,
+        &'static [&'static str],
+        Option<&'static str>,
+    ); 5] = [
         (
-            "an eviction job that waits for exactly the savers stays clean",
+            "three workflows the pruner follows, none deleting caches, stay clean",
             |_| {},
+            THREE,
             None,
         ),
         (
-            "an eviction job that does not wait for a saver",
-            |d| set(evict_job(d, "ci.yml"), "needs", Y::List(Vec::new())),
-            Some("missing ['j']"),
+            "a workflow the pruner does not follow",
+            |_| {},
+            &["CI", "Nightly"],
+            Some("does not follow 'Platform'"),
         ),
         (
-            "an eviction job with a wider token",
-            |d| {
-                set(
-                    evict_job(d, "ci.yml"),
-                    "permissions",
-                    ymap(&[("actions", "write"), ("contents", "read")]),
-                )
-            },
-            Some("exactly `actions: write`"),
+            "the eviction job back in a run",
+            |d| set(followed_jobs(d, "ci.yml"), EVICT_JOB, load(DELETING_JOB)),
+            THREE,
+            Some("ci.yml [evict-superseded]: a job of the run deletes caches"),
         ),
         (
-            "an eviction job that also runs on a pull request",
-            |d| {
-                set(
-                    evict_job(d, "ci.yml"),
-                    "if",
-                    ys("always() && github.ref == 'refs/heads/main'"),
-                )
-            },
-            Some("must never get this token"),
+            "a job of another name that deletes caches",
+            |d| set(followed_jobs(d, "nightly.yml"), "tidy", load(DELETING_JOB)),
+            THREE,
+            Some("nightly.yml [tidy]: a job of the run deletes caches"),
         ),
         (
-            "an eviction job that takes its workflow's scheduled run on the default branch",
+            "a followed workflow that is not read",
             |d| {
-                set(
-                    evict_job(d, "platform.yml"),
-                    "if",
-                    ys("always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"),
-                )
+                d.remove(".github/workflows/platform.yml");
             },
-            None,
-        ),
-        (
-            "an eviction job that takes a manual dispatch",
-            |d| {
-                set(
-                    evict_job(d, "platform.yml"),
-                    "if",
-                    ys(
-                        "always() && github.event_name == 'workflow_dispatch' && github.ref == \
-                        'refs/heads/main'",
-                    ),
-                )
-            },
-            Some("must never get this token"),
-        ),
-        (
-            "an eviction job that checks the repository out",
-            |d| {
-                if let Y::List(steps) = at(evict_job(d, "ci.yml"), &["steps"]) {
-                    steps.insert(0, load("{uses: actions/checkout@v4}"));
-                }
-            },
-            Some("no `uses`"),
-        ),
-        (
-            "a saver that hands over no series",
-            |d| {
-                del(
-                    at(
-                        d.get_mut(".github/workflows/ci.yml").expect("ci"),
-                        &["jobs", "j"],
-                    ),
-                    "outputs",
-                )
-            },
-            Some("without `outputs.cache_spec"),
-        ),
-        (
-            "two workflows whose eviction scripts differ",
-            |d| {
-                set(
-                    at(evict_job(d, "platform.yml"), &["steps", "0"]),
-                    "run",
-                    ys("gh api something else"),
-                )
-            },
-            Some("script differs"),
-        ),
-        (
-            "a workflow with savers and no eviction job",
-            |d| {
-                del(
-                    at(
-                        d.get_mut(".github/workflows/platform.yml")
-                            .expect("platform"),
-                        &["jobs"],
-                    ),
-                    EVICT_JOB,
-                )
-            },
-            Some("no `evict-superseded` job"),
-        ),
-        (
-            "an evicting workflow that is not read",
-            |d| {
-                d.remove(".github/workflows/nightly.yml");
-            },
-            Some("nightly.yml: not read"),
+            THREE,
+            Some("platform.yml: not read"),
         ),
     ];
     cases.to_vec()
@@ -1974,11 +1861,12 @@ fn selftest_lines() -> (Vec<String>, usize) {
     } else {
         lines.push("  ok   an empty population is seen as zero (main() FAILs on it)".to_string());
     }
-    let evict = evict_cases();
-    for (label, mutate, want) in &evict {
-        let mut d = evict_docs();
+    let followed = followed_cases();
+    for (label, mutate, names, want) in &followed {
+        let mut d = followed_docs();
         mutate(&mut d);
-        let got = check_evict(&d, &derive_uses(&d)).join("\n");
+        let prune = followed_prune(names);
+        let got = check_followed(&d, Some(&prune)).join("\n");
         if !verdict(label, *want, &got, &mut lines) {
             bad += 1;
         }
@@ -2000,7 +1888,7 @@ fn selftest_lines() -> (Vec<String>, usize) {
         ));
         bad += 1;
     }
-    let total = cases.len() + evict.len() + 2;
+    let total = cases.len() + followed.len() + 2;
     lines.push(format!(
         "  {}/{total} arm(s) behaved as claimed",
         total - bad
@@ -2078,7 +1966,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  37/37 arm(s) behaved as claimed")
+            Some("  31/31 arm(s) behaved as claimed")
         );
     }
 

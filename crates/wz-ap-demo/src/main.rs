@@ -93,6 +93,8 @@ mod advanced_lines;
 mod args;
 #[cfg(feature = "engine-coop")]
 mod coop_demo;
+#[cfg(feature = "engine-coop")]
+mod coop_storage_host;
 mod flags;
 mod runner;
 mod sessions;
@@ -1427,6 +1429,24 @@ fn demo_main() -> ExitCode {
     // (mirrors --router-hat): a build without it rejects the flag rather than
     // silently no-op'ing, so the catalog claim and the binary stay in lockstep.
     if let Some(storage_host_listen) = parse_pair(rest, "--storage-host") {
+        // `--coop-engine`: the node on the zenoh API over the cooperative engine, its storage
+        // manager a plugin of the node (docs/design/tokio-engine-exit.md, T9).
+        #[cfg(feature = "engine-coop")]
+        if coop_engine {
+            return run_coop_storage_host_mode(crate::coop_storage_host::CoopStorageHost {
+                listen: storage_host_listen,
+                storage_dir: parse_pair(rest, "--storage-host-dir"),
+                admin: crate::args::SessionAdminSpec {
+                    read: !rest.iter().any(|a| a == "--no-admin-read"),
+                    write: rest.iter().any(|a| a == "--config-write-permit"),
+                    metadata: metadata.clone(),
+                },
+                plugins: parse_pair(rest, "--plugins"),
+                tuning,
+                aggregation: !aggregation.is_empty(),
+                uncarried: crate::coop_storage_host::uncarried_flags(rest),
+            });
+        }
         #[cfg(feature = "adminspace-config-hotreload")]
         return {
             // R311y497 — `--storage-volume <path.so>` (+ its config) dlopens a
@@ -3348,6 +3368,27 @@ fn run_storage_host_mode(listen: String, opts: crate::runner::StorageHostOpts) -
         }
     };
     match runtime.block_on(crate::runner::run_storage_host(&listen, opts)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("wz-ap-demo: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// The storage host on the cooperative engine (`--coop-engine --storage-host <listen>`,
+/// [`coop_storage_host::run`]).
+#[cfg(feature = "engine-coop")]
+fn run_coop_storage_host_mode(host: crate::coop_storage_host::CoopStorageHost) -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().filter_or("RUST_LOG", "info")).init();
+    let runtime = match build_demo_runtime() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("wz-ap-demo: tokio runtime build failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match runtime.block_on(crate::coop_storage_host::run(host)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("wz-ap-demo: {e}");
