@@ -580,24 +580,191 @@ impl Replay {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
+/// What a face is told the session holds: the transfer of its declarations at the session's pace,
+/// the announcement of one and its retraction.
+pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The place of the declaration at `rank` of `table`'s slot order in the replay's order.
     /// Only a replay's cursor reads a place, so a build that reaches no pace reads none.
-    pub(super) fn place(&self, table: DeclaredTable, rank: usize) -> usize {
+    fn place(&self, table: DeclaredTable, rank: usize) -> usize;
+
+    /// The place in the replay's order of the declaration `declared` names, the one past the last
+    /// of its table for a row that names none: its rank in its table's slot order, which the
+    /// replay tells them in.
+    fn place_of(&self, declared: DeclaredRow) -> usize;
+
+    /// The place in the replay's order of the declaration `declared` names while its table holds it:
+    /// `None` for a row that went, which a replay tells no more.
+    #[cfg(wz_plans)]
+    fn held_place(&self, declared: DeclaredRow) -> Option<usize>;
+
+    /// A write to the face at `at` refused the declaration at `place` (`Replay::refused_at_write`):
+    /// what it leaves of the link. A build that reaches no pace forgets a refused live
+    /// declaration: its replay is one lap, told under the face's own place and not from a plan.
+    #[cfg(wz_plans)]
+    fn refused_at_write(
+        &mut self,
+        at: usize,
+        place: usize,
+        told: bool,
+        owes_final: bool,
+        now_ms: u64,
+    ) -> TurnEnd;
+
+    /// The link of the face at `at` refused a change at a plan's write: whether the face leaves the
+    /// view for it, as one that refused under the lock does ([`exclude_refusing`]), where a refusal
+    /// excludes (`declaration-refusal-excludes`); its link is then the caller's to end, after the
+    /// session's lock as every end of a link is. Without the feature a refusal is the refusing
+    /// face's miss alone, and nothing leaves.
+    #[cfg(wz_plans)]
+    fn excluded_at_write(&mut self, at: usize) -> bool;
+
+    /// The link of the face at `at` refused the operation's own message as it was sent, under the
+    /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
+    /// link refused it at a plan's write does (`CoopEngine::leg_refused`), where a refusal excludes
+    /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
+    /// later operation finds: the excluded face is told nothing more and its next link everything.
+    /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
+    #[cfg(feature = "query")]
+    fn exclude_refused_now(&mut self, at: usize);
+
+    /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
+    /// wire) counts in its sequence, and how many the session holds (`CoopEngine::replay_totals`).
+    #[cfg(all(test, feature = "std"))]
+    fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize);
+
+    /// How many faces left the view for a refusal and hold their links still
+    /// (`CoopEngine::excluded_faces`, built where its one reader is).
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "declaration-refusal-excludes",
+        feature = "query"
+    ))]
+    fn excluded_faces(&mut self) -> usize;
+
+    /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
+    /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
+    /// told by a plan, a refusal its write finds after the lock fails it too, which the write
+    /// reports to the caller (`CoopEngine::planned_whole`).
+    fn announce_whole(
+        &mut self,
+        declared: DeclaredRow,
+        ask: GroupAsk<'_>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
+    /// Tell each face of the declaration `declared` names ([`fan_out`]) through `legs`, read off
+    /// its row once before any face is walked, and each group the declaration's links reach, in
+    /// the group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
+    /// that its row keeps no part of: the tables stored it before any link is told of it. Whether
+    /// the declaration failed whole: a destination's refusal is that destination's, and the
+    /// declaration stands at every other one, as zenoh-pico's peer sends a declaration to each of
+    /// its peers and reads no peer's refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `static z_result_t _z_transport_tx_flush_buffer(`), the refusing face's
+    /// replay telling it again in its next turn; only where the session is a client, whose one
+    /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
+    /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
+    /// replay's to answer (`Core::refused_at_write`), and a client's caller's to take back where
+    /// it fails the declaration whole ([`Self::announce_whole`]). Call it once for each
+    /// declaration.
+    fn announce(
+        &mut self,
+        declared: DeclaredRow,
+        ask: GroupAsk<'_>,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> bool;
+
+    /// Tell the peer of each face that is up, that the links of the declaration `declared` names
+    /// admit and whose replay is past it, the declaration again, through `legs`: how many links
+    /// took it. A face whose replay has not reached it is told it by the replay, and not counted;
+    /// no replay moves, the declaration standing where it stood. Refused for a row that no longer
+    /// stands.
+    fn reannounce(
+        &mut self,
+        declared: DeclaredRow,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<usize, wz_capi_port::RedeclareRefusal>;
+
+    /// The write filter whose place among the Interests was `rank`, read while it stood, went,
+    /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
+    /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
+    /// whose peer was asked it, and each group asked it, its Final through `legs`, and move every
+    /// face's replay past the place ([`Self::retract`]), which a filter that asked nothing held
+    /// too. Nothing when `rank` is `None`.
+    fn end_interest(
+        &mut self,
+        interest: Option<EntityId>,
+        asked_groups: Option<EntityId>,
+        rank: Option<usize>,
+        links: RowLinks,
+        legs: &mut Legs<'_, C, L, Abi>,
+    );
+
+    /// The declaration that lay at `place` in the replay's order was removed: tell `gone`, its
+    /// retraction when there is one, to each group `links` (the declaration's, read while it
+    /// stood) reaches, and to each face ([`fan_out`]) through `legs`, and move every face's
+    /// replay past it. Call it once, after the row went, with the place read while it stood: a
+    /// send then finds none of the session's tables borrowed. A retraction is told as it is made
+    /// or not at all, as a replay tells only declarations that stand: a refusal of one, or a plan
+    /// with no room for it, is the refusing link's, whose peer learns what stands when the session
+    /// declares over a new link.
+    fn retract(
+        &mut self,
+        place: usize,
+        gone: Option<Delta<'_>>,
+        links: RowLinks,
+        legs: &mut Legs<'_, C, L, Abi>,
+    );
+
+    /// Tell `change`, of the declaration `row` where it is one, to each group `links` reach, in the
+    /// group's own words, through `legs` (`Legs::tell_group`): the one walk of the groups for every
+    /// change, as [`fan_out`] is of the faces, sharing the change's `entry` in a plan with it.
+    #[cfg(feature = "group")]
+    fn tell_groups(
+        &self,
+        change: &Delta<'_>,
+        row: Option<DeclaredRow>,
+        links: RowLinks,
+        legs: &mut Legs<'_, C, L, Abi>,
+        entry: &mut EntryAt,
+    );
+
+    /// Tell the peer of every face whose link is up everything the session holds again, as a link
+    /// that has just come up is told (`begin_replay`), at the session's pace; the count of faces.
+    /// What the application asks for when it holds that a peer lost declarations the session made.
+    /// A face whose first turn the replay is given up on is not counted: its link ends, and the
+    /// read's next look at the face takes it as lost. `legs` is what the caller holds
+    /// of the faces, through which each is told. A build that writes plans begins each face's
+    /// replay under the lock and tells each its first turn from a plan of its own
+    /// (`CoopEngine::redeclare_faces`).
+    #[cfg(not(wz_plans))]
+    fn redeclare(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize;
+
+    /// Tell the peer of the face at `at` everything the session holds again (`redeclare`),
+    /// through `legs`: whether it was told, which a place with no face, or a face whose link is
+    /// not up, is not.
+    #[cfg(not(wz_plans))]
+    fn redeclare_on(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> bool;
+
+    /// Set every face's replay to owe its peer nothing: the router, made under this hold, tells
+    /// each face's peer what the session declares (`EngineHalf::speaks_on_faces`).
+    #[cfg(feature = "router")]
+    fn quiet_replays(&mut self);
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Replays<L, C, Abi> for Core<L, C, Abi>
+{
+    fn place(&self, table: DeclaredTable, rank: usize) -> usize {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
         held_before(super::tables(&self.session.app), Some(lap_of(table))).saturating_add(rank)
     }
 
-    /// The place in the replay's order of the declaration `declared` names, the one past the last
-    /// of its table for a row that names none: its rank in its table's slot order, which the
-    /// replay tells them in.
     // Out of line: every kind's declaration, and the retraction of a key expression, read it.
     #[inline(never)]
-    pub(super) fn place_of(&self, declared: DeclaredRow) -> usize {
+    fn place_of(&self, declared: DeclaredRow) -> usize {
         if !ReplayPacing::REACHABLE {
             return 0;
         }
@@ -607,20 +774,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
     }
 
-    /// The place in the replay's order of the declaration `declared` names while its table holds it:
-    /// `None` for a row that went, which a replay tells no more.
     #[cfg(wz_plans)]
-    pub(super) fn held_place(&self, declared: DeclaredRow) -> Option<usize> {
+    fn held_place(&self, declared: DeclaredRow) -> Option<usize> {
         let tables = super::tables(&self.session.app);
         let rank = tables.slots_of(declared.table).rank_of(declared.row)?;
         Some(held_before(tables, Some(lap_of(declared.table))).saturating_add(rank))
     }
 
-    /// A write to the face at `at` refused the declaration at `place` (`Replay::refused_at_write`):
-    /// what it leaves of the link. A build that reaches no pace forgets a refused live
-    /// declaration: its replay is one lap, told under the face's own place and not from a plan.
     #[cfg(wz_plans)]
-    pub(super) fn refused_at_write(
+    fn refused_at_write(
         &mut self,
         at: usize,
         place: usize,
@@ -643,13 +805,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
     }
 
-    /// The link of the face at `at` refused a change at a plan's write: whether the face leaves the
-    /// view for it, as one that refused under the lock does ([`exclude_refusing`]), where a refusal
-    /// excludes (`declaration-refusal-excludes`); its link is then the caller's to end, after the
-    /// session's lock as every end of a link is. Without the feature a refusal is the refusing
-    /// face's miss alone, and nothing leaves.
     #[cfg(wz_plans)]
-    pub(super) fn excluded_at_write(&mut self, at: usize) -> bool {
+    fn excluded_at_write(&mut self, at: usize) -> bool {
         #[cfg(feature = "declaration-refusal-excludes")]
         if let Some(face) = self
             .engine
@@ -665,14 +822,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         false
     }
 
-    /// The link of the face at `at` refused the operation's own message as it was sent, under the
-    /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
-    /// link refused it at a plan's write does (`CoopEngine::leg_refused`), where a refusal excludes
-    /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
-    /// later operation finds: the excluded face is told nothing more and its next link everything.
-    /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
     #[cfg(feature = "query")]
-    pub(super) fn exclude_refused_now(&mut self, at: usize) {
+    fn exclude_refused_now(&mut self, at: usize) {
         #[cfg(feature = "declaration-refusal-excludes")]
         if let Some(face) = self
             .engine
@@ -688,10 +839,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = at;
     }
 
-    /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
-    /// wire) counts in its sequence, and how many the session holds (`CoopEngine::replay_totals`).
     #[cfg(all(test, feature = "std"))]
-    pub(super) fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize) {
+    fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize) {
         let held = self.engine.sequence_len(&self.session);
         let totals = self
             .engine
@@ -707,15 +856,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (totals, held)
     }
 
-    /// How many faces left the view for a refusal and hold their links still
-    /// (`CoopEngine::excluded_faces`, built where its one reader is).
     #[cfg(all(
         test,
         feature = "std",
         feature = "declaration-refusal-excludes",
         feature = "query"
     ))]
-    pub(super) fn excluded_faces(&mut self) -> usize {
+    fn excluded_faces(&mut self) -> usize {
         self.engine
             .transport
             .links
@@ -725,11 +872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .count()
     }
 
-    /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
-    /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
-    /// told by a plan, a refusal its write finds after the lock fails it too, which the write
-    /// reports to the caller (`CoopEngine::planned_whole`).
-    pub(super) fn announce_whole(
+    fn announce_whole(
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
@@ -742,24 +885,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
-    /// Tell each face of the declaration `declared` names ([`fan_out`]) through `legs`, read off
-    /// its row once before any face is walked, and each group the declaration's links reach, in
-    /// the group's own words (`GroupFace::tell`), with `ask`, what the declaration asks the groups
-    /// that its row keeps no part of: the tables stored it before any link is told of it. Whether
-    /// the declaration failed whole: a destination's refusal is that destination's, and the
-    /// declaration stands at every other one, as zenoh-pico's peer sends a declaration to each of
-    /// its peers and reads no peer's refusal (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `static z_result_t _z_transport_tx_flush_buffer(`), the refusing face's
-    /// replay telling it again in its next turn; only where the session is a client, whose one
-    /// link is every destination it has, does a refusal fail it ([`fails_whole`]), and then no
-    /// group is told of it. A refusal found at a plan's write, after the lock, is the face's
-    /// replay's to answer (`Core::refused_at_write`), and a client's caller's to take back where
-    /// it fails the declaration whole ([`Self::announce_whole`]). Call it once for each
-    /// declaration.
     // Out of line: every kind's declaration announces through it, and the message of each kind is
     // built by the one send of a change (`Delta`'s `send_to`).
     #[inline(never)]
-    pub(super) fn announce(
+    fn announce(
         &mut self,
         declared: DeclaredRow,
         ask: GroupAsk<'_>,
@@ -810,12 +939,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         failed
     }
 
-    /// Tell the peer of each face that is up, that the links of the declaration `declared` names
-    /// admit and whose replay is past it, the declaration again, through `legs`: how many links
-    /// took it. A face whose replay has not reached it is told it by the replay, and not counted;
-    /// no replay moves, the declaration standing where it stood. Refused for a row that no longer
-    /// stands.
-    pub(super) fn reannounce(
+    fn reannounce(
         &mut self,
         declared: DeclaredRow,
         legs: &mut Legs<'_, C, L, Abi>,
@@ -885,15 +1009,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The write filter whose place among the Interests was `rank`, read while it stood, went,
-    /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
-    /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
-    /// whose peer was asked it, and each group asked it, its Final through `legs`, and move every
-    /// face's replay past the place ([`Self::retract`]), which a filter that asked nothing held
-    /// too. Nothing when `rank` is `None`.
     // Out of line: the filter's and the listener's undeclarations end their Interest alike.
     #[inline(never)]
-    pub(super) fn end_interest(
+    fn end_interest(
         &mut self,
         interest: Option<EntityId>,
         asked_groups: Option<EntityId>,
@@ -921,16 +1039,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.retract(place, ends, links, legs);
     }
 
-    /// The declaration that lay at `place` in the replay's order was removed: tell `gone`, its
-    /// retraction when there is one, to each group `links` (the declaration's, read while it
-    /// stood) reaches, and to each face ([`fan_out`]) through `legs`, and move every face's
-    /// replay past it. Call it once, after the row went, with the place read while it stood: a
-    /// send then finds none of the session's tables borrowed. A retraction is told as it is made
-    /// or not at all, as a replay tells only declarations that stand: a refusal of one, or a plan
-    /// with no room for it, is the refusing link's, whose peer learns what stands when the session
-    /// declares over a new link.
     #[inline(never)]
-    pub(super) fn retract(
+    fn retract(
         &mut self,
         place: usize,
         gone: Option<Delta<'_>>,
@@ -972,9 +1082,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
     }
 
-    /// Tell `change`, of the declaration `row` where it is one, to each group `links` reach, in the
-    /// group's own words, through `legs` (`Legs::tell_group`): the one walk of the groups for every
-    /// change, as [`fan_out`] is of the faces, sharing the change's `entry` in a plan with it.
     // Out of line: each change a group is told inlined the walk of the groups and their words.
     #[cfg(feature = "group")]
     #[inline(never)]
@@ -989,6 +1096,56 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups = self.engine.groups.joins();
         for group in groups.filter(|group| link_sets::reaches_group(links, group.row())) {
             legs.tell_group(group, row, change, entry);
+        }
+    }
+
+    #[cfg(not(wz_plans))]
+    fn redeclare(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize {
+        let now_ms = self.engine.clock.now_us() / 1000;
+        let places = self.session.faces.places();
+        (0..places)
+            .filter(|&at| self.redeclare_on(at, now_ms, legs))
+            .count()
+    }
+
+    #[cfg(not(wz_plans))]
+    fn redeclare_on(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> bool {
+        let up = self
+            .session
+            .faces
+            .place(at)
+            .is_some_and(|place| place.face.up(place.row).is_some());
+        if !up {
+            return false;
+        }
+        match self
+            .engine
+            .begin_replay(&mut self.session, at, now_ms, legs)
+        {
+            TurnEnd::Kept => true,
+            TurnEnd::EndsLink => {
+                if let Some(wire) = self
+                    .session
+                    .faces
+                    .place(at)
+                    .and_then(|place| place.face.up_wire(place.row))
+                {
+                    wire.abort();
+                }
+                false
+            }
+        }
+    }
+
+    #[cfg(feature = "router")]
+    fn quiet_replays(&mut self) {
+        let faces = self
+            .engine
+            .transport
+            .links
+            .places_mut(&mut self.session.faces);
+        for (_, held) in faces.placed_mut() {
+            held.face.up.replay = Replay::idle();
         }
     }
 }

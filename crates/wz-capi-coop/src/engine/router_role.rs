@@ -2376,23 +2376,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
-    /// Set every face's replay to owe its peer nothing: the router, made under this hold, tells
-    /// each face's peer what the session declares (`EngineHalf::speaks_on_faces`).
-    fn quiet_replays(&mut self) {
-        let faces = self
-            .engine
-            .transport
-            .links
-            .places_mut(&mut self.session.faces);
-        for (_, held) in faces.placed_mut() {
-            held.face.up.replay = super::replay::Replay::idle();
-        }
-    }
-}
-
 /// The rows a read's wait passes over (`CoopEngine::gated_rows`): those lent to another read's
 /// step, and, while the router holds back some face's read, the faces it does.
 pub(super) struct GatedRows<

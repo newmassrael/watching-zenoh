@@ -45,20 +45,14 @@ impl Besides {
     }
 }
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
+/// A face taken beside the dial role's: its place in the table of faces, its link dialled or
+/// accepted, and the room the session keeps for it.
+pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
 {
     /// The row of the endpoint the dial role's face settled on, up or held, while the endpoints
     /// besides it are owed their faces ([`Besides::Owed`]); `None` before that face settles, and
     /// once they were dialled.
-    pub(super) fn besides_due(&self) -> Option<usize> {
-        if self.engine.besides != Besides::Owed {
-            return None;
-        }
-        let place = self.session.faces.place(0)?;
-        let life = place.face.life(place.row)?;
-        matches!(life.phase(), LinkPhase::Up | LinkPhase::Held).then(|| life.endpoint_row())
-    }
+    fn besides_due(&self) -> Option<usize>;
 
     /// Whether a face dialled besides the dial role's is still dialling or in its handshake, once
     /// the endpoints besides the settled one were dialled: what an open that waits for its links
@@ -69,7 +63,132 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// itself until its timeout (`vendor/zenoh-pico/src/transport/manager.c` @
     /// `if (!_z_backoff_sleep(&pending_peers->_start, pending_peers->_timeout_ms, &pending_peers->_sleep_ms)) {`);
     /// otherwise those are left to the reads, as pico leaves them to its background task.
-    pub(super) fn besides_pending(&self) -> bool {
+    fn besides_pending(&self) -> bool;
+
+    /// Whether an open told to fail on an endpoint it does not reach
+    /// (`OpenPersistence::connect_required`) reached fewer of those dialled besides the dial
+    /// role's than it dialled: pico's open then fails with partial connectivity
+    /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
+    /// Read once nothing is pending (`Self::besides_pending`).
+    fn besides_short(&self) -> bool;
+
+    /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
+    /// a face of its own, once that face is up or held ([`Self::besides_due`]): the earlier rows
+    /// that did not answer the dial role among them, each dialled again while what is left of the
+    /// dial role's retry lasts, as zenoh-pico's peer adds every connect locator still pending with
+    /// what its first walk left of its timeout (`vendor/zenoh-pico/src/net/session.c` @
+    /// `pending_peers._timeout_ms = remaining_timeout_ms;`); one past `max_faces`, or not
+    /// reached, is passed over, as pico's peer open goes on past a peer it could not add.
+    /// `make_row` and `hold` are the read's, as [`Self::dial_named`] takes them.
+    fn dial_besides(&mut self, make_row: impl FnMut(&Self, usize) -> bool, hold: impl FnMut(usize));
+
+    /// Dial the session's own endpoint in `row` as a face of its own beside the dial role's, its
+    /// life dialling that endpoint again while `retry` lasts and going after
+    /// (`LinkRole::Added`). The first dial is begun here, as [`Self::dial_named`] begins its; one
+    /// the network refuses at once is the face's first try, which a retry that lasts dials again
+    /// at its pace, and which refuses the face otherwise. Refused as [`Self::dial_named`] is.
+    fn dial_added(
+        &mut self,
+        row: usize,
+        retry: OpenRetry,
+        make_row: impl FnOnce(&Self, usize) -> bool,
+        hold: impl FnOnce(usize),
+    ) -> Result<(), Refusal>;
+
+    /// Dial `named` as a face of its own beside the dial role's, for the node `node` names where it
+    /// names one, and return the id it is known by:
+    /// the dial begun here and asked at each step, the face's life dialling its one endpoint once.
+    /// `make_row` makes the read's row of the place the face is given before anything is dialled,
+    /// and answers whether it did (`CoopEngine::make_row`); `hold` has the read turn the face
+    /// from its next turn on. Refused when the session holds as many faces as `max_faces`
+    /// admits, the row is not made, or the dial is not begun.
+    fn dial_named(
+        &mut self,
+        named: LocatorText,
+        node: Option<NodeZid>,
+        make_row: impl FnOnce(&Self, usize) -> bool,
+        hold: impl FnOnce(usize),
+    ) -> Result<FaceId, Refusal>;
+
+    /// Give a link taken off a port a face of its own whose link the read that took it makes in
+    /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
+    /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
+    /// link closed unread as a build whose links are tasks closes it, when the session holds as
+    /// many faces as `max_faces` admits, or no set of tables or place left; none is taken while
+    /// as many handshakes are under way as `accept_pending` admits
+    /// (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
+    /// face is given, and answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
+    /// the port that took the link in the list the session listens on (`link_sets::taken`).
+    fn take_face(
+        &mut self,
+        port: usize,
+        make_row: impl FnOnce(&Self, usize) -> bool,
+    ) -> Option<usize>;
+
+    /// Whether a link taken off a port may take a face now: fewer handshakes of taken links under
+    /// way than `accept_pending`, and room for a face beside the dial role's (`Self::faces_full`).
+    fn takes_a_face(&mut self) -> bool;
+
+    /// Whether as many links taken off a port are in their handshake as `accept_pending` admits.
+    fn handshakes_full(&self) -> bool;
+
+    /// Hold the ports the session listens on while as many handshakes of taken links are under
+    /// way as `accept_pending` admits, and let them go once fewer are
+    /// (`LinkSupervisor::hold_ports`): a connection past the handshakes waits on its port until
+    /// one ends, rather than be taken and closed unread, as zenoh-pico's accept task takes no
+    /// connection while it runs a handshake. Under the session's `accept-pending-close` policy
+    /// the ports are never held: a connection past the handshakes is taken and closed unread
+    /// (`Self::take_face`), as zenoh closes a link past `accept_pending`
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `tracing::trace!("Closing link for preventing potential DoS: {}", link);`). Asked before
+    /// connections are taken and before each wait, so a handshake that ended between them lets
+    /// the ports go for the next. A client's ports are held for its whole life: its listener is
+    /// bound and serves nobody, as zenoh's client routes over the one face it dialled
+    /// (`zenoh/src/net/routing/hat/client/mod.rs` @
+    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
+    ///
+    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
+    /// of the faces.
+    fn hold_ports_while_handshaking(&mut self) -> bool;
+
+    /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
+    /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
+    /// the face is refused, and counted apart when the departures untold alone fill the table
+    /// (`told`). Each call that answers `true` is one refusal.
+    fn faces_full(&mut self) -> bool;
+
+    /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
+    /// place of the face table no face holds. `None` where every place is held, a departed face's
+    /// kept for what it still owes among them.
+    fn place_for(&self, id: FaceId) -> Option<HeldFace>;
+
+    /// Add a face, with no link yet, at the free place `held` names: its link is placed in its row
+    /// once made. It is told the session's declarations at the session's pace, as every face is,
+    /// those of an entity limited to a set when `slot` is of the set. Its life is `life`: the
+    /// times it is counted in, its role beside the dial role's and how many endpoints it walks,
+    /// not opened yet; its tables are built in its record. Whether the face was placed: a place
+    /// the table has no room at, which the callers refuse before they make the face, is not.
+    fn push_face(
+        &mut self,
+        held: HeldFace,
+        life: (LinkTimes, LinkRole, usize),
+        slot: wz_session_core::link_restriction::FaceLink,
+    ) -> bool;
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    AddedFaces<L, C, Abi> for Core<L, C, Abi>
+{
+    fn besides_due(&self) -> Option<usize> {
+        if self.engine.besides != Besides::Owed {
+            return None;
+        }
+        let place = self.session.faces.place(0)?;
+        let life = place.face.life(place.row)?;
+        matches!(life.phase(), LinkPhase::Up | LinkPhase::Held).then(|| life.endpoint_row())
+    }
+
+    fn besides_pending(&self) -> bool {
         let required = self.engine.config.persistence.connect_required;
         matches!(self.engine.besides, Besides::Dialled { .. })
             && self.session.faces.placed().any(|(_, place)| {
@@ -82,25 +201,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
     }
 
-    /// Whether an open told to fail on an endpoint it does not reach
-    /// (`OpenPersistence::connect_required`) reached fewer of those dialled besides the dial
-    /// role's than it dialled: pico's open then fails with partial connectivity
-    /// (`vendor/zenoh-pico/src/net/session.c` @ `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
-    /// Read once nothing is pending (`Self::besides_pending`).
-    pub(super) fn besides_short(&self) -> bool {
+    fn besides_short(&self) -> bool {
         self.engine.config.persistence.connect_required
             && matches!(self.engine.besides, Besides::Dialled { dialled, up } if up < dialled)
     }
 
-    /// Dial each of the session's own endpoints besides the one its dial role's face settled on as
-    /// a face of its own, once that face is up or held ([`Self::besides_due`]): the earlier rows
-    /// that did not answer the dial role among them, each dialled again while what is left of the
-    /// dial role's retry lasts, as zenoh-pico's peer adds every connect locator still pending with
-    /// what its first walk left of its timeout (`vendor/zenoh-pico/src/net/session.c` @
-    /// `pending_peers._timeout_ms = remaining_timeout_ms;`); one past `max_faces`, or not
-    /// reached, is passed over, as pico's peer open goes on past a peer it could not add.
-    /// `make_row` and `hold` are the read's, as [`Self::dial_named`] takes them.
-    pub(super) fn dial_besides(
+    fn dial_besides(
         &mut self,
         mut make_row: impl FnMut(&Self, usize) -> bool,
         mut hold: impl FnMut(usize),
@@ -122,11 +228,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Dial the session's own endpoint in `row` as a face of its own beside the dial role's, its
-    /// life dialling that endpoint again while `retry` lasts and going after
-    /// (`LinkRole::Added`). The first dial is begun here, as [`Self::dial_named`] begins its; one
-    /// the network refuses at once is the face's first try, which a retry that lasts dials again
-    /// at its pace, and which refuses the face otherwise. Refused as [`Self::dial_named`] is.
     fn dial_added(
         &mut self,
         row: usize,
@@ -190,14 +291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// Dial `named` as a face of its own beside the dial role's, for the node `node` names where it
-    /// names one, and return the id it is known by:
-    /// the dial begun here and asked at each step, the face's life dialling its one endpoint once.
-    /// `make_row` makes the read's row of the place the face is given before anything is dialled,
-    /// and answers whether it did (`CoopEngine::make_row`); `hold` has the read turn the face
-    /// from its next turn on. Refused when the session holds as many faces as `max_faces`
-    /// admits, the row is not made, or the dial is not begun.
-    pub(super) fn dial_named(
+    fn dial_named(
         &mut self,
         named: LocatorText,
         node: Option<NodeZid>,
@@ -252,16 +346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(id)
     }
 
-    /// Give a link taken off a port a face of its own whose link the read that took it makes in
-    /// the face's place itself (`CoopEngine::accept_links`): the face's tables and its record,
-    /// with no link yet, at a free row of the face table, whose place is handed back. `None`, the
-    /// link closed unread as a build whose links are tasks closes it, when the session holds as
-    /// many faces as `max_faces` admits, or no set of tables or place left; none is taken while
-    /// as many handshakes are under way as `accept_pending` admits
-    /// (`Self::hold_ports_while_handshaking`). `make_row` makes the read's row of the place the
-    /// face is given, and answers whether it did (`CoopEngine::make_row`). The face is numbered by `port`, the row of
-    /// the port that took the link in the list the session listens on (`link_sets::taken`).
-    pub(super) fn take_face(
+    fn take_face(
         &mut self,
         port: usize,
         make_row: impl FnOnce(&Self, usize) -> bool,
@@ -283,13 +368,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .then_some(at)
     }
 
-    /// Whether a link taken off a port may take a face now: fewer handshakes of taken links under
-    /// way than `accept_pending`, and room for a face beside the dial role's (`Self::faces_full`).
     fn takes_a_face(&mut self) -> bool {
         !self.handshakes_full() && !self.faces_full()
     }
 
-    /// Whether as many links taken off a port are in their handshake as `accept_pending` admits.
     fn handshakes_full(&self) -> bool {
         let pending = self
             .session
@@ -303,35 +385,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         pending >= self.engine.config.accept_pending
     }
 
-    /// Hold the ports the session listens on while as many handshakes of taken links are under
-    /// way as `accept_pending` admits, and let them go once fewer are
-    /// (`LinkSupervisor::hold_ports`): a connection past the handshakes waits on its port until
-    /// one ends, rather than be taken and closed unread, as zenoh-pico's accept task takes no
-    /// connection while it runs a handshake. Under the session's `accept-pending-close` policy
-    /// the ports are never held: a connection past the handshakes is taken and closed unread
-    /// (`Self::take_face`), as zenoh closes a link past `accept_pending`
-    /// (`io/zenoh-transport/src/unicast/manager.rs` @
-    /// `tracing::trace!("Closing link for preventing potential DoS: {}", link);`). Asked before
-    /// connections are taken and before each wait, so a handshake that ended between them lets
-    /// the ports go for the next. A client's ports are held for its whole life: its listener is
-    /// bound and serves nobody, as zenoh's client routes over the one face it dialled
-    /// (`zenoh/src/net/routing/hat/client/mod.rs` @
-    /// `debug_assert_eq!(self.owned_faces(ctx.tables).count(), 1);`). Whether the ports are held.
-    ///
-    /// Out of line: every wait asks it, and a turn and a read's wait each took a copy of its walk
-    /// of the faces.
     #[inline(never)]
-    pub(super) fn hold_ports_while_handshaking(&mut self) -> bool {
+    fn hold_ports_while_handshaking(&mut self) -> bool {
         let held = self.engine.config.whatami == WhatAmI::Client
             || (self.handshakes_full() && !self.engine.policy.accept_pending_close());
         self.engine.transport.links.hold_ports(held);
         held
     }
 
-    /// Whether the table holds as many faces as `max_faces` admits beside the dial role's, a place
-    /// kept for a departed face counted among them (`EngineHalf::keep_departed`): it is not given up, so
-    /// the face is refused, and counted apart when the departures untold alone fill the table
-    /// (`told`). Each call that answers `true` is one refusal.
     fn faces_full(&mut self) -> bool {
         // A refusal the departures untold make is counted apart: no place is kept for them
         // beside `max_faces`, so a slow watcher of the faces turns faces away, and this says so.
@@ -342,20 +403,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.session.faces.faces().count() > self.engine.config.max_faces
     }
 
-    /// The key of the face numbered `id` were it taken beside the dial role's now: at the first
-    /// place of the face table no face holds. `None` where every place is held, a departed face's
-    /// kept for what it still owes among them.
     fn place_for(&self, id: FaceId) -> Option<HeldFace> {
         let at = self.session.faces.first_free_place()?;
         Some(HeldFace::new(at, id))
     }
 
-    /// Add a face, with no link yet, at the free place `held` names: its link is placed in its row
-    /// once made. It is told the session's declarations at the session's pace, as every face is,
-    /// those of an entity limited to a set when `slot` is of the set. Its life is `life`: the
-    /// times it is counted in, its role beside the dial role's and how many endpoints it walks,
-    /// not opened yet; its tables are built in its record. Whether the face was placed: a place
-    /// the table has no room at, which the callers refuse before they make the face, is not.
     fn push_face(
         &mut self,
         held: HeldFace,

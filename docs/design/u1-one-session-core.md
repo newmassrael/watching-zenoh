@@ -1833,18 +1833,26 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
      here: the wires and facts of a face's record (`up_wire`, `up_wires_on`, `established_wires_at`,
      `answer_wire`, `has_router_peer`), the dispatch (`hand`), the replay's order (`place`,
      `place_of`, `held_place`), a group's face (`ask_liveliness_of`, `group_place_of`), the
-     declaration watches (`next_decl_watch_call`);
+     declaration watches (`next_decl_watch_call`, which becomes `DeclWatches::next_call_on`, a
+     method of this crate's watches over the table of faces handed to it: the logic lies with the
+     watches it reads); these go to the extension trait of their responsibility, below;
    - every other method touches the engine's half, and goes to one extension trait of the state
-     for each responsibility, private to the engine (`pub(super) trait`) and implemented once:
-     `LinkPlan` (16: which endpoints the session listens on and dials, which it retries, and when
-     it goes on without one), `Groups` (23: the groups it joins, their faces and members),
-     `AddedFaces` (13: a face taken beside the dial role's), `FaceWires` (9: a face's wire as the
-     session reads it), `Declarations` (19: the session's own declarations, keys and write
-     filters), `Replays` (16: what a face is told the session holds, and its retraction), `Dues`
-     (15: when the session is next due and how long a read waits), `Telling` (11: what the program
-     is told of the faces and the peers' declarations) and `Ending` (4: the links' and the
-     session's end);
+     for each responsibility, implemented once, each in the module whose items its bodies read
+     (private where the module is the engine's own, `pub(super)` in a submodule): `LinkPlan`
+     (16: which endpoints the session listens on and dials, which it retries, and when it goes on
+     without one), `Groups` (20: the groups it joins, what it asks of them and keeps of them),
+     `GroupFaces` (2, in the group module: a group's face made over its join's column, and a
+     member's row), `AddedFaces` (13: a face taken beside the dial role's), `FaceWires` (9: a
+     face's wire as the session reads it), `Declarations` (19: the session's own declarations,
+     keys and write filters), `Replays` (17: what a face and a group are told the session holds,
+     and its retraction), `Timing` (15: when the session is next due and how long a read waits),
+     `Telling` (10: what the program is told of the faces and the peers) and `Ending` (4: the
+     links' and the session's end);
    - `wait_until` reads no state and becomes a function of the engine.
+   - A trait whose methods all needed `C: Clone` is implemented under it; one whose methods were
+     written under both bounds is implemented without it, and each method that was written under
+     it says so (`where C: Clone`), so a caller that holds no `Clone` (the router's face, the
+     dispatch of a reply) still reaches the rest.
 
    Each call keeps its method form and each body its receiver; each trait method's signature is
    written twice. Refused: a newtype of the state behind `Deref` (a `Core` by another name, and a
@@ -1921,23 +1929,23 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `group_join_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
 | `group_link_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
 | `group_refused` | `engine.rs` | engine: groups; session: faces; calls: listen_again_pace, rest_or_end | `Groups` |
-| `next_decl_watch_call` | `engine.rs` | session: decl_watches, faces | `Telling` |
+| `next_decl_watch_call` | `engine.rs` | session: decl_watches, faces | `DeclWatches::next_call_on` |
 | `wait_until` | `engine.rs` | nothing of the state | a free function of the engine (no state) |
-| `now_us` | `engine.rs` | engine: now_us | `Dues` |
-| `jobs_due_at` | `engine.rs` | engine: tickers | `Dues` |
-| `jobs_due_at` | `engine.rs` | nothing of the state | `Dues` |
-| `quiet_dues` | `engine.rs` | engine: tickers, transport, router_tick_us; calls: quiet_due_ms | `Dues` |
-| `quiet_due_ms` | `engine.rs` | engine: due_readings, wake, config, ledger, seen, transport, gossip_owes, session_time; session: faces; calls: besides_due | `Dues` |
-| `due_inputs` | `engine.rs` | engine: ledger, transport, tickers, router_tick_us; session: matching, departed | `Dues` |
-| `left_dues` | `engine.rs` | engine: due_left; calls: due_inputs, quiet_dues | `Dues` |
-| `left_due_ms` | `engine.rs` | calls: left_dues | `Dues` |
-| `idle_wait` | `engine.rs` | engine: config; calls: hold_ports_while_handshaking, dues, now_us, idle_wait_after, wait_until | `Dues` |
-| `left_ms` | `engine.rs` | calls: dues, now_us, wait_until | `Dues` |
-| `dues` | `engine.rs` | engine: groups, tickers, transport; session: next_get_deadline_ms, faces; calls: left_dues | `Dues` |
-| `wake_left_to_groups` | `engine.rs` | engine: config, wake | `Dues` |
-| `group_receive_ms` | `engine.rs` | engine: groups, wake, config; calls: wake_left_to_groups, dues, now_us, wait_until | `Dues` |
-| `idle_wait_after` | `engine.rs` | engine: groups, clock, clock_reads, config, wake, scout_answer, transport; session: faces | `Dues` |
-| `answer_scouts` | `engine.rs` | engine: (whole) | `Dues` |
+| `now_us` | `engine.rs` | engine: now_us | `Timing` |
+| `jobs_due_at` | `engine.rs` | engine: tickers | `Timing` |
+| `jobs_due_at` | `engine.rs` | nothing of the state | `Timing` |
+| `quiet_dues` | `engine.rs` | engine: tickers, transport, router_tick_us; calls: quiet_due_ms | `Timing` |
+| `quiet_due_ms` | `engine.rs` | engine: due_readings, wake, config, ledger, seen, transport, gossip_owes, session_time; session: faces; calls: besides_due | `Timing` |
+| `due_inputs` | `engine.rs` | engine: ledger, transport, tickers, router_tick_us; session: matching, departed | `Timing` |
+| `left_dues` | `engine.rs` | engine: due_left; calls: due_inputs, quiet_dues | `Timing` |
+| `left_due_ms` | `engine.rs` | calls: left_dues | `Timing` |
+| `idle_wait` | `engine.rs` | engine: config; calls: hold_ports_while_handshaking, dues, now_us, idle_wait_after, wait_until | `Timing` |
+| `left_ms` | `engine.rs` | calls: dues, now_us, wait_until | `Timing` |
+| `dues` | `engine.rs` | engine: groups, tickers, transport; session: next_get_deadline_ms, faces; calls: left_dues | `Timing` |
+| `wake_left_to_groups` | `engine.rs` | engine: config, wake | `Timing` |
+| `group_receive_ms` | `engine.rs` | engine: groups, wake, config; calls: wake_left_to_groups, dues, now_us, wait_until | `Timing` |
+| `idle_wait_after` | `engine.rs` | engine: groups, clock, clock_reads, config, wake, scout_answer, transport; session: faces | `Timing` |
+| `answer_scouts` | `engine.rs` | engine: (whole) | `Timing` |
 | `groups_hold_input` | `engine.rs` | engine: groups | `Groups` |
 | `drop_groups` | `engine.rs` | engine: groups | `Ending` |
 | `end_links` | `engine.rs` | engine: links_let_go, groups, retired_groups, config, rooms; session: faces, departed, app, matching; calls: drop_groups | `Ending` |
@@ -1956,8 +1964,8 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `faces_full` | `engine/faces_added.rs` | engine: config; session: note_refused_for_untold, faces; calls: full_for_untold | `AddedFaces` |
 | `place_for` | `engine/faces_added.rs` | calls: free_place | `AddedFaces` |
 | `push_face` | `engine/faces_added.rs` | engine: (whole) | `AddedFaces` |
-| `member_row` | `engine/group.rs` | engine: groups, config | `Groups` |
-| `join_group` | `engine/group.rs` | engine: groups, config, transport, policy, group_pace, group_shm, local, session_time, group_places_made; session: plane | `Groups` |
+| `member_row` | `engine/group.rs` | engine: groups, config | `GroupFaces` |
+| `join_group` | `engine/group.rs` | engine: groups, config, transport, policy, group_pace, group_shm, local, session_time, group_places_made; session: plane | `GroupFaces` |
 | `place` | `engine/replay.rs` | session: app | `Replays` |
 | `place_of` | `engine/replay.rs` | session: app | `Replays` |
 | `held_place` | `engine/replay.rs` | session: app | `Replays` |
@@ -1971,7 +1979,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `reannounce` | `engine/replay.rs` | engine: speaks_on_faces, asks_faces, transport; session: app, faces; calls: place_of | `Replays` |
 | `end_interest` | `engine/replay.rs` | calls: place, retract | `Replays` |
 | `retract` | `engine/replay.rs` | engine: speaks_on_faces, asks_faces, transport; session: app, faces; calls: tell_groups | `Replays` |
-| `tell_groups` | `engine/replay.rs` | engine: groups | `Groups` |
+| `tell_groups` | `engine/replay.rs` | engine: groups | `Replays` |
 | `quiet_replays` | `engine/router_role.rs` | engine: transport; session: faces | `Replays` |
 | `take_face_change` | `engine/told.rs` | calls: take_first_untold | `Telling` |
 | `take_first_untold` | `engine/told.rs` | engine: groups, let_go_if_spent; session: faces; calls: member_row | `Telling` |

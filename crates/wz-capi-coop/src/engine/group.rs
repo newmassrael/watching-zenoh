@@ -1347,9 +1347,12 @@ pub(super) struct GroupFace<
     replies: GroupReplies<K, C, G, Abi>,
 }
 
-#[cfg(feature = "connectivity")]
-impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
-    super::Core<L, C, Abi>
+/// A group's face: made over the column of its join, and each of its members' rows.
+pub(super) trait GroupFaces<
+    L: super::CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+>
 {
     /// `peer`, a member of the group in row `row` of the config's groups as the group's face holds
     /// it among its peers, as its row: the member's transport and its one link, labelled by the
@@ -1358,11 +1361,38 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
     /// know, as on the tokio engine's group over a program's stack); the kind of link its members
     /// are reached on is read off the endpoint the group's joins are opened from, and whether its
     /// transports are shared-memory ones off the config's group.
-    pub(super) fn member_row(
-        &self,
+    #[cfg(feature = "connectivity")]
+    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow;
+
+    /// Join the group the config states in row `row` as the face `face` names, whose tables the
+    /// registry holds at its place, where the read steps the group's session itself, each part
+    /// written where it lies by this one body: the stack joins the group; its transport, the
+    /// transmit state over it and the join's cells are placed in the group's row of the session's
+    /// table of groups; the session's parts are written in the session's place there, unopened;
+    /// and the join's own part and send part are given the row's pump `column`, lent by the holder
+    /// of the row's read slot, which opens the session where it lies once the stack said whether it
+    /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
+    /// open (`CoopEngine::first_group_steps`).
+    ///
+    /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
+    /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
+    /// join never writes over, and the stack is asked for nothing then; `OpenError::HeapRefused`
+    /// when the heap refused the group's batch.
+    fn join_group(
+        &mut self,
+        face: HeldFace,
         row: usize,
-        peer: &wz_session_core::face_table::PeerFacts,
-    ) -> FaceLinkRow {
+        column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
+    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+    where
+        C: Clone;
+}
+
+impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
+    GroupFaces<L, C, Abi> for super::Core<L, C, Abi>
+{
+    #[cfg(feature = "connectivity")]
+    fn member_row(&self, row: usize, peer: &wz_session_core::face_table::PeerFacts) -> FaceLinkRow {
         let endpoint = self
             .engine
             .groups
@@ -1379,31 +1409,16 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let group = EndpointId::new(u16::try_from(row).unwrap_or(u16::MAX));
         FaceLinkRow::of_group_peer(peer, group, member_link_kind(endpoint), is_shm)
     }
-}
 
-impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    super::Core<L, C, Abi>
-{
-    /// Join the group the config states in row `row` as the face `face` names, whose tables the
-    /// registry holds at its place, where the read steps the group's session itself, each part
-    /// written where it lies by this one body: the stack joins the group; its transport, the
-    /// transmit state over it and the join's cells are placed in the group's row of the session's
-    /// table of groups; the session's parts are written in the session's place there, unopened;
-    /// and the join's own part and send part are given the row's pump `column`, lent by the holder
-    /// of the row's read slot, which opens the session where it lies once the stack said whether it
-    /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
-    /// open (`CoopEngine::first_group_steps`).
-    ///
-    /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
-    /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
-    /// join never writes over, and the stack is asked for nothing then; `OpenError::HeapRefused`
-    /// when the heap refused the group's batch.
-    pub(super) fn join_group(
+    fn join_group(
         &mut self,
         face: HeldFace,
         row: usize,
         column: &mut GroupColumn<'_, super::SinkOf<L>, C, super::GroupOf<L>, Abi>,
-    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError> {
+    ) -> Result<GroupFace<super::SinkOf<L>, C, super::GroupOf<L>, Abi>, super::OpenError>
+    where
+        C: Clone,
+    {
         use super::{EndpointAt, EndpointRefusal, OpenError, Refusal};
         type Stage<L, C> = GroupCore<super::SinkOf<L>, C, super::GroupOf<L>>;
         #[cfg(all(

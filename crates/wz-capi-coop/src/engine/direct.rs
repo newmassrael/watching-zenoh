@@ -5336,21 +5336,6 @@ pub(super) unsafe fn init_face_rows<
     }
 }
 
-#[cfg(all(
-    any(feature = "listen", feature = "group"),
-    feature = "reassembly-router"
-))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
-    /// The Router of a face past the dial role's, over the session's chain buffers, made where the
-    /// face's read slot is made at its place's first face or its group's join
-    /// (`make_face_row`); `None` where the session's policy rejoins in the links' own buffers.
-    pub(super) fn face_router(&self) -> Option<SessionReassembly> {
-        chain_router(&self.engine.policy, &self.engine.face_chains)
-    }
-}
-
 /// What a read's turn of a face came to (`CoopEngine::row_turn`).
 enum FaceStep {
     /// Stepped with no look, its look not due: the face's own entry of the wait, which a kept
