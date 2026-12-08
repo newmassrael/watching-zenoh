@@ -144,42 +144,44 @@ zext_clock_report 는 등록된 시계에 대해 라이브러리에 알립니다
 
 [[entry]]
 id = "section:the-event-log"
-source = "b7c36c05f5d8773e"
+source = "1d7c3131d0a367ac"
 title = '''이벤트 로그'''
 text = '''
 라이브러리와 프로그램이 이벤트를 쓰고 프로그램이 다시 읽는, 고정 크기 레코드의 링입니다. 이벤트는 수준, 출처, 그리고 최대 EVENT_RECORD_ARGS 개(빌드 한도)의 정수입니다. 텍스트는 담지 않으며, 이벤트를 읽을 형식은 리더가 출처별로 보유하는 상수입니다. 필요 조건: event-ring 기능.
 
 로그는 프로세스에 링 하나입니다. 가득 차면 빌드의 event-ring-full 정책이 어느 이벤트를 포기할지 정합니다: 가장 오래된 이벤트(overwrite-oldest) 또는 새 이벤트(drop-newest).
+
+링은 프로세스의 계측기의 것이며, 프로세스의 첫 객체(z_config_default 또는 다른 어떤 첫 객체)가 예약하는 블록 안에 놓이고, 슬롯 수는 그 전에 밝힌 런타임 한도가 말하는 만큼입니다(EVENT_RING_SLOTS, 빌드의 값 이하). zext_object_pool_release 는 블록을 돌려주며 링도 함께 돌려줍니다. 첫 객체 전에 부른 확장 함수는 ZEXT_ERR_PROCESS_NOT_OPEN 을, release 뒤 다음 첫 객체가 새 링을 열기 전까지 부른 확장 함수는 ZEXT_ERR_PROCESS_RELEASED 를 돌려줍니다. 아무것도 쓰거나 읽지 않으며 cursor 는 움직이지 않습니다. 리비전 @abi-revision 부터.
 '''
 
 [[entry]]
 id = "zext_event_emit"
-source = "9096c3130a89ee2a"
+source = "637f54c4b86e25e6"
 text = '''
 이벤트를 씁니다. args 는 정수 arg_count 개이며(0 이면 NULL), 로그는 빌드가 허용하는 개수만큼 보관합니다. 시간은 시계의 현재 시각으로, 프로그램이 등록한 시계 또는 시스템 시계입니다.
 
-Z_OK; drop-newest 아래에서 가득 찬 로그가 이벤트를 거부하면 ZEXT_ERR_OVERFLOW(집계됨); 개수가 있는데 args 가 NULL 이면 ZEXT_ERR_NULL.
+Z_OK; drop-newest 아래에서 가득 찬 로그가 이벤트를 거부하면 ZEXT_ERR_OVERFLOW(집계됨); 개수가 있는데 args 가 NULL 이면 ZEXT_ERR_NULL; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED.
 '''
 
 [[entry]]
 id = "zext_event_read"
-source = "5d62f276b343d675"
+source = "06b2fedd185a93e9"
 text = '''
-*cursor 의 이벤트를 읽습니다. cursor 는 프로그램이 다음에 읽을 번호이며(처음에는 0), 읽은 이벤트 다음으로, 또는 잃은 이벤트들 다음으로 이동합니다. out 은 결과를 받고, 이벤트의 정수는 최대 args_capacity 개까지 args 에 씁니다(그 값이 0 이면 args 는 NULL 이어도 됨). 여러 프로그램이 각자의 cursor 로 같은 로그를 읽을 수 있습니다. Z_OK; cursor 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 읽거나 쓰지 않음.
+*cursor 의 이벤트를 읽습니다. cursor 는 프로그램이 다음에 읽을 번호이며(처음에는 0), 읽은 이벤트 다음으로, 또는 잃은 이벤트들 다음으로 이동합니다. out 은 결과를 받고, 이벤트의 정수는 최대 args_capacity 개까지 args 에 씁니다(그 값이 0 이면 args 는 NULL 이어도 됨). 여러 프로그램이 각자의 cursor 로 같은 로그를 읽을 수 있습니다. Z_OK; cursor 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 읽거나 쓰지 않음; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED.
 '''
 
 [[entry]]
 id = "zext_event_advance"
-source = "c1dbbe1b2617d0f8"
+source = "aedb112c4aa447b1"
 text = '''
-로그의 읽기 표시를 옮깁니다. 시퀀스 번호 upto 앞의 모든 이벤트는 읽은 것이므로 새 이벤트가 그 자리에 쓰여도 됩니다. 앞으로만 옮깁니다. overwrite-oldest 아래에서는 아무것도 이 표시를 기다리지 않으며, drop-newest 아래에서는 이 표시가 공간을 만듭니다. Z_OK. 리비전 11 부터.
+로그의 읽기 표시를 옮깁니다. 시퀀스 번호 upto 앞의 모든 이벤트는 읽은 것이므로 새 이벤트가 그 자리에 쓰여도 됩니다. 앞으로만 옮깁니다. overwrite-oldest 아래에서는 아무것도 이 표시를 기다리지 않으며, drop-newest 아래에서는 이 표시가 공간을 만듭니다. Z_OK; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED. 리비전 11 부터.
 '''
 
 [[entry]]
 id = "zext_event_get_dropped"
-source = "7c88cd7e70abaebe"
+source = "d3d55c5486de26b2"
 text = '''
-drop-newest 아래에서 가득 찬 로그가 거부한 이벤트의 개수입니다. 리비전 11 부터.
+drop-newest 아래에서 가득 찬 로그가 거부한 이벤트의 개수입니다. 링이 없으면 아무것도 거부하지 않았으므로 0 입니다. 리비전 11 부터.
 '''
 
 [[entry]]

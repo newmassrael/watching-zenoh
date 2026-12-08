@@ -48,9 +48,9 @@ text = '''
 
 [[entry]]
 id = "zext_message_catalog_new"
-source = "10c000c1e6bdeb1f"
+source = "2aa7b57f3060d538"
 text = '''
-카탈로그 텍스트를 읽고, 프로세스의 MESSAGE_CATALOG_ENTRIES(zext_runtime_limits_apply_document)와 빌드의 REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS, INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE 에 비추어 판정합니다. 오류가 나면 this_ 는 언제나 null 상태입니다. refusal 은 NULL 이어도 되며, ZEXT_ERR_CONFIG_INVALID_VALUE(-89)일 때는 거부 이유를 담습니다: 거부의 낱말(스키마의 `x-zext-refusals`, 예를 들어 duplicate_id 나 replay_depth_out_of_range), 해당 위치를 가리키는 JSON 포인터, 그리고 문장 하나입니다.
+카탈로그 텍스트를 읽고, 프로세스의 MESSAGE_CATALOG_ENTRIES, E2E_SENDER_SLOTS, INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE(zext_runtime_limits_apply_document)와, 어느 세션의 것도 넘지 않는 빌드의 REPLAY_DEPTH_MAX 에 비추어 판정합니다. 오류가 나면 this_ 는 언제나 null 상태입니다. refusal 은 NULL 이어도 되며, ZEXT_ERR_CONFIG_INVALID_VALUE(-89)일 때는 거부 이유를 담습니다: 거부의 낱말(스키마의 `x-zext-refusals`, 예를 들어 duplicate_id 나 replay_depth_out_of_range), 해당 위치를 가리키는 JSON 포인터, 그리고 문장 하나입니다.
 
 Z_OK; this_ 나 text 가 NULL 이면 ZEXT_ERR_NULL; text 가 UTF-8 이 아니면 Z_EINVAL(-75); 카탈로그가 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE.
 '''

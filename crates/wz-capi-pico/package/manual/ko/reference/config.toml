@@ -72,11 +72,11 @@ NULL 인자는 ZEXT_ERR_NULL; UTF-8 이 아니거나 .json5 나 .json 파일을 
 
 [[entry]]
 id = "zext_runtime_limits_apply_document"
-source = "6a6a80326328a313"
+source = "c80f326ef9f53485"
 text = '''
-프로세스 런타임의 한도를, zext 멤버의 zext/limits 만 읽는 zenoh JSON5 문서에서 정합니다. 프로세스가 세션과 별도로 만드는 state machine 의 한도, 즉 감시기(SUPERVISION_CHECKPOINTS), 메시지 카탈로그(MESSAGE_CATALOG_ENTRIES), 수신 감시기(E2E_SUPERVISED_STREAMS)의 한도입니다. 각 한도는 빌드의 값 이하이며, 빌드의 값이 빌드가 확보하는 크기를 정합니다. 문서가 밝히지 않은 한도는 빌드의 값을 유지하고, 두 번째 호출은 첫 호출을 대신합니다. 필요 조건: config-document 기능. 리비전 11 부터.
+프로세스 런타임의 한도를, zext 멤버의 zext/limits 만 읽는 zenoh JSON5 문서에서 정합니다. 프로세스가 세션과 별도로 만드는 state machine 의 한도, 즉 감시기(SUPERVISION_CHECKPOINTS), 메시지 카탈로그(MESSAGE_CATALOG_ENTRIES), 수신 감시기(E2E_SUPERVISED_STREAMS), 수신 판정기의 송신자 슬롯(E2E_SENDER_SLOTS), 인스턴스 키어의 필드와 인스턴스(INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE), 그리고 이벤트 로그의 슬롯(EVENT_RING_SLOTS, event-ring 기능이 있을 때)의 한도입니다. 각 한도는 빌드의 값 이하이며, 빌드의 값이 빌드가 확보하는 크기를 정합니다. 문서가 밝히지 않은 한도는 빌드의 값을 유지하고, 두 번째 호출은 첫 호출을 대신합니다. 필요 조건: config-document 기능. 리비전 11 부터.
 
-순서(ORDER). 프로세스의 첫 state machine 이 만들어질 때 한도가 적용됩니다: zext_supervision_* 함수의 첫 호출, zext_stream_supervisor_new, zext_message_catalog_new 중 먼저 오는 것입니다. 프로그램은 그 호출 전에 한도를 밝힙니다. 이후에 이 함수를 부르면 Z_EINVAL 을 돌려주고 프로세스는 적용된 한도를 유지합니다.
+순서(ORDER). 프로세스의 첫 state machine 이 한도를 가져갑니다: zext_supervision_* 함수의 첫 호출, zext_stream_supervisor_new, zext_message_catalog_new, zext_e2e_receiver_new, 인스턴스 키어를 만드는 함수, 그리고 event-ring 기능이 있으면 프로세스의 첫 객체(z_config_default 또는 다른 어떤 객체)입니다. 첫 객체는 자신이 예약하는 블록 안에 이벤트 로그를 놓습니다(그 블록의 크기를 알려 주는 zext_object_pool_storage_size 는 한도를 가져가지 않고 읽기만 합니다). 프로그램은 그 호출 전에 한도를 밝힙니다. 이후에 이 함수를 부르면 Z_EINVAL 을 돌려주고 프로세스는 가져간 한도를 유지합니다.
 
 JSON5 객체가 아닌 텍스트, zext_config_apply_document 가 거부하듯 CONFIG_DOCUMENT_DEPTH(가장 바깥 객체가 1)보다 깊이 중첩된 문서, 형식이 거부되는 zext 멤버, 이전 이름의 zext 멤버, 프로필, 정책, 키 id, 세션의 한도, 빌드에 없거나 빌드만 정하는 한도, 빌드의 영역이 빼 두었거나 빌드의 값을 넘는 값은 호출 시점과 상관없이 ZEXT_ERR_CONFIG_INVALID_VALUE 를 돌려주고 아무것도 바꾸지 않습니다. json5 가 NULL 이면 ZEXT_ERR_NULL 을 돌려줍니다.
 '''

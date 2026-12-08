@@ -50,9 +50,9 @@ text = '''
 
 [[entry]]
 id = "zext_runtime_facts_t"
-source = "c0b929545864edf3"
+source = "f58f59bdfa7690c8"
 text = '''
-라이브러리가 프로세스의 런타임에 대해 알려 주는 정보입니다. 추가 기능의 확장 함수가 만드는 각 state machine 에 런타임 한도가 빌려주는 행, 메시지 카탈로그 하나가 선언할 수 있는 메시지 개수(MESSAGE_CATALOG_ENTRIES), 수신 감시기 하나가 보유할 수 있는 스트림 개수(E2E_SUPERVISED_STREAMS)입니다. 부 버전 2 에서 추가되었습니다. 64비트 대상에서 24 바이트, 32비트 대상에서 12 바이트입니다.
+라이브러리가 프로세스의 런타임에 대해 알려 주는 정보입니다. 추가 기능의 확장 함수가 만드는 각 state machine 에 런타임 한도가 빌려주는 행, 메시지 카탈로그 하나가 선언할 수 있는 메시지 개수(MESSAGE_CATALOG_ENTRIES), 수신 감시기 하나가 보유할 수 있는 스트림 개수(E2E_SUPERVISED_STREAMS), 수신 판정기 하나가 유지할 수 있는 송신자 슬롯 개수(E2E_SENDER_SLOTS), 인스턴스 키어 하나가 지정하고 구별할 수 있는 키 필드와 인스턴스 개수(INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE)입니다. 부 버전 2 에서 추가되었고, 마지막 세 개는 부 버전 7 에서 추가되었으며 struct_size 가 그것을 담는 구조체에만 쓰이므로, 부 버전 6 의 호출자는 여전히 처음 세 워드를 답받습니다. 64비트 대상에서 48 바이트, 32비트 대상에서 24 바이트입니다.
 '''
 
 [[entry]]
@@ -72,9 +72,9 @@ text = '''
 
 [[entry]]
 id = "zext_interface_runtime_facts"
-source = "a0b77e0419842a8e"
+source = "a9038530021e2d50"
 text = '''
-라이브러리가 프로세스의 런타임에 대해 알려 주는 정보입니다. 확장 함수는 state machine 을 만들 때 이것을 물으므로, 그때부터 프로세스의 한도가 적용됩니다(zext_runtime_limits_apply_document). Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; 위에 적은 경우 Z_EINVAL 이며 아무것도 적용하지 않습니다.
+라이브러리가 프로세스의 런타임에 대해 알려 주는 정보입니다. 확장 함수는 state machine 을 만들 때 이것을 물으므로, 그때부터 프로세스의 한도가 적용됩니다(zext_runtime_limits_apply_document). Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 부 버전 6 의 구조체보다 작으면 Z_EINVAL 이며 아무것도 가져가지 않습니다.
 '''
 
 [[entry]]
