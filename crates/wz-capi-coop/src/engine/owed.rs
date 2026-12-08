@@ -26,13 +26,17 @@ use wz_session_core::caps;
 use wz_session_core::query_plane::UnsentFinal;
 use wz_session_core::session_actions::WrittenReply;
 
-/// The bytes a held reply's head may take beside its payload: its key, its encoding's schema, and
-/// the rest of the message's fields and their extensions' headers.
-const REPLY_HEAD_BYTES: usize = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-
-/// The most bytes one held reply takes, as its link is handed it, and the bytes every reply held
-/// shares.
-pub(super) const HELD_REPLY_BYTES: usize = caps::MAX_REPLY_PAYLOAD_BYTES + REPLY_HEAD_BYTES;
+/// The bytes every reply held shares, storage only the build can size, so its length reads the
+/// build's bounds: the most one held reply takes as its link is handed it, a payload of
+/// `MAX_REPLY_PAYLOAD_BYTES` and the head beside it, its key, its encoding's schema, and the rest
+/// of the message's fields and their extensions' headers.
+type HeldBytes = [u8; {
+    // The bounds named in the length's own block, where a reader of limits sees them size the
+    // array and nothing else.
+    let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
+    let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
+    payload + head
+}];
 
 /// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
 /// length among it.
@@ -60,7 +64,7 @@ pub(super) enum Sent {
 struct Held {
     heads: [Option<HeldHead>; caps::MAX_PENDING_REPLIES],
     count: usize,
-    bytes: [u8; HELD_REPLY_BYTES],
+    bytes: HeldBytes,
     used: usize,
     unheld: u64,
     expired: u64,
@@ -370,6 +374,18 @@ mod tests {
     use super::*;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::stats::NetworkStatsClass;
+
+    /// The most bytes one held reply takes: the bytes every reply held shares.
+    const HELD_REPLY_BYTES: usize = core::mem::size_of::<HeldBytes>();
+
+    /// The bytes the replies held share hold one reply of the largest payload the session sends,
+    /// with its key, its encoding's schema and its other fields beside it. Turned red by storage
+    /// sized by a bound that leaves out the payload or a part of the head.
+    #[test]
+    fn the_held_bytes_hold_one_reply_of_the_largest_the_session_sends() {
+        let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
+        assert_eq!(HELD_REPLY_BYTES, caps::MAX_REPLY_PAYLOAD_BYTES + head);
+    }
 
     /// A store made in a box, as the engine's place makes it.
     fn store() -> alloc::boxed::Box<OwedAnswers> {
