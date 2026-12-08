@@ -18188,8 +18188,10 @@ layer_c1bzr_reduced_docs_resolve() {
     _runci_legs_open C1bzr || return 1
     _runci_leg doc_feature_sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
     _runci_leg reduced_docs_gate.selftest -- bash scripts/wz-verify.sh reduced_docs_gate --selftest
+    # The measurement builds docs, a driver's work the port refuses, so it runs the script, which
+    # stays for it; the settling is the port's.
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
-        bash scripts/wz-verify.sh reduced_docs_gate measure --out "$out" \
+        python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
         --shard "$shard" --shards "$shards" "${only[@]}"
     if [[ "$shards" != 1 || ${#only[@]} -gt 0 ]]; then
         _runci_legs_close || return 1
