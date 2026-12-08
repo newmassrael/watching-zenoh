@@ -209,7 +209,6 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
 
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1052,7 +1051,6 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1114,7 +1112,6 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
-    use wz_capi_port::SessionApi;
     type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -1773,9 +1770,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 mod asked {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{
-        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionApi, SessionDrive, WireKey,
-    };
+    use wz_capi_port::{QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::QueryRef;
@@ -3448,7 +3443,7 @@ mod cut {
     #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
     #[test]
     fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
-        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback, SessionApi};
+        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
         use wz_session_core::limit_binding::Quota;
         use wz_session_core::query_options::QueryOptions;
         use wz_session_core::query_sink::QueryRef;
@@ -3648,7 +3643,6 @@ mod cut {
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
@@ -3727,7 +3721,6 @@ mod cut {
     /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -4450,7 +4443,7 @@ mod woken {
 mod in_place {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionApi, SessionDrive, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
