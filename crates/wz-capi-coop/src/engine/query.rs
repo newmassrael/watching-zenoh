@@ -326,8 +326,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.plane.stale()
     }
 
-    /// How many replies of the session's reader were refused to their callbacks for want of a
-    /// head or the bytes to hold them while their link had no room (`owed::OwedAnswers::unheld`).
+    /// How many answers of the session's reader found no place while their link had no room: replies
+    /// refused to their callbacks for want of a head or the bytes to hold them, and refused
+    /// Requests' Finals a link's row had no place for (`owed::OwedAnswers::unheld`).
     #[cfg(all(test, feature = "std", wz_finals_kept))]
     pub(crate) fn replies_unheld(&self) -> u64 {
         self.answers_owed.unheld()

@@ -3438,6 +3438,108 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
+    /// A group's read is never stopped for room, so where its socket has no room for the Final of
+    /// a Request refused for want of a row, the Final waits in the group's row, and the next
+    /// Request refused while it waits finds the row's one place taken: its Final is dropped and
+    /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
+    /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
+    /// not counted (`RecordActions::count_answer_drop` of a group), or one kept in the place of
+    /// the first.
+    #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
+    #[test]
+    fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
+        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback, SessionApi};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::QueryRef;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = GatedMember::open_with(&network, 2, MulticastSendHold::On, |config| {
+            config.limits = super::super::entity_tables::lowered(|l| {
+                l.select_max_pending_finals(Quota::at_most(2))
+            });
+        });
+        SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = crate::EngineHold::downgrade(&second.engine);
+        second
+            .engine
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(
+                        move |_query: &QueryRef<'_>,
+                              row: QueryRow,
+                              _queryable: wz_capi_port::QblId| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            let held = engine.keep_query(row).expect("room to keep the query");
+                            slot.lock().unwrap().extend(held);
+                        },
+                    ),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second.engine);
+        let ask = |keyexpr: &str| {
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            first.get(
+                wz_capi_port::GetAsk {
+                    keyexpr,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
+            )
+        };
+        assert_eq!(ask("demo/group/a"), Ok(1), "one leg: the group");
+        assert_eq!(ask("demo/group/b"), Ok(1), "one leg: the group");
+        eventually("the second to keep two queries", || {
+            kept.lock().unwrap().len() == 2
+        });
+
+        second.full.store(true, Ordering::SeqCst);
+        let before = second.engine.group_reply_drops();
+        assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
+        eventually("the third query to be refused", || {
+            second.engine.queries_refused() == 1
+        });
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before,
+            "CONTROL: the first refused Final waits in the group's row"
+        );
+        assert_eq!(ask("demo/group/d"), Ok(1), "one leg: the group");
+        eventually("the fourth query's Final to be counted dropped", || {
+            second.engine.group_reply_drops() > before
+        });
+        assert_eq!(second.engine.queries_refused(), 2, "both counted refused");
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before + 1,
+            "the Final the row has no place for is the one reply dropped"
+        );
+
+        second.writable();
+        let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+        for row in rows {
+            second.engine.release_query(row);
+        }
+        SessionDrive::close(&*second.engine);
+        SessionDrive::close(&*first);
+    }
+
     /// Whether `wire` holds a datagram that carries `payload`.
     fn carried(wire: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
         wire.lock()

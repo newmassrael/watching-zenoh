@@ -220,6 +220,12 @@ pub(crate) trait RecordActions:
     /// session holds it now (`registry::ShmStamp`); `None` for a face no handshake stamps.
     #[cfg(feature = "transport-shm")]
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp>;
+
+    /// Count one answer the face's row had no place to keep, a refused Request's Final where the
+    /// row holds one already (`CoopEngine::keep_refused_final`), where the face counts the
+    /// answers it drops itself: whether it did.
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool;
 }
 
 /// A link's records are answered by its session's actions, to its one peer.
@@ -263,6 +269,13 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActio
                 .shm_take_handoff_update()
                 .map(|update| update.map(alloc::sync::Arc::from)),
         })
+    }
+
+    // A link counts no answer it drops apart: what its session's reader had no place to hold is
+    // counted by the reader (`owed::OwedAnswers::unheld`).
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool {
+        false
     }
 }
 
@@ -321,6 +334,14 @@ where
     fn shm_stamp(&self) -> Option<super::registry::ShmStamp> {
         None
     }
+
+    // A group's read is never stopped for room (`DirectSink::owes_room`), so a second refused
+    // Request's Final can find its row's place taken: dropped, as a reply its congestion drops is.
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool {
+        self.queue().count_reply_drop();
+        true
+    }
 }
 
 /// The records of a face of either kind are answered as the kind the face is.
@@ -374,6 +395,14 @@ impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
         match self {
             FaceSink::Link(link) => link.shm_stamp(),
             FaceSink::Group(group) => group.shm_stamp(),
+        }
+    }
+
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool {
+        match self {
+            FaceSink::Link(link) => link.count_answer_drop(),
+            FaceSink::Group(group) => group.count_answer_drop(),
         }
     }
 }
@@ -726,7 +755,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`CoopEngine::face_owes`): its read takes no record past the one that left them, and the
     /// link is waited on for room until they left, so a query is never refused for want of a row
     /// its own link's Finals hold, nor a reply dropped for room. A group's sink is never stopped:
-    /// its answers wait on its row's send place.
+    /// its one socket is read for every member, and a read stopped on a datagram socket slows no
+    /// sender but drops what each member sends past the socket's buffer, so its answers wait on its
+    /// row's send place or are dropped as its congestion drops them
+    /// (docs/design/reader-stops-for-room.md).
     #[cfg(wz_finals_kept)]
     fn owes_room(&self) -> bool {
         #[cfg(feature = "group")]
@@ -2020,28 +2052,27 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     took
 }
 
-/// Send `answer`, owed to the query `of` names, over `actions`, asking as `ask` says: a reply held
-/// for its link's room as it was written, a refused Request's Final on the share of the link's
-/// room kept for it (`send_final_reserved`). Under the face's send place the caller holds.
+/// Send a reply held for its link's room as it was written, `written` and its `bytes`, over
+/// `actions`, asking as `ask` says. Under the face's send place the caller holds.
 #[cfg(wz_finals_kept)]
 fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
-    of: &wz_session_core::query_plane::UnsentFinal,
-    answer: super::owed::Owed<'_>,
+    written: &wz_session_core::session_actions::WrittenReply,
+    bytes: &[u8],
     ask: RoomAsk,
 ) -> super::owed::Sent {
-    let took = match answer {
-        super::owed::Owed::Final => send_final_reserved(actions, of.rid(), of.qos(), ask),
-        super::owed::Owed::Reply(written, bytes) => {
-            let before = actions.set_room_ask(ask);
-            // A refusal before this send was another send's, which its owner read or never will.
-            let _ = actions.take_room_refused();
-            actions.send_written_reply(written, bytes);
-            let took = !actions.take_room_refused();
-            actions.set_room_ask(before);
-            took
-        }
-    };
+    let before = actions.set_room_ask(ask);
+    // A refusal before this send was another send's, which its owner read or never will.
+    let _ = actions.take_room_refused();
+    actions.send_written_reply(written, bytes);
+    let took = !actions.take_room_refused();
+    actions.set_room_ask(before);
+    sent_of(took)
+}
+
+/// What a send of an owed answer came to, by whether its link `took` it.
+#[cfg(wz_finals_kept)]
+fn sent_of(took: bool) -> super::owed::Sent {
     if took {
         super::owed::Sent::Took
     } else {
@@ -4440,6 +4471,13 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_finals_kept)]
     owed_spent: AtomicBool,
+    /// The Final of a Request the face's read refused for want of a row, waiting for the link's
+    /// room (`CoopEngine::keep_refused_final`): one, as the read of a link stops at the first it
+    /// owes, so the room for them grows with the faces made and not with the most the table holds.
+    /// Written under the session's lock by the read and let go of under the face's send place, its
+    /// own lock a leaf beneath both.
+    #[cfg(wz_finals_kept)]
+    refused: wz_platform::os::Mutex<Option<wz_session_core::query_plane::UnsentFinal>>,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
     /// rows reads, each read with no lock: a read of several faces waits for the earliest of them
@@ -4949,6 +4987,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
+            #[cfg(wz_finals_kept)]
+            wz_platform::os::mutex_in(
+                NonNull::new_unchecked(addr_of_mut!((*at).refused)),
+                |place: &mut MaybeUninit<Option<wz_session_core::query_plane::UnsentFinal>>| {
+                    place.write(None)
+                },
+            );
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -4999,6 +5044,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_finals_kept)]
     fn owed_spent(&self) -> bool {
         self.owed_spent.load(Ordering::Relaxed)
+    }
+
+    /// Keep `to`, the Final of a Request the face's read refused, in the face's row: whether it is
+    /// kept, `false` where the row holds one already.
+    #[cfg(wz_finals_kept)]
+    fn keep_refused(&self, to: wz_session_core::query_plane::UnsentFinal) -> bool {
+        let mut kept = self.refused.lock();
+        if kept.is_some() {
+            return false;
+        }
+        *kept = Some(to);
+        true
+    }
+
+    /// The Final of a refused Request the face's row holds (`Self::keep_refused`).
+    #[cfg(wz_finals_kept)]
+    fn refused_final(&self) -> Option<wz_session_core::query_plane::UnsentFinal> {
+        *self.refused.lock()
+    }
+
+    /// Let go of the Final of a refused Request the face's row holds: whether it held one.
+    #[cfg(wz_finals_kept)]
+    fn let_go_refused(&self) -> bool {
+        self.refused.lock().take().is_some()
     }
 
     /// Whether the take of a publish numbered `take`, or one after it, found the face's link up
@@ -10760,18 +10829,58 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the read of the link at place `at` owes it answers it had no room for: a reply the
     /// session's reader held for it (`owed::OwedAnswers`), the Final of a Request refused for want
-    /// of a row, a full queue of those Finals, or a Final left unsent in its query's row
-    /// (`FinalHolds::owes_at`). Such a link's read takes no record past the one that left them,
+    /// of a row, which its face's row holds (`DirectFace::refused`), or a Final left unsent in its
+    /// query's row (`FinalHolds::owes_at`). Such a link's read takes no record past the one that left them,
     /// so the rows its queries hold go before another query of it is read, and is waited on for
     /// room alone; the engine's other links are read on.
     #[cfg(wz_finals_kept)]
     pub(super) fn face_owes(&self, at: usize) -> bool {
         self.answers_owed.owes_at(at)
+            || (self.answers_owed.refused_any()
+                && self
+                    .direct
+                    .get(at)
+                    .is_some_and(|face| face.refused_final().is_some()))
             || (self.plane.unsent_noted() && self.plane.with_holds(|holds| holds.owes_at(at)))
     }
 
+    /// Keep `to`, the Final of a Request refused for want of a row, in the row of the face its
+    /// Request came by, to be sent with what else the reader owes the face's link
+    /// (`Self::send_answers_owed`): whether it is kept, `false` where the row holds one already
+    /// or there is no such row.
+    #[cfg(wz_finals_kept)]
+    pub(super) fn keep_refused_final(&self, to: wz_session_core::query_plane::UnsentFinal) -> bool {
+        let Some(face) = self.direct.get(to.place()) else {
+            return false;
+        };
+        self.answers_owed.keep_refused(|| face.keep_refused(to))
+    }
+
+    /// The place past `after` the next answer the reader owes goes to, in the order of the
+    /// places: a reply it holds (`owed::OwedAnswers::next_place`) or a refused Request's Final a
+    /// face's row holds, the rows looked at only while one holds such a Final.
+    #[cfg(wz_finals_kept)]
+    fn next_owed_place(&self, after: Option<usize>) -> Option<usize> {
+        let replies = self.answers_owed.next_place(after);
+        if !self.answers_owed.refused_any() {
+            return replies;
+        }
+        let from = after.map_or(0, |after| after.saturating_add(1));
+        let refused = self
+            .direct
+            .slots()
+            .enumerate()
+            .skip(from)
+            .find(|(_, face)| face.is_some_and(|face| face.refused_final().is_some()))
+            .map(|(at, _)| at);
+        match (replies, refused) {
+            (Some(replies), Some(refused)) => Some(replies.min(refused)),
+            (replies, refused) => replies.or(refused),
+        }
+    }
+
     /// Send what the session's reader owes its links (`face_owes`): at each place, the replies
-    /// it held in the order it held them, then the Finals of the Requests refused there, then each
+    /// it held in the order it held them, then the Final of the Request refused there, then each
     /// Final left unsent in its query's row (`Self::send_unsent_final`), whose query holds no reply
     /// still held. A place whose link has no room keeps the rest of what it owes; one whose wait for
     /// room is spent (`DirectFace::owed_since_us`) has each sent past its wait, which the session's
@@ -10781,7 +10890,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     pub(super) fn send_answers_owed(&self) {
         let mut after = None;
-        while let Some(at) = self.answers_owed.next_place(after) {
+        while let Some(at) = self.next_owed_place(after) {
             after = Some(at);
             self.send_owed_at(at);
         }
@@ -10819,30 +10928,57 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // let go of before the answer is sent, under the store's own lock alone.
             let answers = self.live().is_some_and(|core| core.0.answers_unsent(&of));
             let tx = send.as_mut().and_then(|send| send.tx()).filter(|_| answers);
-            let sent = self.answers_owed.send_first_at(at, &of, spent, |answer| {
-                let Some(tx) = tx else {
-                    return owed::Sent::Gone;
-                };
-                #[cfg(feature = "group")]
-                if let Some(group) = tx.group() {
-                    return match answer {
-                        owed::Owed::Final if group.offer_final(of.rid(), of.qos()) => {
-                            owed::Sent::Took
-                        }
-                        owed::Owed::Final => owed::Sent::NoRoom,
-                        owed::Owed::Reply(..) => owed::Sent::Gone,
-                    };
-                }
-                match tx.wire() {
-                    Some(wire) => send_owed(&wire.actions, &of, answer, ask),
-                    None => owed::Sent::Gone,
-                }
-            });
+            let sent = self
+                .answers_owed
+                .send_first_at(at, &of, spent, |written, bytes| {
+                    match tx.and_then(|tx| tx.wire()) {
+                        Some(wire) => send_owed(&wire.actions, written, bytes, ask),
+                        // A group's replies are never held: one held for a place that holds a
+                        // group now is another session's.
+                        None => owed::Sent::Gone,
+                    }
+                });
             match sent {
                 Some(owed::Sent::NoRoom) => return,
                 Some(owed::Sent::Gone) => self.plane.note_stale(),
                 Some(owed::Sent::Took) | None => {}
             }
+        }
+        let Some(of) = face.refused_final() else {
+            return;
+        };
+        let answers = self.live().is_some_and(|core| core.0.answers_unsent(&of));
+        let tx = send.as_mut().and_then(|send| send.tx()).filter(|_| answers);
+        let sent = 'sent: {
+            let Some(tx) = tx else {
+                break 'sent owed::Sent::Gone;
+            };
+            #[cfg(feature = "group")]
+            if let Some(group) = tx.group() {
+                break 'sent sent_of(group.offer_final(of.rid(), of.qos()));
+            }
+            match tx.wire() {
+                Some(wire) => sent_of(send_final_reserved(&wire.actions, of.rid(), of.qos(), ask)),
+                None => owed::Sent::Gone,
+            }
+        };
+        self.after_refused_sent(face, sent, spent);
+    }
+
+    /// Let go of the refused Request's Final the row of `face` holds once a send of it came to
+    /// `sent`, unless it found no room: one whose place holds another session than its query came
+    /// on is counted as dropped (`QueryPlane::note_stale`), and one sent past its wait for room
+    /// (`spent`) as an answer sent past it is (`owed::OwedAnswers::expired`).
+    #[cfg(wz_finals_kept)]
+    fn after_refused_sent(&self, face: &DirectFace<L, C, Abi>, sent: owed::Sent, spent: bool) {
+        match sent {
+            owed::Sent::NoRoom => return,
+            owed::Sent::Gone => self.plane.note_stale(),
+            owed::Sent::Took if spent => self.answers_owed.count_expired(),
+            owed::Sent::Took => {}
+        }
+        if face.let_go_refused() {
+            self.answers_owed.note_refused_left();
         }
     }
 
@@ -10857,18 +10993,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: &wz_session_core::query_plane::UnsentFinal,
     ) {
         let (at, ask) = (to.place(), actions.room_ask());
+        let spent = ask == RoomAsk::Spent;
         while let Some(of) = self.answers_owed.first_at(at) {
             if !of.same_link(to) {
                 return;
             }
             let sent = self
                 .answers_owed
-                .send_first_at(at, &of, ask == RoomAsk::Spent, |answer| {
-                    send_owed(actions, &of, answer, ask)
+                .send_first_at(at, &of, spent, |written, bytes| {
+                    send_owed(actions, written, bytes, ask)
                 });
             if sent == Some(owed::Sent::NoRoom) {
                 return;
             }
+        }
+        if !self.answers_owed.refused_any() {
+            return;
+        }
+        let Some(face) = self.direct.get(at) else {
+            return;
+        };
+        if let Some(of) = face.refused_final().filter(|of| of.same_link(to)) {
+            let took = send_final_reserved(actions, of.rid(), of.qos(), ask);
+            self.after_refused_sent(face, sent_of(took), spent);
         }
     }
 

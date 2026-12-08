@@ -55,6 +55,10 @@ pub(super) trait QueryFace {
     fn hold_answers(&self) -> bool;
     /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
     fn release_answers(&self, raised: bool);
+    /// Count a refused Request's Final the face's row had no place for, where the face counts
+    /// the answers it drops itself: whether it did (`RecordActions::count_answer_drop`).
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool;
 }
 
 impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Abi> {
@@ -84,6 +88,11 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
 
     fn release_answers(&self, raised: bool) {
         wz_session_core::response_sink::ResponseSink::release_replies(self.answer.sink(), raised);
+    }
+
+    #[cfg(wz_finals_kept)]
+    fn count_answer_drop(&self) -> bool {
+        self.answer.count_answer_drop()
     }
 }
 
@@ -136,8 +145,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/session/queryable.c` @
     /// `z_result_t ret = _Z_RC_IS_NULL(&query) ? _Z_ERR_SYSTEM_OUT_OF_MEMORY : _Z_RES_OK;`), a
     /// difference this engine decides (`docs/upstream-parity.md` section 7). Where the build keeps Finals in
-    /// their rows the Final waits with what the reader owes the face's link, to be sent once the
-    /// session's lock is let go of (`CoopEngine::send_answers_owed`); elsewhere it is sent as a
+    /// their rows the Final waits in the row of the face it came by, with what the reader owes the
+    /// face's link, to be sent once the session's lock is let go of
+    /// (`CoopEngine::send_answers_owed`); one the row has no place for is dropped and counted, by a
+    /// group as its congestion drops a reply, by the reader for a link. Elsewhere it is sent as a
     /// Final no row holds is, at once.
     pub(super) fn answer_refused(&self, records: &dyn QueryFace, arriving: &Arriving<'_, Abi>) {
         let Some((rid, qos)) = arriving.refused else {
@@ -146,14 +157,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_finals_kept)]
         {
             let qos = self.plane.with_holds(|holds| holds.final_qos(qos));
-            let _ = self
-                .answers_owed
-                .refuse(wz_session_core::query_plane::UnsentFinal::of(
-                    records.generation(),
-                    rid,
-                    records.face().at(),
-                    qos,
-                ));
+            let to = wz_session_core::query_plane::UnsentFinal::of(
+                records.generation(),
+                rid,
+                records.face().at(),
+                qos,
+            );
+            if !self.keep_refused_final(to) && !records.count_answer_drop() {
+                self.answers_owed.count_unheld();
+            }
         }
         #[cfg(not(wz_finals_kept))]
         records.owe_query_final(rid, qos);
