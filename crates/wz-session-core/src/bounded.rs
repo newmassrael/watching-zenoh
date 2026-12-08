@@ -124,6 +124,13 @@ pub fn rows_of_mut<T, const N: usize>(array: &mut [T; N]) -> &mut [T] {
 /// that refusal.
 pub const ENFORCES_CAPACITY: bool = <Profile as Storage>::ENFORCES_CAPACITY;
 
+// The keyexpr matcher refuses a key deeper than its fixed bound on the backing this profile
+// chooses, from the same two features, which this crate forwards to it.
+const _: () = assert!(
+    crate::keyexpr_match::REFUSES_DEEP_KEYS == ENFORCES_CAPACITY,
+    "the keyexpr matcher's backing is not the storage profile's"
+);
+
 /// Error returned by [`BoundedVec::push`] when the fixed backing has
 /// reached its declared capacity `N`. Carries the rejected value back
 /// to the caller so it can be recovered, retried, or logged -- never

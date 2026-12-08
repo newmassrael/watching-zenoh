@@ -1854,8 +1854,8 @@ transport-multilink = ["wz-open-plan/transport-multilink", "wz-session-core/tran
 #     nothing. Genuine exclusion is blocked by signature-stability.
 keyexpr-canon = []
 # R311jf — keyexpr matching composition toggles. Each forwards to the
-# wz-session-core same-named gate (which strips a branch in
-# keyexpr_match.rs); listed in this crate's `default` (below) so
+# wz-session-core same-named gate (which strips a branch in the
+# matcher, wz-keyexpr-match); listed in this crate's `default` (below) so
 # `cargo test --workspace` unifies them ON for the session-core matcher
 # tests. A facade preset that omits one strips the corresponding
 # wildcard / DSL / includes code. The foundational keyexpr capabilities

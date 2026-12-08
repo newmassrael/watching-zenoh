@@ -14945,27 +14945,26 @@ layer_c1k_cargo_test_scouting_static() {
 # unifies them ON (wz-runtime-tokio's default forwards them), so C1
 # only ever exercises the wildcards-ON matcher. This lane is the
 # behavioural composability guard the audit flagged as missing: it runs
-# the SAME keyexpr_match test module three times and proves the gate ACTS —
+# the matcher's tests (wz-keyexpr-match, the session core's
+# `keyexpr_match`) three times and proves the gate ACTS —
 #   - wildcards OFF (alloc only): the off-degrade tests assert `**`/`*`
 #     lose wildcard meaning and match only the literal chunk; the
 #     wildcard / includes tests are cfg'd out (not run);
 #   - wildcards ON (alloc): the `**`/`*`/`$*` glob + directional `includes`
 #     tests run and pass;
-#   - wildcards ON, no-`alloc`: the same matcher over the bounded
-#     `heapless`-backed candidate buffer. This arm runs the
-#     `cfg(not(feature = "alloc"))` over-depth asserts (the bounded buffer
-#     refuses to grow and conservatively NO-matches) that the two alloc
-#     arms cfg out, and — because `cargo test` compiles the WHOLE no-alloc
-#     lib test binary before filtering — it is the only host lane that
-#     compiles wz-session-core's tests under `--no-default-features`
-#     (R311sx). C1h `cargo build`s the no-alloc lib but never its tests, so
-#     a test-only no-alloc break (a test struct-literal that inits an
-#     `alloc`-gated field without the matching cfg) slipped past every
-#     lane until the pre-push full run-ci; this arm closes that gap.
+#   - wildcards ON, no-`alloc`: the same matcher on the fixed backing. This
+#     arm runs the over-depth asserts (the fixed backing refuses a key
+#     deeper than its bound and conservatively NO-matches) that the two
+#     alloc arms cfg out.
 # A regression that ungated a branch (made it always-on again) would
 # make the OFF arm fail (a `**` would wrongly match multi-chunk),
 # catching exactly the "implemented-but-not-excludable" drift this
 # round closed. The no_std MCU strip is Layer G's cross-compile job.
+# Last, the session core's tests are compiled under
+# `--no-default-features` (R311sx): C1h `cargo build`s the no-alloc lib
+# but never its tests, so a test-only no-alloc break (a test struct-literal
+# that inits an `alloc`-gated field without the matching cfg) would slip
+# past every other lane until the pre-push full run-ci.
 layer_c1o_keyexpr_gating_behavior() {
     # 9 -> 12, 20 -> 23, 20 -> 23: three tests more in every arm, measured on 2026-10-28. Two of
     # them are the tests of the key facts (`KeyFacts`) that `keyexpr_match` gained; the third was
@@ -14976,20 +14975,28 @@ layer_c1o_keyexpr_gating_behavior() {
     # pair of over-depth and literal tests that asked the same thing of the two old entry points),
     # and the comparison with that descent over 819 by 819 key pairs and the 63-chunk bound of the
     # prefix table came in. The OFF arms still run `*_off_degrades_to_literal` in the alloc arm.
+    # The matcher's crate holds exactly the tests the session core's `keyexpr_match` filter
+    # selected, so each arm runs the crate's lib tests whole.
     # 11 -> 13 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr alloc" 13 \
-        cargo test -p wz-session-core --no-default-features --features alloc \
-        --lib keyexpr_match --quiet || return 1
+        cargo test -p wz-keyexpr-match --no-default-features --features alloc \
+        --lib --quiet || return 1
     # 23 -> 26 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr alloc+wildcards" 26 \
-        cargo test -p wz-session-core --no-default-features \
+        cargo test -p wz-keyexpr-match --no-default-features \
         --features alloc,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib keyexpr_match --quiet || return 1
+        --lib --quiet || return 1
     # 22 -> 24 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr wildcards-no-alloc" 24 \
-        cargo test -p wz-session-core --no-default-features \
+        cargo test -p wz-keyexpr-match --no-default-features \
         --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib keyexpr_match --quiet || return 1
+        --lib --quiet || return 1
+    (cd crates && cargo test -p wz-session-core --no-default-features \
+        --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
+        --lib --no-run --quiet) || {
+        echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
+        return 1
+    }
 }
 
 # ─── Layer C1l — reassembly subsystem (Tier B) build + AP unification ─
