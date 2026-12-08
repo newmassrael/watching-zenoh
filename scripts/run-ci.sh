@@ -1691,6 +1691,58 @@ _runci_guarded_test() {
     fi
 }
 
+# ─── _runci_table_legs — a lane of a leg table, judged by the legs it ran ─────
+#
+# A lane whose legs are the rows of a table (`legs` in scripts/lib/lanes.toml)
+# runs them inside one command, so its function has one guarded line and the
+# reach above counts that line as every leg. Layer C1bnl's runner refused its
+# table on three nights running before it planned a leg, and each night read
+# `reached 1 of 1 guarded leg(s)`, the words of a night that ran every leg
+# and found a red. The table's runner says what it reached instead: into the
+# file `WZ_LANE_LEG_REACH` names, `planned <n>` before its first leg and
+# `ran <leg key>` after each leg it ran (scripts/lib/nondefault_legs.py).
+#
+#   _runci_table_legs <label> <table> -- <command...>
+#
+# A run that planned no leg, or ran none of those it planned, is red whatever
+# the command returned, and says `ran no leg of <table>`: the words ci.yml's
+# nightly-verdict job reads to tell a red that judged nothing from one that
+# ran. A pass that ran fewer legs than it planned is red too, since its runner
+# left a leg out and still exited 0. lanes_gate.py holds a lane that declares
+# `legs` to a call of this with the same table.
+_runci_table_legs() {
+    local label="$1" table="$2"
+    if [[ "${3:-}" != "--" || $# -lt 4 ]]; then
+        echo "  ${label} FAIL: _runci_table_legs <label> <table> -- <command...>, got: $*" >&2
+        return 1
+    fi
+    shift 3
+    local reach rc planned ran
+    reach="$(mktemp)" || return 1
+    WZ_LANE_LEG_REACH="$reach" "$@"
+    rc=$?
+    planned="$(awk '$1 == "planned" { n = $2 } END { print n }' "$reach")"
+    ran="$(awk '$1 == "ran" { n++ } END { print n + 0 }' "$reach")"
+    rm -f -- "$reach"
+    if [[ -z "$planned" ]]; then
+        echo "  ${label} FAIL: ran no leg of ${table}: the run stopped before its" \
+             "runner planned one (exit ${rc}; the lines above say where)" >&2
+        return 1
+    fi
+    if (( ran == 0 )); then
+        echo "  ${label} FAIL: ran no leg of ${table}: its runner planned" \
+             "${planned} and ran none (exit ${rc})" >&2
+        return 1
+    fi
+    if (( rc == 0 && ran < planned )); then
+        echo "  ${label} FAIL: passed having run ${ran} of the ${planned} leg(s)" \
+             "of ${table} it planned" >&2
+        return 1
+    fi
+    echo "  ${label}: ran ${ran} of the ${planned} leg(s) of ${table} this run planned"
+    return "$rc"
+}
+
 # Run one QEMU MCU case, CAPTURING qemu stdout+stderr so a FAIL is diagnosable
 # from a SINGLE run (no reproduction needed). On PASS the output is discarded
 # (the lane stays quiet); on FAIL the captured output AND the exit-code meaning
@@ -19913,7 +19965,8 @@ layer_c1bn_passive_dissection_features() {
 # note where the call used to be. Nothing else changed: the same script, the same
 # flag, and the same "a filter that matches no test is a FAIL" guard inside it.
 layer_c1bnl_all_nondefault_test_legs() {
-    bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
+    _runci_table_legs C1bnl scripts/lib/nondefault_test_legs.toml -- \
+        bash scripts/lib/nondefault-tests-gate.sh --all-legs || return 1
 }
 
 # ─── Layer C1bg — storage-backend-filesystem: durable fs Volume/Storage ─
