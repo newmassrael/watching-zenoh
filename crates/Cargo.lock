@@ -4577,11 +4577,9 @@ dependencies = [
 name = "wz-rest"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tokio",
- "wz-admin",
  "wz-codegen-build",
- "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
  "zenoh",
 ]

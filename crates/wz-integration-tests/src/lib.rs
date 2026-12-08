@@ -386,6 +386,46 @@ pub mod common {
         );
     }
 
+    /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
+    /// cooperative engine (`crates/wz-ap-demo/src/coop_demo.rs`).
+    pub const COOP_ENGINE: &str = "--coop-engine";
+
+    /// The `wz-ap-demo` a leg spawns with [`COOP_ENGINE`]: the binary at the one path every demo
+    /// build writes, which the lane running such legs builds with the demo's `engine-coop` (run-ci.sh,
+    /// Layer E4c). A binary built without it is refused here, by the features its own banner states,
+    /// naming the build to run; otherwise each leg would read its demo's refusal of the flag as a
+    /// fault of the run under test.
+    pub fn wz_ap_demo_coop_engine_binary() -> PathBuf {
+        let demo = wz_ap_demo_binary();
+        let banner = match Command::new(&demo)
+            .arg("--help")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .output_bounded()
+        {
+            Ok(out) => String::from_utf8_lossy(&out.stderr).into_owned(),
+            Err(e) => panic!("{} would not run: {e}", demo.display()),
+        };
+        if let Some(why) = coop_engine_build_refusal(&banner) {
+            panic!("{}: {why}", demo.display());
+        }
+        demo
+    }
+
+    /// Why a demo whose `--help` printed `banner` cannot run a leg on the cooperative engine, or
+    /// `None` when its build carries `engine-coop`.
+    pub(crate) fn coop_engine_build_refusal(banner: &str) -> Option<String> {
+        const BUILD: &str = "build it with `cargo build -p wz-ap-demo --features engine-coop`";
+        match parse_build_features(banner) {
+            Some(features) if features.iter().any(|f| f == "engine-coop") => None,
+            Some(features) => Some(format!(
+                "built without engine-coop (BUILD FEATURES = [{}]); {BUILD}",
+                features.join(" ")
+            )),
+            None => Some(format!("printed no `BUILD FEATURES = [..]` line; {BUILD}")),
+        }
+    }
+
     /// R311y776 — refuse a `wz-ap-demo` binary OLDER than the sources it is
     /// supposed to embody.
     ///
@@ -8328,12 +8368,12 @@ mod tests {
     use super::bounded::{BoundedChild as _, BoundedStatus as _};
     use super::common::demo_log_filter_over;
     use super::common::{
-        cargo_tree_of_demo, configured_zid_value, demo_newest_source, face_zid_value,
-        has_zid_shape, hello_zid_value, line_with, parse_build_features, parse_igmp_devices,
-        parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions, project_root, read_whole,
-        stale_demo_message, still_running_reason, wait_for_tcp_accept_alive,
-        workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope, ZenohSession,
-        ZENOHD_TCP_ACCEPT_BUDGET,
+        cargo_tree_of_demo, configured_zid_value, coop_engine_build_refusal, demo_newest_source,
+        face_zid_value, has_zid_shape, hello_zid_value, line_with, parse_build_features,
+        parse_igmp_devices, parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions,
+        project_root, read_whole, stale_demo_message, still_running_reason,
+        wait_for_tcp_accept_alive, workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope,
+        ZenohSession, ZENOHD_TCP_ACCEPT_BUDGET,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -9563,6 +9603,24 @@ mod tests {
             parse_build_features("an older demo printed nothing\n"),
             None
         );
+    }
+
+    /// A demo carries the cooperative engine when its banner names `engine-coop`, and is refused
+    /// with the build to run when the banner names other features or none. Turned red by a check
+    /// that reads a feature whose name only contains the word, or lets a banner-less demo through.
+    #[test]
+    fn a_demo_runs_the_cooperative_engine_only_when_its_banner_names_it() {
+        assert_eq!(
+            coop_engine_build_refusal("wz-ap-demo: BUILD FEATURES = [engine-coop tls]\n"),
+            None
+        );
+        let without =
+            coop_engine_build_refusal("wz-ap-demo: BUILD FEATURES = [engine-coopx tls]\n")
+                .expect("refused");
+        assert!(without.contains("built without engine-coop"), "{without}");
+        assert!(without.contains("--features engine-coop"), "{without}");
+        let silent = coop_engine_build_refusal("an older demo printed nothing\n").expect("refused");
+        assert!(silent.contains("no `BUILD FEATURES"), "{silent}");
     }
 
     /// The tree reader keeps workspace packages (an absolute path inside
