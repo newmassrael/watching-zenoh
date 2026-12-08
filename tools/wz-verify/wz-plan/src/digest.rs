@@ -11,7 +11,7 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, escaped, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs,
+    self, call_modes, escaped, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, Runs,
     CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
@@ -781,7 +781,7 @@ fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
 /// One reading of a text by [`Digester::walk`]: the text, the directory of its file, its kind,
 /// its path, the options its call sites pass, the names its importers use, and the text whose
 /// reading queued this one or "".
-type Queued = (String, String, &'static str, String, Names, Names, String);
+type Queued = (String, String, &'static str, String, Runs, Names, String);
 
 /// `_Reach`: what a walk of texts from their seeds reached ([`Digester::walk`]).
 #[derive(Default)]
@@ -808,7 +808,7 @@ struct Reach {
     /// The modes each script has been read in, keyed by the path and whether it is read as the
     /// planner's code, which names no input: a module the planner and a lane's script both
     /// import is read for each.
-    modes_read: IndexMap<(String, bool), Names>,
+    modes_read: IndexMap<(String, bool), Runs>,
     /// The names each module imported and not run has been read for.
     names_read: IndexMap<(String, bool), BTreeSet<String>>,
     /// What made each file and directory an input, by the path: each reading that names it.
@@ -988,6 +988,22 @@ impl Digester {
         got
     }
 
+    /// `python_runs_refs`: what the runs of a text name together, each run read once.
+    fn python_runs_refs(&mut self, text: &str, runs: &Runs, used: &Names) -> Option<Rc<PyRefs>> {
+        match runs {
+            Some(runs) if used.is_none() && runs.len() > 1 => {
+                pyrefs::python_runs_refs(&Some(runs.clone()), used, |given, used| {
+                    self.python_refs(text, given, used).map(|r| (*r).clone())
+                })
+                .map(Rc::new)
+            }
+            Some(runs) if used.is_none() && runs.len() == 1 => {
+                self.python_refs(text, &runs.first().cloned(), used)
+            }
+            _ => self.python_refs(text, &None, used),
+        }
+    }
+
     fn py_options(&mut self, text: &str) -> Option<PyOptions> {
         if let Some(found) = self.options.get(text) {
             return found.clone();
@@ -1004,7 +1020,7 @@ impl Digester {
         text: &str,
         base: &str,
         kind: &str,
-        given: &Names,
+        runs: &Runs,
         used: &Names,
     ) -> Named {
         let mut named = Named::default();
@@ -1028,7 +1044,7 @@ impl Digester {
             }
             return named;
         }
-        let refs = self.python_refs(text, given, used);
+        let refs = self.python_runs_refs(text, runs, used);
         let Some(refs) = refs else {
             // Not python this reader can parse: read it as a shell text reads, which runs more.
             return self.names_in(b, text, base, "shell", &None, &None);
@@ -1220,7 +1236,7 @@ impl Digester {
             };
             let text = tree.text(&path)?.unwrap_or_default().to_string();
             // The unit runs the planner with its own argv: the modes that argv passes are its code.
-            let mode: Names = if kind == "code" {
+            let mode: Runs = if kind == "code" {
                 let unit = runci_plan::unit(lane, &Asks::default(), part);
                 let argv = match unit.get("argv") {
                     Some(J::List(words)) => words
@@ -1393,7 +1409,7 @@ impl Digester {
             let reading: Reading = (where_.clone(), parent);
             let body = executed(&text);
             if kind == "python" {
-                let refs = self.python_refs(&text, &modes, &used);
+                let refs = self.python_runs_refs(&text, &modes, &used);
                 match &refs {
                     None => r.unresolved.push(format!(
                         "{where_} does not parse as python, so what it spawns is unknown"
@@ -1530,7 +1546,7 @@ impl Digester {
                 };
                 // A shell line that runs a python script says which of its modes runs; anything
                 // else may run any.
-                let mut mode: Names = if kind == "shell" && sub == "python" {
+                let mut mode: Runs = if kind == "shell" && sub == "python" {
                     let opts = self.py_options(&script);
                     call_modes(&text, &path, opts.as_ref())
                 } else {
