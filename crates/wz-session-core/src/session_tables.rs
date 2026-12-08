@@ -4049,13 +4049,14 @@ fn admit_key<'a, P: Storage>(
     // before.
     #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     let proven = crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(text).is_ok();
-    // The hold the caller handed is counted already, and the row takes none of its own of it; a
-    // declaration that is both the key's prefix and its own is held once.
-    let handed = form.handed();
-    let unhanded =
-        |held: Option<FoundDeclaration<'a>>| held.filter(|held| Some(held.handle) != handed);
-    let named_apart =
-        named.filter(|named| prefix.map(|prefix| prefix.handle) != Some(named.handle));
+    // The holds the row takes, the prefix's first: each declaration once, and none of the one whose
+    // hold the caller handed the row, which counts it already.
+    let mut taken = [form.handed(), None];
+    let holds = [prefix, named].map(|found| {
+        let found = found.filter(|found| !taken.contains(&Some(found.handle)))?;
+        taken[1] = Some(found.handle);
+        Some(found)
+    });
     Ok(KeyAdmitted {
         key: EntityKey {
             key,
@@ -4065,7 +4066,7 @@ fn admit_key<'a, P: Storage>(
             #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
             proven,
         },
-        holds: [unhanded(prefix), unhanded(named_apart)],
+        holds,
     })
 }
 
