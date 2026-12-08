@@ -232,11 +232,34 @@ impl PushDeadline {
     }
 
     /// Whether a chain of the message whose fragment past its first finds no room is kept for its
-    /// sender rather than cut: a blocking message of a sender that may not wait now
-    /// ([`Self::probe`]) and comes back for it ([`Self::of_sender`]). A droppable one is cut, as
-    /// its queue profile drops it.
+    /// sender rather than cut: a message of a sender that may not wait now ([`Self::probe`]) and
+    /// comes back for it ([`Self::of_sender`]), droppable or not. Upstream's queue waits for
+    /// each fragment's batch within the message's deadline whichever its congestion control
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`),
+    /// and zenoh-pico writes the whole chain under its transmit lock, blocking on the socket
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(`):
+    /// neither cuts a chain the moment its link is full. The sender's wait for room is its
+    /// message's ([`Self::drop_wait_us`] for a droppable one), and the chain is cut once that
+    /// is spent ([`Self::spent`]).
     pub fn keeps_chain(&self) -> bool {
-        self.sender() != 0 && !self.droppable && self.is_probe()
+        self.sender() != 0 && self.is_probe()
+    }
+
+    /// How long a droppable message waits for its link's room in all once `sent` fragments of
+    /// it went out: `wait_before_drop`, extended for each fragment by an increment that doubles,
+    /// the extensions together bounded by `max_wait_before_drop_fragments`, as
+    /// [`Self::next_fragment`] extends a deadline that waits itself. What a sender that waits
+    /// with nothing held bounds the message's wait by.
+    pub fn drop_wait_us(conf: &TxQueueConf, sent: usize) -> u64 {
+        let mut deadline = Self::new(true, conf);
+        // Past the cap no fragment extends it further, so the walk ends there.
+        for _ in 0..sent {
+            if deadline.extend_left_us == 0 {
+                break;
+            }
+            deadline.next_fragment();
+        }
+        deadline.left_us
     }
 
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
@@ -396,14 +419,14 @@ mod tests {
     use super::*;
     use crate::session_init_params::WAIT_BEFORE_CLOSE_US;
 
-    /// A chain is kept only for a blocking probe that names its sender, and stays one past each
-    /// fragment, so each next fragment asks for room without a wait; a probe that names none stays
-    /// one too, and keeps no chain. Only a blocking spent deadline has waited out a kept chain.
-    /// Red if `keeps_chain` drops its droppable or sender test, or if `next_fragment` ends the
-    /// probe of a keeper.
+    /// A chain is kept for a probe that names its sender, blocking or droppable, and stays one
+    /// past each fragment, so each next fragment asks for room without a wait; a probe that names
+    /// none stays one too, and keeps no chain. Only a blocking spent deadline has waited out a
+    /// kept chain. Red if `keeps_chain` drops its sender test or takes a droppable message's
+    /// chain for one to cut, or if `next_fragment` ends the probe of a keeper.
     #[cfg(feature = "alloc")]
     #[test]
-    fn only_a_blocking_probe_of_a_named_sender_keeps_its_chain() {
+    fn only_a_probe_of_a_named_sender_keeps_its_chain() {
         let conf = blocking_conf(None);
         let keeper = PushDeadline::probe(false, &conf).of_sender(7);
         assert!(keeper.keeps_chain());
@@ -413,8 +436,16 @@ mod tests {
             "no sender"
         );
         assert!(
-            !PushDeadline::probe(true, &conf).of_sender(7).keeps_chain(),
-            "droppable"
+            PushDeadline::probe(true, &conf).of_sender(7).keeps_chain(),
+            "droppable, as upstream's queue waits for each fragment of either"
+        );
+        assert!(
+            !PushDeadline::probe(true, &conf).keeps_chain(),
+            "droppable with no sender"
+        );
+        assert!(
+            !PushDeadline::spent(true, &conf).of_sender(7).keeps_chain(),
+            "droppable and spent"
         );
         assert!(
             !PushDeadline::spent(false, &conf).of_sender(7).keeps_chain(),
@@ -441,6 +472,40 @@ mod tests {
         assert!(!PushDeadline::spent(true, &conf).waited_out(), "droppable");
         assert!(!PushDeadline::probe(false, &conf).waited_out(), "probe");
         assert!(!PushDeadline::new(false, &conf).waited_out(), "waits");
+    }
+
+    /// A droppable message's whole wait once `sent` fragments went out is `wait_before_drop`
+    /// plus an increment per fragment that doubles from it, the increments together capped by
+    /// `max_wait_before_drop_fragments`, as upstream's `on_next_fragment` extends it: 100, then
+    /// 100 + 200, then 100 + 200 + 400, then the cap of 1000 reached at 100 + 1000 and held. A
+    /// cap of zero, the zenoh-pico preset's, leaves the wait where it began. Red if the walk
+    /// adds a flat step, ignores the cap, or counts a fragment past the cap.
+    #[test]
+    fn a_droppable_wait_grows_with_its_fragments_up_to_the_cap() {
+        let conf = |cap_us: u64| TxQueueConf {
+            wait_before_drop_us: 100,
+            max_wait_before_drop_fragments_us: cap_us,
+            ..TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            )
+        };
+        let capped = conf(1_000);
+        let walked: [u64; 6] =
+            core::array::from_fn(|sent| PushDeadline::drop_wait_us(&capped, sent));
+        assert_eq!(walked, [100, 300, 700, 1_100, 1_100, 1_100]);
+        let none = conf(0);
+        assert_eq!(PushDeadline::drop_wait_us(&none, 0), 100);
+        assert_eq!(
+            PushDeadline::drop_wait_us(&none, 9),
+            100,
+            "no extension where the cap is zero"
+        );
+        assert_eq!(
+            PushDeadline::drop_wait_us(&capped, usize::MAX),
+            1_100,
+            "a walk past the cap ends there"
+        );
     }
 
     /// A covered deadline is the ordinary one of the same message apart from the mark, which

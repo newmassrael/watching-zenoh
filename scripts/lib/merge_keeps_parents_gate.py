@@ -254,7 +254,9 @@ def _ok(env: dict[str, str], *args: str, stdin: bytes | None = None) -> bytes:
 def attr_source(env: dict[str, str], p1: str, land: LandMerges) -> str:
     """The tree a re-merge reads its attributes from: `p1`'s, its .gitattributes followed by a line
     naming each driver of `land` for each of its paths, so those win where both name a path, as
-    the integrator's `info/attributes` does; `p1` itself where `land` is empty."""
+    the integrator's `info/attributes` does; `p1` itself where `land` is empty. The tree is read
+    for its .gitattributes alone, so its other entries are named and not checked (`--missing`): a
+    partial clone (`filter: blob:none`) holds no blob of P1's it has not read."""
     if not land:
         return p1
     own = _run(env, "cat-file", "blob", f"{p1}:.gitattributes")
@@ -267,7 +269,7 @@ def attr_source(env: dict[str, str], p1: str, land: LandMerges) -> str:
     entries = [e for e in _ok(env, "ls-tree", "-z", f"{p1}^{{tree}}").split(b"\0")
                if e and e.split(b"\t", 1)[1] != b".gitattributes"]
     entries.append(b"100644 blob " + blob + b"\t.gitattributes")
-    return _ok(env, "mktree", "-z", stdin=b"\0".join(entries) + b"\0").decode("ascii").strip()
+    return _ok(env, "mktree", "-z", "--missing", stdin=b"\0".join(entries) + b"\0").decode("ascii").strip()
 
 
 def remerge(env: dict[str, str], attrs: str, p1: str, p2: str) -> tuple[str, set[str], list[str]]:
@@ -893,6 +895,20 @@ def selftest() -> int:
         v = judge(root, took, still, land)
         expect("CONTROL: the driver's own merge passes under the declaration", v.findings == [],
                refusal_lines(v))
+
+        # A clone that lacks a blob of P1 (a partial clone) still gets the attributes' tree, which
+        # names P1's entries and is read for its .gitattributes alone. Red where it is checked whole.
+        gone = fx.commit({"t.txt": edit(body, 7, "absent here")})
+        blob = git(root, "rev-parse", f"{gone}:t.txt").decode().strip()
+        (root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        with as_git_merge(root, gone, gone, land) as env:
+            try:
+                tree = attr_source(env, gone, land)
+                attrs = git(root, "cat-file", "blob", f"{tree}:.gitattributes").decode()
+                ok, detail = f"t.txt merge={LAND_DRIVER_PREFIX}fx-theirs" in attrs, attrs
+            except GitError as e:
+                ok, detail = False, e
+        expect("a P1 whose blob the clone lacks still gets the tree of its attributes", ok, detail)
 
     # bx.toml read as the landing queue reads it: each table's paths and driver; a table without
     # either is refused rather than skipped.

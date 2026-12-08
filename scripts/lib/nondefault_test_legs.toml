@@ -4529,6 +4529,14 @@
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa liveliness-token" = ""
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa remote-declaration-watch" = ""
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa session-reconnect" = ""
+
+# The session's `held-replies-at-deadline` in a build whose domain allows `discard`
+# (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on`): the default build holds `deliver`
+# alone, so only this leg selects `discard` and judges a get whose deadline lets what it held go.
+# Scope `lane`: the environment builds the session core and every crate over it again; its
+# seconds are not measured on a build host yet.
+"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb" = "wz-runtime-tokio|lane|session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says|"
+"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa" = "wz-runtime-tokio|hook|session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told|"
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa codec-declare" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declarations-synced-event" = ""

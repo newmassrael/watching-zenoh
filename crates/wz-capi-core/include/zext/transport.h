@@ -206,6 +206,8 @@ typedef uint8_t zext_link_address_family_t;
  * WOULD_BLOCK.
  */
 
+/* The handle the session names a link of the program's transport by
+ * (HANDLES, above): never 0, never reused while the transport lives. */
 typedef uint64_t zext_link_t;
 
 /* What the program's calls into the transport return beyond Z_OK,
@@ -400,6 +402,9 @@ typedef struct zext_link_address_t {
   uint8_t address[16]; /* network order; an IPv4 address in the first four */
 } zext_link_address_t;
 
+/* A group link's binding, written by zext_group_binding_from_locator: the
+ * group's address, the sending side's, the receiving side's, and the
+ * interface as the locator names it. */
 typedef struct zext_group_binding_t {
   size_t struct_size;          /* sizeof, set by the program; set to the bytes written */
   zext_link_address_t group;   /* the group's address and port */
