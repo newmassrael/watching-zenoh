@@ -141,11 +141,14 @@ impl OwedSpace {
         // nothing but this call: a carrier reads only the records before `carried`, and every
         // other access is made under the session's lock, which this call runs under.
         let rest = unsafe {
-            core::slice::from_raw_parts_mut(self.at.as_ptr().add(start), self.len - start)
+            core::slice::from_raw_parts_mut(
+                self.at.as_ptr().add(start),
+                self.len.saturating_sub(start),
+            )
         };
-        let mut owed = Owed::resume(rest, self.used - start);
+        let mut owed = Owed::resume(rest, self.used.saturating_sub(start));
         f(&mut owed);
-        let used = start + owed.used();
+        let used = start.saturating_add(owed.used());
         let grew = used > self.used;
         self.used = used;
         grew
@@ -173,7 +176,7 @@ impl OwedSpace {
     /// Whether any are owed.
     pub(super) fn end_carry(&mut self) -> bool {
         let carried = core::mem::take(&mut self.carried);
-        let rest = self.used - carried;
+        let rest = self.used.saturating_sub(carried);
         // SAFETY: both runs lie in the span, which nothing else reaches now: the carrier is done,
         // and this runs under the session's lock.
         unsafe {
