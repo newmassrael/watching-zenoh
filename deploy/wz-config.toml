@@ -5619,6 +5619,33 @@ reason = "No key of upstream's configuration bounds it: a router holds each face
 cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_tokens: HashMap<TokenId, Arc<Resource>>,`"]
 
 [[limit]]
+id = "ROUTER_MAX_INTERESTS"
+kconfig = "WZ_LIMIT_ROUTER_MAX_INTERESTS"
+kind = "bound"
+driven = "remote"
+on_heap = "advisory"
+default = 64
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+# `wire` is none: the interest is answered as one that asks for nothing later.
+wire = "none"
+help = '''
+The future interests a node that routes holds for all its faces at once, one
+row for each kind of declaration an interest asks for. An interest that would
+add a row past it is answered with what the node holds now and its final, and
+is not kept: nothing declared later is pushed for it, and the refusal is
+counted. An interest of an id the face holds already changes no count.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a router holds each face's interests in a map that grows with each one."
+cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_interests: HashMap<InterestId, RemoteInterest>,`"]
+
+[[limit]]
 id = "RX_POOL_BUFFERS"
 kconfig = "WZ_LIMIT_RX_POOL_BUFFERS"
 kind = "parameter"

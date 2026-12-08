@@ -876,6 +876,16 @@ config WZ_LIMIT_ROUTER_MAX_TOKENS
 	  and its withdrawal finds nothing. A declaration of an id the face holds
 	  already changes no count and is taken.
 
+config WZ_LIMIT_ROUTER_MAX_INTERESTS
+	int "ROUTER_MAX_INTERESTS"
+	default 64
+	help
+	  The future interests a node that routes holds for all its faces at once, one
+	  row for each kind of declaration an interest asks for. An interest that would
+	  add a row past it is answered with what the node holds now and its final, and
+	  is not kept: nothing declared later is pushed for it, and the refusal is
+	  counted. An interest of an id the face holds already changes no count.
+
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
 	range 1 4294967295

@@ -688,6 +688,11 @@ pub const ROUTER_MAX_QUERYABLES: usize = generated::ROUTER_MAX_QUERYABLES;
 /// as [`ROUTER_MAX_SUBSCRIBERS`] is.
 pub const ROUTER_MAX_TOKENS: usize = generated::ROUTER_MAX_TOKENS;
 
+/// Maximum number of future interests a node that routes holds for all its faces at once, one row
+/// per kind of declaration an interest asks for, held as [`ROUTER_MAX_SUBSCRIBERS`] is. Past it an
+/// interest is answered with what the node holds now and is not kept.
+pub const ROUTER_MAX_INTERESTS: usize = generated::ROUTER_MAX_INTERESTS;
+
 /// How many receive buffers the links of a session whose engine lends them from its arena share
 /// at most: a link holds one only while it holds part of a batch or something it was asked to
 /// keep, and reads into a free one otherwise, as zenoh-pico reads every peer into its transport's

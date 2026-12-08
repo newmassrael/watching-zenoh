@@ -1628,6 +1628,25 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "ROUTER_MAX_INTERESTS": {
+              "description": "The future interests a node that routes holds for all its faces at once, one row for each kind of declaration an interest asks for.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
             "RX_POOL_BUFFERS": {
               "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
               "type": "integer",
