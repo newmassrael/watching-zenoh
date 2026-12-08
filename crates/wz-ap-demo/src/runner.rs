@@ -5184,9 +5184,7 @@ async fn run_peer_until(
             AdminAnswerOutcome,
         };
         #[cfg(feature = "adminspace-router-linkstate")]
-        use wz::runtime_tokio::adminspace::{
-            answer_router_admin_query, answer_table_limits_query, AdminRouterCtx,
-        };
+        use wz::runtime_tokio::adminspace::{answer_router_admin_query, AdminRouterCtx};
         use wz::runtime_tokio::query_sink::{QueryRef, ReplyOut};
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
         let zid_hex = zid_to_zenoh_hex(&params.zid);
@@ -5304,23 +5302,16 @@ async fn run_peer_until(
             #[cfg(feature = "adminspace-router-linkstate")]
             if whatami_str != "client" {
                 let linkstate = linkstate_view.regions_text();
+                let limits = table_limits_view.planes();
                 let rctx = AdminRouterCtx {
                     zid_hex: &zid_hex,
                     whatami: whatami_str,
                     linkstate: &linkstate,
                     successors: &[],
+                    limits: &limits,
                     read: admin_read,
                 };
                 let _ = answer_router_admin_query(view, out, &rctx);
-                // A denial is the root's to report: the same permission refuses both.
-                let _ = answer_table_limits_query(
-                    view,
-                    out,
-                    &zid_hex,
-                    whatami_str,
-                    admin_read,
-                    &table_limits_view.planes(),
-                );
             }
         };
         forwarder.register_local_queryable(
@@ -7265,8 +7256,8 @@ async fn run_router_hat_until(
     #[cfg(feature = "adminspace-router-linkstate")]
     {
         use wz::runtime_tokio::adminspace::{
-            admin_queryable_key, answer_admin_query, answer_router_admin_query,
-            answer_table_limits_query, AdminAnswerCtx, AdminAnswerOutcome, AdminRouterCtx,
+            admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
+            AdminAnswerOutcome, AdminRouterCtx,
         };
         use wz::runtime_tokio::query_sink::{QueryRef, ReplyOut};
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
@@ -7448,14 +7439,17 @@ async fn run_router_hat_until(
                 );
             }
             // The ROUTER-tier legs, rendered LIVE per GET: one `linkstate/<region>`
-            // leg for each region of the router's hats, and the successor routes.
+            // leg for each region of the router's hats, the successor routes, and the planes of
+            // the router tables.
             let linkstate = linkstate_view.regions_text();
             let successors = routers_view.route_successors_hex();
+            let limits = table_limits_view.planes();
             let rctx = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami: whatami_str,
                 linkstate: &linkstate,
                 successors: &successors,
+                limits: &limits,
                 // The SAME resolved permit as the root ctx — read once above.
                 read: admin_read,
             };
@@ -7465,15 +7459,6 @@ async fn run_router_hat_until(
                     wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
-            // A denial is reported once, above: the same permission refuses both.
-            let _ = answer_table_limits_query(
-                view,
-                out,
-                &zid_hex,
-                whatami_str,
-                admin_read,
-                &table_limits_view.planes(),
-            );
         };
         forwarder.register_local_queryable(
             &queryable_key,

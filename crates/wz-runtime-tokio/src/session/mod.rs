@@ -8625,6 +8625,8 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                         whatami,
                         linkstate: &linkstate,
                         successors: &[],
+                        // A session routes through no router tables.
+                        limits: &[],
                         read,
                     },
                 );

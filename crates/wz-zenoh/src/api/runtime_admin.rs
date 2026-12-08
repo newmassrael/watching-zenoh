@@ -287,9 +287,8 @@ fn write_storage_intent(
 #[cfg(feature = "engine-tokio")]
 fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
     use wz_runtime_tokio::adminspace::{
-        admin_queryable_key, answer_admin_query, answer_router_admin_query,
-        answer_table_limits_query, AdminAnswerCtx, AdminAnswerOutcome, AdminDeclaration,
-        AdminEntityKind, AdminRouterCtx,
+        admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
+        AdminAnswerOutcome, AdminDeclaration, AdminEntityKind, AdminRouterCtx,
     };
     use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
@@ -363,29 +362,24 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                 wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
             );
         }
-        // The planes of the router tables, which a peer's node holds as a router's does. A denial
-        // is the root's to report: the same permission refuses both.
-        if let Some(node) = views.node() {
-            let _ = answer_table_limits_query(
-                view,
-                out,
-                &zid_hex,
-                whatami,
-                read,
-                &node.limits.planes(),
-            );
-        }
-        if !is_router {
-            return;
-        }
-        if let Some(node) = views.node() {
-            let successors = node.routers.route_successors_hex();
+        // A router's node and a peer's hold router tables, and answer their planes; only a
+        // router's hats hold successor routes (`zenoh/src/net/runtime/adminspace.rs` @
+        // `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`). A
+        // denial is the root's to report: the same permission refuses both.
+        if let Some(node) = views.node().filter(|_| whatami != "client") {
+            let successors = if is_router {
+                node.routers.route_successors_hex()
+            } else {
+                Vec::new()
+            };
+            let limits = node.limits.planes();
             let routes = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami,
                 // The regions' graphs are the `linkstate` queryable's, by region.
                 linkstate: &[],
                 successors: &successors,
+                limits: &limits,
                 read,
             };
             let _ = answer_router_admin_query(view, out, &routes);

@@ -1397,14 +1397,15 @@ impl DeclKind {
         }
     }
 
-    /// The plane's chunk of the key its limits are read under (`zext/limits/<plane>`).
+    /// The plane as the admin space names it (`zext/limits/<plane>`).
     #[cfg(feature = "adminspace-router-linkstate")]
-    fn plane_word(self) -> &'static str {
+    fn admin_plane(self) -> wz_admin::adminspace::AdminTablePlane {
+        use wz_admin::adminspace::AdminTablePlane;
         match self {
-            DeclKind::Subscriber => "subscriber",
-            DeclKind::Queryable => "queryable",
+            DeclKind::Subscriber => AdminTablePlane::Subscriber,
+            DeclKind::Queryable => AdminTablePlane::Queryable,
             #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => "token",
+            DeclKind::Token => AdminTablePlane::Token,
         }
     }
 
@@ -4575,7 +4576,7 @@ where
     /// Each plane as the tables stand now: the subscribers, the queryables, the liveliness tokens
     /// where the build keeps their tables, then the future interests.
     pub fn planes(&self) -> Vec<wz_admin::adminspace::AdminTableLimit> {
-        use wz_admin::adminspace::AdminTableLimit;
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
         let tables = self.tables.read();
         let declarations = [
             DeclKind::Subscriber,
@@ -4586,7 +4587,7 @@ where
         let mut planes: Vec<AdminTableLimit> = declarations
             .into_iter()
             .map(|plane| AdminTableLimit {
-                plane: plane.plane_word(),
+                plane: plane.admin_plane(),
                 limit: plane.limit_in(&self.limits).most(),
                 rows: tables.declarations_held(plane),
                 ids: Some(tables.mesh_ids.held(plane)),
@@ -4594,7 +4595,7 @@ where
             })
             .collect();
         planes.push(AdminTableLimit {
-            plane: "interest",
+            plane: AdminTablePlane::Interest,
             limit: self.limits.router_max_interests().most(),
             rows: tables.future_interests_held(),
             ids: None,
@@ -33790,7 +33791,7 @@ mod tests {
     #[cfg(feature = "adminspace-router-linkstate")]
     #[test]
     fn the_table_limits_view_reports_each_plane_as_it_stands() {
-        use wz_admin::adminspace::AdminTableLimit;
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
         let limits = declarations_limited_to(2);
         let most = subscribers_stated(&limits);
         let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
@@ -33810,15 +33811,30 @@ mod tests {
             );
         }
         let planes = view.planes();
-        let words: Vec<&str> = planes.iter().map(|plane| plane.plane).collect();
+        let kinds: Vec<AdminTablePlane> = planes.iter().map(|plane| plane.plane).collect();
         #[cfg(feature = "routing-token-tables")]
-        assert_eq!(words, ["subscriber", "queryable", "token", "interest"]);
+        assert_eq!(
+            kinds,
+            [
+                AdminTablePlane::Subscriber,
+                AdminTablePlane::Queryable,
+                AdminTablePlane::Token,
+                AdminTablePlane::Interest
+            ]
+        );
         #[cfg(not(feature = "routing-token-tables"))]
-        assert_eq!(words, ["subscriber", "queryable", "interest"]);
+        assert_eq!(
+            kinds,
+            [
+                AdminTablePlane::Subscriber,
+                AdminTablePlane::Queryable,
+                AdminTablePlane::Interest
+            ]
+        );
         assert_eq!(
             planes[0],
             AdminTableLimit {
-                plane: "subscriber",
+                plane: AdminTablePlane::Subscriber,
                 limit: Some(most),
                 rows: most,
                 ids: Some(1),
@@ -33828,7 +33844,7 @@ mod tests {
         assert_eq!(
             planes[1],
             AdminTableLimit {
-                plane: "queryable",
+                plane: AdminTablePlane::Queryable,
                 limit: limits.router_max_queryables().most(),
                 rows: 0,
                 ids: Some(0),
@@ -33838,7 +33854,7 @@ mod tests {
         assert_eq!(
             planes.last(),
             Some(&AdminTableLimit {
-                plane: "interest",
+                plane: AdminTablePlane::Interest,
                 limit: limits.router_max_interests().most(),
                 rows: 0,
                 ids: None,
@@ -33852,7 +33868,7 @@ mod tests {
     #[cfg(feature = "adminspace-router-linkstate")]
     #[test]
     fn the_table_limits_view_reports_the_future_interests() {
-        use wz_admin::adminspace::AdminTableLimit;
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
         let (limits, most) = interests_limited_to(2);
         let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
         let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
@@ -33867,7 +33883,7 @@ mod tests {
         assert_eq!(
             fwd.table_limits_view().planes().last(),
             Some(&AdminTableLimit {
-                plane: "interest",
+                plane: AdminTablePlane::Interest,
                 limit: Some(most),
                 rows: most,
                 ids: None,

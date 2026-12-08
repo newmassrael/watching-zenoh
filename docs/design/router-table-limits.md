@@ -118,9 +118,12 @@ The leg is under the root of wz's own keys (`zext`, as the surface document is),
 bounds no such table and answers no such leg. It is built under `adminspace-router-linkstate`, the
 router admin legs, off by default in the crates that carry them; the `zenoh` facade's node turns it
 on with its other router admin legs. The surface document lists the leg for a router and a peer,
-one item per plane, and a node whose session holds no router tables answers none. The
-document is read per GET from a view of the tables (`RouterTableLimitsView`), so it is what the
-tables hold when the GET arrives. The read permission refuses it as it refuses every admin leg.
+one item per plane, and a node whose session holds no router tables answers none. The legs are
+answered by the answerer of every router admin leg (`answer_router_admin_query`), from the planes
+its context carries (`AdminRouterCtx::limits`), so a host that answers the router legs cannot leave
+the planes out: one whose session holds no router tables states none. The planes are read per GET
+from a view of the tables (`RouterTableLimitsView`), so they are what the tables hold when the GET
+arrives. The read permission refuses it as it refuses every admin leg.
 
 ## 7. Units
 
