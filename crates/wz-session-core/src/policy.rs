@@ -673,6 +673,20 @@ mod tests {
             original_default("tls-empty-roots-refused", Original::ZenohC),
             None
         );
+        // zenoh-pico lets a get's held replies go unread when its deadline passes; zenoh hands
+        // them before the timeout, and zenoh-c's get is zenoh's.
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::ZenohPico),
+            Some("discard")
+        );
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("held-replies-at-deadline", Original::ZenohC),
+            None
+        );
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -766,6 +780,12 @@ mod tests {
             build
                 .select_aggregate_filter_match(own_or_build(original, AggregateFilterMatch::STATED))
                 .expect("inside the domain");
+            build
+                .select_held_replies_at_deadline(own_or_build(
+                    original,
+                    HeldRepliesAtDeadline::STATED,
+                ))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -794,6 +814,7 @@ mod tests {
                     "querier-matching-includes",
                     "declare-qos-ext",
                     "aggregate-filter-match",
+                    "held-replies-at-deadline",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
