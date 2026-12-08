@@ -11226,9 +11226,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`LinkInput::HandshakeBegun` or `HandshakeRefused`). A handshake is owed only where a send
     /// on another thread may hold the face's place (`threads`), so a build of one thread hands
     /// neither.
-    fn look_input<'p>(
+    fn look_input<#[cfg(feature = "threads")] 'p>(
         &self,
-        face: &'p DirectFace<L, C, Abi>,
+        #[cfg(feature = "threads")] face: &'p DirectFace<L, C, Abi>,
+        #[cfg(not(feature = "threads"))] face: &DirectFace<L, C, Abi>,
         core: &mut Core<L, C, Abi>,
         #[cfg(feature = "threads")] slot: &mut RowRead<L, C, Abi>,
         now_us: u64,
@@ -11265,9 +11266,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the placing owed, else taken here by a try, since a send that holds the place may wait for
     /// that lock. A try that finds the place held leaves the placing owed to the read's next look,
     /// which takes the place first (`Self::look`). On one thread the parts go in at once.
-    fn begin_handshake<'p>(
+    fn begin_handshake<#[cfg(feature = "threads")] 'p>(
         &self,
-        face: &'p DirectFace<L, C, Abi>,
+        #[cfg(feature = "threads")] face: &'p DirectFace<L, C, Abi>,
+        #[cfg(not(feature = "threads"))] face: &DirectFace<L, C, Abi>,
         half: &mut EngineHalf<L, C, Abi>,
         session: &mut SessionState<FaceRec<C, L, Abi>, Abi>,
         slot: &mut RowRead<L, C, Abi>,

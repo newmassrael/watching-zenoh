@@ -213,6 +213,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
         &mut plan,
         &crate::engine::OpenHolds {
             held: &HeldPlaces::NONE,
+            #[cfg(feature = "lookup-walk")]
+            lookup: None,
         },
     )
     .expect("the holds lay out");

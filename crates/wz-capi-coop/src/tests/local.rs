@@ -1523,13 +1523,13 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::link::RxBytes;
     use wz_shm_host::shm_buffer::IssuedBuffer;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
-    let kept: Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>> = Arc::default();
+    type Kept = Vec<(Vec<u8>, Option<RxBytes>)>;
+    let kept: Arc<Mutex<Kept>> = Arc::default();
     let into = kept.clone();
     engine
         .declare_entity_on_wire(

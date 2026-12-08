@@ -94,6 +94,9 @@ impl<E, M> From<E> for HostTlsError<E, M> {
     }
 }
 
+/// What the channel `H` refuses its material or its start with.
+type ChannelError<H> = HostTlsError<<H as HostChannel>::Error, <H as HostChannel>::Material>;
+
 /// A library a host's `tls/` link is sealed by.
 pub trait HostChannel: 'static {
     /// Why the library refused material or could not start.
@@ -114,31 +117,23 @@ pub trait HostChannel: 'static {
 
     /// The identity made from the PEM `chain` and `key`, made once for each distinct pair and
     /// lent for the program.
-    fn identity(
-        chain: &[u8],
-        key: &[u8],
-    ) -> Result<&'static Self::Identity, HostTlsError<Self::Error, Self::Material>>;
+    fn identity(chain: &[u8], key: &[u8]) -> Result<&'static Self::Identity, ChannelError<Self>>;
 
     /// The roots made from the PEM bundle `roots`, made once for each distinct bundle and lent
     /// for the program.
-    fn roots(
-        roots: &[u8],
-    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>>;
+    fn roots(roots: &[u8]) -> Result<&'static Self::Roots, ChannelError<Self>>;
 
     /// The roots a dial verifies a server against when its config names the PEM bundle `roots` and
     /// leaves a bundle that holds no certificate to the library (`CapiTlsConfig::refuse_empty_roots`
     /// off): those of [`Self::roots`], unless the library seeds a dial with public authorities and
     /// takes such a bundle for those alone, as zenoh's dial does.
-    fn dial_roots(
-        roots: &[u8],
-    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>> {
+    fn dial_roots(roots: &[u8]) -> Result<&'static Self::Roots, ChannelError<Self>> {
         Self::roots(roots)
     }
 
     /// The roots a dial verifies a server against when its config names none: `None` for a
     /// library that trusts only what a config names, so such a dial is refused.
-    fn public_roots(
-    ) -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error, Self::Material>>;
+    fn public_roots() -> Result<Option<&'static Self::Roots>, ChannelError<Self>>;
 
     /// The chain-verified policy that presents `identity` and verifies the peer against `roots`:
     /// under `mutual` both ends present a chain, and a dialer under `verify_name` checks the
@@ -150,7 +145,7 @@ pub trait HostChannel: 'static {
         roots: Option<&'static Self::Roots>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<Self::Policy, HostTlsError<Self::Error, Self::Material>>;
+    ) -> Result<Self::Policy, ChannelError<Self>>;
 
     /// State the time of a dial or an accept about to verify a chain against `roots`.
     fn state_the_time(roots: &'static Self::Roots);
@@ -190,7 +185,7 @@ pub struct HostTls<D, C, H: HostChannel = DefaultChannel> {
     own_dials: Vec<EndpointDial<D, H>>,
     /// The listener of each endpoint that stated material of its own, by the address it names:
     /// `None` when that material has no certificate chain and key.
-    own_listens: Vec<(SocketAddr, Option<OwnListen<D, C, H>>)>,
+    own_listens: Vec<AddressListen<D, C, H>>,
 }
 
 // By hand, as a derive would ask `H`, a marker no value of which is held, to be `Clone` too.
@@ -254,6 +249,13 @@ type OwnListen<D, C, H> = (
     Option<&'static <H as HostChannel>::Roots>,
 );
 
+/// The listener of the address a session's own endpoint names: `None` when its material has no
+/// certificate chain and key.
+type AddressListen<D, C, H> = (SocketAddr, Option<OwnListen<D, C, H>>);
+
+/// A dial of the channel `H` as the engine holds it, and the roots that dial verifies against.
+type HeldDial<'a, D, H> = (&'a RoleDial<D, H>, Option<RootsOf<H>>);
+
 /// Whether `config` states any material the library has to be started for.
 fn has_material(config: &CapiTlsConfig) -> bool {
     config.root_ca_pem.is_some()
@@ -262,7 +264,7 @@ fn has_material(config: &CapiTlsConfig) -> bool {
 }
 
 /// Start the library `H`, once.
-fn ensure_started<H: HostChannel>() -> Result<(), HostTlsError<H::Error, H::Material>> {
+fn ensure_started<H: HostChannel>() -> Result<(), ChannelError<H>> {
     H::start().map_err(HostTlsError::Tls)
 }
 
@@ -286,7 +288,7 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+    ) -> Result<Self, ChannelError<H>> {
         if has_material(config) {
             ensure_started::<H>()?;
         }
@@ -316,7 +318,7 @@ where
         accept_timeout_ms: u64,
         clock: &C,
         dials: bool,
-    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+    ) -> Result<Self, ChannelError<H>> {
         if has_material(config) {
             ensure_started::<H>()?;
         }
@@ -347,7 +349,7 @@ where
         tls: &SessionTls,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+    ) -> Result<Self, ChannelError<H>> {
         let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
             if has_material(&own.tls) {
@@ -381,10 +383,7 @@ where
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
-    fn dial_of(
-        inner: D,
-        config: &CapiTlsConfig,
-    ) -> Result<DialHalf<D, H>, HostTlsError<H::Error, H::Material>> {
+    fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, ChannelError<H>> {
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots the config names, or the library's own
@@ -419,7 +418,7 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Option<OwnListen<D, C, H>>, HostTlsError<H::Error, H::Material>> {
+    ) -> Result<Option<OwnListen<D, C, H>>, ChannelError<H>> {
         let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
@@ -457,10 +456,7 @@ where
     /// The dial of a link of `peer`'s endpoint and the roots it verifies against: the endpoint's
     /// own when its locator stated material, the session's otherwise, and for a dial no row of the
     /// session's holds.
-    fn material_of(
-        &self,
-        peer: DialPeer<'_>,
-    ) -> Result<(&RoleDial<D, H>, Option<RootsOf<H>>), LinkOpenError> {
+    fn material_of(&self, peer: DialPeer<'_>) -> Result<HeldDial<'_, D, H>, LinkOpenError> {
         if let Some(own) = self.own_dials.iter().find(|own| own.is_of(peer)) {
             let (dial, roots) = own.dial.as_ref().ok_or(LinkOpenError::Unsupported)?;
             return Ok((dial, Some(*roots)));

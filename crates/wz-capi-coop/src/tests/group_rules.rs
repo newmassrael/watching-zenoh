@@ -546,12 +546,13 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
         }])
     };
     // The band of the first sample member 1 hears on each key, `None` for one that carried no QoS.
-    let bands = |governs: Governs| -> Vec<(String, Option<Priority>)> {
+    type Bands = Vec<(String, Option<Priority>)>;
+    let bands = |governs: Governs| -> Bands {
         let network = Arc::new(Network::default());
         let first = member(&network, 1, None, Governs::Default);
         let second = member(&network, 2, Some(real_time()), governs);
         until_all_know_each_other(&[(&first, 1), (&second, 2)]);
-        let heard: Arc<Mutex<Vec<(String, Option<Priority>)>>> = Arc::default();
+        let heard: Arc<Mutex<Bands>> = Arc::default();
         let into = Arc::clone(&heard);
         first
             .declare_entity_on_wire(

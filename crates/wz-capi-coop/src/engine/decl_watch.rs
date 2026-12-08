@@ -1411,14 +1411,14 @@ mod tests {
         let narrowed = DeclWatchKey {
             keyexpr: Some("demo/k/*"),
         };
-        added_on(&watches, &mut app, DeclPlane::Subscribers, narrowed, keyed);
-        added(&watches, &mut app, DeclPlane::Subscribers, every);
+        added_on(watches, &mut app, DeclPlane::Subscribers, narrowed, keyed);
+        added(watches, &mut app, DeclPlane::Subscribers, every);
         for (id, keyexpr) in [(1, "demo/k/a"), (2, "other/a")] {
             watches.hear_link(|| None);
-            declared(&watches, DeclPlane::Subscribers, id, keyexpr);
-            retracted(&watches, id, keyexpr);
+            declared(watches, DeclPlane::Subscribers, id, keyexpr);
+            retracted(watches, id, keyexpr);
             watches.heard_all();
-            hand_all(&watches);
+            hand_all(watches);
         }
         assert_eq!(*lock(&keyed_log), told_of(1, "demo/k/a"));
         let every_told: Vec<String> = told_of(1, "demo/k/a")
@@ -1474,7 +1474,7 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
         let cell = {
             let table = lock(&watches.table);
             let row = table
@@ -1500,7 +1500,7 @@ mod tests {
 
         // A call that finds its watch gone hands nothing; one whose watch goes during the call
         // lets go of the sink as it returns.
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(!call.hand(lost(1)), "nothing handed back");
         assert!(lock(&log).is_empty(), "a gone watch is handed nothing");
         assert!(!call.end());
@@ -1521,7 +1521,7 @@ mod tests {
             gone: false,
             joined: false,
         };
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(!call.hand(lost(2)), "no undeclarer waits for it");
         assert_eq!(
             *lock(&went_log),
@@ -1547,7 +1547,7 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (sink, _log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
         let cell = {
             let table = lock(&watches.table);
             let row = table
@@ -1585,7 +1585,7 @@ mod tests {
             gone: false,
             joined: false,
         };
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(
             call.hand(lost(1)),
             "the caller is told the sink was handed back"
@@ -1743,7 +1743,7 @@ mod tests {
         let watches = watches_of(1);
         let mut app = SlotObserver::new();
         let (first, _first_log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, first);
+        let id = added(watches, &mut app, DeclPlane::Subscribers, first);
         let (second, log) = recording();
         let Err((refused, handed_back)) = watches.add(
             &mut app,
@@ -1768,7 +1768,7 @@ mod tests {
         );
         assert!(watches.undeclare(&mut app, id, false).is_some());
         let (third, _third_log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, third);
+        added(watches, &mut app, DeclPlane::Subscribers, third);
         assert_eq!(lock(&watches.table).watches().count(), 1);
     }
 
@@ -1892,17 +1892,17 @@ mod tests {
         let mut app = SlotObserver::new();
         let (first, first_log) = recording();
         let (second, second_log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, first);
-        added(&watches, &mut app, DeclPlane::Subscribers, second);
+        added(watches, &mut app, DeclPlane::Subscribers, first);
+        added(watches, &mut app, DeclPlane::Subscribers, second);
         assert!(!watches.owes(), "caught up on no face");
 
         watches.hear_link(|| SessionZid::new(&PEER).ok());
         let key = String::from("demo/s");
-        declared(&watches, DeclPlane::Subscribers, 4, &key);
+        declared(watches, DeclPlane::Subscribers, 4, &key);
         watches.heard_all();
         drop(key);
         assert!(watches.owes(), "held for the delivery after the record");
-        assert_eq!(hand_all(&watches), 2, "one call for each watch");
+        assert_eq!(hand_all(watches), 2, "one call for each watch");
         let expected_peer = if cfg!(feature = "remote-declaration-watch") {
             Some(&PEER[..])
         } else {
@@ -1918,9 +1918,9 @@ mod tests {
         assert_eq!(*lock(&second_log), told);
         assert!(!watches.owes());
 
-        declared(&watches, DeclPlane::Subscribers, 5, "demo/g");
+        declared(watches, DeclPlane::Subscribers, 5, "demo/g");
         assert!(!watches.owes(), "a group's event is held for no one");
-        assert_eq!(hand_all(&watches), 0);
+        assert_eq!(hand_all(watches), 0);
     }
 
     /// A link's frame reads no peer while no watch is declared, and what it tells is held for no
@@ -1929,10 +1929,10 @@ mod tests {
     fn a_frame_no_watch_hears_reads_no_peer_and_holds_nothing_for_the_read() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         watches.hear_link(|| panic!("no watch, so no peer is read"));
-        undeclared(&watches, 1);
+        undeclared(watches, 1);
         watches.heard_all();
         assert!(!watches.owes());
-        assert_eq!(hand_all(&watches), 0);
+        assert_eq!(hand_all(watches), 0);
     }
 
     /// An event past the room is counted as lost for each watch it reaches, and the loss is told
@@ -1947,7 +1947,7 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        added(watches, &mut app, DeclPlane::Subscribers, sink);
         let undeclared_as = |id| {
             printed(DeclWatchEvent::Undeclared {
                 id,
@@ -1958,14 +1958,14 @@ mod tests {
         let past = u64::try_from(HEARD_EVENTS.saturating_add(1)).expect("a small count");
         watches.hear_link(|| None);
         for id in 1..=past {
-            undeclared(&watches, id);
+            undeclared(watches, id);
         }
         watches.heard_all();
-        assert_eq!(hand_all(&watches), HEARD_EVENTS.saturating_add(1));
+        assert_eq!(hand_all(watches), HEARD_EVENTS.saturating_add(1));
         watches.hear_link(|| None);
-        undeclared(&watches, 99);
+        undeclared(watches, 99);
         watches.heard_all();
-        assert_eq!(hand_all(&watches), 1);
+        assert_eq!(hand_all(watches), 1);
         let mut expected: Vec<String> = (1..past).map(undeclared_as).collect();
         expected.push(printed(DeclWatchEvent::Lost { count: 1 }));
         expected.push(undeclared_as(99));
@@ -1979,12 +1979,12 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        added(watches, &mut app, DeclPlane::Subscribers, sink);
         watches.hear_link(|| None);
         let long = "k".repeat(caps::MAX_KEYEXPR_BYTES.saturating_add(1));
-        declared(&watches, DeclPlane::Subscribers, 1, &long);
+        declared(watches, DeclPlane::Subscribers, 1, &long);
         watches.heard_all();
-        assert_eq!(hand_all(&watches), 1);
+        assert_eq!(hand_all(watches), 1);
         assert_eq!(*lock(&log), [printed(DeclWatchEvent::Lost { count: 1 })]);
     }
 
@@ -1996,10 +1996,10 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (first, first_log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, first);
+        added(watches, &mut app, DeclPlane::Subscribers, first);
         watches.hear_link(|| None);
-        undeclared(&watches, 1);
-        undeclared(&watches, 2);
+        undeclared(watches, 1);
+        undeclared(watches, 2);
         watches.heard_all();
         let mut told = Told::default();
         let call = watches
@@ -2020,17 +2020,13 @@ mod tests {
             "a room handed out refuses no watch"
         );
         call.end();
-        assert_eq!(
-            hand_all(&watches),
-            1,
-            "the second event, to the first watch"
-        );
+        assert_eq!(hand_all(watches), 1, "the second event, to the first watch");
         assert!(!watches.owes(), "the late watch is caught up on no face");
 
         watches.hear_link(|| None);
-        undeclared(&watches, 3);
+        undeclared(watches, 3);
         watches.heard_all();
-        assert_eq!(hand_all(&watches), 2);
+        assert_eq!(hand_all(watches), 2);
         let undeclared_as = |id| {
             printed(DeclWatchEvent::Undeclared {
                 id,
@@ -2056,25 +2052,25 @@ mod tests {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
         watches.hear_link(|| None);
-        undeclared(&watches, 9);
+        undeclared(watches, 9);
         watches.heard_all();
         assert!(watches
             .undeclare(&mut app, id, false)
             .is_some_and(|gone| gone.sink.is_some()));
-        assert_eq!(hand_all(&watches), 0);
+        assert_eq!(hand_all(watches), 0);
         assert!(lock(&log).is_empty());
         assert_eq!(Arc::strong_count(&log), 1, "the sink was let go of");
         assert!(!watches.owes());
 
         let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        added(watches, &mut app, DeclPlane::Subscribers, sink);
         watches.hear_link(|| None);
-        undeclared(&watches, 3);
+        undeclared(watches, 3);
         assert_eq!(watches.close(false).count(), 1);
         assert!(!watches.owes(), "the close let go of what the room held");
-        assert_eq!(hand_all(&watches), 0);
+        assert_eq!(hand_all(watches), 0);
         assert!(lock(&log).is_empty());
     }
 }
