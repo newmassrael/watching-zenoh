@@ -422,11 +422,13 @@ enum Round {
     LinkRedial,
     BehavedLinkExpire,
     BehavedLinkRedial,
+    Scout,
+    BehavedScout,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 84] = [
+    const ALL: [Round; 86] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -511,6 +513,8 @@ impl Round {
         Round::LinkRedial,
         Round::BehavedLinkExpire,
         Round::BehavedLinkRedial,
+        Round::Scout,
+        Round::BehavedScout,
     ];
 
     /// The stage whose pair the round calls through.
@@ -559,6 +563,7 @@ impl Round {
             Round::LinkTls => Stage::Tls,
             Round::LeaseExpiryClose | Round::LinkRedial => Stage::LeaseExpiry,
             Round::BehavedLinkExpire | Round::BehavedLinkRedial => Stage::BehavedLeaseExpiry,
+            Round::Scout | Round::BehavedScout => Stage::Scout,
             Round::ConfigE2e => Stage::E2eDocument,
             Round::BehavedPut
             | Round::BehavedPutDroppable
@@ -661,6 +666,8 @@ impl Round {
                 feature = "config-policy"
             )),
             Round::ConfigE2e => cfg!(feature = "config-e2e"),
+            Round::Scout => cfg!(feature = "scout"),
+            Round::BehavedScout => cfg!(all(feature = "scout", feature = "config-policy")),
             Round::BehavedPut
             | Round::BehavedPutDroppable
             | Round::BehavedFragments
@@ -706,7 +713,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 92] = [
+const FAMILIES: [(&str, Round, Part); 94] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -874,6 +881,10 @@ const FAMILIES: [(&str, Round, Part); 92] = [
         Round::BehavedLinkRedial,
         Part::All,
     ),
+    // A scout a program asks for beside its sessions: its window's sockets opened, its Scout sent,
+    // what the window reads judged, and the sockets closed.
+    ("scout", Round::Scout, Part::All),
+    ("behaviours-scout", Round::BehavedScout, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -2968,6 +2979,144 @@ unsafe fn config_document() {
     z_config_drop(z_config_move(&mut config));
 }
 
+/// The budget of each round's scouting window: short, as a round waits for no one's answer.
+#[cfg(feature = "scout")]
+const SCOUT_BUDGET_MS: u32 = 5;
+
+/// A Hello's callback that keeps nothing of it.
+#[cfg(feature = "scout")]
+unsafe extern "C" fn hello_seen(
+    _hello: *mut wz_capi_pico::scout::z_loaned_hello_t,
+    _context: *mut std::ffi::c_void,
+) {
+}
+
+/// The scouting group of the scout stage, one no other test scouts on.
+#[cfg(feature = "scout")]
+const SCOUT_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(224, 0, 0, 239);
+
+/// What the probe of [`ScoutGroup::open`] sends, which no Scout begins with.
+#[cfg(feature = "scout")]
+const SCOUT_PROBE: &[u8] = b"\0wz-probe";
+
+/// The group the scout stage's scouts ask, on a port of its own and by the loopback interface,
+/// so a scout reaches the stage's socket whatever route the host gives the group, and the socket
+/// joined to it there, which reads what each scout sent.
+#[cfg(feature = "scout")]
+struct ScoutGroup {
+    socket: std::net::UdpSocket,
+    locator: std::ffi::CString,
+}
+
+#[cfg(feature = "scout")]
+impl ScoutGroup {
+    /// The group's socket, joined on the loopback interface. A datagram sent to the group by the
+    /// loopback interface must reach it first: a host whose loopback carries no multicast cannot
+    /// hold what the stage reads, and is refused by name rather than read as a scout that took
+    /// nothing because it asked nobody.
+    fn open() -> Self {
+        use std::net::{Ipv4Addr, UdpSocket};
+        use std::time::Duration;
+        let port = wz_host_test_support::free_port();
+        let socket =
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
+        socket
+            .join_multicast_v4(&SCOUT_GROUP, &Ipv4Addr::LOCALHOST)
+            .expect("the group is joined on the loopback interface");
+        let probe =
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("the probe binds the loopback");
+        probe
+            .send_to(SCOUT_PROBE, (SCOUT_GROUP, port))
+            .expect("the probe is sent");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a read timeout");
+        let mut buffer = [0u8; 16];
+        let carried = socket
+            .recv_from(&mut buffer)
+            .is_ok_and(|(read, _)| buffer.get(..read) == Some(SCOUT_PROBE));
+        assert!(
+            carried,
+            "NOT-MEASURED: this host's loopback interface carries no multicast to a socket joined \
+             on it, so the scout stage cannot be read here"
+        );
+        socket
+            .set_nonblocking(true)
+            .expect("the group's socket reads without waiting");
+        // Named by its address, which the scout reads before an interface's name, so the stage
+        // asks by the loopback whatever the host calls it.
+        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface=127.0.0.1"))
+            .expect("a locator");
+        Self { socket, locator }
+    }
+
+    /// One scout of a config `shape` states, asking this group: a window of `SCOUT_BUDGET_MS`,
+    /// every Hello it reads handed to a callback that keeps nothing, as a program scouts beside
+    /// its sessions.
+    unsafe fn scout(&self, shape: pipe_pair::Shape) {
+        use wz_capi_pico::scout::Z_CONFIG_MULTICAST_LOCATOR_KEY;
+        use wz_capi_pico::{
+            z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert,
+        };
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        shape(&mut config);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut config),
+                Z_CONFIG_MULTICAST_LOCATOR_KEY,
+                self.locator.as_ptr()
+            ),
+            Z_OK
+        );
+        scout_window(config);
+    }
+
+    /// Whether the scouts reached the group: the stage's socket read at least one datagram that
+    /// is not its probe, so the windows the stage counted asked by the loopback.
+    fn close(self) -> (bool, bool) {
+        let mut buffer = [0u8; 256];
+        let mut scouts = 0usize;
+        while let Ok((read, _)) = self.socket.recv_from(&mut buffer) {
+            if buffer.get(..read) != Some(SCOUT_PROBE) {
+                scouts += 1;
+            }
+        }
+        assert!(
+            scouts > 0,
+            "the stage's scouts reached its group by the loopback"
+        );
+        (true, true)
+    }
+}
+
+/// One scout window over `config`, which it consumes.
+#[cfg(feature = "scout")]
+unsafe fn scout_window(mut config: wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::scout::{
+        z_closure_hello, z_closure_hello_move, z_owned_closure_hello_t, z_scout,
+        z_scout_options_default, z_scout_options_t,
+    };
+    use wz_capi_pico::z_config_move;
+    let mut closure: z_owned_closure_hello_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_hello(&mut closure, Some(hello_seen), None, std::ptr::null_mut()),
+        Z_OK
+    );
+    let mut options: z_scout_options_t = std::mem::zeroed();
+    z_scout_options_default(&mut options);
+    options.timeout_ms = SCOUT_BUDGET_MS;
+    assert_eq!(
+        z_scout(
+            z_config_move(&mut config),
+            z_closure_hello_move(&mut closure),
+            &options
+        ),
+        Z_OK,
+        "a scout runs its window"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // The doors of the wz extensions a program calls on open sessions, beside the bench's.
 
@@ -4153,11 +4302,13 @@ enum Stage {
     /// The lease expiry stage's pair, its sessions opened with every behaviour on as
     /// `Behaviours`'s are.
     BehavedLeaseExpiry,
+    /// No pair: the scouts a program asks for with no session.
+    Scout,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 18] = [
+    const ALL: [Stage; 19] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -4176,6 +4327,7 @@ impl Stage {
         Stage::E2eDocument,
         Stage::Behaviours,
         Stage::BehavedLeaseExpiry,
+        Stage::Scout,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4365,6 +4517,16 @@ impl Stage {
                     None
                 }
             }
+            Stage::Scout => {
+                #[cfg(feature = "scout")]
+                {
+                    Some(Open::Scout(ScoutGroup::open()))
+                }
+                #[cfg(not(feature = "scout"))]
+                {
+                    None
+                }
+            }
             Stage::BehavedLeaseExpiry => {
                 #[cfg(all(
                     feature = "lease-expiry-close",
@@ -4443,6 +4605,10 @@ enum Open {
     /// Boxed, as the bench is.
     #[cfg(feature = "config-policy")]
     Behaviours(Box<Bench>),
+    /// No pair: each round's scout takes a config of its own, and asks the group the stage
+    /// listens on.
+    #[cfg(feature = "scout")]
+    Scout(ScoutGroup),
 }
 
 impl Open {
@@ -4495,6 +4661,15 @@ impl Open {
             Open::E2eDocument(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "config-policy")]
             Open::Behaviours(bench) => bench.run(round),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => match round {
+                Round::Scout => group.scout(pipe_pair::unshaped),
+                Round::BehavedScout => {
+                    #[cfg(feature = "config-policy")]
+                    group.scout(behaved_config);
+                }
+                other => unreachable!("{other:?} runs on its own stage's pair"),
+            },
         }
     }
 
@@ -4563,6 +4738,8 @@ impl Open {
             Open::E2eDocument(pair) => pair.close(),
             #[cfg(feature = "config-policy")]
             Open::Behaviours(bench) => bench.close(),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => group.close(),
         }
     }
 }
