@@ -3000,7 +3000,9 @@ perf_build() {
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The
 # cells can be narrowed with PICO_CMP_PERF_TRANSPORTS, PICO_CMP_PERF_BATCHING and PICO_CMP_PERF_WORKLOADS (comma
-# lists of perf_matrix.py's words); the pinning is parity's (pin_sides above). The
+# lists of perf_matrix.py's words), and a cell's length set with PICO_CMP_PERF_WARMUP_MS and PICO_CMP_PERF_WINDOW_S
+# (perf_matrix.py's own when unset; changed only on a `perf_matrix.py lengths` reading that moves no verdict); the
+# pinning is parity's (pin_sides above). The
 # exit is the gate's (docs/pico-perf-matrix.md section 5): 0 every row held, 1 a row failed, 2 an input refused,
 # 3 nothing failed but a row, or arm X when the environment names it, was not measured; a run that did not
 # finish exits as before, 2 when it measured nothing.
@@ -3016,7 +3018,9 @@ perf_matrix() {
         --sizes "$sizes" --transports "${PICO_CMP_PERF_TRANSPORTS:-tcp,udp,multicast,program}" \
         --batching "${PICO_CMP_PERF_BATCHING:-off,on}" --workloads "${PICO_CMP_PERF_WORKLOADS:-rtt,thr}" \
         --client-cpus "$client_cpus" --server-cpus "$server_cpus" \
-        --pings "${PICO_CMP_PINGS:-20000}" --reference-record "$dir/reference.json" ${external_args[@]+"${external_args[@]}"}
+        --pings "${PICO_CMP_PINGS:-20000}" ${PICO_CMP_PERF_WARMUP_MS:+--warmup-ms "$PICO_CMP_PERF_WARMUP_MS"} \
+        ${PICO_CMP_PERF_WINDOW_S:+--window-s "$PICO_CMP_PERF_WINDOW_S"} --reference-record "$dir/reference.json" \
+        ${external_args[@]+"${external_args[@]}"}
     rc=$?
     if [ -f "$run/report.txt" ]; then
         cat "$run/report.txt"
