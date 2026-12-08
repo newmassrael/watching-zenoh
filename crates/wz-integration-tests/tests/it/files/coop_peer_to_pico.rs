@@ -17,7 +17,10 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wz_host_test_support::free_port;
-use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
+use wz_integration_tests::common::{
+    read_captured, spawn_counting_relay, zenoh_pico_cli_binary, ChildGuard, CountingRelay,
+    RelayFault,
+};
 use zenoh::pubsub::Publisher;
 use zenoh::query::Querier;
 use zenoh::{Config, Session, Wait};
@@ -120,6 +123,18 @@ pub(super) fn listening_peer_stating(more: &str) -> (Session, String) {
     .expect("a configuration zenoh reads");
     let peer = zenoh::open(config).wait().expect("the wz peer opens");
     (peer, endpoint)
+}
+
+/// A [`spawn_counting_relay`] in front of the peer listening at `endpoint`, counting the batches
+/// that open with `counted_mid`, and the endpoint a client dials to reach the peer through it.
+pub(super) fn relay_in_front_of(endpoint: &str, counted_mid: u8) -> (CountingRelay, String) {
+    let port = endpoint
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse().ok())
+        .expect("the peer listens at a tcp/<address>:<port> endpoint");
+    let relay = spawn_counting_relay(port, counted_mid, RelayFault::None);
+    let through = format!("tcp/127.0.0.1:{}", relay.port());
+    (relay, through)
 }
 
 /// The pico example `program` on `key`, dialled into `endpoint` as a client, started again
