@@ -291,7 +291,7 @@ pub fn recorded(corpus: &Corpus, layer: &str) -> Result<BTreeSet<String>, Fatal>
 }
 
 /// The names the test records of some layers hold (`recorded`, over each layer).
-pub type RecordedNames = dyn Fn(&[String]) -> Result<BTreeSet<String>, Fatal>;
+pub type RecordedNames<'a> = dyn Fn(&[String]) -> Result<BTreeSet<String>, Fatal> + 'a;
 
 /// How many of a record's names are tests of the integration test file `stem`.
 pub fn file_tests(stem: &str, names: &BTreeSet<String>) -> usize {
@@ -317,7 +317,7 @@ pub fn read_suite(
     lanes: &Lanes,
     upstream: Option<&[String]>,
     private: &BTreeSet<String>,
-    recorded: &RecordedNames,
+    recorded: &RecordedNames<'_>,
 ) -> Result<SuiteReading, Fatal> {
     let mut runs: BTreeSet<String> = BTreeSet::new();
     let mut control: BTreeSet<String> = BTreeSet::new();
