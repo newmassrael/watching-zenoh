@@ -1018,11 +1018,9 @@ def strip_comments(text: str) -> str:
                     if text[i] == "\n":
                         out.append("\n")
                     i += 1
-        elif c == "r" and re.match(r'r#*"', text[i:]) and not (i and (text[i - 1].isalnum() or text[i - 1] == "_")):
-            m = re.match(r'r(#*)"', text[i:])
-            assert m is not None
+        elif c == "r" and (m := _RAW_START.match(text, i)) and not (i and (text[i - 1].isalnum() or text[i - 1] == "_")):
             end = '"' + m.group(1)
-            j = text.find(end, i + len(m.group(0)))
+            j = text.find(end, m.end())
             j = n if j < 0 else j + len(end)
             out.append(re.sub(r"[^\n]", "", text[i:j]))
             i = j
@@ -1050,6 +1048,9 @@ def strip_comments(text: str) -> str:
 
 
 _ATTR_START = re.compile(r"#\s*!?\s*\[")
+# A raw string's opening, matched in place: a match of the text's rest, sliced off at every
+# `r`, copies that rest each time and makes the scan quadratic in the file.
+_RAW_START = re.compile(r'r(#*)"')
 
 
 def read_attr(text: str, i: int) -> tuple[str, bool, int]:
