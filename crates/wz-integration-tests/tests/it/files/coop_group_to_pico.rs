@@ -6,9 +6,9 @@
 //! a zenoh-pico example program run as a peer on the same group.
 //!
 //! Both upstreams admit a member from its JOIN only when its protocol version, its two
-//! resolutions and its batch size are their own (zenoh-pico
-//! `src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`). The wz
-//! member states pico's multicast batch, since zenoh's default on a group (8,192) is not pico's
+//! resolutions and its batch size are their own
+//! (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`).
+//! The wz member states pico's multicast batch, since zenoh's default on a group (8,192) is not pico's
 //! (2,048); the resolutions are zenoh's defaults, which are pico's.
 //!
 //! Multicast routing depends on the host, so these legs are `#[ignore]` and run in Layer M.

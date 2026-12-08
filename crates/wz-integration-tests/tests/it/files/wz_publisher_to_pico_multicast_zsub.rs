@@ -12,9 +12,10 @@
 //! ## JOIN admission is proven by the delivery
 //!
 //! zenoh-pico drops a `T_MID_FRAME` from a member it has not first admitted from a JOIN whose
-//! version, resolutions and batch size are its own (`vendor/zenoh-pico/src/transport/multicast/rx.c`
-//! @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`), so pico's received line is itself the proof
-//! that pico parsed and admitted wz's JOIN (`coop_group_to_pico` states the batch it needs).
+//! version, resolutions and batch size are its own
+//! (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`),
+//! so pico's received line is itself the proof that pico parsed and admitted wz's JOIN
+//! (`coop_group_to_pico` states the batch it needs).
 //!
 //! ## Why the put is made again
 //!
