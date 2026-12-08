@@ -397,7 +397,9 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # prints the locators its ports got (`info().locators()`, upstream's `unstable`), so a port the
 # document leaves to the host is named on its READY line. zenoh-ext's advanced entities are what
 # the `advanced_publish` and `advanced_subscribe` roles declare on that engine; a build without
-# `advanced` refuses both roles and calls none of the crate.
+# `advanced` refuses both roles and calls none of the crate. `--storage-host` on that engine hosts
+# the storage manager as a plugin of its node (`coop_storage_host`, `wz/zenoh-storage-host`); with
+# `storage-backend-filesystem` its `--storage-host-dir` roots the filesystem volume.
 #
 # Held back from `preset-ap-full`: that preset's `wz/api-compat-rust` asks the zenoh crate for its
 # default engine, the tokio one, a build with both runs the tokio engine, and the run refuses the
@@ -406,6 +408,7 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 engine-coop = [
     "wz/zenoh-engine-coop",
     "wz/zenoh-ext-advanced",
+    "wz/zenoh-storage-host",
     "wz/zenoh-unstable",
     "wz-ap-demo-app?/session",
 ]
