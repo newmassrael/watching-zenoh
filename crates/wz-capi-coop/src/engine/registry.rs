@@ -3753,6 +3753,8 @@ mod tests {
     /// Every face keeps the keys of what its peer declares in the session's key arena and its rows
     /// in the session's pools, and a face that goes gives back exactly its rows. A subscriber each
     /// face's peer declares is held and matched, its key a block of the one arena, nothing refused.
+    /// Each face's key is a text of its own: the arena keeps one block for each text, whichever
+    /// faces declare it.
     /// Turned red by a set whose key arena names no pool of the session's or by a face
     /// whose rows stay in the pool after it went.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -3768,9 +3770,13 @@ mod tests {
         faces
             .add(held.state.faces.maker_mut(), 6)
             .expect("a free place");
-        let key = "demo/declared/k";
-        let block = block_bytes(key.len()).expect("a short key");
-        for (held_before, id) in [DIAL_FACE, 5, 6].into_iter().enumerate() {
+        let keys = [
+            (DIAL_FACE, "demo/declared/a"),
+            (5, "demo/declared/b"),
+            (6, "demo/declared/c"),
+        ];
+        let block = block_bytes(keys[0].1.len()).expect("a short key");
+        for (held_before, (id, key)) in keys.into_iter().enumerate() {
             declare_on(&mut held.state.app, faces.of(id), 1, key);
             let peer = &faces.of(id).peer;
             assert!(
@@ -3802,7 +3808,11 @@ mod tests {
             2,
             "the face that went gave back its row alone"
         );
-        assert_eq!(held.state.keys.counts().used, 2 * block);
+        assert_eq!(
+            held.state.keys.counts().used,
+            2 * block,
+            "the face that went gave back the block of its key alone"
+        );
         drop(faces);
         assert_eq!(used(held.state.faces.maker()), 0);
     }
