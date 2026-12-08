@@ -297,9 +297,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         shape, want,
         "G(t) is the dispatch table's lanes, each unit named by its id"
     );
-    // Red if a python argv list of constants, or one that reads the graph, is called opaque, or
-    // one whose package is computed is not, or if the computed build of a module G's script
-    // imports and never calls makes G opaque.
+    // Red if a python argv list, of constants or not, or one that reads the graph, is called
+    // opaque, or a shell call whose package is computed is not, or if the computed build of a
+    // module G's script imports and never calls makes G opaque.
     let opaque: Vec<String> = got
         .iter()
         .filter(|u| u.get("opaque") == Some(&J::Bool(true)))
@@ -307,11 +307,37 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .collect();
     assert_eq!(
         opaque,
-        ["O", "P"],
-        "only the lanes whose packages are computed are opaque"
+        ["O"],
+        "only the lane whose shell call's packages are computed is opaque"
+    );
+    let ctx = dg.context(&first, None).expect("the context");
+    let computed_p = dg.analyse(&ctx, "P", None).expect("an analysis");
+    let built: BTreeMap<String, BTreeSet<String>> = computed_p
+        .why
+        .builds
+        .iter()
+        .map(|(root, keys)| (root.clone(), keys.iter().cloned().collect()))
+        .collect();
+    let every: BTreeMap<String, BTreeSet<String>> = ctx
+        .base
+        .spaces
+        .iter()
+        .map(|(root, ws)| (root.clone(), ws.members.iter().cloned().collect()))
+        .collect();
+    // Red if an argv list whose package is computed builds less than every package of every
+    // workspace and every submodule: a change of a package it may build would keep its verdict.
+    assert!(
+        built == every
+            && ctx
+                .base
+                .gitlinks
+                .keys()
+                .all(|link| computed_p.links.contains_key(link)),
+        "an argv list whose package is computed builds every package and submodule of the tree: \
+         {:?}",
+        computed_p.why
     );
     // Red if `resolve_call` stops normalising the crates/-relative manifest it tries.
-    let ctx = dg.context(&first, None).expect("the context");
     let call = Call {
         sub: "test".into(),
         packages: vec![],
@@ -537,7 +563,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         out.sort();
         out
     };
-    // O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+    // O is opaque and A reads the whole file (below): an edit of run-ci.sh moves both.
     let shared_text = runci_text
         .replace(
             "_fixture_helper() {",
@@ -557,7 +583,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     // Red if `function_closure` stops following a call, or follows one no lane makes.
     assert!(
         shared_text.matches("_fixture_shared").count() == 3
-            && movers(&mut dg, &shared) == ["A", "B", "C", "O", "P"],
+            && movers(&mut dg, &shared) == ["A", "B", "C", "O"],
         "a helper two lanes call moves exactly those two of the lanes that run definitions: {:?}",
         movers(&mut dg, &shared)
     );
@@ -573,7 +599,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a record");
     assert!(
         own_text != shared_text
-            && movers(&mut dg, &own) == ["A", "O", "P", "W"]
+            && movers(&mut dg, &own) == ["A", "O", "W"]
             && runci_of(&own_w).get("unit").and_then(J::as_str) == Some("definitions"),
         "a lane's own function moves that lane alone of the lanes that run definitions: {:?}",
         movers(&mut dg, &own)
@@ -823,7 +849,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let sel = dg
         .select(&data.0, &data.1, Some(reader), &tables)
         .expect("a selection");
-    assert_eq!(sel, ["G", "O", "P"], "select is digest inequality");
+    assert_eq!(sel, ["G", "O"], "select is digest inequality");
 
     // A base with no declaration at all, and a head that adds it and moves one source.
     let bare = h.step(&[(lane_decl::DECL_PATH, None)], &[]);
@@ -884,7 +910,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .expect("a selection");
     assert_eq!(
         sel,
-        ["G", "O", "P"],
+        ["G", "O"],
         "a lane whose entry differs between the base and the head is selected"
     );
     let no_r = DECL_FIXTURE.replace(
@@ -897,7 +923,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         .select(&whole.0, &whole.1, Some(reader), &tables)
         .expect("a selection");
     assert!(
-        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O", "P"],
+        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O"],
         "a lane the base's declaration has no entry for is read with the head's: {sel:?}"
     );
     let undeclared_runci = RUNCI_FIXTURE.to_string() + "run_layer X layer_c_app || overall=1\n";
@@ -1581,12 +1607,22 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
                 .explain(&base, &head, id, Some(reader))
                 .expect("an explanation");
             // That the dispatch script is an input whole says what the unit reads, not what moved:
-            // a change of the script would be a file changed.
+            // a change of the script would be a file changed. So does an opaque unit's reading of
+            // the whole tree, when what makes it opaque is a lane of the dispatch script it runs,
+            // which no reading of the tree bounds; any other reason is a finding.
             let whole = format!("  {RUNCI} is an input whole: ");
+            let runs_a_lane = |l: &str| {
+                (l.starts_with("  opaque at ") || l.starts_with("  opaque (")) && {
+                    let reasons = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    reasons
+                        .split("; ")
+                        .all(|r| r.ends_with("runs another lane of run-ci.sh"))
+                }
+            };
             let moved: Vec<&str> = why
                 .lines()
                 .skip(1)
-                .filter(|l| !l.starts_with(&whole) && !l.starts_with("    "))
+                .filter(|l| !l.starts_with(&whole) && !l.starts_with("    ") && !runs_a_lane(l))
                 .collect();
             let through = moved.iter().all(|l| {
                 l.starts_with("  files changed (") && {

@@ -820,6 +820,27 @@ struct Reach {
     via: IndexMap<String, String>,
 }
 
+/// `_every_package`: what a cargo call whose words do not say what it builds can build, run
+/// from any directory: every member of every workspace with a lock, whose closures hold what else
+/// of the tree a package reaches, and every submodule, where a manifest a computed word names may
+/// be. ((the workspace, package key) pairs, the submodule gitlinks).
+fn every_package(b: &Base) -> (Vec<(String, String)>, Vec<String>) {
+    let mut roots: Vec<&String> = b.spaces.keys().collect();
+    roots.sort();
+    let pairs = roots
+        .into_iter()
+        .flat_map(|root| {
+            b.spaces[root]
+                .members
+                .iter()
+                .map(move |key| (root.clone(), key.clone()))
+        })
+        .collect();
+    let mut links: Vec<String> = b.gitlinks.keys().cloned().collect();
+    links.sort();
+    (pairs, links)
+}
+
 fn record_builds(got: Vec<(String, String)>, builds: &mut IndexMap<String, BTreeSet<String>>) {
     for (root, key) in got {
         builds.entry(root).or_default().insert(key);
@@ -1378,7 +1399,6 @@ impl Digester {
                         "{where_} does not parse as python, so what it spawns is unknown"
                     )),
                     Some(refs) => {
-                        let mut spawned: BTreeSet<String> = BTreeSet::new();
                         for (sub, words) in &refs.cargo {
                             if CARGO_READS.contains(&sub.as_str()) {
                                 r.reads_graph = true;
@@ -1388,7 +1408,9 @@ impl Digester {
                             if CARGO_ASKS.contains(&sub.as_str()) {
                                 continue;
                             }
-                            // A list of constants is the shell call it spells; its cwd is unknown.
+                            // The words of a list that say what it builds are the shell call they
+                            // spell, in a directory this reader does not see; a call they leave open
+                            // builds what any call of cargo in the tree can (`every_package`).
                             let plain = sub != "?"
                                 && words.as_ref().is_some_and(|ws| {
                                     ws.iter().all(|w| plain_word_re().fullmatch(w).is_some())
@@ -1401,26 +1423,29 @@ impl Digester {
                             } else {
                                 vec![]
                             };
-                            if calls.is_empty() {
-                                spawned.insert(sub.clone());
+                            let resolved = calls
+                                .iter()
+                                .map(|call| resolve_call(b, call))
+                                .collect::<Result<Vec<_>, Error>>()?;
+                            let (pairs, built_links) = if !calls.is_empty()
+                                && resolved.iter().all(|(_, _, why)| why.is_empty())
+                            {
+                                resolved.into_iter().fold(
+                                    (vec![], vec![]),
+                                    |(mut p, mut l), (got, links, _)| {
+                                        p.extend(got);
+                                        l.extend(links);
+                                        (p, l)
+                                    },
+                                )
+                            } else {
+                                every_package(b)
+                            };
+                            record_builds(pairs, &mut r.builds);
+                            for link in built_links {
+                                let c = gitlinks[&link].clone();
+                                r.links.insert(link, c);
                             }
-                            for call in &calls {
-                                let (got, call_links, why) = resolve_call(b, call)?;
-                                record_builds(got, &mut r.builds);
-                                for link in call_links {
-                                    let c = gitlinks[&link].clone();
-                                    r.links.insert(link, c);
-                                }
-                                if !why.is_empty() {
-                                    spawned.insert(sub.clone());
-                                }
-                            }
-                        }
-                        if !spawned.is_empty() {
-                            r.unresolved.push(format!(
-                                "{where_} spawns cargo {} from an argv list",
-                                spawned.into_iter().collect::<Vec<_>>().join(", ")
-                            ));
                         }
                         if refs.runs_lane {
                             r.unresolved

@@ -118,8 +118,9 @@ pub struct PyRefs {
     pub imports: Vec<String>,
     /// (a path-like string of its code, whether the line it is on starts a program)
     pub found: Vec<(String, bool)>,
-    /// each argv list that starts with "cargo": its subcommand ("?" when computed), and every
-    /// word after "cargo" when each is a constant
+    /// each argv list that starts with "cargo": its subcommand ("?" when computed), and the words
+    /// after "cargo" that say what it builds, or None when a computed word may say it
+    /// ([`cargo_argv`])
     pub cargo: Vec<(String, Option<Vec<String>>)>,
     /// an argv list naming run-ci.sh and --layer
     pub runs_lane: bool,
@@ -227,9 +228,39 @@ fn word(t: &Tree, e: Id, consts: &IndexMap<String, String>) -> Option<String> {
     t.name_id(e).and_then(|n| consts.get(n)).cloned()
 }
 
-/// `_cargo_argv`: (the subcommand, the words after "cargo" when all are constants) of a list
-/// whose first string literal is "cargo"; the list is an argv only where its value can reach a
-/// call (`Flow`).
+/// `_CARGO_HOW`: options of a cargo call whose value says how the call builds and not what: a
+/// computed value of one leaves the packages the call's other words name.
+pub const CARGO_HOW: &[&str] = &[
+    "--features",
+    "-F",
+    "--target",
+    "--target-dir",
+    "--profile",
+    "--message-format",
+    "--color",
+    "-j",
+    "--jobs",
+    "--bin",
+    "--example",
+    "--test",
+    "--bench",
+];
+
+/// `_leading`: the literal text an f-string starts with, or None for anything else.
+fn leading(t: &Tree, e: Id) -> Option<&str> {
+    match t.kind(e) {
+        K::JoinedStr(values) => values.first().and_then(|&v| t.const_str(v)),
+        _ => None,
+    }
+}
+
+/// `_cargo_argv`: (the subcommand, the words after "cargo" that say what the call builds, or
+/// None when a computed word may say it) of a list whose first string literal is "cargo"; the
+/// list is an argv only where its value can reach a call (`Flow`). A computed word is left out
+/// where what cargo builds does not depend on it: a toolchain before the subcommand, the value of
+/// an option of [`CARGO_HOW`] (left out with its option), such an option and its value in one
+/// word, or a word after `--`, which the program built is given. Anywhere else it may be any
+/// option, a package or a manifest among them, and so may anything before "cargo".
 pub fn cargo_argv(
     t: &Tree,
     elts: &[Id],
@@ -239,31 +270,45 @@ pub fn cargo_argv(
     if t.const_str(elts[first]) != Some("cargo") {
         return None;
     }
-    let rest: Vec<Option<String>> = elts[first + 1..]
-        .iter()
-        .map(|&e| word(t, e, consts))
-        .collect();
-    let words: Vec<String> = rest.iter().flatten().cloned().collect();
-    let constant = first == 0 && words.len() == rest.len();
+    let tail = &elts[first + 1..];
+    let rest: Vec<Option<String>> = tail.iter().map(|&e| word(t, e, consts)).collect();
     let mut sub = "?".to_string();
-    for (&e, w) in elts[first + 1..].iter().zip(&rest) {
+    for (&e, w) in tail.iter().zip(&rest) {
         if let Some(w) = w {
             if w.starts_with('+') {
                 continue;
             }
             sub = w.clone();
-        } else if let K::JoinedStr(values) = t.kind(e) {
-            if values
-                .first()
-                .and_then(|&v| t.const_str(v))
-                .is_some_and(|s| s.starts_with('+'))
-            {
-                continue;
-            }
+        } else if leading(t, e).is_some_and(|s| s.starts_with('+')) {
+            continue;
         }
         break;
     }
-    Some((sub, constant.then_some(words)))
+    let mut words: Vec<String> = Vec::new();
+    let mut told = first == 0;
+    for (i, (&e, w)) in tail.iter().zip(&rest).enumerate() {
+        let lead = leading(t, e).unwrap_or("");
+        let joined_how = lead
+            .split_once('=')
+            .is_some_and(|(opt, _)| CARGO_HOW.contains(&opt));
+        let toolchain = lead.starts_with('+') && words.iter().all(|w| w.starts_with('+'));
+        if let Some(w) = w {
+            words.push(w.clone());
+        } else if words.iter().any(|w| w == "--") || joined_how || toolchain {
+            continue;
+        } else if !matches!(t.kind(e), K::Starred { .. })
+            && i > 0
+            && rest[i - 1].as_deref().is_some_and(|opt| {
+                CARGO_HOW.contains(&opt) && words.last().map(String::as_str) == Some(opt)
+            })
+        {
+            words.pop();
+        } else {
+            told = false;
+            break;
+        }
+    }
+    Some((sub, told.then_some(words)))
 }
 
 /// `_FLOW_DEPTH`: how many containers deep `Flow` follows a value before it takes it to reach
@@ -2011,6 +2056,22 @@ pub(crate) mod tests {
         .into_iter()
         .collect();
         assert_eq!(got, want);
+        let how = python_refs(
+            "import subprocess\nsubprocess.run([\"cargo\", \"build\", \"-p\", \"core\", \"--features\", feats])\nsubprocess.run([\"cargo\", \"test\", \"-p\", \"app\", f\"--target={t}\", \"--\", *rest])\nsubprocess.run([\"cargo\", \"build\", *selection, \"--features\", feats])\n",
+            None,
+            None,
+        )
+        .unwrap();
+        // Red if a computed word that says only how a call builds (an option's value, a word
+        // after `--`) hides the package its constants name, or one that may be any option does not.
+        assert_eq!(
+            how.cargo,
+            vec![
+                ("build".to_string(), Some(strs(&["build", "-p", "core"]))),
+                ("test".to_string(), Some(strs(&["test", "-p", "app", "--"]))),
+                ("build".to_string(), None),
+            ]
+        );
         let named = python_refs("import subprocess\nPKG = \"core\"\nsubprocess.run([\"cargo\", \"build\", \"-p\", PKG])\n", None, None).unwrap();
         assert_eq!(
             named.cargo,
