@@ -16,17 +16,20 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_sink::{QueryRef, ReplyError};
 
-use super::entity_tables::open_under;
-use super::sim::{each_seed, Sim, SimEngine};
-use super::{CatchAll, Command};
-use crate::EngineHold;
+use super::entity_tables::{lowered, open_under};
+use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
+use super::{config_zid, CatchAll, Command, ROUTER_ZID};
+use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
-fn declare(
-    engine: &EngineHold<SimEngine>,
+fn declare<L: CoopLinks + 'static>(
+    engine: &EngineHold<CoopEngine<L, SetClock>>,
     keyexpr: &str,
-    answer: impl Fn(&EngineHold<SimEngine>, &QueryRef<'_>, QueryRow) + Send + Sync + 'static,
+    answer: impl Fn(&EngineHold<CoopEngine<L, SetClock>>, &QueryRef<'_>, QueryRow)
+        + Send
+        + Sync
+        + 'static,
 ) {
     let session = EngineHold::downgrade(engine);
     engine
@@ -48,8 +51,8 @@ fn declare(
 }
 
 /// Answer the query `row` names, `query`, with `payload` under its own key.
-fn reply_own(
-    engine: &SimEngine,
+fn reply_own<L: CoopLinks + 'static>(
+    engine: &CoopEngine<L, SetClock>,
     query: &QueryRef<'_>,
     row: QueryRow,
     payload: &[u8],
@@ -561,6 +564,66 @@ fn a_frame_of_more_queries_than_the_finals_held_is_answered_whole() {
             router.seen(|s| s.answers.clone()),
             ["reply", "final"].repeat(usize::from(QUERIES)),
             "each query's Final follows its reply, before the next query's"
+        );
+    });
+}
+
+/// Held to two Finals, a session reads a frame of six queries while its link to the router takes
+/// no bytes, as a router that reads slowly leaves it: no query of the frame is refused, each reaches
+/// the callback, and once the link takes bytes again the router hears each reply with its Final
+/// after it. The CONTROL is `a_frame_of_more_queries_than_the_finals_held_is_answered_whole`, the
+/// same frame read while the link has room. Turned red by a Request refused for want of a row its
+/// Final held while
+/// the link had no room for it (`FinalHolds::arrive`), by a reply the reader dropped for room, or
+/// by a Final left unsent.
+#[test]
+fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
+    /// Three times the Finals the session holds.
+    const QUERIES: u8 = 6;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(CoopConfig {
+            zid: config_zid(0xf1),
+            limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(2))),
+            endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+            ..sim.config()
+        });
+        let asked: Arc<Mutex<u8>> = Arc::default();
+        let count = asked.clone();
+        declare(&engine, "demo/full/**", move |engine, query, row| {
+            *count.lock().unwrap() += 1;
+            // A reply the link has no room for now is the session's to send once it has.
+            let _ = reply_own(engine, query, row, b"one");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::QueryBatch(41, QUERIES, "demo/full/a"));
+        sim.steps_until(
+            &engine,
+            0,
+            "the first query of the frame to be read",
+            || *asked.lock().unwrap() >= 1 || engine.queries_refused() >= 1,
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert_eq!(
+            engine.queries_refused(),
+            0,
+            "no query of the frame is refused"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            QUERIES,
+            "every query of the frame reaches the callback"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final"].repeat(usize::from(QUERIES)),
+            "each query's reply and Final reach the router, the Final after the reply"
         );
     });
 }
