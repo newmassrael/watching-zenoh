@@ -1233,7 +1233,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerSubscriber(interest, id, key) => {
                 use wz_session_core::response_sink::DeclareReplySink;
                 self.actions
-                    .send_declare_subscriber_reply(id, key, interest);
+                    .send_declare_subscriber_reply(u64::from(id), key, interest);
             }
             #[cfg(any(
                 feature = "key-matching-listener",

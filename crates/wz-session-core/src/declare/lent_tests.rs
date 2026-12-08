@@ -187,7 +187,7 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
 /// (`RemoteDeclPeer::final_forgotten`).
 #[cfg(feature = "keyexpr-wildcard-double")]
 #[test]
-fn a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule() {
+fn a_lent_answer_to_an_interest_is_read_as_the_owned_one_is() {
     use super::remote::KeyRule;
     use super::subscriber::RemoteSubscriberRegistry;
     let mut owned = RemoteSubscriberRegistry::new();

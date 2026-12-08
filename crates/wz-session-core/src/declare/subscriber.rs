@@ -2084,6 +2084,64 @@ mod tests {
         assert!(!reg.peer().initial_declarations_final());
     }
 
+    /// A peer that has answered an Interest of the session's (a Declare naming an Interest other
+    /// than the initial one) has its subscribers read by equality under `KeyRule::Aggregated`, and
+    /// one that has only pushed what it holds, under the initial interest or none, by
+    /// intersection; a lost link forgets which it was. The CONTROL is `KeyRule::Equals`, which
+    /// reads the pushed wider key as no subscriber on the key throughout. Turned red by
+    /// `KeyRule::for_peer` reading `Aggregated` as `Equals` for every peer, by a dispatch that
+    /// does not hand the Declare's Interest to the peer (`RemoteDeclPeer::interest_named`), by one
+    /// that takes the initial interest for an answer (`answers_an_interest`), or by a link loss
+    /// that keeps it (`RemoteDeclPeer::final_forgotten`).
+    #[cfg(all(feature = "declare-final", feature = "keyexpr-wildcard-double"))]
+    #[test]
+    fn a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule() {
+        use crate::declare::remote::KeyRule;
+        use crate::declare_build::{build_declare_final_reply, build_declare_subscriber};
+        let form = crate::policy::DeclareQosExt::Stamped;
+        let pushed = || {
+            vec![
+                NetworkMessage::Declare(Box::new(
+                    build_declare_subscriber(form, 1, 0, Some("home/**")).expect("build"),
+                )),
+                NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                    form,
+                    crate::extbound::INITIAL_INTEREST_ID,
+                ))),
+            ]
+        };
+        let mut reg = RemoteSubscriberRegistry::new();
+        reg.dispatch_messages(&pushed(), &HashMap::new());
+        assert!(
+            !reg.peer().has_by("home/temp", KeyRule::Equals),
+            "CONTROL: the wider key is no subscriber on the key itself"
+        );
+        assert!(
+            reg.peer().has_by("home/temp", KeyRule::Aggregated),
+            "a peer that only pushed is read by intersection"
+        );
+
+        let answer = vec![NetworkMessage::Declare(Box::new(
+            build_declare_final_reply(form, 7),
+        ))];
+        reg.dispatch_messages(&answer, &HashMap::new());
+        assert!(
+            !reg.peer().has_by("home/temp", KeyRule::Aggregated),
+            "once it answered an Interest, by equality"
+        );
+        assert!(
+            reg.peer().has_by("home/**", KeyRule::Aggregated),
+            "which its own key meets"
+        );
+
+        assert_eq!(reg.flush_declarations_on_link_loss(&|_| false), 1);
+        reg.dispatch_messages(&pushed(), &HashMap::new());
+        assert!(
+            reg.peer().has_by("home/temp", KeyRule::Aggregated),
+            "a lost link forgets the answer, and the peer reached again only pushed"
+        );
+    }
+
     /// The forms a dispatch that tells each record's kind takes end the peer's first declarations
     /// as the registry's do: the initial interest's final moves the counter a write filter keeps
     /// its answer by, a repeat of it moves nothing, and the link's loss clears it.
