@@ -7258,8 +7258,8 @@ jobs:
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
 
-  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (this file's night and nightly.yml)
-  # and platform.yml, which each run once a night, are judged by runs nobody reading the push
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (this file's night, nightly.yml and
+  # mutation.yml's Layer Cmut) and platform.yml, which each run once a night, are judged by runs nobody reading the push
   # runs would open. This job names every job of each workflow's newest finished night that
   # failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
   # warning annotation, on every push run after it until a night is green again. It does
@@ -7281,12 +7281,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
-          # job; platform.yml's jobs are one lane, Platform. A night of each is a run named as
+          # job; platform.yml's jobs are one lane, Platform, and mutation.yml's one lane, Cmut (a job a
+          # scope). A night of each is a run named as
           # scripts/lib/nights.json names it; the other dispatches of ci.yml and platform.yml run
           # the push run's jobs or a narrowed leg, and a run of a candidate commit carries
           # ` @ <sha>` after the name and judges that commit, not the branch.
           for spec in "ci.yml:unnamed:event=workflow_dispatch&:CI night" "nightly.yml:unnamed::Nightly" \
-              "platform.yml:Platform:event=workflow_dispatch&:Platform night"; do
+              "platform.yml:Platform:event=workflow_dispatch&:Platform night" "mutation.yml:Cmut::Mutation"; do
             IFS=: read -r wf fallback event title <<<"$spec"
             newest="$(TITLE="$title" gh api "repos/$REPO/actions/workflows/$wf/runs?${event}branch=main&status=completed&per_page=20" \
               --jq '[.workflow_runs[] | select(.display_title == env.TITLE)][0] | select(. != null) | "\(.id) \(.head_sha)"')"
