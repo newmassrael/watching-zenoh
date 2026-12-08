@@ -3755,7 +3755,10 @@ fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
     for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
         shared.walk(Entry::Sample(&sample(sn, byte).record()));
     }
-    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 wait for sn 1");
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "held while the startup get is out"
+    );
     // SAFETY: no walk runs meanwhile.
     let free = unsafe { &*shared.share.get() }.free();
     assert!(

@@ -1748,6 +1748,10 @@ unsafe fn held_over(span: NonNull<[u8]>, share: &mut ChunkShare) -> Option<Held>
     }
 }
 
+/// The bytes of key and payload a sample [`sequenced`] makes takes: `demo/data` and one byte.
+#[cfg(feature = "engine-host")]
+const SAMPLE_BYTES: usize = "demo/data".len() + 1;
+
 /// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
 #[cfg(feature = "engine-host")]
 fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
@@ -1799,12 +1803,12 @@ unsafe fn over_lent<'p>(
 
 /// A machine over a span its host lends holds samples back in that span, and a sample its ring
 /// has no room for under `Overflow::EvictOldest` gives up the wait: what the source holds goes on,
-/// its hole a miss, and then it. The span takes two samples of up to 32 bytes, each sample here
-/// taking ten. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
+/// its hole a miss, and then it. The span takes two samples of the ten bytes each sample here
+/// takes. Turned red by a ring laid in any other bytes, or a full ring that drops the sample.
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
@@ -1854,7 +1858,7 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
