@@ -191,6 +191,14 @@ impl Call {
 const RUN_VARIABLE: &str = "WZ_ALLOC_FAULT_RUN";
 /// The line a run prints its verdict on.
 const VERDICT_PREFIX: &str = "allocation-fault-run:";
+/// The prefix of the line a run writes to stderr as it passes each part of its run, so a run that
+/// does not end within `RUN_BOUND` says in the sweep's verdict which part it did not end.
+const PART_PREFIX: &str = "allocation-fault-part:";
+
+/// Write that the run passed `part`, outside every window.
+fn passed(part: &str) {
+    eprintln!("{PART_PREFIX} {part}");
+}
 
 /// What Rust's allocation-failure handler writes before it aborts the process.
 fn ended_in_the_allocation_failure_handler(stderr: &str) -> bool {
@@ -236,12 +244,14 @@ fn run_once(call: Call, point: u64) {
         if call == Call::Open {
             let (balanced, dropped) = Pair::open(true).close();
             assert!(balanced && dropped, "the pair opened first closes whole");
+            passed("the pair opened first closed");
         }
         // What opening the sessions allocates, the reading that shows the counter sees the heap
         // where the call is held to no allocation.
         open_window(0);
         let mut pair = Pair::open(call != Call::Open);
         let opened = close_window().allocations;
+        passed("the sessions opened");
         let counts = Arc::clone(&pair.counts);
         let mut answer = ListeningAnswer::default();
         let (rc, seen) = match call {
@@ -318,7 +328,9 @@ fn run_once(call: Call, point: u64) {
                 (rc, seen)
             }
         };
+        passed(&format!("the call returned {rc}"));
         let (balanced, dropped) = pair.close();
+        passed("the sessions closed");
         // The blocks made in the call that are still live once everything is closed, read where
         // they are judged: a run whose call returned after its failure, and the run with no failure.
         let left = if seen.fired || point == 0 {
