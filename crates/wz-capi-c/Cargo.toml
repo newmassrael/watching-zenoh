@@ -482,9 +482,13 @@ access-acl-multicast = [
 # one (`os-host`) the session itself routes between its faces (`wz-capi-coop`'s `router`), and
 # a plan that asks its router for what it does not carry yet is refused with `Z_EINVAL`. The
 # reader of `gateway/south` (`wz-open-plan`'s `routing-router-hat`) is the node's on either
-# engine, so the partition reaches the plan whichever engine runs the node.
+# engine, so the partition reaches the plan whichever engine runs the node. A router stamps what it
+# relays by default (`timestamping/enabled/router`), and an open that asks a clock of a build
+# without one is refused, so the node carries the clock on either engine, as the cooperative
+# engine's `router` does: without it a router document that states nothing of the clock fails.
 router-node = [
     "peer",
+    "timestamping",
     "multicast-transport",
     "query",
     "queryable",
