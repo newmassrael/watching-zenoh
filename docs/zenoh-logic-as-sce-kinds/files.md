@@ -1062,6 +1062,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-zephyr/src/net.rs` | S9 | |
 | `crates/wz-runtime-zephyr/src/stack.rs` | S9 | |
 | `crates/wz-runtime-zephyr/src/stream.rs` | S9 | |
+| `crates/wz-session-control/src/change.rs` | S7 | |
+| `crates/wz-session-control/src/change/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-session-control/src/lib.rs` | S7 | |
 | `crates/wz-session-core/src/accept_cookie.rs` | S1 | |
 | `crates/wz-session-core/src/accept_state.rs` | S1 | |
 | `crates/wz-session-core/src/action_trace.rs` | S3 | |
