@@ -204,10 +204,16 @@ fn main() {
     // (`src/transport/common/tx.c` @
     // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So a
     // sender there waits for the link's room before it writes, with nothing kept.
+    //
+    // Only a build with the unicast session's link bundle (`session_actions`, the condition of its
+    // module): its drive is the one walk that offers a kept batch again
+    // (`SessionLinkActions::offer_kept`, `carry_link_intents` before a Close), so a link half
+    // outside it keeps no batch it would leave unoffered and hands each to wait in its link.
     println!("cargo:rustc-check-cfg=cfg(wz_link_keeps)");
     println!("cargo:rustc-check-cfg=cfg(wz_place_keeps)");
     let lend_only = on("CARGO_FEATURE_TX_LEND_ONLY");
-    let link_keeps = on("CARGO_FEATURE_TRANSPORT_TX_LEND") && data_send && !lend_only;
+    let link_keeps =
+        on("CARGO_FEATURE_TRANSPORT_TX_LEND") && data_send && !lend_only && unicast_runtime_items;
     if link_keeps {
         println!("cargo:rustc-cfg=wz_link_keeps");
     }
