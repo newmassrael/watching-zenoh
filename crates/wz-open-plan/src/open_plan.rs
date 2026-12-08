@@ -296,10 +296,15 @@ pub struct SessionReach {
 /// A key whose capability the engine does not carry is [`KeyState::Unmapped`], and listed among
 /// [`OpenPlan::ignored`], so it is never read and then left undone. The keys that shape a multicast
 /// scout are [`KeyState::Inert`] for an engine that never scouts: there is no scout for them to
-/// shape, as there is none upstream when scouting is off.
+/// shape, as there is none upstream when scouting is off. The certificate material's keys
+/// ([`TLS_MATERIAL_KEYS`]) are [`KeyState::Inert`] for an engine with neither a `tls/` nor a
+/// `quic/` link, whose plan leaves them unread as a zenoh build without those links does.
 pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
     let carried = match path {
         "transport/link/tls/close_link_on_expiration" => E::CARRIES.link_expiry,
+        _ if TLS_MATERIAL_KEYS.contains(&path) => {
+            return (!E::CARRIES.tls).then_some(KeyState::Inert)
+        }
         "transport/link/unixpipe/file_access_mask" => E::CARRIES.unixpipe_mode,
         "routing/interests/timeout" => E::CARRIES.interest_timeout,
         "routing/router/linkstate/transport_weights" => E::CARRIES.link_weights,
@@ -635,6 +640,20 @@ pub fn session_defaults_of(node: &ZenohNodeConfig) -> Result<SessionDefaults, Op
         queries_default_timeout_ms: node.queries_default_timeout_ms,
     })
 }
+
+/// The keys of the certificate material the plan reads for the `tls/` and `quic/` links
+/// ([`OpenPlan::tls`]): the files it names and the two switches of their checks. An engine with
+/// neither link reads none of them ([`EngineCarries::tls`]), so their state is its engine's
+/// ([`engine_key_state`]).
+pub const TLS_MATERIAL_KEYS: &[&str] = &[
+    "transport/link/tls/root_ca_certificate",
+    "transport/link/tls/listen_certificate",
+    "transport/link/tls/listen_private_key",
+    "transport/link/tls/connect_certificate",
+    "transport/link/tls/connect_private_key",
+    "transport/link/tls/enable_mtls",
+    "transport/link/tls/verify_name_on_connect",
+];
 
 /// The five keys that give a certificate or a key of the `tls/` and `quic/` links inline, base64
 /// encoded, where the keys `tls_of` reads name a file.
@@ -3097,6 +3116,51 @@ mod tests {
         )
         .expect("a plan");
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+    }
+
+    /// The certificate material's keys are `Inert` for an engine with neither a `tls/` nor a
+    /// `quic/` link and left to the reader for one with either (the CONTROL), while the expiry
+    /// close beside them stays its own capability's. Turned red by `engine_key_state` leaving a
+    /// material key `Mapped` for an engine whose plan never reads it.
+    #[test]
+    fn the_certificate_materials_keys_are_inert_for_an_engine_without_a_tls_link() {
+        for key in TLS_MATERIAL_KEYS {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Inert),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            engine_key_state::<Nothing>("transport/link/tls/close_link_on_expiration"),
+            Some(KeyState::Unmapped)
+        );
+        let unread: Vec<_> = mapped_keys_the_plan_does_not_read::<Nothing>(SessionReach::default())
+            .into_iter()
+            .filter(|key| TLS_MATERIAL_KEYS.contains(key))
+            .collect();
+        assert_eq!(unread, Vec::<&str>::new());
+    }
+
+    /// A document that states the certificate material opens on an engine with neither a `tls/`
+    /// nor a `quic/` link with none of it among the plan's ignored keys, as an inert key is not,
+    /// and with no material read. Turned red by `engine_key_state` answering `Unmapped` for the
+    /// material, or by the plan reading a file the engine has no link for.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_certificate_material_is_left_unread_and_unreported_without_a_tls_link() {
+        let plan = plan_of::<Nothing>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            r#"{ transport: { link: { tls: { root_ca_certificate: "/nonexistent/ca.pem",
+                 enable_mtls: true } } } }"#,
+        )
+        .expect("a plan");
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+        assert!(plan.tls.root_ca_pem.is_none(), "no material read");
+        assert!(!plan.tls.require_client_auth, "no switch read");
     }
 
     /// The plan carries the node's `timestamping/drop_future_timestamp` and the
