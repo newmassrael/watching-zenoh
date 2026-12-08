@@ -304,8 +304,9 @@ runner. So a lane also declares its hosted cadence (`cadence` in `lanes.toml`, s
 `wz-lanes/4`):
 
 - `push`, the default: judged on every push to main.
-- `nightly`: judged once a day by a scheduled run: `ci.yml`'s own, `nightly.yml` (the lanes
-  `ci.yml` has no room for, under GitHub's 500 KB per workflow file) or `mutation.yml`.
+- `nightly`: judged once a day: by `ci.yml`'s scheduled run, by `nightly.yml` (the lanes `ci.yml`
+  has no room for, under GitHub's 500 KB per workflow file; started once `main` has moved, by
+  `night-dispatch.yml`) or by `mutation.yml`'s scheduled run.
 
 A presubmit lane may be nightly too. The tier and the cadence answer two questions: the tier
 says whether the lane gates the landing of a branch that moves it, in the fleet, and the cadence

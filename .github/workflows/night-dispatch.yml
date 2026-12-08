@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# Night dispatch -- nightly.yml is started when main has moved and the last night is a day old,
+# not by a schedule.
+#
+# GitHub delays scheduled events under load and drops some: from 2026-12-04 to 2026-12-08 the
+# night's daily schedule was given one run of five, so every nightly lane's red went unjudged for
+# days (docs/design/hosted-verdict-flow.md, 2.4). When the night is due, and why, is
+# scripts/lib/night_dispatch.py's docstring; it reads nightly.yml's runs, never the event that
+# made them, so a manual dispatch is a night as one of these is.
+#
+# WHEN IT RUNS. When a run of CI on main ends, an event GitHub does not drop, the moment main has
+# moved; a run that ended cancelled ran nothing new (a pending run replaced by the next landing's)
+# and its job is skipped, which takes no runner. And every hour, as the net for a landing whose CI
+# run ended while a night was in flight or under a day after one: no later run of CI would ask
+# again. A run of the net that is not given costs nothing but the hour.
+#
+# WHAT IT HOLDS. The job's token is `actions: write` (the scope that dispatches a workflow) and
+# `contents: read` (the checkout); the workflow-level token is empty. A dispatch made with a run's
+# GITHUB_TOKEN creates a run (docs.github.com, "Triggering a workflow from a workflow"). It is
+# never triggered by `push` or `pull_request`: a token that can start runs does not run on code
+# from a branch; a `workflow_run` run executes the default branch's tree. A manual run is a dry
+# run unless `apply` is ticked.
+name: Night dispatch
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "29 * * * *"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Dispatch the night when it is due (unticked is a dry run that only says whether it is)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time: the second reads the night the first dispatched as in flight.
+concurrency:
+  group: night-dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: start the night when main has moved and the last night is a day old
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the dispatcher
+        # The default branch's tree: the dispatcher is what this token executes.
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/lib/night_dispatch.py
+          sparse-checkout-cone-mode: false
+
+      - name: Dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A finished run of CI or the net dispatches; a manual run only when asked.
+          APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY")
+          if [ "$APPLY" = "true" ]; then
+            args+=(--apply)
+          fi
+          python3 scripts/lib/night_dispatch.py "${args[@]}"
