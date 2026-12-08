@@ -202,8 +202,9 @@ impl Gate for RoundProseShape {
             return report;
         }
         if argv.first().is_none_or(|a| a != "--bullets") {
-            let mut report =
-                Report::refused("usage: round_prose_shape.py --bullets FILE... | --selftest");
+            let mut report = Report::refused(
+                "usage: wz-verify round_prose_shape --bullets FILE... | --selftest",
+            );
             report.code = 2;
             return report;
         }

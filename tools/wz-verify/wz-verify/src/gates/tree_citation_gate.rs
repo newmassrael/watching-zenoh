@@ -578,8 +578,9 @@ impl Gate for TreeCitation {
             }
             return prose(corpus, cx, &argv[1..]);
         }
-        let mut report =
-            Report::refused("usage: tree_citation_gate.py --check | --prose FILE... | --selftest");
+        let mut report = Report::refused(
+            "usage: wz-verify tree_citation_gate --check | --prose FILE... | --selftest",
+        );
         report.code = 2;
         report
     }

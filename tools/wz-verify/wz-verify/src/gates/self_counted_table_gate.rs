@@ -484,7 +484,7 @@ impl Gate for SelfCountedTableGate {
             [mode] if mode == "--check" => self.check(cx),
             _ => {
                 let mut report = Report::default();
-                report.out("usage: self_counted_table_gate.py --check | --selftest");
+                report.out("usage: wz-verify self_counted_table_gate --check | --selftest");
                 report.code = 2;
                 report
             }

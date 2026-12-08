@@ -563,7 +563,7 @@ impl Gate for SilentSkipGate {
                     code: 2,
                     ..Report::default()
                 };
-                report.err("usage: silent_skip_gate.py --check | --selftest");
+                report.err("usage: wz-verify silent_skip_gate --check | --selftest");
                 report
             }
         }
@@ -790,7 +790,7 @@ mod tests {
         assert_eq!(out.code, 2);
         assert_eq!(
             out.stderr,
-            "usage: silent_skip_gate.py --check | --selftest\n"
+            "usage: wz-verify silent_skip_gate --check | --selftest\n"
         );
     }
 }

@@ -2579,7 +2579,7 @@ impl Gate for BarrierNeedleGate {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report =
-                    Report::refused("usage: barrier_needle_gate.py --check | --selftest");
+                    Report::refused("usage: wz-verify barrier_needle_gate --check | --selftest");
                 report.code = 2;
                 report
             }
@@ -2670,7 +2670,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: barrier_needle_gate.py --check | --selftest\n"
+                "usage: wz-verify barrier_needle_gate --check | --selftest\n"
             );
             assert!(report.stdout.is_empty());
         }

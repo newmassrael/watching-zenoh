@@ -98,7 +98,7 @@ The upstream half needs a real checkout, which is machine-local state (the
 project guide's External references rule: never inherit "absent" from a note,
 establish it). Absent, this SKIPs -- the arming flag `--require` is what a
 hosted lane sets to turn that into a hard failure, the same split
-`sn_resolution_words.py` uses for the same reason.
+`wz-verify sn_resolution_words` uses for the same reason.
 "#;
 
 /// Upstream's stats module, in segments: a path written whole here would enter the anchor gate's

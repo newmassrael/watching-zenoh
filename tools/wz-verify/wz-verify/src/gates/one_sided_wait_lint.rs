@@ -558,8 +558,8 @@ impl Gate for OneSidedWait {
             _ => {
                 let mut report = Report::default();
                 report.err(
-                    "\n    python3 scripts/lib/one_sided_wait_lint.py [--check]\n    python3 \
-                     scripts/lib/one_sided_wait_lint.py --selftest\n",
+                    "\n    wz-verify one_sided_wait_lint [--check]\n    wz-verify one_sided_wait_lint \
+                     --selftest\n",
                 );
                 report.code = 2;
                 report

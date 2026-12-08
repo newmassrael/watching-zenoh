@@ -563,7 +563,7 @@ impl Gate for ClaudeMdUpstreamPin {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report = Report::refused(
-                    "usage: claude_md_upstream_pin_gate.py --check | --selftest (a mode is \
+                    "usage: wz-verify claude_md_upstream_pin_gate --check | --selftest (a mode is \
                      required; there is no default)",
                 );
                 report.code = 2;
@@ -684,6 +684,6 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stderr
-            .starts_with("usage: claude_md_upstream_pin_gate.py --check"));
+            .starts_with("usage: wz-verify claude_md_upstream_pin_gate --check"));
     }
 }

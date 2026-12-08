@@ -857,7 +857,7 @@ impl Gate for RunciLegLedgerGate {
                     code: 2,
                     ..Report::default()
                 };
-                report.err("usage: runci_leg_ledger_gate.py --check | --selftest");
+                report.err("usage: wz-verify runci_leg_ledger_gate --check | --selftest");
                 report
             }
         }
@@ -988,7 +988,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: runci_leg_ledger_gate.py --check | --selftest\n"
+                "usage: wz-verify runci_leg_ledger_gate --check | --selftest\n"
             );
         }
         let selftest = RunciLegLedgerGate.main(&cx, &["--selftest".to_string()]);

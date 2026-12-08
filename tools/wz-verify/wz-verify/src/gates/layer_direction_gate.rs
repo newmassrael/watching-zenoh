@@ -1325,7 +1325,7 @@ impl Gate for LayerDirection {
                     ..Report::default()
                 };
                 report.err(
-                    "usage: layer_direction_gate.py --check | --selftest (a mode is required; \
+                    "usage: wz-verify layer_direction_gate --check | --selftest (a mode is required; \
                      there is no default)",
                 );
                 report
@@ -2320,7 +2320,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: layer_direction_gate.py --check | --selftest (a mode is required; there is \
+            "usage: wz-verify layer_direction_gate --check | --selftest (a mode is required; there is \
              no default)\n"
         );
         assert_eq!(GATE.main(&cx, &[]).code, 2);

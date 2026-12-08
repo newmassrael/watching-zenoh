@@ -319,7 +319,10 @@ fn run(corpus: &Corpus, root: &std::path::Path) -> Report {
         for line in found {
             report.err(format!("  - {line}"));
         }
-        report.err("\n  Edit bounded_output_parity.py in the same commit as the change.");
+        report.err(
+            "\n  Edit tools/wz-verify/wz-verify/src/gates/bounded_output_parity.rs in the same commit \
+             as the change.",
+        );
         return report;
     }
     report.out(format!(
@@ -471,9 +474,10 @@ mod tests {
         assert!(report.stderr.contains(
             "the table names `wz_dissect_pcap_summary_keyed` and no bounded reader by that name"
         ));
-        assert!(report
-            .stderr
-            .ends_with("\n\n  Edit bounded_output_parity.py in the same commit as the change.\n"));
+        assert!(report.stderr.ends_with(
+            "\n\n  Edit tools/wz-verify/wz-verify/src/gates/bounded_output_parity.rs in the same \
+                 commit as the change.\n"
+        ));
     }
 
     #[test]

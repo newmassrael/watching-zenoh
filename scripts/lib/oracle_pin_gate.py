@@ -378,7 +378,7 @@ def main() -> int:
         action="store_true",
         help=(
             "print the `target/…` oracle roots this gate judges, one per line, and exit. "
-            "R2326: `oracle_provenance_gate.py` asks this rather than carrying a copy of "
+            "R2326: `wz-verify oracle_provenance_gate` asks this rather than carrying a copy of "
             "the four directory names -- a coverage claim derived from the mechanism's own "
             "population cannot go stale when a fifth zenohd variant is added."
         ),

@@ -53,12 +53,12 @@ fn pico_constants() -> String {
 const DECIDED_BY_FUNCTION: [(&str, &str); 3] = [
     (
         "name",
-        "crate::ext_name::ext_name(), decided by dissect_name_census.py",
+        "crate::ext_name::ext_name(), decided by wz-verify dissect_name_census",
     ),
     (
         "sn_res_word(sn_res)",
         "crate::dissect::sn_res_word, upstream's Bits::S8..S64 vocabulary, adjudicated by \
-         scripts/lib/sn_resolution_words.py (Layer C0): the mapping is pinned to the router \
+         wz-verify sn_resolution_words (Layer C0): the mapping is pinned to the router \
          version and checked against this function and against the zenohd interop lane's \
          constants",
     ),

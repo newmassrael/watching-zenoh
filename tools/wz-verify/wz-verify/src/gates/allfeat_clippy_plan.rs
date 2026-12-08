@@ -81,12 +81,12 @@ workspace no longer has is refused: a weight nobody can spend moves the partitio
 nothing.
 
 Usage:
-    allfeat_clippy_plan.py plan [--shard I --shards N]   one `<crate> <label> <cargo argument>...`
-                                                         line per configuration of shard I, the
-                                                         target arguments first
-    allfeat_clippy_plan.py --check                       the whole plan's refusals, one line
-                                                         when there are none (Layer C0)
-    allfeat_clippy_plan.py --selftest
+    wz-verify allfeat_clippy_plan plan [--shard I --shards N]
+        one `<crate> <label> <cargo argument>...` line per configuration of shard I, the target
+        arguments first
+    wz-verify allfeat_clippy_plan --check
+        the whole plan's refusals, one line when there are none (Layer C0)
+    wz-verify allfeat_clippy_plan --selftest
 Exit: 0 printed; 1 usage or the workspace could not be read; 2 a manifest's sets or the cost
 table are wrong.
 "#;

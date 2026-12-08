@@ -408,7 +408,7 @@ impl Gate for ArtifactRootLint {
             [] => check(cx),
             _ => {
                 let mut report = Report::default();
-                report.err("usage: artifact_root_lint.py [--selftest]");
+                report.err("usage: wz-verify artifact_root_lint [--selftest]");
                 report.code = 2;
                 report
             }
@@ -459,6 +459,9 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = ArtifactRootLint.main(&cx, &["--check".to_string()]);
         assert_eq!(report.code, 2);
-        assert_eq!(report.stderr, "usage: artifact_root_lint.py [--selftest]\n");
+        assert_eq!(
+            report.stderr,
+            "usage: wz-verify artifact_root_lint [--selftest]\n"
+        );
     }
 }

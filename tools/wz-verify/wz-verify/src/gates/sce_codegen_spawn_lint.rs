@@ -802,7 +802,7 @@ impl Gate for SceCodegenSpawnLint {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err("usage: sce_codegen_spawn_lint.py [--selftest]");
+            report.err("usage: wz-verify sce_codegen_spawn_lint [--selftest]");
             report.code = 2;
             return report;
         }
@@ -962,7 +962,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: sce_codegen_spawn_lint.py [--selftest]\n"
+            "usage: wz-verify sce_codegen_spawn_lint [--selftest]\n"
         );
         assert!(report.stdout.is_empty());
     }

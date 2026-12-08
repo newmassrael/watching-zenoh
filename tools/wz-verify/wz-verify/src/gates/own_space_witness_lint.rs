@@ -44,7 +44,7 @@ static ANTI_VACUITY: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^without_an.*own_space", pyre::NONE));
 static RAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"^test ([\w:]+) \.\.\. ok$", pyre::M));
 
-const USAGE: &str = "usage: own_space_witness_lint.py [--executed <cargo-test-log>]";
+const USAGE: &str = "usage: wz-verify own_space_witness_lint [--executed <cargo-test-log>]";
 
 /// Every module that consumes the space pair, with its text, in the corpus's order.
 fn plane_files(corpus: &Corpus) -> Result<Vec<(&str, String)>, String> {

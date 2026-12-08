@@ -416,7 +416,7 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check").help("read the real tree (default)"),
     Arg::flag(&["--selftest"], "selftest").help("drive the classes against fixtures"),
     Arg::flag(&["--require"], "require").help("a population with no oracle present is a FAIL, not a skip"),
-    Arg::flag(&["--roots"], "roots").help("print the `target/…` oracle roots this gate judges, one per line, and exit. R2326: `oracle_provenance_gate.py` asks this rather than carrying a copy of the four directory names -- a coverage claim derived from the mechanism's own population cannot go stale when a fifth zenohd variant is added."),
+    Arg::flag(&["--roots"], "roots").help("print the `target/…` oracle roots this gate judges, one per line, and exit. R2326: `wz-verify oracle_provenance_gate` asks this rather than carrying a copy of the four directory names -- a coverage claim derived from the mechanism's own population cannot go stale when a fifth zenohd variant is added."),
 ])
 .description("Every zenohd oracle this tree builds must answer with the pinned version.");
 

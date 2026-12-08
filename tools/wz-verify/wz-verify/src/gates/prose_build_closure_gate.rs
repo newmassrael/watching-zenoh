@@ -795,7 +795,7 @@ impl Gate for ProseBuildClosureGate {
             [mode] if mode == "--selftest" => selftest(),
             _ => {
                 let mut report = Report::default();
-                report.out("usage: prose_build_closure_gate.py --check | --selftest");
+                report.out("usage: wz-verify prose_build_closure_gate --check | --selftest");
                 report.code = 2;
                 report
             }

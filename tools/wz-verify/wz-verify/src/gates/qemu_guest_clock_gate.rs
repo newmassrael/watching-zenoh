@@ -436,7 +436,7 @@ impl Gate for QemuGuestClock {
                     code: 2,
                     ..Report::default()
                 };
-                report.err("usage: qemu_guest_clock_gate.py --check | --selftest (a mode is required; there is no default)");
+                report.err("usage: wz-verify qemu_guest_clock_gate --check | --selftest (a mode is required; there is no default)");
                 report
             }
         }
@@ -666,7 +666,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: qemu_guest_clock_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify qemu_guest_clock_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

@@ -1097,7 +1097,7 @@ impl Gate for TotalityDebtGate {
             [mode] if mode == "--selftest" => self.selftest(cx),
             _ => {
                 let mut report = Report::refused(
-                    "usage: totality_debt_gate.py --check | --selftest (a mode is required; \
+                    "usage: wz-verify totality_debt_gate --check | --selftest (a mode is required; \
                      there is no default)",
                 );
                 report.code = 2;
@@ -1185,7 +1185,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: totality_debt_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify totality_debt_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

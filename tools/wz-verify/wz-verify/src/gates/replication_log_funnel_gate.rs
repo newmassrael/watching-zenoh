@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn replication_log_funnel_gate_mirrors_its_argparse() {
-        let p = "replication_log_funnel_gate.py";
+        let p = "wz-verify replication_log_funnel_gate";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
         assert!(!parse(&[]).unwrap().flag("selftest"));
         assert!(parse(&["--self"]).unwrap().flag("selftest"));
@@ -530,8 +530,8 @@ mod tests {
         assert_eq!(unknown.code, 2);
         assert_eq!(
             unknown.stderr,
-            "usage: replication_log_funnel_gate.py [-h] [--selftest]\n\
-             replication_log_funnel_gate.py: error: unrecognized arguments: --check\n"
+            "usage: wz-verify replication_log_funnel_gate [-h] [--selftest]\n\
+             wz-verify replication_log_funnel_gate: error: unrecognized arguments: --check\n"
         );
         let help = parse(&["-h"]).unwrap_err();
         assert_eq!(help.code, 0);

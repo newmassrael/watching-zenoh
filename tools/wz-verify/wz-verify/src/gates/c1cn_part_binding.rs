@@ -722,7 +722,7 @@ impl Gate for C1cnPartBinding {
             [one] if one == "--check" => self.check(cx),
             _ => {
                 let mut report =
-                    Report::refused("usage: c1cn_part_binding.py [--selftest | --check]");
+                    Report::refused("usage: wz-verify c1cn_part_binding [--selftest | --check]");
                 report.code = 2;
                 report
             }
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: c1cn_part_binding.py [--selftest | --check]\n"
+            "usage: wz-verify c1cn_part_binding [--selftest | --check]\n"
         );
     }
 }

@@ -1025,14 +1025,14 @@ mod tests {
 
     #[test]
     fn unguarded_test_filter_lint_mirrors_its_argparse() {
-        let p = "unguarded_test_filter_lint.py";
+        let p = "wz-verify unguarded_test_filter_lint";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
         assert!(parse(&["--sel"]).expect("parses").flag("selftest"));
         let none = parse(&[]).expect_err("refused");
         assert_eq!(
             none.stderr,
-            "usage: unguarded_test_filter_lint.py [-h] (--check | --selftest)\n\
-             unguarded_test_filter_lint.py: error: one of the arguments --check --selftest is \
+            "usage: wz-verify unguarded_test_filter_lint [-h] (--check | --selftest)\n\
+             wz-verify unguarded_test_filter_lint: error: one of the arguments --check --selftest is \
              required\n"
         );
         let both = parse(&["--check", "--selftest"]).expect_err("refused");

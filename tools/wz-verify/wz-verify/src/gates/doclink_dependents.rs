@@ -71,7 +71,7 @@ static ANY_LINK: LazyLock<Re> =
 static DOC_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r#"#\[doc\s*=\s*"([^"]*)""#, pyre::NONE));
 
 const USAGE: &str =
-    "doclink_dependents: usage: doclink_dependents.py <crate-name>... | --check-blind-spots | --selftest";
+    "doclink_dependents: usage: wz-verify doclink_dependents <crate-name>... | --check-blind-spots | --selftest";
 
 /// The text of a file as `read_text(errors="ignore")` gives it: undecodable bytes dropped,
 /// newlines universal.

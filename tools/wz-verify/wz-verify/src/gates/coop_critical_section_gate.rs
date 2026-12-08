@@ -546,9 +546,10 @@ impl Gate for CoopCriticalSection {
             [mode] if mode == "--selftest" => selftest(cx),
             _ => Report {
                 stdout: String::new(),
-                stderr: "usage: coop_critical_section_gate.py --check | --selftest (a mode is \
+                stderr:
+                    "usage: wz-verify coop_critical_section_gate --check | --selftest (a mode is \
                          required; there is no default)\n"
-                    .to_string(),
+                        .to_string(),
                 code: 2,
             },
         }
@@ -629,7 +630,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: coop_critical_section_gate.py --check | --selftest (a mode is required; \
+                "usage: wz-verify coop_critical_section_gate --check | --selftest (a mode is required; \
                  there is no default)\n"
             );
         }

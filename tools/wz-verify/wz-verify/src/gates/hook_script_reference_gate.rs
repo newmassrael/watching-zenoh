@@ -279,7 +279,7 @@ impl Gate for HookScriptReference {
             return self.check(cx);
         }
         let mut report =
-            Report::refused("usage: hook_script_reference_gate.py [--check | --selftest]");
+            Report::refused("usage: wz-verify hook_script_reference_gate [--check | --selftest]");
         report.code = 2;
         report
     }
@@ -371,7 +371,7 @@ mod tests {
             (r.code, r.stderr.as_str()),
             (
                 2,
-                "usage: hook_script_reference_gate.py [--check | --selftest]\n"
+                "usage: wz-verify hook_script_reference_gate [--check | --selftest]\n"
             )
         );
     }

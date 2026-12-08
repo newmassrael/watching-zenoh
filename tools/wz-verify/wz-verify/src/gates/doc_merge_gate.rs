@@ -656,7 +656,7 @@ impl Gate for DocMerge {
                     ..Report::default()
                 };
                 report.err(
-                    "usage: doc_merge_gate.py --check | --selftest (a mode is required; there is \
+                    "usage: wz-verify doc_merge_gate --check | --selftest (a mode is required; there is \
                      no default)",
                 );
                 report
@@ -711,7 +711,7 @@ mod tests {
             assert_eq!(report.code, 2);
             assert_eq!(
                 report.stderr,
-                "usage: doc_merge_gate.py --check | --selftest (a mode is required; there is no default)\n"
+                "usage: wz-verify doc_merge_gate --check | --selftest (a mode is required; there is no default)\n"
             );
         }
     }

@@ -47,7 +47,7 @@ const EXCLUDED: &[(&str, &str)] = &[(
     "codec-serial",
     "LINK framing, not a zenoh message: the COBS + CRC32 envelope zenoh-pico wraps its serial \
      link in. It carries no MID and sits outside the dissector's transport / network / zenoh / \
-     scouting spaces by design -- the same ground on which dissect_name_census.py carries \
+     scouting spaces by design -- the same ground on which wz-verify dissect_name_census carries \
      `crc32` as awaiting no walker. A serial capture would also need a link type to arrive \
      through, and there is no standard DLT for one",
 )];

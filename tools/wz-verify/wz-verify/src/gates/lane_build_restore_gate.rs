@@ -194,8 +194,8 @@ whichever lane ran last), and whether a `staged` lane's legs really need only th
 of them, which is the declaration's claim and is read by a person, not here.
 
 Usage:
-    lane_build_restore_gate.py --check [scripts/run-ci.sh]
-    lane_build_restore_gate.py --selftest
+    wz-verify lane_build_restore_gate --check [scripts/run-ci.sh]
+    wz-verify lane_build_restore_gate --selftest
 Exit: 0 every member declared and every restore restores; 1 otherwise; 2 the script is unreadable.
 "#;
 
@@ -402,7 +402,7 @@ fn judge(groups: &Groups, declared: &Declared) -> Vec<String> {
             problems.push(format!(
                 "{where_} builds {} times with {} different feature statements (lines {}) and \
                  declares no shape: say whether it restores, is staged or only compiles, in \
-                 lane_build_restore_gate.py",
+                 tools/wz-verify/wz-verify/src/gates/lane_build_restore_gate.rs",
                 seq.len(),
                 distinct(seq),
                 lines.join(", ")

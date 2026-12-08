@@ -96,7 +96,7 @@ const DOC: Docstring = r#"R2420 (no register item) — the storage-replication C
 recipe, derived from the pinned zenoh source on BOTH sides rather than trusted
 to a literal somebody captured once.
 
-The citation is `no register item` in the sense `grading_pin_ratchet.py` uses:
+The citation is `no register item` in the sense `wz-verify grading_pin_ratchet` uses:
 the item this answers for -- unregistered open-debt 675, "move every grading
 onto the pin" -- lives in the agent-memory register, which has no store `debt-`
 id for `gate_provenance_lint.py` to resolve. It is named in prose here instead.
@@ -199,7 +199,7 @@ not know FAILS the run rather than being guessed at.
 ## A gate that cannot measure must not report green
 
 Four ways this refuses instead of passing, which is the rule its
-checkout-reading siblings follow (`serde_format_surface_gate.py`,
+checkout-reading siblings follow (`wz-verify serde_format_surface_gate`,
 `upstream_citation_anchor_gate.py`):
 
   * no pinned checkout is reachable                        -> rc 2;

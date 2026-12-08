@@ -43,8 +43,8 @@ submodules on a Windows runner fails before the job does anything. Round 4796 ad
 later without it went red on every run (the pinned-library package job of platform.yml, and the
 release's Windows packages), and nothing refused it. This gate holds the rule for every job.
 
-    windows_longpaths_gate.py --check      every workflow under .github/workflows
-    windows_longpaths_gate.py --selftest   each rule on workflows made here
+    wz-verify windows_longpaths_gate --check      every workflow under .github/workflows
+    wz-verify windows_longpaths_gate --selftest   each rule on workflows made here
 
 A job may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression
 and the job's own text names a Windows runner image (a matrix row). Such a job that checks out
