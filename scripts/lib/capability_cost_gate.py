@@ -3143,10 +3143,18 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
     return tuple(link), tuple(cflags)
 
 
+# The library zenoh-pico ships is the installed one, which holds no directory of the tree that
+# built it; CMake writes each link directory a target names (pico's Mbed TLS prefix) into the
+# build tree's copy as its RUNPATH, a host path counted in the text and refused as a leak.
+REFERENCE_NO_BUILD_RPATH = "-DCMAKE_SKIP_BUILD_RPATH=ON"
+
+
 def reference_args(asked: dict[str, int], link: tuple[str, ...] = ()) -> list[str]:
-    """The CMake arguments of zenoh-pico built with `asked` set: each switch, and `link`, the
-    linker arguments `reference_build` gives it."""
+    """The CMake arguments of zenoh-pico built with `asked` set: each switch, the build tree's
+    library without a RUNPATH (`REFERENCE_NO_BUILD_RPATH`), and `link`, the linker arguments
+    `reference_build` gives it."""
     args = [f"-D{s}={v}" for s, v in sorted(asked.items())]
+    args.append(REFERENCE_NO_BUILD_RPATH)
     if link:
         args.append(f"-DCMAKE_SHARED_LINKER_FLAGS={' '.join(link)}")
     return args
@@ -4315,9 +4323,10 @@ def cmd_selftest() -> int:
            and link_findings("t", Reference(text=1, pin="p", toolchain="cc", refused=(),
                                             link_args=(absolute,))) == [])
     expect("a reference is linked with its case's linker arguments, and keyed by them",
-           reference_args({"Z_A": 1}) == ["-DZ_A=1"]
+           reference_args({"Z_A": 1}) == ["-DZ_A=1", REFERENCE_NO_BUILD_RPATH]
            and reference_args({"Z_A": 1}, (PACKED_RELOCS_LINK, "-Wl,-x"))
-           == ["-DZ_A=1", f"-DCMAKE_SHARED_LINKER_FLAGS={PACKED_RELOCS_LINK} -Wl,-x"]
+           == ["-DZ_A=1", REFERENCE_NO_BUILD_RPATH,
+               f"-DCMAKE_SHARED_LINKER_FLAGS={PACKED_RELOCS_LINK} -Wl,-x"]
            and reference_key("pin", "cc", reference_args({"Z_A": 1}), {})
            != reference_key("pin", "cc", reference_args({"Z_A": 1}, (PACKED_RELOCS_LINK,)), {}))
     expect("an unpinned export count is not graded",
