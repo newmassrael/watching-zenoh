@@ -163,6 +163,7 @@
         "ci.yml:feature-gates-peel-2",
         "ci.yml:pico-client-only",
         "nightly.yml:pinned-library",
+        "nightly.yml:pico-windows-release",
         "ci.yml:pico-i686",
         "ci.yml:routing-adminspace",
         "ci.yml:adminspace-lanes",
