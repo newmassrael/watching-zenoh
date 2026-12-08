@@ -678,17 +678,6 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         None
     }
 
-    /// This pair's peer half and dictionary, its own space set apart: what a reader that read
-    /// its own space already reads on, over the peer's policy alone.
-    fn peer_half(self) -> MappingSpaces<'a, P> {
-        MappingSpaces {
-            peer: self.peer,
-            own: None,
-            #[cfg(feature = "shared-key-ids")]
-            shared: self.shared,
-        }
-    }
-
     /// This pair with `own` as its own space, the peer's half unchanged: what a
     /// caller that holds the peer's table through a pair and has an own space of
     /// its own to put beside it needs, without a table type to name.
@@ -1129,7 +1118,7 @@ pub fn resolve_wireexpr_view_over<
         WireexprVariantIn::WireexprLocal(_) => Space::Peer,
         WireexprVariantIn::WireexprNonlocal(_) => Space::Own,
     };
-    resolve_parts(arm, id, suffix, spaces, own, out)
+    resolve_parts(arm, id, suffix, spaces, own, out, KeyHome::Lent)
 }
 
 /// [`resolve_wireexpr_view_over`], with the key of the session's key arena the answer is the
@@ -1312,26 +1301,8 @@ pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Sto
     } else {
         Space::Own
     };
-    resolve_parts_apart(arm, parts.id, parts.suffix, spaces, own, out)
-}
-
-/// [`resolve_parts`] out of line, as an answer with no key of the key arena: the forms
-/// [`resolve_viewed_parts_held_over`] does not read in its caller.
-#[cfg(any(
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-push"
-))]
-#[inline(never)]
-fn resolve_parts_apart<'k, P: Storage, O: Storage, T: Storage>(
-    arm: Space,
-    id: crate::wire_id::ExprId,
-    suffix: Option<&'k str>,
-    spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
-) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
-    resolve_parts(arm, id, suffix, spaces, own, out).map(|text| text.map(|text| (text, None)))
+    resolve_parts(arm, parts.id, parts.suffix, spaces, own, out, KeyHome::Lent)
+        .map(|text| text.map(|text| (text, None)))
 }
 
 /// Where [`resolve_viewed_parts_copied`] left the key it resolved.
@@ -1371,15 +1342,8 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     } else {
         Space::Own
     };
-    match resolve_parts_lent(arm, parts.id, parts.suffix, spaces, own, &mut *out)? {
-        Resolved::Nothing => Ok(None),
-        Resolved::Lent(text) => {
-            out.clear();
-            out.push_str(text).map_err(|_| KeyexprPastBound)?;
-            Ok(Some(KeyAt::Out))
-        }
-        Resolved::Out => Ok(Some(KeyAt::Out)),
-    }
+    let found = resolve_parts(arm, parts.id, parts.suffix, spaces, own, out, KeyHome::Out)?;
+    Ok(found.map(|_| KeyAt::Out))
 }
 
 /// [`resolve_wireexpr_view`] over an OWNED wireexpr: what a declaration, an
@@ -1415,7 +1379,7 @@ pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage
         WireexprOwnedVariant::WireexprLocal(_) => Space::Peer,
         WireexprOwnedVariant::WireexprNonlocal(_) => Space::Own,
     };
-    resolve_parts(arm, id, suffix, spaces, own, out)
+    resolve_parts(arm, id, suffix, spaces, own, out, KeyHome::Lent)
 }
 
 /// [`resolve_wireexpr_view`] over the parts a reader took out of a record before: `sender_mapping`
@@ -1453,7 +1417,7 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
     } else {
         Space::Own
     };
-    resolve_parts(arm, id, suffix, spaces, own, out)
+    resolve_parts(arm, id, suffix, spaces, own, out, KeyHome::Lent)
 }
 
 /// The resolution rule over the parts of a wireexpr, whichever form carried them, for the space
@@ -1464,6 +1428,13 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
 /// ([`resolve_declared_keyexpr`]). An id no space read holds may be one of the shared
 /// dictionary's, which names the same key in both spaces; otherwise it is `None`. A keyexpr that
 /// has to be composed lies in `out`. `own`, when given, stands for the pair's own space.
+///
+/// `home` says where the caller lets the key lie: [`KeyHome::Lent`] answers a peer's or the
+/// dictionary's literal with nothing after it where its table keeps it, [`KeyHome::Out`] writes
+/// every key into `out`.
+// The one body every form of a wireexpr and every home of its key is resolved by, out of line:
+// its entries hand it what they hold and read nothing of the spaces themselves.
+#[inline(never)]
 fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     arm: Space,
     id: crate::wire_id::ExprId,
@@ -1471,127 +1442,69 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     spaces: MappingSpaces<'k, P, O>,
     own: Option<OwnSpace<'_, T>>,
     out: &'k mut dyn KeyexprOut,
+    home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     if id == 0 {
         return Ok(suffix_opt);
     }
-    match resolve_parts_lent(arm, id, suffix_opt, spaces, own, &mut *out)? {
-        Resolved::Nothing => Ok(None),
-        Resolved::Lent(text) => Ok(Some(text)),
-        Resolved::Out => {
-            let out: &'k dyn KeyexprOut = out;
-            Ok(Some(out.as_str()))
-        }
-    }
-}
-
-/// Where [`resolve_parts_lent`] left the key it resolved.
-enum Resolved<'k> {
-    /// No key: an id no space holds.
-    Nothing,
-    /// The key lies where a space keeps it: a peer's or the shared dictionary's literal with
-    /// nothing after it.
-    Lent(&'k str),
-    /// The key lies in the buffer the resolver was handed.
-    Out,
-}
-
-/// [`resolve_parts`] of an id other than 0, with where the key lies said apart from the buffer, so
-/// a caller that must hold the key in a buffer of its own copies a lent one there.
-fn resolve_parts_lent<'k, P: Storage, O: Storage, T: Storage>(
-    arm: Space,
-    id: crate::wire_id::ExprId,
-    suffix_opt: Option<&str>,
-    spaces: MappingSpaces<'k, P, O>,
-    own: Option<OwnSpace<'_, T>>,
-    out: &mut dyn KeyexprOut,
-) -> Result<Resolved<'k>, KeyexprPastBound> {
-    resolve_rows_lent(
-        arm,
-        id,
-        suffix_opt,
-        spaces.peer_half(),
-        spaces.own.map(|own| own.0),
-        own.map(|own| own.0),
-        out,
-    )
-}
-
-/// [`resolve_parts_lent`] over the rows of our own spaces and not their policies: `installed`,
-/// the one the pair holds, first, then `apart`, the session's tables apart from it. Callers whose
-/// own spaces are of policies that keep one row (a lent and a region table) share this body.
-fn resolve_rows_lent<'k, P: Storage, IK, IL, AK, AL>(
-    arm: Space,
-    id: crate::wire_id::ExprId,
-    suffix_opt: Option<&str>,
-    peer: MappingSpaces<'k, P>,
-    installed: Option<OwnSpaceRepr<'_, IK, IL>>,
-    apart: Option<OwnSpaceRepr<'_, AK, AL>>,
-    out: &mut dyn KeyexprOut,
-) -> Result<Resolved<'k>, KeyexprPastBound>
-where
-    IK: KeyBacking,
-    IL: crate::bounded::KeyLength,
-    AK: KeyBacking,
-    AL: crate::bounded::KeyLength,
-{
     out.clear();
-    // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
-    // the own spaces.
+    // Ours, which lives behind the session's lock: copied out of it into `out`, the pair's own
+    // space first and then the one given apart from it. The one read of the own spaces.
     let ours = match arm {
         Space::Peer => None,
-        Space::Own | Space::Declared => match installed {
-            Some(installed) => installed.append(id, out),
-            None => apart.and_then(|apart| apart.append(id, out)),
+        Space::Own | Space::Declared => match spaces.own {
+            Some(installed) => installed.0.append(id, out),
+            None => own.and_then(|apart| apart.0.append(id, out)),
         },
-    };
-    settle_parts(arm, id, suffix_opt, peer, ours, out)
-}
-
-/// [`resolve_parts_lent`] once our own literal for `id` was appended to `out` (`ours`, `None` where
-/// no own space holds it or none was read): the peer's half and the dictionary read, and the
-/// suffix joined.
-// Out of line and over the peer's policy alone: an own space of each policy made a copy of it.
-#[inline(never)]
-fn settle_parts<'k, P: Storage>(
-    arm: Space,
-    id: crate::wire_id::ExprId,
-    suffix_opt: Option<&str>,
-    spaces: MappingSpaces<'k, P>,
-    ours: Option<Result<(), crate::bounded::CapacityFull<()>>>,
-    out: &mut dyn KeyexprOut,
-) -> Result<Resolved<'k>, KeyexprPastBound> {
-    // The peer's literal, lent from its table.
-    let peer = match arm {
-        Space::Own => None,
-        Space::Peer | Space::Declared => spaces.peer.literal(id),
     };
     let ours = match ours {
         None => false,
         Some(Err(_)) => return Err(KeyexprPastBound),
         Some(Ok(())) => true,
     };
-    if !ours {
-        // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it.
+    // The peer's literal, lent from its table.
+    let peer = match arm {
+        Space::Own => None,
+        Space::Peer | Space::Declared => spaces.peer.literal(id),
+    };
+    if ours {
+        // A declared scope the peer holds under another literal is one the wire cannot settle:
+        // binding either side mis-routes every later reference to the id.
+        if peer.is_some_and(|peer| peer != out.as_str()) {
+            return Ok(None);
+        }
+    } else {
+        // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it
+        // and the caller lets it lie where its table keeps it.
         let Some(base) = peer.or_else(|| spaces.shared_literal(id)) else {
-            return Ok(Resolved::Nothing);
+            return Ok(None);
         };
-        let Some(suffix) = suffix_opt else {
-            return Ok(Resolved::Lent(base));
-        };
+        if suffix_opt.is_none() && home == KeyHome::Lent {
+            return Ok(Some(base));
+        }
         out.push_str(base).map_err(|_| KeyexprPastBound)?;
-        out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
-        return Ok(Resolved::Out);
-    }
-    // Ours is in `out`. A declared scope the peer holds under another literal is one the wire
-    // cannot settle: binding either side mis-routes every later reference to the id.
-    if peer.is_some_and(|peer| peer != out.as_str()) {
-        return Ok(Resolved::Nothing);
     }
     if let Some(suffix) = suffix_opt {
         out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
     }
-    Ok(Resolved::Out)
+    let out: &'k dyn KeyexprOut = out;
+    Ok(Some(out.as_str()))
+}
+
+/// Where a caller of [`resolve_parts`] lets the key it is answered lie.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyHome {
+    /// Where a space keeps it, when it is a peer's or the shared dictionary's literal with nothing
+    /// after it; in the buffer the resolver was handed otherwise.
+    Lent,
+    /// In the buffer the resolver was handed, always: for a caller that holds the key after the
+    /// tables are let go.
+    #[cfg(any(
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-push"
+    ))]
+    Out,
 }
 
 /// Resolve the keyexpr a `DeclKexpr` DECLARES — the one wireexpr on the wire
@@ -1725,7 +1638,15 @@ pub fn resolve_declared_keyexpr_into_over<
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix(body);
-    resolve_parts(Space::Declared, id, suffix_opt, spaces, own, out)
+    resolve_parts(
+        Space::Declared,
+        id,
+        suffix_opt,
+        spaces,
+        own,
+        out,
+        KeyHome::Lent,
+    )
 }
 
 /// [`resolve_declared_keyexpr_into`] over a wireexpr read where its frame lies:
@@ -1755,7 +1676,15 @@ pub fn resolve_declared_keyexpr_view_over<
     out: &'k mut dyn KeyexprOut,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
-    resolve_parts(Space::Declared, id, suffix_opt, spaces, own, out)
+    resolve_parts(
+        Space::Declared,
+        id,
+        suffix_opt,
+        spaces,
+        own,
+        out,
+        KeyHome::Lent,
+    )
 }
 
 /// [`resolve_declared_keyexpr_view_over`] over a wireexpr read as its view (`WireexprView`):
@@ -2150,6 +2079,130 @@ mod bounded_space_tests {
                 resolve_declared_keyexpr_into(&sender_mapped(7, suffix), neither, &mut out),
                 Ok(None),
                 "an id neither space holds"
+            );
+        }
+    }
+
+    /// A key held apart is written whole into the buffer whatever space it was read from, with
+    /// what the buffer held before let go: a peer's alias with and without a suffix and our own
+    /// space's; the frame's literal is the frame's, and an id no space holds is nothing. Red on a
+    /// resolver that lends a peer's literal where its table keeps it to a caller that holds the key
+    /// in its buffer (`resolve_parts`'s `KeyHome::Lent` test).
+    #[cfg(any(
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-push"
+    ))]
+    #[test]
+    fn a_key_held_apart_is_written_whole_into_the_buffer() {
+        let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
+        let own = MappingSpaces::from(&ours).peer();
+        let spaces = MappingSpaces::from(&peer);
+        let row = KeyBacking::as_str(peer.find(crate::wire_id::peer_key(7)).expect("bound"));
+        let parts = ViewedParts {
+            id: 7,
+            suffix: None,
+            senders: true,
+        };
+        let own_space = Some(OwnSpace::<Static>::of_handle(&own));
+        for (asked, own, key) in [
+            (parts, None, "peers/space/temp"),
+            (
+                ViewedParts {
+                    suffix: Some("/in"),
+                    ..parts
+                },
+                None,
+                "peers/space/temp/in",
+            ),
+            (
+                ViewedParts {
+                    senders: false,
+                    ..parts
+                },
+                own_space,
+                "ours/space/temp",
+            ),
+        ] {
+            let mut out = KeyexprBuf::new();
+            out.push_str("stale/key").expect("fits");
+            assert_eq!(
+                resolve_viewed_parts_copied(&asked, spaces, own, &mut out),
+                Ok(Some(KeyAt::Out))
+            );
+            assert_eq!(out.as_str(), key);
+            assert!(!core::ptr::eq(out.as_str(), row), "copied, not lent");
+        }
+        let mut out = KeyexprBuf::new();
+        let literal = ViewedParts {
+            id: 0,
+            suffix: Some("home/temp"),
+            senders: true,
+        };
+        assert_eq!(
+            resolve_viewed_parts_copied(&literal, spaces, own_space, &mut out),
+            Ok(Some(KeyAt::Frame("home/temp")))
+        );
+        for nothing in [
+            ViewedParts { id: 9, ..parts },
+            ViewedParts {
+                senders: false,
+                ..parts
+            },
+        ] {
+            assert_eq!(
+                resolve_viewed_parts_copied(
+                    &nothing,
+                    spaces,
+                    None::<OwnSpace<'_, Static>>,
+                    &mut out
+                ),
+                Ok(None)
+            );
+        }
+    }
+
+    /// A key longer than the buffer is refused, not cut, on every arm and whether the caller lends
+    /// the key or holds it: a peer's alias and our own space's, each with a suffix that does not
+    /// fit after it. Red on a resolver that drops a failed write of the suffix.
+    #[test]
+    fn a_key_past_the_buffer_is_refused_on_every_arm() {
+        let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
+        let own = MappingSpaces::from(&ours).peer();
+        let spaces = MappingSpaces::from(&peer).with_own_space(&own);
+        let long = [b'a'; caps::MAX_KEYEXPR_BYTES];
+        let long = core::str::from_utf8(&long).expect("ascii");
+        for sender_mapping in [true, false] {
+            let mut out = KeyexprBuf::new();
+            assert_eq!(
+                resolve_plain_parts(sender_mapping, 7, Some(long), spaces, &mut out),
+                Err(KeyexprPastBound)
+            );
+            let mut out = KeyexprBuf::new();
+            assert_eq!(
+                resolve_plain_parts(sender_mapping, 7, Some("/in"), spaces, &mut out),
+                Ok(Some(if sender_mapping {
+                    "peers/space/temp/in"
+                } else {
+                    "ours/space/temp/in"
+                }))
+            );
+        }
+        #[cfg(any(
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-push"
+        ))]
+        {
+            let mut out = KeyexprBuf::new();
+            let parts = ViewedParts {
+                id: 7,
+                suffix: Some(long),
+                senders: true,
+            };
+            assert_eq!(
+                resolve_viewed_parts_copied(&parts, spaces, None::<OwnSpace<'_, Static>>, &mut out),
+                Err(KeyexprPastBound)
             );
         }
     }
