@@ -4380,6 +4380,7 @@ dependencies = [
  "wz-command-seal",
  "wz-host-test-support",
  "wz-mesh-client",
+ "wz-open-plan",
  "wz-packet-fixtures",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
@@ -4748,7 +4749,6 @@ dependencies = [
 name = "wz-runtime-tokio-test-support"
 version = "0.1.0"
 dependencies = [
- "sce-rust-runtime",
  "tokio",
  "wz-host-test-support",
  "wz-runtime-tokio",
