@@ -1308,6 +1308,10 @@ zenoh-ext-advanced = ["zenoh-engine-coop", "dep:zenoh-ext", "zenoh-ext/unstable"
 # Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
 # crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]
+# Upstream's `internal` on that crate, for a program that puts its own tasks on the crate's runtime
+# pool (`zenoh::internal::runtime::ZRuntime`) as the crate puts its own; it selects no crate of the
+# family by itself.
+zenoh-internal = ["zenoh?/internal"]
 # The zenoh crate's declaration watch (`wz::ext::declaration_watch`), wz's own door: what the peers
 # of a session's links declare and retract, a declaration at a time. It selects no crate of the
 # family by itself.
