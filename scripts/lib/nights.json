@@ -1,0 +1,7 @@
+{
+  "nights": [
+    {"workflow": "nightly.yml", "inputs": {}, "title": null, "event": null},
+    {"workflow": "ci.yml", "inputs": {"night": "true"}, "title": "CI night", "event": "workflow_dispatch"},
+    {"workflow": "platform.yml", "inputs": {"host": "both", "only": ""}, "title": "Platform night", "event": "workflow_dispatch"}
+  ]
+}

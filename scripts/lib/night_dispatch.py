@@ -15,9 +15,12 @@ said so (docs/design/hosted-verdict-flow.md, 2.4).
 ## The rule
 
 `.github/workflows/night-dispatch.yml` runs this when a run of `ci.yml` on `main` ends, an
-event GitHub does not drop, and every hour as the net. A night is a run of a workflow of
-`NIGHTS` on `main`: every run of `nightly.yml`, a run of `ci.yml` dispatched with `night`
-(named "CI night"). One is due (`due`) when no night of it is in flight, the newest night that
+event GitHub does not drop, and every hour as the net. A night is a run on `main` of a workflow
+`nights.json` names, beside this file: every run of `nightly.yml`; a run of `ci.yml` dispatched
+with `night` (named "CI night"); a run of `platform.yml` over both hosts and every target of
+their legs (named "Platform night"; a dispatch narrowed by `host` or `only` is not one). The
+table is data so that the gates that need a workflow to be a night read the same one:
+`platform_trigger_paths_gate` holds `platform.yml` to a whole night there. One is due (`due`) when no night of it is in flight, the newest night that
 ran (a run with a job: a pending run replaced by a newer one ran nothing) did not judge the commit
 `main` is at now, and that night was created at least `PERIOD_H` hours ago. The runs are read,
 not the event that made them: a manual dispatch of a night is a night as a scheduled one was.
@@ -31,6 +34,9 @@ them twelve hours apart for the same reason. A dispatch is confirmed by the run 
     night_dispatch.py --repo <owner/name> [--apply]
         says which night is due and why; dispatches it with --apply; exit 0, or 1 when the runs
         could not be read or a dispatch made no run
+    night_dispatch.py --check
+        each night's workflow takes the dispatch the table makes and names its night as the
+        table reads it, and starts on no schedule; exit 0, or 1 naming what does not
     night_dispatch.py --selftest
 """
 
@@ -41,6 +47,7 @@ import json
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import NamedTuple
 
 
@@ -55,10 +62,29 @@ class Night(NamedTuple):
     event: str | None
 
 
-NIGHTS = (
-    Night("nightly.yml", (), None, None),
-    Night("ci.yml", (("night", "true"),), "CI night", "workflow_dispatch"),
-)
+#: The table of nights, beside this file (the dispatcher's checkout carries it too).
+TABLE = Path(__file__).with_name("nights.json")
+#: Where the workflows are, from the root of the tree.
+WORKFLOWS = ".github/workflows"
+
+
+def load(text: str) -> tuple[Night, ...]:
+    """The nights of the table's text; ValueError when an entry lacks a field or repeats a
+    workflow."""
+    nights = []
+    for entry in json.loads(text)["nights"]:
+        try:
+            inputs = tuple((str(k), str(v)) for k, v in entry["inputs"].items())
+            nights.append(Night(str(entry["workflow"]), inputs, entry["title"], entry["event"]))
+        except (KeyError, AttributeError, TypeError) as err:
+            raise ValueError(f"{TABLE.name}: an entry without its fields ({err}): {entry!r}") from err
+    names = [night.workflow for night in nights]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{TABLE.name}: a workflow is named twice: {names}")
+    return tuple(nights)
+
+
+NIGHTS = load(TABLE.read_text(encoding="utf-8"))
 #: The branch the nights judge.
 BRANCH = "main"
 #: How long after a night the next one is due: the period the schedules asked for.
@@ -142,6 +168,53 @@ def seen(runs: list[dict], since: dt.datetime, night: Night) -> int | None:
         if run.get("event") == "workflow_dispatch" and is_night(run, night) and _when(run["created_at"]) >= since:
             return run["id"]
     return None
+
+
+def findings(nights: tuple[Night, ...], docs: dict[str, dict | None]) -> list[str]:
+    """What keeps a night from being dispatched and read as the table says. `docs` are the
+    workflows by file name, parsed, None for one that is missing."""
+    out: list[str] = []
+    for night in nights:
+        doc = docs.get(night.workflow)
+        if doc is None:
+            out.append(f"{night.workflow}: no such workflow, so its night is never dispatched")
+            continue
+        on = doc.get("on", doc.get(True)) or {}
+        on = {on: None} if isinstance(on, str) else on if isinstance(on, dict) else {k: None for k in on}
+        if "workflow_dispatch" not in on:
+            out.append(f"{night.workflow}: takes no workflow_dispatch, so the dispatch of its night is refused")
+            continue
+        declared = ((on.get("workflow_dispatch") or {}).get("inputs") or {})
+        for name, _ in night.inputs:
+            if name not in declared:
+                out.append(f"{night.workflow}: its dispatch declares no input `{name}`, which the night is dispatched with")
+        if "schedule" in on:
+            out.append(f"{night.workflow}: a schedule starts it too; its night is the dispatcher's, and "
+                       "a scheduled run is either a second night no rule asked for or a run no reader names")
+        if night.title is not None and f"'{night.title}'" not in str(doc.get("run-name", "")):
+            out.append(f"{night.workflow}: its run-name does not name its night '{night.title}', "
+                       "so the dispatcher would not see the night it made")
+        if night.title is None and "run-name" in doc:
+            out.append(f"{night.workflow}: it names its runs, and the table reads every run of it as a night; "
+                       "give the night its title in the table")
+    return out
+
+
+def check(root: Path) -> int:
+    import yaml  # PyYAML, as lanes_gate.py reads the workflows; the dispatcher does not need it
+
+    docs: dict[str, dict | None] = {}
+    for night in NIGHTS:
+        path = root / WORKFLOWS / night.workflow
+        docs[night.workflow] = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else None
+    found = findings(NIGHTS, docs)
+    for line in found:
+        print(f"night-dispatch: FAIL -- {line}")
+    if found:
+        return 1
+    print(f"night-dispatch: ok -- {len(NIGHTS)} night(s), each dispatched as its workflow takes it "
+          "and named as the dispatcher reads it")
+    return 0
 
 
 def gh(*args: str) -> str:
@@ -244,7 +317,8 @@ def selftest() -> int:
     for name, runs, want in arms:
         got, why = due(runs, head, now)
         check(name, got == want, why)
-    nightly, ci = NIGHTS
+    by_name = {night.workflow: night for night in NIGHTS}
+    nightly, ci = by_name["nightly.yml"], by_name["ci.yml"]
     # Red if a run of ci.yml that is not its night (a push run, a dispatch of the push run's jobs)
     # is read as one, or a night is not.
     check("a run named as the night is ci.yml's night", is_night(run(1, day_old, title="CI night"), ci))
@@ -271,7 +345,42 @@ def selftest() -> int:
     check("a scheduled run is not the dispatch", seen([run(5, "2026-12-08T09:00:04Z")], asked, nightly) is None)
     check("a dispatch of ci.yml that is not its night is not the one asked for",
           seen([run(5, "2026-12-08T09:00:04Z", event="workflow_dispatch", title="CI")], asked, ci) is None)
-    total = len(arms) + 13
+    # Red if the table and a workflow drift apart unnoticed, or a workflow that agrees is refused.
+    agreeing = {"nightly.yml": {True: {"workflow_dispatch": None}},
+                "ci.yml": {True: {"push": None, "workflow_dispatch": {"inputs": {"night": {"type": "boolean"}}}},
+                           "run-name": "${{ inputs.night && 'CI night' || ' ' }}"}}
+    pair = (nightly, ci)
+    check("workflows that take their nights as the table says pass", findings(pair, agreeing) == [],
+          findings(pair, agreeing))
+    drifted = [
+        ("a night's workflow that is missing", {"ci.yml": agreeing["ci.yml"]}, "no such workflow"),
+        ("a workflow with no dispatch", {**agreeing, "nightly.yml": {True: {"schedule": [{"cron": "1 1 * * *"}]}}},
+         "takes no workflow_dispatch"),
+        ("a dispatch input the workflow does not declare",
+         {**agreeing, "ci.yml": {**agreeing["ci.yml"], True: {"workflow_dispatch": None}}}, "no input `night`"),
+        ("a schedule beside the dispatcher",
+         {**agreeing, "nightly.yml": {True: {"workflow_dispatch": None, "schedule": [{"cron": "1 1 * * *"}]}}},
+         "a schedule starts it too"),
+        ("a run-name that does not name the night",
+         {**agreeing, "ci.yml": {**agreeing["ci.yml"], "run-name": "CI"}}, "does not name its night"),
+        ("a workflow read whole that names its runs",
+         {**agreeing, "nightly.yml": {True: {"workflow_dispatch": None}, "run-name": "x"}}, "give the night its title"),
+    ]
+    for name, docs, want in drifted:
+        got = findings(pair, docs)
+        check(f"refused: {name}", len(got) == 1 and want in got[0], got)
+    try:
+        load('{"nights": [{"workflow": "a.yml", "inputs": {}, "title": null, "event": null},'
+             ' {"workflow": "a.yml", "inputs": {}, "title": null, "event": null}]}')
+        check("a table naming a workflow twice is refused", False)
+    except ValueError as err:
+        check("a table naming a workflow twice is refused", "twice" in str(err))
+    try:
+        load('{"nights": [{"workflow": "a.yml"}]}')
+        check("a table entry without its fields is refused", False)
+    except ValueError as err:
+        check("a table entry without its fields is refused", "without its fields" in str(err))
+    total = len(arms) + 13 + 1 + len(drifted) + 2
     print(f"night-dispatch selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -279,6 +388,8 @@ def selftest() -> int:
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
+    if argv == ["--check"]:
+        return check(Path(__file__).resolve().parents[2])
     repo, apply = None, False
     it = iter(argv)
     for key in it:

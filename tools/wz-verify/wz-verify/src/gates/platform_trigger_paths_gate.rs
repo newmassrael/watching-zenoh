@@ -10,12 +10,22 @@
 //!
 //! # The rule
 //!
-//! The platform lane runs when a crate it builds changes. The lane's own crates are the
-//! `crates/<dir>/**` entries of `.github/workflows/platform.yml`'s `on.push.paths`; every workspace
-//! package in their normal, build and dev dependency trees (`cargo tree -e normal,build,dev`) must
-//! be covered by a listed path, and a submodule carrying a crate is covered by its root. A required
-//! directory with no covering path is a finding naming the line to add; no lane crate, or a tree
-//! walk that fails, is a failure.
+//! The platform lane judges every change to a crate it builds. It does so in one of two ways.
+//!
+//! A push starts it: the lane's own crates are the `crates/<dir>/**` entries of
+//! `.github/workflows/platform.yml`'s `on.push.paths`; every workspace package in their normal,
+//! build and dev dependency trees (`cargo tree -e normal,build,dev`) must be covered by a listed
+//! path, and a submodule carrying a crate is covered by its root. A required directory with no
+//! covering path is a finding naming the line to add; no lane crate, or a tree walk that fails, is
+//! a failure.
+//!
+//! Or no push starts it, and its night does: with no push path list the workflow must be a night
+//! of the night dispatcher's table (`scripts/lib/nights.json`) dispatched over both hosts and every
+//! target of their legs (`host` "both", `only` ""), so that each run of it builds the whole tree
+//! once `main` has moved. A schedule is not that: GitHub delays scheduled events and drops some,
+//! and from 2026-12-04 to 2026-12-08 this workflow's was given 1 run of 4
+//! (docs/design/hosted-verdict-flow.md, 2.4). That the workflow takes the dispatch and names the
+//! night as the dispatcher reads it is `night_dispatch.py --check`'s.
 //!
 //! # Differences from the script
 //!
@@ -40,12 +50,16 @@ use crate::text::py_str_list;
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &[".github/workflows/platform.yml"],
+    paths: &[".github/workflows/platform.yml", "scripts/lib/nights.json"],
     env: &[],
     outside: &[],
 };
 
 pub const WORKFLOW: &str = ".github/workflows/platform.yml";
+
+/// The night dispatcher's table of nights, and the name it knows this workflow by.
+pub const NIGHTS_TABLE: &str = "scripts/lib/nights.json";
+const NIGHT_WORKFLOW: &str = "platform.yml";
 
 /// The path list under `on: push: paths:`; a quoted entry per line.
 static PATH_ENTRY: LazyLock<Re> = LazyLock::new(|| Re::new(r#"^\s*-\s*"([^"]+)"\s*$"#, pyre::NONE));
@@ -87,34 +101,35 @@ pub fn push_paths(text: &str) -> Vec<String> {
     out
 }
 
-/// `scheduled`: whether the workflow's `on:` block holds a `schedule:` with a `cron` entry, read
-/// as text as [`push_paths`] reads its block.
-pub fn scheduled(text: &str) -> bool {
-    let (mut in_on, mut in_schedule) = (false, false);
-    for line in py::splitlines(text) {
-        let stripped = py::strip(line);
-        if stripped.is_empty() || stripped.starts_with('#') {
-            continue;
-        }
-        if ON_LINE.match_(line).is_some() {
-            in_on = true;
-            continue;
-        }
-        if !line.starts_with(char::is_whitespace) {
-            in_on = false;
-        }
-        if !in_on {
-            continue;
-        }
-        if stripped == "schedule:" {
-            in_schedule = true;
-        } else if in_schedule && stripped.starts_with("- cron:") {
-            return true;
-        } else if !stripped.starts_with('-') {
-            in_schedule = false;
-        }
+/// `whole_night`: whether the table of nights dispatches the workflow as a night over both hosts
+/// and every target of their legs; the error says what is not so.
+pub fn whole_night(table: &str) -> Result<(), String> {
+    let doc: serde_json::Value =
+        serde_json::from_str(table).map_err(|e| format!("{NIGHTS_TABLE} is not JSON ({e})"))?;
+    let nights = doc
+        .get("nights")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("{NIGHTS_TABLE} holds no `nights` list"))?;
+    let night = nights
+        .iter()
+        .find(|n| n.get("workflow").and_then(serde_json::Value::as_str) == Some(NIGHT_WORKFLOW))
+        .ok_or_else(|| format!("{NIGHTS_TABLE} names no night of {NIGHT_WORKFLOW}"))?;
+    let input = |name: &str| {
+        night
+            .get("inputs")
+            .and_then(|inputs| inputs.get(name))
+            .and_then(serde_json::Value::as_str)
+    };
+    match (input("host"), input("only")) {
+        (Some("both"), Some("")) => Ok(()),
+        (host, only) => Err(format!(
+            "{NIGHTS_TABLE} dispatches the night of {NIGHT_WORKFLOW} with host {} and only {}, \
+             and a night narrowed by either builds less than the whole tree; dispatch it with \
+             host \"both\" and only \"\"",
+            host.map_or("(none)".to_string(), |h| format!("{h:?}")),
+            only.map_or("(none)".to_string(), |o| format!("{o:?}")),
+        )),
     }
-    false
 }
 
 /// `covers`: whether some entry makes a change under `directory` trigger the lane.
@@ -302,12 +317,28 @@ fn check_into(cx: &Context, report: &mut Report) -> Result<u8, String> {
         Err(e) => return Err(e.to_string()),
     };
     let entries = push_paths(text);
-    if entries.is_empty() && scheduled(text) {
-        report.out(format!(
-            "platform-trigger-paths: ok -- {WORKFLOW} has no push path list and runs on a \
-             schedule, each run over the whole tree: no path list is owed"
-        ));
-        return Ok(0);
+    if entries.is_empty() {
+        let table = match corpus.text(NIGHTS_TABLE) {
+            Ok(Some(table)) => table,
+            Ok(None) => return Err(format!("{NIGHTS_TABLE}: no such file in the tree")),
+            Err(e) => return Err(e.to_string()),
+        };
+        return Ok(match whole_night(table) {
+            Ok(()) => {
+                report.out(format!(
+                    "platform-trigger-paths: ok -- {WORKFLOW} has no push path list and is a \
+                     night of {NIGHTS_TABLE} over the whole tree: no path list is owed"
+                ));
+                0
+            }
+            Err(why) => {
+                report.err(format!(
+                    "platform-trigger-paths: FAIL -- {WORKFLOW} has no push path list, so no \
+                     push runs it, and no whole night does: {why}"
+                ));
+                1
+            }
+        });
     }
     let lane = lane_crate_dirs(&entries);
     if lane.is_empty() {
@@ -366,16 +397,12 @@ fn check(cx: &Context) -> Report {
     report
 }
 
-pub const SCHEDULED_SAMPLE: &str = concat!(
-    "name: Platform\n",
-    "on:\n",
-    "  # a night's run\n",
-    "  schedule:\n",
-    "    - cron: \"43 2 * * *\"\n",
-    "  workflow_dispatch:\n",
-    "jobs:\n",
-    "  leg:\n",
-    "    runs-on: ubuntu-22.04\n",
+const NIGHTS_SAMPLE: &str = concat!(
+    "{\"nights\": [\n",
+    "  {\"workflow\": \"nightly.yml\", \"inputs\": {}, \"title\": null, \"event\": null},\n",
+    "  {\"workflow\": \"platform.yml\", \"inputs\": {\"host\": \"both\", \"only\": \"\"},\n",
+    "   \"title\": \"Platform night\", \"event\": \"workflow_dispatch\"}\n",
+    "]}\n",
 );
 
 const WORKFLOW_SAMPLE: &str = concat!(
@@ -498,26 +525,26 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
             true,
         ),
         (
-            "a workflow a push starts is not read as scheduled",
-            scheduled(WORKFLOW_SAMPLE),
+            "a night over both hosts and every target is whole",
+            whole_night(NIGHTS_SAMPLE).is_ok(),
+            true,
+        ),
+        (
+            "a night narrowed to one host is not whole",
+            whole_night(&NIGHTS_SAMPLE.replace("\"both\"", "\"macos\"")).is_ok(),
+            false,
+        ),
+        (
+            "a night narrowed to some targets is not whole",
+            whole_night(&NIGHTS_SAMPLE.replace("\"only\": \"\"", "\"only\": \"a\"")).is_ok(),
+            false,
+        ),
+        (
+            "a table with no night of the workflow is refused",
+            whole_night(&NIGHTS_SAMPLE.replace("platform.yml", "other.yml")).is_ok(),
             false,
         ),
     ];
-    let scheduled_only = push_paths(SCHEDULED_SAMPLE).is_empty() && scheduled(SCHEDULED_SAMPLE);
-    out.push((
-        "a workflow that runs on a schedule alone has no path list and is read as scheduled",
-        scheduled_only,
-        if scheduled_only {
-            "[[], True]".to_string()
-        } else {
-            format!(
-                "[{}, {}]",
-                py_str_list(&push_paths(SCHEDULED_SAMPLE)),
-                py_bool(scheduled(SCHEDULED_SAMPLE))
-            )
-        },
-        "[[], True]".to_string(),
-    ));
     for (name, got, want) in flags {
         out.push((
             name,
@@ -526,8 +553,8 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
             py_bool(want).to_string(),
         ));
     }
-    // The script's order of its checks.
-    const ORDER: [&str; 14] = [
+    // The order the checks are printed in.
+    const ORDER: [&str; 16] = [
         "the path list is cut at the end of its block",
         "workflow_dispatch descriptions are not paths",
         "lane crates are the crates/<dir>/** entries",
@@ -540,8 +567,10 @@ fn checks() -> Vec<(&'static str, bool, String, String)> {
         "a covered crate is not a finding",
         "an uncovered vendor path is a finding",
         "a workflow with no path list reads as empty, which the check refuses",
-        "a workflow that runs on a schedule alone has no path list and is read as scheduled",
-        "a workflow a push starts is not read as scheduled",
+        "a night over both hosts and every target is whole",
+        "a night narrowed to one host is not whole",
+        "a night narrowed to some targets is not whole",
+        "a table with no night of the workflow is refused",
     ];
     out.sort_by_key(|(name, ..)| ORDER.iter().position(|o| o == name));
     out
@@ -638,7 +667,7 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         let lines: Vec<&str> = report.stdout.lines().collect();
-        assert_eq!(lines.len(), 15);
+        assert_eq!(lines.len(), 17);
         assert_eq!(
             lines[0],
             "  selftest -- the path list is cut at the end of its block: ok"
@@ -649,24 +678,38 @@ mod tests {
         );
         assert_eq!(
             lines[12],
-            "  selftest -- a workflow that runs on a schedule alone has no path list and is read as \
-             scheduled: ok"
+            "  selftest -- a night over both hosts and every target is whole: ok"
         );
-        assert_eq!(lines[14], "platform-trigger-paths selftest: OK");
+        assert_eq!(lines[16], "platform-trigger-paths selftest: OK");
     }
 
     #[test]
-    fn platform_trigger_paths_reads_a_schedule_of_the_on_block_alone() {
-        // Red if a `schedule:` key outside `on:` (a job's input, say) is read as the trigger, or a
-        // schedule with no cron entry is read as one.
-        assert!(scheduled(SCHEDULED_SAMPLE));
-        assert!(!scheduled(
-            "on:\n  workflow_dispatch:\njobs:\n  j:\n    schedule:\n      - cron: \"1 1 * * *\"\n"
-        ));
-        assert!(!scheduled(
-            "on:\n  schedule:\n  push:\n    branches: [main]\n"
-        ));
-        assert!(!scheduled(WORKFLOW_SAMPLE));
+    fn platform_trigger_paths_reads_the_whole_night_from_the_table() {
+        // Red if a narrowed night, a night whose inputs are left to the workflow's defaults, or a
+        // table the gate cannot read is taken for a whole night.
+        assert_eq!(whole_night(NIGHTS_SAMPLE), Ok(()));
+        let one_host = whole_night(&NIGHTS_SAMPLE.replace("\"both\"", "\"windows\"")).unwrap_err();
+        assert!(
+            one_host.contains("with host \"windows\" and only \"\""),
+            "{one_host}"
+        );
+        let defaults = whole_night(
+            "{\"nights\": [{\"workflow\": \"platform.yml\", \"inputs\": {}, \"title\": null}]}",
+        )
+        .unwrap_err();
+        assert!(
+            defaults.contains("with host (none) and only (none)"),
+            "{defaults}"
+        );
+        assert_eq!(
+            whole_night("{\"nights\": [{\"workflow\": \"ci.yml\"}]}"),
+            Err(format!("{NIGHTS_TABLE} names no night of platform.yml"))
+        );
+        assert_eq!(
+            whole_night("{}"),
+            Err(format!("{NIGHTS_TABLE} holds no `nights` list"))
+        );
+        assert!(whole_night("nights").unwrap_err().contains("is not JSON"));
     }
 
     #[test]
