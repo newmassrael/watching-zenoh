@@ -33,15 +33,18 @@ path = "src/lib.rs"
 # upstream's REST plugin drives a session of upstream's. The bridge is handed a session and opens
 # none, so it names no engine and no transport: the program that opens the session chooses them on
 # its own dependency, and the bridge serves whatever that session runs on.
-zenoh = { path = "../wz-zenoh", default-features = false }
+#
+# Its `internal` names the crate's runtime pool (`zenoh::internal::runtime::ZRuntime`), whose
+# acceptor role each connection's task runs on, as the links' own accept loops put theirs.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["internal"] }
 # The keyexpr canonicaliser (path -> validated keyexpr, the 400-on-invalid gate), the selector
 # parameter reader and the JSON escaper the admin space shares.
 wz-session-core = { path = "../wz-session-core" }
 # The bridge's leaves of the admin space, which upstream's plugin trait takes as JSON values
 # (`src/admin.rs`); pulled by `adminspace-plugins-handlers` alone.
 serde_json = { version = "1.0.145", optional = true }
-# The async runtime: net + io-util for the TcpListener/stream, rt for the per-connection task, time
-# for the per-connection read timeout, macros for the SSE loop's select.
+# The async runtime: net + io-util for the TcpListener/stream, rt for the runtime they are driven
+# on, time for the per-connection read timeout, macros for the SSE loop's select.
 tokio = { version = "1", features = ["net", "io-util", "rt", "time", "macros"] }
 
 [features]

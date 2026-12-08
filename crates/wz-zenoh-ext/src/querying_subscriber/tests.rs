@@ -65,13 +65,15 @@ fn text(sample: &Sample) -> String {
     sample.payload().try_to_string().expect("text").into_owned()
 }
 
+/// A subscriber's state, shared with the fetches that complete it.
+type SharedState = Arc<Mutex<InnerState>>;
+
+/// The payloads a receiver's callback was handed, in the order it was handed them.
+type Payloads = Arc<Mutex<Vec<String>>>;
+
 /// A subscriber's state with no fetch pending, and the callback of its receiver beside the
 /// payloads that callback was handed.
-fn subscriber() -> (
-    Arc<Mutex<InnerState>>,
-    Callback<Sample>,
-    Arc<Mutex<Vec<String>>>,
-) {
+fn subscriber() -> (SharedState, Callback<Sample>, Payloads) {
     let state = Arc::new(Mutex::new(InnerState {
         pending_fetches: 0,
         merge_queue: MergeQueue::new(),

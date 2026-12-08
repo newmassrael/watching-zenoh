@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
 use wz::zenoh_family::zenoh;
+use zenoh::internal::runtime::ZRuntime;
 use zenoh::session::ZenohId;
 use zenoh::{Config, Session, Wait};
 
@@ -836,7 +837,11 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
         Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
             let (trigger, triggered) = tokio::sync::oneshot::channel();
-            let late = tokio::spawn(late_liveliness(session.clone(), filter.clone(), triggered));
+            let late = ZRuntime::Application.spawn(late_liveliness(
+                session.clone(),
+                filter.clone(),
+                triggered,
+            ));
             (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
         }
         _ => (None, None),
@@ -865,9 +870,9 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             _ => None,
         };
     let matching_polling = match (&matching, &publisher) {
-        (Some((watched, _)), Some(spec)) if spec.matching_poll => Some(tokio::spawn(
-            poll_matching(session.clone(), watched.clone()),
-        )),
+        (Some((watched, _)), Some(spec)) if spec.matching_poll => {
+            Some(ZRuntime::Application.spawn(poll_matching(session.clone(), watched.clone())))
+        }
         _ => None,
     };
     let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
@@ -916,14 +921,16 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
-    let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
-    let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
-    let asking_liveliness =
-        liveliness_get_spec.map(|spec| tokio::spawn(liveliness_get(session.clone(), spec)));
+    let publishing = publisher
+        .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
+    let asking =
+        query.map(|spec| ZRuntime::Application.spawn(ask(session.clone(), spec, reply_log)));
+    let asking_liveliness = liveliness_get_spec
+        .map(|spec| ZRuntime::Application.spawn(liveliness_get(session.clone(), spec)));
     #[cfg(feature = "advanced")]
     let advanced_publishing = declare
         .advanced_publish
-        .map(|spec| tokio::spawn(advanced_publish(session.clone(), spec)));
+        .map(|spec| ZRuntime::Application.spawn(advanced_publish(session.clone(), spec)));
     #[cfg(not(feature = "advanced"))]
     let advanced_publishing: Option<tokio::task::JoinHandle<()>> = {
         if let Some(spec) = &declare.advanced_publish {

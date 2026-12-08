@@ -407,6 +407,8 @@ engine-coop = [
     "wz/zenoh-engine-coop",
     "wz/zenoh-ext-advanced",
     "wz/zenoh-unstable",
+    # The run's own tasks go on the zenoh crate's runtime pool, which its sessions run on.
+    "wz/zenoh-internal",
     # `--on-remote-*-log`: what the peers declare and retract, which upstream's API does not tell.
     "wz/zenoh-declaration-watch",
     "wz-ap-demo-app?/session",
