@@ -27,7 +27,9 @@ std::thread_local! {
     static LOST: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The test's socket, whose state is its thread's.
+/// The test's socket, whose state is its thread's, aligned as a socket's handle is, so that a
+/// place can be aligned short of it.
+#[repr(align(8))]
 struct Held;
 
 impl LookupSockets for Held {
