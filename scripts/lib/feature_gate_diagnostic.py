@@ -734,7 +734,6 @@ DEFERRED: dict[str, dict[str, str]] = {
             )
             for f in (
                 "live-capture",
-                "plugin-dynamic-loading",
                 # R2746 — JOINED this list, and the round that made the claim
                 # true is the one that typed it. `pub mod uring` was gated on
                 # this feature ALONE until R2746 repointed the adapter at the
