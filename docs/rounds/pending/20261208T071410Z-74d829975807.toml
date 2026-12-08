@@ -1,0 +1,42 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"]
+decision = '''
+wz's API promise past the zenoh-pico preset is written as WzApiService
+and WzApi, and a run of wz's C library is read against it by
+api_trace_check.py, its TLA+ tools taken from formal_tools.py. Layer FM
+judges every manifest of docs/formal with the judge of the SCE revision
+wz pins, sce-codegen formal models, and wz's own runner of TLC goes.
+Every check a model makes has a run that fails it: a part taken out, or
+a mutant put in place of one step by the configuration. Where a check
+is kept twice, its run takes out both layers and says why. A promise
+TLC finds kept without a part is declared kept, with why. The two
+refinements between promises stay declared as SCE accepted them (its
+ADR 0211, D14), refused until the pin moves. Decided by the coordinator
+under owner delegation 2026-12-05; pre-push is unchanged.
+'''
+changes = '''
+WzApiService.tla and WzApi.tla: wz's promise past the pico preset.
+api_trace_check.py: reads a trace of the C library against WzApi.
+formal_tools.py: finds the TLA+ tools the judge pins, for the traces.
+run-ci.sh Layer FM: the pinned judge on every manifest, sharded.
+nightly.yml formal-models: builds the pinned judge and its tools.
+formal_models_gate.py: removed; the judge is SCE's alone.
+app-transport: mutants break TypeOK, TypeEC and CloseOnce by config.
+WzApi: mutants break RefinesPico, RefinesData and RefinesLife.
+models.json: the judge's state counts of eleven holding runs.
+models.json: promises TLC finds kept without a part declared kept.
+'''
+verification = '''
+Local TLC, two workers: every new run breaks as declared, exit 12/13.
+CloseOnce and NothingAfterGone hold with one layer out, exit 0.
+Judge on app-transport at 4e3215f789: every model is as declared.
+Judge on models.json: every run as declared but the two refinements.
+api_trace_check --selftest: 23 of 23 traces, also under python3 -I.
+Static gates: all pass but tokio_exit_ratchet, which lacks kconfiglib.
+merge_keeps_parents_gate --range origin/main..HEAD: rc 0.
+'''
+carry = '''
+- conn-events is not judged yet: its run was killed for memory on pc5.
+- transport/ fails the judge until its modules are made at the pin.
+- D4 decides whether DeclarationReplicaService should state the order.
+- The two refinement refusals go when the pin moves past ADR 0211 D14.
+'''
