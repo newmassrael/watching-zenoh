@@ -1500,7 +1500,7 @@ mod tests {
 
         // A call that finds its watch gone hands nothing; one whose watch goes during the call
         // lets go of the sink as it returns.
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(!call.hand(lost(1)), "nothing handed back");
         assert!(lock(&log).is_empty(), "a gone watch is handed nothing");
         assert!(!call.end());
@@ -1521,7 +1521,7 @@ mod tests {
             gone: false,
             joined: false,
         };
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(!call.hand(lost(2)), "no undeclarer waits for it");
         assert_eq!(
             *lock(&went_log),
@@ -1585,7 +1585,7 @@ mod tests {
             gone: false,
             joined: false,
         };
-        let call = WatchCall::begun(&cell);
+        let call = WatchCall::begun(cell);
         assert!(
             call.hand(lost(1)),
             "the caller is told the sink was handed back"
