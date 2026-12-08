@@ -210,14 +210,14 @@ std = [
 # on zenoh-pico's single-threaded arm.
 threads = []
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
-# keep-alives sent by a turn a thread of the ABI's runs beside the read (`CoopEngine::lease_turn`),
+# keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
 # as upstream zenoh's transmit task sends them apart from the task that calls the callbacks. Off,
 # which is zenoh-pico's one executor, the read sends them and the type the config holds has no value.
 # The same thread writes the windows the session's senders pace (`wz-session-core`'s
 # `paced-window`), which no build without it carries.
 lease-beside-read = ["threads", "wz-session-core/paced-window"]
 # `driven-reader`: the session's read made turn by turn by a driver of the program's executor
-# (`CoopEngine::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
+# (`Session::arm_driven_reader`, `wz_capi_port::DrivenSession`): each turn steps the session
 # with no wait and hands the driver the handles the read would wait on next, so the program's async
 # runtime waits on them with its own readiness and no thread of the library's reads. Off, a read
 # task is the library's thread or one the program makes.
@@ -439,7 +439,7 @@ listen = [
 # `udp-listen`: the listening role on `udp/` too, the runtime's `udp-listen`, which gives the
 # host's links a `udp/` listener, one socket whose peers are told apart by the address each
 # datagram came from, each a face of its own. The open gives the ports of a session that listens
-# on `udp/` their memory by the kind its links count by (`CoopEngine::assemble`): the rows of
+# on `udp/` their memory by the kind its links count by (`Session::assemble`): the rows of
 # their peers and the slots of their datagrams its plan lays out and lends, or, where the tables
 # take their memory on use, the heap's, counted to the same rows and slots. A behaviour
 # zenoh-pico's peer does not have: its POSIX link listens on no unicast `udp/` endpoint
@@ -743,7 +743,7 @@ multicast-send-hold = [
 accept-cookie = ["wz-session-core/accept-cookie", "wz-runtime-coop/accept-cookie"]
 # `face-send-places`: each face its own send place, in a build whose read takes faces past the
 # dial role's (`listen`, `group`): an operation holds the place of every face before the session's
-# lock and sends to each through the wire its hold holds (`CoopEngine::live_on_link`), and a
+# lock and sends to each through the wire its hold holds (`Session::live_on_link`), and a
 # publish sends each face a leg of its own under that face's place alone, so a publish to one face
 # does not wait behind a send on another, and a droppable one passes a face another send holds
 # over (`LinkRooms::for_held_place`). A behaviour zenoh-pico's peer does not have: it sends to
@@ -895,6 +895,12 @@ connectivity = [
 # `interfaces` (`interceptors`) and an ABI whose link facts list them, so a build with neither
 # asks the stack nothing and holds nothing for it.
 link-interfaces = ["wz-runtime-coop/link-interfaces"]
+# What a program reads of a link it holds past every lock of the session, asked back of the session
+# by where the link's row names its facts (`wz-session-core`'s `row-said-at`): the NICs the link
+# sits on, as its stack named them when it came up (`link-interfaces`), kept in the face's record
+# while that link stands and named by no row once it went or another link took its place. The
+# pico ABI's `link-accessors`; without it a row names nothing and the record keeps no NIC.
+link-accessors = ["connectivity", "link-interfaces", "wz-session-core/row-said-at"]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
@@ -985,14 +991,14 @@ query = [
 ]
 # The closed key set (`wz-session-core`'s `key-set-closed`): the session's `key-set` policy is
 # honoured as its open resolved it, `closed` installing a gate over the catalogue the ABI hands the
-# engine before its open (`CoopEngine::hold_key_set`), or over no key, on the session's tables, each
+# engine before its open (`Session::hold_key_set`), or over no key, on the session's tables, each
 # face's replies and its own queryables' replies. Without it every gate is the build's.
 key-set-closed = ["wz-session-core/key-set-closed"]
 # What a link states apart from the session's (`OpenInput::link_settings`): the width each link and
 # each group offers and the origin it starts at, by the endpoint it is dialled to, taken on or joined
 # on (`docs/design/zext-link-settings.md`). Without it every link opens as the session's.
 link-settings = ["wz-runtime-coop/link-settings", "wz-session-core/link-settings"]
-# The key ids every node of a deployment shares (`CoopEngine::open_with_key_ids`): the session holds
+# The key ids every node of a deployment shares (`Session::open_with_key_ids`): the session holds
 # the dictionary it is opened with, every link of it reads an id only the dictionary names, and a
 # key goes on the wire as the session's key-wire form says. Without it a session opened with a
 # form other than `declared` is refused.
@@ -1002,7 +1008,7 @@ shared-key-ids = [
     "wz-capi-port/shared-key-ids",
     "wz-router-core?/shared-key-ids",
 ]
-# The session's transport counters (`CoopEngine::transport_stats`): each link's session counts
+# The session's transport counters (`Session::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core
 # feature, and the engine counts the publishes it drops before they reach a link. Off, which is
 # pico's build (pico has no transport counters), no counter is kept and the text has none of them.
@@ -1128,7 +1134,7 @@ auth-pubkey = [
 # field holds no value.
 handshake-offer = ["wz-runtime-coop/handshake-offer"]
 # The axes each face's handshake settled, copied into the face's record when its link comes up and
-# read by `CoopEngine::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
+# read by `Session::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
 # of a session it did not establish measures a negotiation by. Named by no final build.
 negotiated-axes = ["connectivity"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
@@ -1217,7 +1223,7 @@ transport-shm = [
 # reader needs the host's `std`. A document's links offer the QoS transport unless it turns it
 # off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
 # document's `aggregation/*` declares the session's subscribers and publishers under their aggregates
-# (`CoopEngine::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
+# (`Session::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
 # (`wz-session-core`'s `declaration-aggregation`).
 open-plan = [
     "std",
@@ -1228,7 +1234,7 @@ open-plan = [
     "wz-session-core/process-runtime",
 ]
 # The plan of a session's arena laid out at the open from the config it is handed
-# (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
+# (`arena::PlanFrom::Config`, `Session::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry

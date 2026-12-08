@@ -124,6 +124,7 @@ capabilities! {
     118 "session-groups"
     119 "tls-material-at-link"
     120 "tls-empty-roots-refused"
+    121 "link-accessors"
 }
 
 retired_capabilities! {

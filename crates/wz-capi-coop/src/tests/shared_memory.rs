@@ -42,7 +42,7 @@ fn offering() -> CoopConfig {
 
 /// What the two ends of a link said of shared memory once a put of each reached the other, the
 /// listener's first: whether each face reports it, what each face's tables read of it
-/// (`CoopEngine::faces_read_shm`), and whether each session says some peer of its negotiated it
+/// (`Session::faces_read_shm`), and whether each session says some peer of its negotiated it
 /// (`SessionApi::has_shm_peer`).
 #[derive(Debug, PartialEq, Eq)]
 struct Ends {
@@ -182,7 +182,7 @@ enum Sends {
     #[cfg(feature = "admission-retry")]
     RetriedPut,
     /// A put that states the all-or-none form, sent to each face under its promise of room
-    /// (`CoopEngine::atomic_on_faces`), from a client whose `multi-route-atomic-tx` is on.
+    /// (`Session::atomic_on_faces`), from a client whose `multi-route-atomic-tx` is on.
     #[cfg(wz_atomic_tx)]
     AtomicPut,
     /// A get whose value is the buffer, which a queryable of the listener is handed.

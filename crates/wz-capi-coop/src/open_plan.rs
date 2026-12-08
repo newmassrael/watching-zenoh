@@ -844,7 +844,7 @@ mod tests {
 
     /// A node's plan that states the aggregation of the session's declarations opens as a node
     /// that keeps it, as a peer's does: its router hosts each aggregate as one subscriber
-    /// (`CoopEngine::set_declaration_aggregation`). The CONTROL is the same document for a peer,
+    /// (`Session::set_declaration_aggregation`). The CONTROL is the same document for a peer,
     /// which is no node. Turned red by `uncarried_on_node` refusing the aggregation
     /// (`NotOnNode`), or a factory that drops it for a node.
     #[cfg(feature = "router")]

@@ -19,7 +19,7 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 38
+#define ZEXT_ABI_REVISION 39
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18
@@ -145,5 +145,6 @@
 #define ZEXT_CAP_SESSION_GROUPS ((zext_capability_t)118)
 #define ZEXT_CAP_TLS_MATERIAL_AT_LINK ((zext_capability_t)119)
 #define ZEXT_CAP_TLS_EMPTY_ROOTS_REFUSED ((zext_capability_t)120)
+#define ZEXT_CAP_LINK_ACCESSORS ((zext_capability_t)121)
 
 #endif /* INCLUDE_ZEXT_REVISION_H */

@@ -12,7 +12,7 @@
 
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
+use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
 use wz_session_core::publish_options::PublishOptions;
@@ -414,7 +414,7 @@ type Links = PipeLinks;
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
 /// made and the operations the build never calls are not linked.
-pub(crate) type Engine = CoopEngine<Links, SessionClock>;
+pub(crate) type Engine = Session<Links, SessionClock>;
 
 /// The clock every timer of a session reads: the host's, or the time base its config names
 /// (`wz_capi_c_config_time_base`), which moves only when the program's time does.
@@ -1265,7 +1265,7 @@ fn open_planned(
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
     // and resident only as the session writes it, so the tables a peer's bounds lay out for links
     // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
-    let engine = CoopEngine::open_in(
+    let engine = Session::open_in(
         links,
         clock,
         host::entropy(),
@@ -1275,7 +1275,7 @@ fn open_planned(
         &HostPages,
     )
     .map_err(NotOpened::Engine)?;
-    let drive = CoopEngine::into_drive(engine);
+    let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, as
     // the tokio engine's session is handed them, before the program can declare anything.
     if !drive

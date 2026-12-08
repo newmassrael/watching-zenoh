@@ -43,7 +43,7 @@ use super::one_thread::OwnThread;
 #[cfg(feature = "threads")]
 use super::Engine;
 use super::{client_config, config_zid, open_with, LOOPBACK};
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// What one droppable publish that fills the slow stream carries: many frames, so that a few of
 /// them fill what the kernel holds for a peer that reads nothing, and one is taken in part.
@@ -88,8 +88,8 @@ impl StreamDial for SlowReader {
 type SlowLinks = <IpLinks<host::UdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
-fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, host::Clock>> {
-    CoopEngine::open(
+fn open_slow(endpoint: String) -> EngineHold<Session<SlowLinks, host::Clock>> {
+    Session::open(
         IpLinks::<host::UdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
@@ -159,7 +159,7 @@ fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
 /// and waits for the slow link's room without holding the session, for the rest of its
 /// `wait_before_close`, while the session answers. Once the slow peer reads again it is sent.
 /// Turned red by links that share a transmit buffer (`LinkTables::claim`), and by a blocking
-/// publish that waits with the session held (`CoopEngine::until_room`).
+/// publish that waits with the session held (`Session::until_room`).
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]

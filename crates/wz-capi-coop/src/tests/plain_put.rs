@@ -3,7 +3,7 @@
 
 //! What a plain put through a publisher's write filter costs the session: the takes of its lock and
 //! the searches of what its peers declared, counted through the engine's test seams
-//! (`CoopEngine::takes`, `CoopEngine::peer_looks`).
+//! (`Session::takes`, `Session::peer_looks`).
 
 use std::sync::atomic::Ordering;
 
@@ -65,7 +65,7 @@ fn takes(engine: &Engine) -> usize {
 
 /// A plain put through a write filter takes the session's lock once to send, and not at all when
 /// the filter holds it back: its filter's word answers it with nothing taken
-/// (`CoopEngine::way_of`), as zenoh-pico's put reads its filter's state before it takes its
+/// (`Session::way_of`), as zenoh-pico's put reads its filter's state before it takes its
 /// transmit lock. The filter's own question takes it once, on a build with groups as on one
 /// without. Turned red by a held-back put asked again under a take.
 #[test]
@@ -121,7 +121,7 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
 /// takes the session not at all and sends nothing; let through, each takes it once and is sent.
 /// A session whose `local-subscriber` policy is off, as upstream's, takes it no more to find its
 /// own subscribers, in a build that carries them as in one without
-/// (`CoopEngine::publish_to_subscribers`). Turned red by a put with options that asks its filter
+/// (`Session::publish_to_subscribers`). Turned red by a put with options that asks its filter
 /// under a take, by one held back whose leg still sends, or by a take for the session's own
 /// subscribers its policy does not deliver to.
 #[test]
@@ -773,7 +773,7 @@ fn a_filtered_put_goes_on_the_key_its_filters_row_keeps() {
 /// and its filter's word says so with nothing taken; a plain put that brings its own facts on the
 /// same row is sent under one take. CONTROL: held back first, by a filter nothing opened, it is
 /// answered so before its way is read. Turned red by a bare put that takes the session to learn
-/// its row keeps no way (`CoopEngine::decide_put`), or a word that answers a put that brings its
+/// its row keeps no way (`Session::decide_put`), or a word that answers a put that brings its
 /// facts by the row's way (`FilterVerdicts::way`).
 #[test]
 fn a_bare_put_of_a_row_with_no_way_is_answered_with_nothing_taken() {
@@ -1001,7 +1001,7 @@ fn a_plan_is_made_again_over_a_link_dialled_again() {
 /// write filter's word with nothing taken: held back, it answers `Suppressed` and reaches no link.
 /// CONTROL: once a peer's subscriber opens the filter, the same put is answered as sent. Turned
 /// red by a put no face's take decided that is answered as sent without its filter's word
-/// (`CoopEngine::put_on_links`, `CoopEngine::way_of`), or that asks it under a take.
+/// (`Session::put_on_links`, `Session::way_of`), or that asks it under a take.
 #[test]
 fn a_put_no_face_decides_is_answered_by_its_filters_word() {
     let router = Router::start(CatchAll::None);
@@ -1163,7 +1163,7 @@ fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_und
 
 /// Each put a write filter holds back is counted, a plain one and one with options alike, and a
 /// put the filter lets through is not. Turned red by a held-back put that is answered without
-/// `CoopEngine::count_held_back`, or by a count of a put that is sent.
+/// `Session::count_held_back`, or by a count of a put that is sent.
 #[test]
 fn a_put_its_write_filter_holds_back_is_counted() {
     let router = Router::start(CatchAll::None);

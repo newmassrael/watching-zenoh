@@ -4,7 +4,7 @@
 //! The session's gossip where the build grows with its peers (not `wz_gossip_rows`): the table over
 //! a store that grows with the nodes and faces the peers add, owing what it decides into bytes
 //! that grow to hold every record, which the session's turn takes whole and carries out once the
-//! session's lock is let go of (`CoopEngine::carry_gossip`). Nothing it owes is left unsent for
+//! session's lock is let go of (`Session::carry_gossip`). Nothing it owes is left unsent for
 //! want of room.
 
 use alloc::vec::Vec;

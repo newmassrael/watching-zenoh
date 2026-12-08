@@ -325,7 +325,7 @@ mod listen {
     /// each face is sent a leg of its own, the listener's dial role, which holds no link, at rest.
     /// CONTROL: the walk of a publish reaches both faces before the put is made. Turned red by a
     /// put of the shared place that holds the dial role's place alone (the dial role's
-    /// `CoopEngine::on_faces`, which answers `Ok(0)` where that place holds no link) or reaches
+    /// `Session::on_faces`, which answers `Ok(0)` where that place holds no link) or reaches
     /// its faces through a held wire (`FaceTx::held_wire` answering `Some`): neither client hears
     /// it. The count of legs is turned red by a shared place that hands each face a leg.
     #[test]
@@ -362,7 +362,7 @@ mod listen {
     /// (`face-send-places`): inside it, each face of the two clients it took is reached by a try
     /// of that face's own place, which finds the place free. CONTROL: the listener holds both
     /// faces. Turned red by an operation that takes the faces' places before the session's lock
-    /// (`CoopEngine::live_on_link` holding every face), which a send then reaches through a held
+    /// (`Session::live_on_link` holding every face), which a send then reaches through a held
     /// wire and a try finds held. Twin of
     /// `listen::an_operation_holds_no_face_place_and_tries_each_as_it_sends`.
     #[test]
@@ -471,7 +471,7 @@ mod listen {
     /// with room for another face the connection is kept, its handshake under way. Twin of
     /// `listen::a_connection_past_max_faces_is_closed_unread`. Turned red by a take of a face
     /// past `max_faces` (`AddedFaces::takes_a_face`), or an accept that makes a link's session where
-    /// the table gave no row (`CoopEngine::accept_links`).
+    /// the table gave no row (`Session::accept_links`).
     #[test]
     fn a_connection_past_max_faces_is_closed_unread_by_a_listener_of_one_thread() {
         let (full, endpoint) = listening(0xa1, |config| config.max_faces = 1);
@@ -501,7 +501,7 @@ mod listen {
     /// bound the connection is kept. Twin of
     /// `listen::a_connection_that_never_speaks_is_let_go_when_the_bound_passes`. Turned red by a
     /// going the read's look at the life does not carry out (`Effects::removes` in
-    /// `CoopEngine::look`): the row stays taken and the client after it is closed unread.
+    /// `Session::look`): the row stays taken and the client after it is closed unread.
     #[test]
     fn a_connection_that_never_speaks_to_a_listener_of_one_thread_is_let_go_at_the_bound() {
         let (listener, endpoint) = listening(0xa1, |config| {
@@ -526,7 +526,7 @@ mod listen {
     /// A listener of one thread with room for one face takes a second client in the place of the
     /// first once it went, and hears it: the row the first face's going let go of is made anew for
     /// the next link. CONTROL: the first client is heard. Turned red by a going that keeps the
-    /// face's record (`FaceLinks::remove_face` in `CoopEngine::look`), or a row whose place a
+    /// face's record (`FaceLinks::remove_face` in `Session::look`), or a row whose place a
     /// link taken after it finds still holding the last one's (`DirectFace::clear`).
     #[test]
     fn a_listener_of_one_thread_takes_a_client_in_the_place_of_one_that_went() {
@@ -735,7 +735,7 @@ mod group {
     /// A put of a member of one thread reaches the group once, written under the take that decides
     /// it where each face's leg is sent apart, and by the one leg where the faces share one send
     /// place: one datagram of the member's carries it. Turned red by a put written on no group's
-    /// row (`CoopEngine::put_on_faces` without its groups), or on the group by two paths.
+    /// row (`Session::put_on_faces` without its groups), or on the group by two paths.
     #[test]
     fn a_put_of_a_member_of_one_thread_reaches_the_group_once() {
         let network = Arc::new(Network::default());
@@ -766,7 +766,7 @@ mod group {
     /// sent apart. Counted inside one call on the member's thread, which no read steps meanwhile.
     /// The first put, the CONTROL, takes the group's first JOIN out ahead of it. Turned red by a put
     /// that takes the session again after its decision, by a group's leg written beside a face's
-    /// (`CoopEngine::put_on_faces`, `CoopEngine::fan_out_leg`), or by a face's place tried on a
+    /// (`Session::put_on_faces`, `Session::fan_out_leg`), or by a face's place tried on a
     /// session that holds no link. Twin of `group::a_put_on_a_group_session_is_one_write`.
     #[test]
     fn a_put_of_a_member_of_one_thread_is_one_write() {
@@ -865,7 +865,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Groups::ask_group` in `CoopEngine::group_look`). Twin of
+    /// join's ask owed (`Groups::ask_group` in `Session::group_look`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {

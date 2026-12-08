@@ -56,7 +56,7 @@ pub struct ScoutAnswerAsk {
     pub ttl: Option<u32>,
 }
 
-/// What a session's answering counted (`CoopEngine::scout_answers`).
+/// What a session's answering counted (`Session::scout_answers`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScoutAnswerCounts {
     /// The Scouts answered with a Hello that was sent.

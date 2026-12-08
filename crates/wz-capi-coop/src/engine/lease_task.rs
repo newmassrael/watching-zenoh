@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The thread that runs a session's turns of the keep-alives beside its read
-//! ([`CoopEngine::lease_turn`]) on a host with `std`: what every ABI that opens a session whose
+//! ([`Session::lease_turn`]) on a host with `std`: what every ABI that opens a session whose
 //! config sends its keep-alives there starts with the session's read task. The same thread writes
-//! what the session's senders leave in the windows they pace ([`CoopEngine::pace_batches`]).
+//! what the session's senders leave in the windows they pace ([`Session::pace_batches`]).
 //!
 //! What the thread does next is decided by [`Turns`], which reads only the instant it is given,
 //! whether a batch is owed and whether the task was stopped, and is driven by [`run_turns`]
@@ -17,7 +17,7 @@
 //! out on a runtime apart from its receive (`zenoh/src/api/session.rs` @
 //! `.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`): a get asked since the last turn that falls
 //! due before the next wakes the thread through the waker the session's ledger is given
-//! (`CoopEngine::watch_lease`), and the turn is owed at once.
+//! (`Session::watch_lease`), and the turn is owed at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -30,14 +30,14 @@ use wz_host_sync::{Condvar, Mutex};
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
 
-use super::{CoopDrive, CoopEngine, CoopLinks, EngineHold};
+use super::{CoopDrive, CoopLinks, EngineHold, Session};
 
-/// The thread that sends a session's keep-alives beside its read ([`CoopEngine::lease_turn`]), as
+/// The thread that sends a session's keep-alives beside its read ([`Session::lease_turn`]), as
 /// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
 /// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @
 /// `let message: TransportMessage = KeepAlive.into();`): a callback that blocks past the lease
 /// leaves the peers hearing the session. The same thread writes what the session's senders leave
-/// in the windows they pace ([`CoopEngine::pace_batches`]) once the batching time limit has passed, as that task
+/// in the windows they pace ([`Session::pace_batches`]) once the batching time limit has passed, as that task
 /// also writes the batches its producers stage. It ends when it is stopped or dropped, or when the
 /// session it turns is closed, and closes those windows as it ends.
 pub struct LeaseTask {
@@ -106,7 +106,7 @@ pub(crate) trait TurnsHost {
     /// Lower [`Self::batch_owed`], before the windows are written: a batch left after rings again.
     fn lower_batch(&self);
 
-    /// The waker the session's ledger is given (`CoopEngine::watch_lease`), rung when a get is
+    /// The waker the session's ledger is given (`Session::watch_lease`), rung when a get is
     /// asked that falls due before the next turn of the keep-alives.
     fn lease_waker(&self) -> Waker;
 
@@ -118,10 +118,10 @@ pub(crate) trait TurnsHost {
 /// What the task does next ([`Turns::next`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
-    /// A turn of the keep-alives ([`CoopEngine::lease_turn`]), its answer told back by
+    /// A turn of the keep-alives ([`Session::lease_turn`]), its answer told back by
     /// [`Turns::leased`].
     LeaseTurn,
-    /// Lower the batch owed and write the paced windows ([`CoopEngine::batch_turn`]).
+    /// Lower the batch owed and write the paced windows ([`Session::batch_turn`]).
     BatchTurn,
     /// Wait until `at_us`, or the stop, or, where `wakes`, a batch owed.
     Wait {
@@ -252,12 +252,12 @@ impl TurnsHost for ThreadHost {
 impl LeaseTask {
     /// Start the turns of the keep-alives of `engine`'s session, and of the windows its senders
     /// pace, or `None` where the host gives no thread.
-    fn start<L, C, Abi>(engine: EngineHold<CoopEngine<L, C, Abi>>) -> Option<Self>
+    fn start<L, C, Abi>(engine: EngineHold<Session<L, C, Abi>>) -> Option<Self>
     where
         L: CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks + 'static,
-        EngineHold<CoopEngine<L, C, Abi>>: Send,
+        EngineHold<Session<L, C, Abi>>: Send,
     {
         let told = Arc::new(Told::default());
         let host = ThreadHost {
@@ -292,7 +292,7 @@ impl LeaseTask {
 /// The task's turns until it is stopped or the session closed, each what [`Turns`] says is owed
 /// at the host's instant: a keep-alive turn, a write of what the senders left in the windows they
 /// pace, or a wait on `host`. The windows are closed, what they hold written, as it ends.
-pub(crate) fn run_turns<L, C, Abi, H>(engine: &CoopEngine<L, C, Abi>, host: &H)
+pub(crate) fn run_turns<L, C, Abi, H>(engine: &Session<L, C, Abi>, host: &H)
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -341,7 +341,7 @@ where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks + 'static,
-    EngineHold<CoopEngine<L, C, Abi>>: Send,
+    EngineHold<Session<L, C, Abi>>: Send,
 {
     /// Start the thread that sends the session's keep-alives beside its read, holding the session's
     /// engine, or `None` where the host gives no thread. A session whose config leaves its

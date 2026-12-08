@@ -618,7 +618,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 
     /// The link of the face at `at` refused the operation's own message as it was sent, under the
     /// session's lock (`Legs::own`): the face leaves the view and its link is ended, as one whose
-    /// link refused it at a plan's write does (`CoopEngine::leg_refused`), where a refusal excludes
+    /// link refused it at a plan's write does (`Session::leg_refused`), where a refusal excludes
     /// (`declaration-refusal-excludes`). How the session takes its locks does not decide what a
     /// later operation finds: the excluded face is told nothing more and its next link everything.
     /// Without the feature a refusal is the refusing face's miss alone, and nothing leaves.
@@ -626,12 +626,12 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     fn exclude_refused_now(&mut self, at: usize);
 
     /// How many declarations the replay of each face [`fan_out`] walks (its link up and holding a
-    /// wire) counts in its sequence, and how many the session holds (`CoopEngine::replay_totals`).
+    /// wire) counts in its sequence, and how many the session holds (`Session::replay_totals`).
     #[cfg(all(test, feature = "std"))]
     fn replay_totals(&mut self) -> (std::vec::Vec<usize>, usize);
 
     /// How many faces left the view for a refusal and hold their links still
-    /// (`CoopEngine::excluded_faces`, built where its one reader is).
+    /// (`Session::excluded_faces`, built where its one reader is).
     #[cfg(all(
         test,
         feature = "std",
@@ -643,7 +643,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// [`Self::announce`] of a declaration its caller takes back when it fails whole: whether it
     /// failed under the lock. Where the session is a client ([`fails_whole`]) and the faces are
     /// told by a plan, a refusal its write finds after the lock fails it too, which the write
-    /// reports to the caller (`CoopEngine::planned_whole`).
+    /// reports to the caller (`Session::planned_whole`).
     fn announce_whole(
         &mut self,
         declared: DeclaredRow,
@@ -734,7 +734,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// read's next look at the face takes it as lost. `legs` is what the caller holds
     /// of the faces, through which each is told. A build that writes plans begins each face's
     /// replay under the lock and tells each its first turn from a plan of its own
-    /// (`CoopEngine::redeclare_faces`).
+    /// (`Session::redeclare_faces`).
     #[cfg(not(wz_plans))]
     fn redeclare(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize;
 
@@ -756,7 +756,7 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// holds, and send the first turn of it through `legs` ([`Self::transfer`]); what that turn
     /// leaves of the link. In a build that reaches no pace the first turn is the whole of it. A
     /// build that writes plans begins the replay under the lock and makes the turn apart
-    /// (`CoopEngine::replay_face`).
+    /// (`Session::replay_face`).
     #[cfg(not(wz_plans))]
     fn begin_replay(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd;
 
@@ -2468,9 +2468,9 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
 
     /// Legs that tell no face and no group: what the program's undeclaration on a session a step
     /// ended takes its rows out through, the replays' order moved past them, as that
-    /// undeclaration sends nothing (`CoopEngine::unreleased`), though a face's link may stand
+    /// undeclaration sends nothing (`Session::unreleased`), though a face's link may stand
     /// until the close ends it. `tx` is a hold of no face's place
-    /// (`CoopEngine::unheld_tx`), which, where the dial role's face is the only one, lends no
+    /// (`Session::unheld_tx`), which, where the dial role's face is the only one, lends no
     /// link by itself.
     pub(super) fn untold(tx: super::LinkTxOf<'a, C, L>) -> Self {
         Self {
@@ -2499,7 +2499,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 
     /// Tell the face at place `at`, whose link is `wire`, the operation's own message, the one
-    /// its caller handed (`CoopEngine::planned_with`): whether it took it, `Some(true)` for a leg
+    /// its caller handed (`Session::planned_with`): whether it took it, `Some(true)` for a leg
     /// of the plan; `None` while the face holds no wire, the plan has no room for it, or the
     /// operation has no message of its own. `entry` keeps its entry for the next face.
     pub(super) fn own(

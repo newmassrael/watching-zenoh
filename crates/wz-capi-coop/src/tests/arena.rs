@@ -227,7 +227,7 @@ fn an_open_holding_the_handle_reserves_the_plan_with_its_place() {
 }
 
 /// The arena an open of `config` over links of `L` on the clock `C` reserves, as the engine
-/// plans it (`CoopEngine::open_holds`): its links' cells and their gates', the rooms of `L`'s
+/// plans it (`Session::open_holds`): its links' cells and their gates', the rooms of `L`'s
 /// waits, the runtime's span and its planes, and the ABI's places `held` after
 /// every other row. The plan is the engine's over any links and any clock, so the world's links on
 /// its clock (`sim_plan`) and the host's on the host's (`tests::arena_host`) are each this one
@@ -259,13 +259,13 @@ pub(super) fn plan_into<
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     #[cfg(not(wz_on_use))]
-    let holds = crate::CoopEngine::<L, C>::open_holds(
+    let holds = crate::Session::<L, C>::open_holds(
         <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
         held,
         runtime,
     );
     #[cfg(wz_on_use)]
-    let holds = crate::CoopEngine::<L, C>::open_holds(held);
+    let holds = crate::Session::<L, C>::open_holds(held);
     crate::engine::lay_out_open(plan, &holds)
 }
 
@@ -883,7 +883,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     assert_eq!(rows.count, asked);
     assert_eq!(
         rows.entry_bytes,
-        crate::CoopEngine::<SimLinks, SetClock>::GROUP_ROW_BYTES
+        crate::Session::<SimLinks, SetClock>::GROUP_ROW_BYTES
     );
     let none = sim_plan(&client_config()).expect("a plan");
     assert!(
@@ -3179,7 +3179,7 @@ fn an_open_refused_at_its_ports_book_gives_its_arena_back_once() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let recorded = Recorded::leaked();
-        let refused = crate::CoopEngine::<_, _>::open_made_in(
+        let refused = crate::Session::<_, _>::open_made_in(
             BookRefused(sim.links()),
             sim.clock(),
             sim.entropy(),
