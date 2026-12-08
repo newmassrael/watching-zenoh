@@ -7167,7 +7167,7 @@ struct UpFacts {
     names: EndNames,
     /// The NICs the link's stack named for its own end as it came up, as its subject keeps them,
     /// copied here as the rest is: a program that holds the link's row past the session's lock
-    /// reads them back by the place the row names (`Core::said_interfaces`), and the link is not
+    /// reads them back by the place the row names (`Telling::said_interfaces`), and the link is not
     /// lent for it.
     #[cfg(feature = "link-accessors")]
     interfaces: Option<wz_session_core::link::InterfaceNames>,
