@@ -6,8 +6,9 @@
 The citation is `no register item`: the owner asked for this check directly (2026-12-08), and no
 item of the register names it.
 
-    removed_module_callers_gate.py ':'        the commit being made, from the index (pre-commit)
-    removed_module_callers_gate.py COMMIT     a commit already made, against its first parent
+    removed_module_callers_gate.py ':'                  the commit being made, from the index
+    removed_module_callers_gate.py COMMIT               a commit already made, against its parent
+    removed_module_callers_gate.py --range BASE..TIP    what a push moves a ref by (pre-push)
     removed_module_callers_gate.py --selftest
 
 ## The defect, measured
@@ -23,7 +24,14 @@ one lane at a time.
 The removed modules are the `.py` paths the commit deletes and the old names of the `.py` paths
 it renames (`git diff --name-status -M --diff-filter=DR`). The callers are read from what the
 commit carries and never from the checkout: the staged bytes of a commit being made (`':'`), the
-tree of a commit already made. A file calls a removed module when it is
+tree of a commit already made.
+
+A range is judged on its tip, which is what the ref will hold. Its removed modules are those the
+tip does not have that BASE had or that a commit of the range removed against its first parent
+(a merge among them): a landing's merge runs no pre-commit hook, and a module one branch removes
+meets there the caller another branch added, which neither branch's own commits held together.
+
+A file calls a removed module when it is
 
   * a python file whose code imports it (`import`, `from ... import`, a relative import,
     `importlib.import_module` or `__import__` with a constant name), read by `ast`, so a
@@ -42,8 +50,8 @@ way.
 
 ## What this does not see
 
-A module name or a path assembled at run time; and a merge, a cherry-pick or a rebase, which run
-no pre-commit hook: the COMMIT form judges such a commit after it is made.
+A module name or a path assembled at run time. A commit inside a pushed range that left a caller
+a later commit of the range repaired is not named: the ref never holds that tree as its tip.
 """
 
 from __future__ import annotations
@@ -59,6 +67,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ".githooks/pre-commit"
+PUSH_HOOK = ".githooks/pre-push"
 #: The source spelling of the index, as `git show ":<path>"` reads it.
 INDEX = ":"
 #: The files whose removal is judged.
@@ -253,8 +262,11 @@ def removed_paths(listing: str) -> list[str]:
     fields = listing.split("\0")
     out: set[str] = set()
     i = 0
-    while i + 1 < len(fields) and fields[i]:
+    while i + 1 < len(fields):
         status = fields[i]
+        if not status:
+            i += 1
+            continue
         if status[:1] in ("R", "C"):
             if status[:1] == "R" and fields[i + 1].endswith(REMOVED_SUFFIXES):
                 out.add(fields[i + 1])
@@ -274,35 +286,78 @@ def git(*args: str, ok: tuple[int, ...] = (0,)) -> str:
     return proc.stdout
 
 
-def judge(spec: str) -> int:
-    """The verdict on the commit `spec` names (`INDEX` for the one being made): 0 when no module it
-    removes is still called, 1 with each call named by file and line."""
-    if spec == INDEX:
-        has_head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=ROOT,
-                                  stdout=subprocess.DEVNULL).returncode == 0
-        listing = git("diff", "--cached", "-z", "--name-status", "-M", "--diff-filter=DR", "HEAD") if has_head else ""
-        kept_listing = git("ls-files", "-z")
-        source, prefix = ["--cached"], ""
-    else:
-        sha = git("rev-parse", "--verify", f"{spec}^{{commit}}").strip()
-        parent = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{sha}^"], cwd=ROOT,
-                                stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
-        listing = git("diff", "-z", "--name-status", "-M", "--diff-filter=DR", parent, sha) if parent else ""
-        kept_listing = git("ls-tree", "-r", "-z", "--name-only", sha)
-        source, prefix = [sha], f"{sha}:"
-    removed = removed_paths(listing)
+@dataclass(frozen=True)
+class Subject:
+    """What one verdict reads: the modules removed, the paths kept, and where callers are read."""
+
+    where: str
+    removed: list[str]
+    kept: list[str]
+    #: The tree `git grep` reads (`--cached` for the index) and the prefix `git show` reads a path
+    #: under, which `git grep` also puts before each path it lists from a tree.
+    source: str
+    prefix: str
+
+
+def commit_of(spec: str) -> str:
+    return git("rev-parse", "--verify", "--end-of-options", f"{spec}^{{commit}}").strip()
+
+
+def tree_paths(sha: str) -> list[str]:
+    return [p for p in git("ls-tree", "-r", "-z", "--name-only", sha).split("\0") if p]
+
+
+def range_removed(net: str, each: str, at_tip: set[str]) -> list[str]:
+    """The removed modules of a range from two listings: `net`, BASE against TIP, and `each`, every
+    commit of the range against its first parent; a module the tip holds again is not removed."""
+    return sorted({p for p in removed_paths(net) + removed_paths(each) if p not in at_tip})
+
+
+def index_subject() -> Subject:
+    has_head = subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd=ROOT,
+                              stdout=subprocess.DEVNULL).returncode == 0
+    listing = git("diff", "--cached", "-z", "--name-status", "-M", "--diff-filter=DR", "HEAD") if has_head else ""
+    kept = [p for p in git("ls-files", "-z").split("\0") if p]
+    return Subject("this commit", removed_paths(listing), kept, "--cached", INDEX)
+
+
+def commit_subject(spec: str) -> Subject:
+    sha = commit_of(spec)
+    parent = subprocess.run(["git", "rev-parse", "-q", "--verify", f"{sha}^"], cwd=ROOT,
+                            stdout=subprocess.PIPE, encoding="utf-8").stdout.strip()
+    listing = git("diff", "-z", "--name-status", "-M", "--diff-filter=DR", parent, sha) if parent else ""
+    return Subject(spec, removed_paths(listing), tree_paths(sha), sha, f"{sha}:")
+
+
+def range_subject(spec: str) -> Subject:
+    base_spec, sep, tip_spec = spec.partition("..")
+    if not sep or not base_spec or not tip_spec or tip_spec.startswith("."):
+        raise Refusal(f"`{spec}` is not BASE..TIP")
+    base, tip = commit_of(base_spec), commit_of(tip_spec)
+    kept = tree_paths(tip)
+    net = git("diff", "-z", "--name-status", "-M", "--diff-filter=DR", base, tip)
+    each = git("log", "-z", "--format=", "--name-status", "-M", "--diff-filter=DR",
+               "--diff-merges=first-parent", f"{base}..{tip}")
+    return Subject(f"the range {spec}", range_removed(net, each, set(kept)), kept, tip, f"{tip}:")
+
+
+def judge(subject: Subject) -> int:
+    """The verdict on `subject`: 0 when no module it removes is still called, 1 with each call named
+    by file and line."""
+    removed = subject.removed
     if not removed:
         return 0
     stems = sorted({posixpath.basename(p)[:-3] for p in removed})
     patterns = [arg for stem in stems for arg in ("-e", stem)]
-    listed = git("grep", "-l", "-z", "-F", *patterns, *source, "--", *CALLER_PATHSPECS, ok=(0, 1))
+    listed = git("grep", "-l", "-z", "-F", *patterns, subject.source, "--", *CALLER_PATHSPECS, ok=(0, 1))
+    prefix = subject.prefix if subject.prefix != INDEX else ""
     candidates = [p[len(prefix):] if prefix and p.startswith(prefix) else p for p in listed.split("\0") if p]
 
     def read(path: str) -> str:
-        return git("show", f"{prefix or INDEX}{path}")
+        return git("show", f"{subject.prefix}{path}")
 
-    found = calls(removed, [p for p in kept_listing.split("\0") if p], candidates, read)
-    where = "this commit" if spec == INDEX else spec
+    found = calls(removed, subject.kept, candidates, read)
+    where = subject.where
     for path in removed:
         mine = [c for c in found if c.removed == path]
         if mine:
@@ -403,9 +458,30 @@ def selftest() -> int:
     expect("a deletion and a rename's old name are removed; another file kind and a new name are not",
            removed_paths(listing) == ["fixture/lib/a.py", "fixture/lib/b.py"] and removed_paths("") == [])
 
-    # The hook runs this gate on the index, the population it was written for.
+    # A range, judged on its tip.
+    net = "D\0fixture/lib/a.py\0"
+    each = "D\0fixture/lib/b.py\0\0D\0fixture/lib/c.py\0R100\0fixture/lib/d.py\0fixture/lib/e.py\0"
+    expect("a range removes what its base had and its tip lacks and what a commit of it removed, "
+           "across the commits' listings; a module its tip holds again is not removed",
+           range_removed(net, each, {"fixture/lib/c.py", "fixture/lib/e.py"})
+           == ["fixture/lib/a.py", "fixture/lib/b.py", "fixture/lib/d.py"])
+    expect("CONTROL: a range that removes nothing has no subject", range_removed("", "", set()) == [])
+    refused = []
+    for bad in ("HEAD", "..HEAD", "HEAD..", "a...b"):
+        try:
+            range_subject(bad)
+        except Refusal:
+            refused.append(bad)
+    expect("a range that is not BASE..TIP is refused, not read as one commit",
+           refused == ["HEAD", "..HEAD", "HEAD..", "a...b"])
+
+    # The hooks run this gate on the index and on what a push moves a ref by, the populations it
+    # was written for.
+    name = Path(__file__).name
     hook = (ROOT / HOOK).read_text(encoding="utf-8")
-    expect(f"{HOOK} runs this gate on the index", f"scripts/lib/{Path(__file__).name} ':'" in hook)
+    expect(f"{HOOK} runs this gate on the index", f"scripts/lib/{name} ':'" in hook)
+    push_hook = (ROOT / PUSH_HOOK).read_text(encoding="utf-8")
+    expect(f"{PUSH_HOOK} runs this gate on the pushed range", f"scripts/lib/{name} --range" in push_hook)
 
     for failure in failures:
         print(f"removed-module-callers selftest: FAIL: {failure}", file=sys.stderr)
@@ -417,8 +493,10 @@ def main(argv: list[str]) -> int:
     try:
         if argv == ["--selftest"]:
             return selftest()
+        if len(argv) == 2 and argv[0] == "--range":
+            return judge(range_subject(argv[1]))
         if len(argv) == 1 and not argv[0].startswith("-"):
-            return judge(argv[0])
+            return judge(index_subject() if argv[0] == INDEX else commit_subject(argv[0]))
     except Refusal as err:
         print(f"removed-module-callers: REFUSED: {err}", file=sys.stderr)
         return 2

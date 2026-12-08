@@ -115,6 +115,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/removed_module_callers_gate.py --range"],
+        seconds: "not timed; one diff and one log of the range and one ls-tree of the tip, and a \
+                  git grep and its files' reads only when the range removes a module",
+        why: "a branch removed two gates while three others still imported them, and each lane \
+              that loaded one died on its import; pre-commit refuses such a commit, and a \
+              landing's merge, where a removal meets a caller another branch added, runs no \
+              commit hook; this refuses a push whose tip calls a python module the push removes",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -1000,7 +1010,7 @@ mod tests {
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
         assert_eq!(
-            lines[6],
+            lines[REQUIRED.len()],
             format!(
                 "  RUNS      {:<62} 0.0 (one git config read)s",
                 "wz.land-integrator"
@@ -1008,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 6 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 8 check(s) run on every push through .githooks/pre-push, \
              12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(
