@@ -1,0 +1,42 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform", "watching-zenoh/local-ci-gates"]
+decision = '''
+The pico C library's package ships its manual as one HTML file that
+opens with no network: guide pages, a reference built from the header
+comments and the capability and revision pages built from the ABI
+register, in English with a Korean switch. Every public declaration of
+the headers carries a comment, and the check refuses an undocumented
+name, a name no header or example declares and a broken link, so the
+manual moves with the interface. A Korean hand page names the hash of
+its English source; a missing or stale reference translation shows the
+English with a waiting mark. The register gains an appended correction
+row, so the summaries of revisions 2, 16, 30 and 34 lose the core's name
+without a filed revision changing, and its check refuses a core name in
+a shipped family's summary by the package's own judge. Decided by the
+coordinator under owner delegation 2026-12-05; pre-push is unchanged.
+'''
+changes = '''
+crates/wz-capi-core/include: a comment on every public declaration.
+abi_register.py: appended correction rows; check 8 refuses core names.
+docs/abi/pending: corrections of revisions 2, 16, 30 and 34.
+capi_manual.py: the manual from its pages, headers and register.
+package/manual: 12 English and 12 Korean pages, theme and script.
+pico_windows_package.py: manual.html in each package, in its names.
+package/README.md: points to manual.html, keeps arm and licence text.
+wz-capi-pico result.rs: the manual's result codes are all defined.
+run-ci.sh Layer C0: capi_manual --selftest and --check.
+'''
+verification = '''
+capi_manual --selftest 57/57; --check: 34 pages, 1400 names.
+abi_register --selftest 161/161; --check PASS capi-pico rev 37.
+pico_windows_package --selftest OK; --check OK, staged 4 ways.
+wz-capi-pico the_codes_the_documentation_names_are_defined: ran=1 ok.
+clippy -p wz-capi-pico --all-targets -D warnings: rc 0.
+--build of both arms: rc 0, 2.5 MB each; read in headless chrome.
+--check-translations: rc 1, 655 findings, all ko/reference.
+the 12 Korean hand pages judged current.
+merged onto 663de46851: capi_manual, abi_register, package --check pass.
+'''
+carry = '''
+- Korean translations of the reference pages are a lane of their own.
+- The four correction rows abi-file files here are read by its next check.
+'''
