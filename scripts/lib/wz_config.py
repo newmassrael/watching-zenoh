@@ -212,6 +212,10 @@ limit and binds the name the code uses to the generated value.
      reaches wz-session-core: the policies and limits it reads from the build's environment reach
      that compilation too, without the image's capabilities, and a carried statement is refused
      there (`host_reach_findings`).
+ 15. Every tracked manifest that depends on wz-capi-c builds it with an engine (`c_engines`, read
+     from the library's own refusal of a build without one): the dependency's line and what the
+     package's default, or the feature that turns an optional dependency on, names for it
+     (`c_engine_consumer_findings`). A build on its own is judged, as a lane builds it.
 
 ## Domains
 
@@ -6988,9 +6992,10 @@ def manifest_features(path: pathlib.Path) -> dict:
 
 
 @functools.cache
-def package_features(manifest: pathlib.Path) -> dict:
-    """The `[features]` table of the package `manifest` names, which may be a workspace of its own
-    (an image under `deploy/`): asked of cargo, as [`workspace_features`] does, for the same reason."""
+def manifest_package(manifest: pathlib.Path) -> dict:
+    """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
          "--manifest-path", str(manifest)],
@@ -7002,8 +7007,76 @@ def package_features(manifest: pathlib.Path) -> dict:
     wanted = manifest.resolve()
     for package in json.loads(proc.stdout)["packages"]:
         if pathlib.Path(package["manifest_path"]).resolve() == wanted:
-            return package["features"]
+            return package
     raise KeyError(f"{manifest} names no package of its workspace")
+
+
+def package_features(manifest: pathlib.Path) -> dict:
+    """The `[features]` table of the package `manifest` names (`manifest_package`)."""
+    return manifest_package(manifest)["features"]
+
+
+# The C library's source, whose refusal of a build without an engine names the engines it has.
+C_LIB_RS = ROOT / "crates" / "wz-capi-c" / "src" / "lib.rs"
+C_ENGINE_REFUSAL_RE = re.compile(
+    r'#\[cfg\(not\(any\(([^()]*)\)\)\)\]\s*compile_error!\(\s*"wz-capi-c: a build needs an engine')
+# A manifest line that depends on the C library, under its own name or renamed to it.
+C_DEPENDENCY_RE = re.compile(r'^\s*wz-capi-c\s*=|package\s*=\s*"wz-capi-c"', re.M)
+
+
+def c_engines(lib_rs: str) -> set[str]:
+    """The features of `wz-capi-c` that each give a build its engine, read from the library's own
+    refusal of a build that names none (`src/lib.rs`), so no list here can drift from it."""
+    found = C_ENGINE_REFUSAL_RE.search(lib_rs)
+    if found is None:
+        raise KeyError(f"{C_LIB_RS.relative_to(ROOT)} refuses no build without an engine")
+    return set(FEATURE_NAME_RE.findall(found.group(1)))
+
+
+def c_engine_consumer_findings(where: str, package: dict, c_feats: dict, engines: set[str]) -> list[str]:
+    """Where `package` (its manifest at `where`) builds `wz-capi-c` with no engine, which the
+    library refuses at compile time: a dependency that is always on takes its line's features and
+    those the package's default turns on for it; one that is optional takes, for each feature of the
+    package that turns it on, that feature's. A build of the package on its own is the one judged:
+    a feature another crate of a workspace would unify in is no part of it."""
+    out: list[str] = []
+    own = package["features"]
+    for dep in package["dependencies"]:
+        if dep["name"] != "wz-capi-c":
+            continue
+        key = dep.get("rename") or dep["name"]
+        line = list(dep["features"]) + (["default"] if dep["uses_default_features"] else [])
+
+        def asked(start: list[str]) -> list[str]:
+            reached = enabled_features(own, start) if start else set()
+            return [entry.split("/", 1)[1] for feat in sorted(reached) for entry in own[feat]
+                    if entry.split("/", 1)[0].rstrip("?") == key and "/" in entry]
+
+        if dep["optional"]:
+            builds = {feat: asked([feat]) for feat in sorted(own)
+                      if any(entry == f"dep:{key}" or entry.startswith(f"{key}/") for entry in own[feat])}
+        else:
+            builds = {"its default": asked(["default"] if "default" in own else [])}
+        for how, named in builds.items():
+            if not enabled_features(c_feats, line + named) & engines:
+                via = how if how == "its default" else f"feature `{how}`"
+                out.append(f"{where}: {package['name']} builds wz-capi-c by {via} with no engine "
+                           f"({' or '.join(sorted(engines))}), which the library refuses")
+    return out
+
+
+def c_consumers() -> dict[str, dict]:
+    """Every tracked manifest but the library's own that depends on `wz-capi-c`, by its path from
+    the root, with its package (`manifest_package`)."""
+    proc = subprocess.run(["git", "ls-files", "-z", "--", "*Cargo.toml"], cwd=ROOT,
+                          capture_output=True, encoding="utf-8", check=True)
+    own = MANIFESTS["c"].relative_to(ROOT).as_posix()
+    out: dict[str, dict] = {}
+    for rel in sorted(p for p in proc.stdout.split("\0") if p and p != own):
+        path = ROOT / rel
+        if path.is_file() and C_DEPENDENCY_RE.search(path.read_text(encoding="utf-8")):
+            out[rel] = manifest_package(path)
+    return out
 
 
 def check_manifest(decl: dict, abi: str, feats: dict,
@@ -8131,6 +8204,14 @@ def cmd_check() -> int:
             return 1
         findings += check_manifest(decl, abi, feats, names_only,
                                    core_hands_nothing(names_only, manifest_features(MANIFESTS["core"])))
+    try:
+        c_engine_set = c_engines(C_LIB_RS.read_text(encoding="utf-8"))
+        c_table = manifest_features(MANIFESTS["c"])
+        for rel, package in c_consumers().items():
+            findings += c_engine_consumer_findings(rel, package, c_table, c_engine_set)
+    except (KeyError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"  wz-config FAIL: the C library's consumers: {exc}", file=sys.stderr)
+        return 1
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
@@ -9372,6 +9453,40 @@ def cmd_selftest() -> int:
            core_hands_nothing({"a", "b", "d"}, {"a": ["b"], "b": ["c"], "c": ["dep:x"], "d": ["e/f"]})
            == {"d"}
            and core_hands_nothing({"a", "b"}, {"a": ["b"], "b": []}) == {"a", "b"})
+    toy_c = {"default": ["x"], "x": [], "engine-tokio": [], "os-host": [], "bundle": ["os-host"]}
+    engines = {"engine-tokio", "os-host"}
+
+    def consumer(dep: dict, features: dict) -> dict:
+        return {"name": "user", "features": features, "dependencies": [
+            {"name": "wz-capi-c", "rename": None, "features": [], "uses_default_features": False,
+             "optional": False, **dep}]}
+
+    expect("a consumer that builds the C library with no engine is found, by its line or by the "
+           "feature that turns an optional dependency on",
+           c_engine_consumer_findings("u/Cargo.toml", consumer({"features": ["x"]}, {}), toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by its default with no engine (engine-tokio or "
+               "os-host), which the library refuses"]
+           and c_engine_consumer_findings(
+               "u/Cargo.toml", consumer({"optional": True}, {"c": ["dep:wz-capi-c", "wz-capi-c/x"]}),
+               toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by feature `c` with no engine (engine-tokio or "
+               "os-host), which the library refuses"])
+    expect("an engine named on the line, through a library feature that implies one, by the "
+           "consumer's default, or by the feature that turns the dependency on is enough",
+           not c_engine_consumer_findings("u", consumer({"features": ["os-host"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings("u", consumer({"features": ["bundle"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({}, {"default": ["e"], "e": ["wz-capi-c/engine-tokio"]}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({"optional": True, "rename": "capi"},
+                             {"c": ["dep:capi", "d"], "d": ["capi?/os-host"]}), toy_c, engines))
+    expect("the C library's engines are read from its refusal of a build without one, and every "
+           "tracked consumer of it names one",
+           c_engines(C_LIB_RS.read_text(encoding="utf-8")) == {"engine-tokio", "os-host"}
+           and "crates/wz-fuzz/Cargo.toml" in c_consumers()
+           and [f for rel, package in c_consumers().items()
+                for f in c_engine_consumer_findings(rel, package, c_good,
+                                                    c_engines(C_LIB_RS.read_text(encoding="utf-8")))] == [])
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
