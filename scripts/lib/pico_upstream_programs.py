@@ -175,10 +175,13 @@ to the Windows SDK's libraries. The DLL is held to import functions of the tools
 the sanitizer, read with `dumpbin /imports`, and refused where it imports none. Each program built
 against it is compiled with `cl /fsanitize=address`, as a package's programs are under
 `pico_windows_package.py --test ZIP --sanitizer address`, and runs with the DLL and the toolset's
-runtime DLL beside it, the one runtime of the process. The DLL's own entry starts no C runtime, so
-the sanitizer's constructor in it does not run: what it reads of the DLL's code is every load and
-store and every allocation of the system's heap the runtime watches, and not the DLL's own globals.
-The router is handed to the run (`--zenohd`): a Windows host provides nothing itself.
+runtime DLL beside it, the one runtime of the process. The DLL's entry runs the image's
+initializers as the C runtime's entry does (`wz-msvc-runtime`), the sanitizer's constructor among
+them, which registers the DLL's globals; before the library is judged, a control proves it
+(`windows_global_control`): a DLL of one global built the same way and with the same entry
+(`crates/wz-msvc-asan-probe`), whose read one byte past that global must end in the sanitizer's
+report and whose read inside it must not, or the run is refused. The router is handed to the run
+(`--zenohd`): a Windows host provides nothing itself.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
@@ -2619,9 +2622,10 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
+    target_dir = artifact(f"crates/target/pico-upstream-{sanitizer}")
+    configs = windows_sanitizer_configs(sanitizer, target, linker)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
-        features, plan["env"], target, artifact(f"crates/target/pico-upstream-{sanitizer}"),
-        windows_sanitizer_configs(sanitizer, target, linker))}
+        features, plan["env"], target, target_dir, configs)}
     if "release" not in links:
         raise Refusal(f"the release builds its library as {', '.join(links)}, and no build is named release")
     cmd, build_env = links["release"]
@@ -2631,6 +2635,7 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
             or not windows_instrumented(listing.read_text(encoding="utf-8", errors="replace"), host.width)):
         raise Refusal(f"{linked.dll} imports no function of {runtime_name}, so it was not built under {sanitizer} "
                       "(a RUSTFLAGS in the environment replaces the flags the build gives)")
+    windows_global_control(host, scratch, {**env, **build_env}, configs, target, target_dir, runtime_dir / runtime_name)
     libdir = scratch / "lib-W"
     libdir.mkdir(parents=True)
     dll = libdir / linked.dll.name
@@ -2650,6 +2655,76 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
                     multi=header_multi_thread(header, f"the config.h of {said}"),
                     on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
                     sanitizer_runtime=runtime), features)
+
+
+# The control of a DLL under AddressSanitizer on Windows (`windows_global_control`): a DLL of one
+# global built as the library is, with the library's entry, and the program that reads the global's
+# last byte and the byte past it.
+PROBE_DIR = CRATES / "wz-msvc-asan-probe"
+PROBE_CRATE = "wz-msvc-asan-probe"
+PROBE_LIBRARY = "wz_msvc_asan_probe"
+PROBE_PROGRAM = PROBE_DIR / "c" / "probe.c"
+# What the program prints of the global's last byte (the probe fills it with 0x5A), and the
+# sanitizer's report of the read past it.
+PROBE_INSIDE = "read 90"
+GLOBAL_OVERFLOW = "AddressSanitizer: global-buffer-overflow"
+CONTROL_BOUND_S = 60.0
+
+
+def global_control_findings(inside: tuple[int, str], past: tuple[int, str]) -> list[str]:
+    """What the control's two runs, each its exit code and output, show wrong: the read inside the
+    global must end 0, print its byte and no report; the read past its end must end in the
+    sanitizer's report of a global-buffer-overflow, which a DLL whose globals its constructor never
+    registered does not give."""
+    findings = []
+    code, text = inside
+    if code != 0 or PROBE_INSIDE not in text or SANITIZER_REPORT.search(text):
+        findings.append(f"the read inside the global ended {code} and printed {tail(text, 5)!r}, not "
+                        f"{PROBE_INSIDE!r} and no report")
+    code, text = past
+    if code == 0 or GLOBAL_OVERFLOW not in text:
+        findings.append(f"the read past the global ended {code} without the report of a global-buffer-overflow "
+                        f"({tail(text, 5)!r}): the sanitizer does not hold the DLL's globals, so its entry did not "
+                        "run the sanitizer's constructor")
+    return findings
+
+
+def windows_global_control(host: Windows, scratch: pathlib.Path, env: dict[str, str], configs: tuple[str, ...],
+                           target: str, target_dir: pathlib.Path, runtime: pathlib.Path) -> None:
+    """The control a Windows run under AddressSanitizer passes before it judges the library: the
+    probe DLL built as the library is (the release's profile and configuration, then `configs`, in
+    `target_dir`, under `env`), its program compiled with `cl /fsanitize=address` against it and
+    run beside the DLL and the runtime DLL `runtime`, reading inside the global and past it; any
+    finding of `global_control_findings` refuses the run."""
+    work = scratch / "control"
+    work.mkdir(parents=True)
+    build = pwp.capi_library_build
+    report = pwp.run(build.cargo_command(PROBE_DIR / "Cargo.toml", PROBE_CRATE, target, [build.NOSTD_CONFIG, *configs],
+                                         [], profile=pwp.NOSTD_PROFILE, tool="build", target_dir=target_dir,
+                                         message_format="json-render-diagnostics"), PROBE_DIR, env)
+    linked = pwp.reported_link(report, PROBE_LIBRARY, "control build")
+    exe = work / "probe.exe"
+    args = " ".join([pwp.sanitized_cl("address", work / "probe-cl.pdb"), "/MD", "/utf-8", f'"{PROBE_PROGRAM}"',
+                     f'"{linked.implib}"', f'/Fe:"{exe}"', pwp.SANITIZED_LINK])
+    built, said = host.cl(work, "probe", args)
+    if not built or not exe.is_file():
+        raise Refusal(f"the control's program did not build:\n{tail(said, COMPILE_TAIL_LINES)}")
+    for dll in (linked.dll, runtime):
+        shutil.copy2(dll, work / dll.name)
+
+    def read(where: str) -> tuple[int, str]:
+        try:
+            done = subprocess.run([str(exe), where], cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=CONTROL_BOUND_S)
+        except subprocess.TimeoutExpired as err:
+            return -1, normalized(err.stdout or b"") + f"\n(still running after {CONTROL_BOUND_S:.0f} s)"
+        return done.returncode, normalized(done.stdout)
+
+    findings = global_control_findings(read("inside"), read("past"))
+    if findings:
+        raise Refusal("the control of the build under AddressSanitizer fails: " + "; ".join(findings))
+    say(f"pico-upstream on {host.name} {host.width}: the control holds: a read past the probe DLL's global is "
+        "reported, a read inside it is not")
 
 
 def toolchain_sysroot(env: dict[str, str]) -> pathlib.Path | None:
@@ -4512,6 +4587,22 @@ def selftest() -> int:
                "refusal naming what installs it",
                "rustup toolchain install nightly-x" in absent and "rustup component add rust-src" in no_source
                and build_std_refusal("nightly-x", sysroot) is None, (absent, no_source))
+
+    overflow = "==3==ERROR: AddressSanitizer: global-buffer-overflow on address 0x1\n"
+    expect("the control holds when the read past the global is reported and the read inside it is not, and "
+           "fails when the read past it passes, a report is not the overflow's, or the read inside it is reported",
+           global_control_findings((0, "read 90\n"), (1, overflow)) == []
+           and len(global_control_findings((0, "read 90\n"), (0, "read 0\n"))) == 1
+           and "constructor" in global_control_findings((0, "read 90\n"), (0, "read 0\n"))[0]
+           and len(global_control_findings((0, "read 90\n"), (-1073741819, ""))) == 1
+           and len(global_control_findings((1, overflow), (1, overflow))) == 1
+           and len(global_control_findings((0, "read 91\n"), (1, overflow))) == 1)
+    expect("the control's probe and program are where the runner builds them from",
+           (PROBE_DIR / "Cargo.toml").is_file() and PROBE_PROGRAM.is_file()
+           and f'name = "{PROBE_CRATE}"' in (PROBE_DIR / "Cargo.toml").read_text(encoding="utf-8")
+           and f'name = "{PROBE_LIBRARY}"' in (PROBE_DIR / "Cargo.toml").read_text(encoding="utf-8")
+           and PROBE_INSIDE == f"read {0x5A}"
+           and "[0x5A; TABLE_LEN]" in (PROBE_DIR / "src" / "lib.rs").read_text(encoding="utf-8"))
 
     class RecordingWindows(Windows):
         """A Windows host whose cl records each call and compiles nothing, no Visual Studio looked for."""
