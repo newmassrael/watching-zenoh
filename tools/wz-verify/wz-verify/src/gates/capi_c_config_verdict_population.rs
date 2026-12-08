@@ -31,7 +31,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const ENUMS: [&str; 2] = ["ConfigDefect", "TopologyDefect"];
@@ -211,8 +211,8 @@ pub struct CapiCConfigVerdictPopulation;
 pub const GATE: &dyn Gate = &CapiCConfigVerdictPopulation;
 
 impl Gate for CapiCConfigVerdictPopulation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/capi_c_config_verdict_population.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify capi_c_config_verdict_population")
     }
 
     fn wired(&self) -> bool {

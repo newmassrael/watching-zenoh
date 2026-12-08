@@ -36,7 +36,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::artifact_root;
 use crate::text::py_str_list;
 
@@ -767,8 +767,8 @@ impl CapiCAbiProvenance {
 }
 
 impl Gate for CapiCAbiProvenance {
-    fn python(&self) -> &'static str {
-        "scripts/lib/capi_c_abi_provenance.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify capi_c_abi_provenance")
     }
 
     fn wired(&self) -> bool {

@@ -41,7 +41,7 @@ use wz_corpus::ast::{Id, Tree, C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 static HANDLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bWZ_[A-Z0-9_]*_REQUIRE\b", pyre::NONE));
 static FUNC: LazyLock<Re> = LazyLock::new(|| {
@@ -1071,8 +1071,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &ArmedSkipGuard;
 
 impl Gate for ArmedSkipGuard {
-    fn python(&self) -> &'static str {
-        "scripts/lib/armed_skip_guard.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify armed_skip_guard")
     }
 
     fn wired(&self) -> bool {
@@ -1283,7 +1283,7 @@ mod tests {
             assert_eq!(out.code, 2);
             assert_eq!(
                 out.stderr,
-                "usage: armed_skip_guard.py [-h] [--check] [--selftest]\narmed_skip_guard.py: error: pass exactly one of --check / --selftest\n"
+                "usage: wz-verify armed_skip_guard [-h] [--check] [--selftest]\nwz-verify armed_skip_guard: error: pass exactly one of --check / --selftest\n"
             );
         }
     }

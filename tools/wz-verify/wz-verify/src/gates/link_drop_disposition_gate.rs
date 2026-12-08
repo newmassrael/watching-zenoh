@@ -34,7 +34,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 pub const LINK_RS: &str = "crates/wz-session-core/src/link.rs";
@@ -356,8 +356,8 @@ pub struct LinkDropDisposition;
 pub const GATE: &dyn Gate = &LinkDropDisposition;
 
 impl Gate for LinkDropDisposition {
-    fn python(&self) -> &'static str {
-        "scripts/lib/link_drop_disposition_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify link_drop_disposition_gate")
     }
 
     fn wired(&self) -> bool {
@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(
             run(&["-h"]).stdout,
             concat!(
-                "usage: link_drop_disposition_gate.py [-h] [--selftest]\n",
+                "usage: wz-verify link_drop_disposition_gate [-h] [--selftest]\n",
                 "\n",
                 "Grade that every LinkDropCause has a decided disposition on the F2 send gate\n",
                 "and a test that witnesses it.\n",
@@ -498,9 +498,9 @@ mod tests {
         );
         let unknown = run(&["--check"]);
         assert_eq!(unknown.code, 2);
-        assert!(unknown
-            .stderr
-            .ends_with("link_drop_disposition_gate.py: error: unrecognized arguments: --check\n"));
+        assert!(unknown.stderr.ends_with(
+            "wz-verify link_drop_disposition_gate: error: unrecognized arguments: --check\n"
+        ));
     }
 
     #[test]

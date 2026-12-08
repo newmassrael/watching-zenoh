@@ -37,7 +37,7 @@ use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, SourceFile, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::rust_comments::strip_comments;
 
 /// feature -> the symbols (or crate directories) credited to it.
@@ -1442,8 +1442,8 @@ pub struct AtomTestGraph;
 pub const GATE: &dyn Gate = &AtomTestGraph;
 
 impl Gate for AtomTestGraph {
-    fn python(&self) -> &'static str {
-        "scripts/lib/atom_test_graph.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/atom_test_graph.py")
     }
 
     /// The script is its self-check and nothing else.

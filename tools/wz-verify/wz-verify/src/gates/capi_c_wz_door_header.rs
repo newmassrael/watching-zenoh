@@ -27,7 +27,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// Each C surface's header; the crate is the header's grandparent.
@@ -256,8 +256,8 @@ pub struct CapiCWzDoorHeader;
 pub const GATE: &dyn Gate = &CapiCWzDoorHeader;
 
 impl Gate for CapiCWzDoorHeader {
-    fn python(&self) -> &'static str {
-        "scripts/lib/capi_c_wz_door_header.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/capi_c_wz_door_header.py")
     }
 
     fn wired(&self) -> bool {

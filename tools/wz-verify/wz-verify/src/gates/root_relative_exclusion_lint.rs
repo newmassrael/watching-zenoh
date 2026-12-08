@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::ast::{BinOpKind, CmpOp, Id, Tree, C, K};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// A minimum: a population under it has stopped being graded.
@@ -466,8 +466,8 @@ impl RootRelativeExclusion {
 }
 
 impl Gate for RootRelativeExclusion {
-    fn python(&self) -> &'static str {
-        "scripts/lib/root_relative_exclusion_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify root_relative_exclusion_lint")
     }
 
     fn wired(&self) -> bool {

@@ -47,7 +47,7 @@ use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const TABLE: &str = "docs/deterministic-tests/python-system-layer.tsv";
 const SCOPE: &str = "scripts";
@@ -1665,8 +1665,8 @@ const CLI: Cli = Cli::new(&[
 ]);
 
 impl Gate for PythonSelftestLayerGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/python_selftest_layer_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify python_selftest_layer_gate")
     }
 
     fn wired(&self) -> bool {

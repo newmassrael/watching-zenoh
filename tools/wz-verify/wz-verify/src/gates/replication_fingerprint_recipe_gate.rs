@@ -30,7 +30,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::upstream_citation_anchor_gate::{pinned, Pin};
 
@@ -750,8 +750,8 @@ pub struct ReplicationFingerprintRecipeGate;
 pub const GATE: &dyn Gate = &ReplicationFingerprintRecipeGate;
 
 impl Gate for ReplicationFingerprintRecipeGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/replication_fingerprint_recipe_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify replication_fingerprint_recipe_gate")
     }
 
     fn wired(&self) -> bool {

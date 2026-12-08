@@ -41,7 +41,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::pytok::{self, Tok};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 /// Paths whose spawns are the door; one ending in `/` is a directory prefix.
@@ -776,8 +776,8 @@ pub const GATE: &dyn Gate = &SceCodegenSpawnLint;
 pub struct SceCodegenSpawnLint;
 
 impl Gate for SceCodegenSpawnLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/sce_codegen_spawn_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify sce_codegen_spawn_lint")
     }
 
     fn wired(&self) -> bool {

@@ -40,7 +40,7 @@ use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
 use super::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The crates whose release code is held total (the release C ABI library's core).
@@ -1040,8 +1040,8 @@ fn selftest_failures(corpus: Option<&Corpus>) -> (Vec<String>, usize) {
 }
 
 impl Gate for TotalityDebtGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/totality_debt_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify totality_debt_gate")
     }
 
     fn wired(&self) -> bool {

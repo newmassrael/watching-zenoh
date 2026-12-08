@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_tuple;
 
 /// (path relative to the root, test fn, reader) -> why the reader needs no wait.
@@ -534,8 +534,8 @@ pub const GATE: &dyn Gate = &OneSidedWait;
 pub struct OneSidedWait;
 
 impl Gate for OneSidedWait {
-    fn python(&self) -> &'static str {
-        "scripts/lib/one_sided_wait_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify one_sided_wait_lint")
     }
 
     fn wired(&self) -> bool {

@@ -31,7 +31,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const TARGET: &str = "crates/wz-storage/src/storage_state.rs";
 /// The function whose body defines what the digest is a function of.
@@ -386,8 +386,8 @@ pub struct ReplicationLogFunnelGate;
 pub const GATE: &dyn Gate = &ReplicationLogFunnelGate;
 
 impl Gate for ReplicationLogFunnelGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/replication_log_funnel_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify replication_log_funnel_gate")
     }
 
     fn wired(&self) -> bool {

@@ -36,7 +36,7 @@ use wz_corpus::py;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 /// A frame may take at most this fraction of the declared stack.
@@ -882,8 +882,8 @@ pub struct StackFrame;
 pub const GATE: &dyn Gate = &StackFrame;
 
 impl Gate for StackFrame {
-    fn python(&self) -> &'static str {
-        "scripts/lib/stack_frame_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/stack_frame_gate.py")
     }
 
     fn wired(&self) -> bool {

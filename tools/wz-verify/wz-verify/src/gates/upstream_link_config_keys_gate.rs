@@ -49,7 +49,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::{py, Corpus, Literals, SourceFile};
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 use crate::text::py_str_list;
 
@@ -2284,8 +2284,8 @@ pub const GATE: &dyn Gate = &UpstreamLinkConfigKeysGate;
 pub struct UpstreamLinkConfigKeysGate;
 
 impl Gate for UpstreamLinkConfigKeysGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_link_config_keys_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify upstream_link_config_keys_gate")
     }
 
     fn wired(&self) -> bool {
@@ -2392,7 +2392,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stdout
-            .starts_with("usage: upstream_link_config_keys_gate.py"));
+            .starts_with("usage: wz-verify upstream_link_config_keys_gate"));
         assert!(report.stderr.is_empty());
     }
 }

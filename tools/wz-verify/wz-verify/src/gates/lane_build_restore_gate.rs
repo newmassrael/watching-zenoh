@@ -32,7 +32,7 @@ use wz_corpus::py::{is_space, normpath, split_ws, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 use crate::text::py_str;
 
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -686,8 +686,8 @@ pub struct LaneBuildRestoreGate;
 pub const GATE: &dyn Gate = &LaneBuildRestoreGate;
 
 impl Gate for LaneBuildRestoreGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_build_restore_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_build_restore_gate")
     }
 
     fn wired(&self) -> bool {

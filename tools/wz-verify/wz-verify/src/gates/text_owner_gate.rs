@@ -31,7 +31,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The committed rows, from the root.
@@ -407,8 +407,8 @@ pub struct TextOwner;
 pub const GATE: &dyn Gate = &TextOwner;
 
 impl Gate for TextOwner {
-    fn python(&self) -> &'static str {
-        "scripts/lib/text_owner_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/text_owner_gate.py")
     }
 
     fn wired(&self) -> bool {

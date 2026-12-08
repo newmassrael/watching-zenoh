@@ -30,7 +30,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 /// Where differential tests live.
 const TEST_DIR: &str = "crates/wz-integration-tests/tests";
@@ -309,8 +309,8 @@ fn check_tree(cx: &Context) -> Report {
 }
 
 impl Gate for DifferentialLiteral {
-    fn python(&self) -> &'static str {
-        "scripts/lib/differential_literal_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify differential_literal_gate")
     }
 
     fn wired(&self) -> bool {
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert!(report
             .stdout
-            .starts_with("usage: differential_literal_gate.py [-h]"));
+            .starts_with("usage: wz-verify differential_literal_gate [-h]"));
         assert!(report
             .stdout
             .ends_with("  --selftest  drive the verdicts\n"));

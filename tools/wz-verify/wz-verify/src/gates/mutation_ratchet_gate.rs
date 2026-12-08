@@ -39,7 +39,7 @@ use wz_corpus::argparse::{Arg, Args, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
@@ -1525,8 +1525,8 @@ pub const GATE: &dyn Gate = &MutationRatchet;
 pub struct MutationRatchet;
 
 impl Gate for MutationRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/mutation_ratchet_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify mutation_ratchet_gate")
     }
 
     fn wired(&self) -> bool {
@@ -1652,7 +1652,7 @@ mod tests {
         let report = MutationRatchet.main(&cx, &[]);
         assert_eq!(report.code, 2);
         assert!(report.stderr.ends_with(
-            "mutation_ratchet_gate.py: error: one of the arguments --selftest --declared --parts \
+            "wz-verify mutation_ratchet_gate: error: one of the arguments --selftest --declared --parts \
              --parts-json --tool-version --argv --check --rows is required\n"
         ));
         let report = MutationRatchet.main(&cx, &["--parts".to_string(), "--declared".to_string()]);

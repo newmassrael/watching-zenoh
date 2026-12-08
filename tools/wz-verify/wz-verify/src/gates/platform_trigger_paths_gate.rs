@@ -34,7 +34,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 pub const WORKFLOW: &str = ".github/workflows/platform.yml";
@@ -582,8 +582,8 @@ pub const GATE: &dyn Gate = &PlatformTriggerPaths;
 pub struct PlatformTriggerPaths;
 
 impl Gate for PlatformTriggerPaths {
-    fn python(&self) -> &'static str {
-        "scripts/lib/platform_trigger_paths_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify platform_trigger_paths_gate")
     }
 
     fn wired(&self) -> bool {

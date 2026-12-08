@@ -30,7 +30,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 /// A Rust raw string literal, any hash count.
 static RAW_STRING_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r##"r(#+)"(.*?)"\1"##, pyre::S));
@@ -261,8 +261,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &UnsequencedProbeLint;
 
 impl Gate for UnsequencedProbeLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unsequenced_probe_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unsequenced_probe_lint")
     }
 
     fn wired(&self) -> bool {

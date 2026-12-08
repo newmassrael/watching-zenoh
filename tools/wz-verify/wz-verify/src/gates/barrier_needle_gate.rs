@@ -52,7 +52,7 @@ use wz_corpus::py::{self, py_repr_str};
 use wz_corpus::pyre::{self, Re, NONE};
 use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::crossimpl_corpus::unescape_rust_string;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::silent_skip_gate::{fn_table, innermost, match_close, FnItem};
@@ -2553,8 +2553,8 @@ struct BarrierNeedleGate;
 pub const GATE: &dyn Gate = &BarrierNeedleGate;
 
 impl Gate for BarrierNeedleGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/barrier_needle_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify barrier_needle_gate")
     }
 
     fn wired(&self) -> bool {

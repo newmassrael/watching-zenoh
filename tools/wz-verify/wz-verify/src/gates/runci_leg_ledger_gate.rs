@@ -37,7 +37,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 pub const RUN_CI: &str = "scripts/run-ci.sh";
@@ -826,8 +826,8 @@ pub struct RunciLegLedgerGate;
 pub const GATE: &dyn Gate = &RunciLegLedgerGate;
 
 impl Gate for RunciLegLedgerGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/runci_leg_ledger_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify runci_leg_ledger_gate")
     }
 
     fn wired(&self) -> bool {

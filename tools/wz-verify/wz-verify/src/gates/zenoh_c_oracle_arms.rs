@@ -24,7 +24,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::zenoh_c_archive_arm::{ARCHIVE_ARM, ARMS};
 
 /// `${WZ_ZENOH_C_ANYTHING_PREFIX:-<default>}`: the default runs to the closing brace.
@@ -372,8 +372,8 @@ fn graded(corpus: &Corpus, report: &mut Report) {
 }
 
 impl Gate for ZenohCOracleArms {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zenoh_c_oracle_arms.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zenoh_c_oracle_arms.py")
     }
 
     fn wired(&self) -> bool {

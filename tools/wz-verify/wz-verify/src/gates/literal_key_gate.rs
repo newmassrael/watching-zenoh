@@ -40,7 +40,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// A tree `--root` names other than the context's, read whole outside it.
@@ -987,8 +987,8 @@ pub struct LiteralKeyGate;
 pub const GATE: &dyn Gate = &LiteralKeyGate;
 
 impl Gate for LiteralKeyGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/literal_key_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify literal_key_gate")
     }
 
     fn wired(&self) -> bool {
@@ -1236,7 +1236,7 @@ mod tests {
             (
                 0,
                 concat!(
-                    "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n",
+                    "usage: wz-verify literal_key_gate [-h] [--root ROOT] [--selftest]\n",
                     "\n",
                     "options:\n",
                     "  -h, --help   show this help message and exit\n",
@@ -1245,18 +1245,18 @@ mod tests {
                 )
             )
         );
-        let usage = "usage: literal_key_gate.py [-h] [--root ROOT] [--selftest]\n";
+        let usage = "usage: wz-verify literal_key_gate [-h] [--root ROOT] [--selftest]\n";
         let unknown = LiteralKeyGate.main(&cx, &argv(&["--bogus"]));
         assert_eq!(unknown.code, 2);
         assert_eq!(
             unknown.stderr,
-            format!("{usage}literal_key_gate.py: error: unrecognized arguments: --bogus\n")
+            format!("{usage}wz-verify literal_key_gate: error: unrecognized arguments: --bogus\n")
         );
         let bare = LiteralKeyGate.main(&cx, &argv(&["--root"]));
         assert_eq!(bare.code, 2);
         assert_eq!(
             bare.stderr,
-            format!("{usage}literal_key_gate.py: error: argument --root: expected one argument\n")
+            format!("{usage}wz-verify literal_key_gate: error: argument --root: expected one argument\n")
         );
         let selftest = LiteralKeyGate.main(&cx, &argv(&["--sel"]));
         assert_eq!(selftest.code, 0);

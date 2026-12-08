@@ -43,7 +43,7 @@ use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::{checkout_at_pin, pathlib_str, pinned, UPSTREAM};
 use crate::pylib::test_sources;
 
@@ -950,8 +950,8 @@ pub struct SnResolutionWords;
 pub const GATE: &dyn Gate = &SnResolutionWords;
 
 impl Gate for SnResolutionWords {
-    fn python(&self) -> &'static str {
-        "scripts/lib/sn_resolution_words.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify sn_resolution_words")
     }
 
     fn wired(&self) -> bool {
@@ -1188,13 +1188,13 @@ mod tests {
         let cx = Context::new(PathBuf::from("/nonexistent"));
         let report = GATE.main(&cx, &[]);
         assert_eq!(report.code, 2);
-        let usage = CLI.usage("sn_resolution_words.py");
-        assert!(usage.starts_with("usage: sn_resolution_words.py [-h] [--check] [--derive]"));
+        let usage = CLI.usage("wz-verify sn_resolution_words");
+        assert!(usage.starts_with("usage: wz-verify sn_resolution_words [-h] [--check] [--derive]"));
         assert!(usage.ends_with("[--selftest]"));
         assert_eq!(
             report.stderr,
             format!(
-                "{usage}\nsn_resolution_words.py: error: pass one of --check / --derive / \
+                "{usage}\nwz-verify sn_resolution_words: error: pass one of --check / --derive / \
                  --selftest\n"
             )
         );

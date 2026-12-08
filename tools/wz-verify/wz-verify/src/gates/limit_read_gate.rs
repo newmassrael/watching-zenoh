@@ -16,7 +16,9 @@ use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
-use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site, SiteKey};
+use crate::gate::{
+    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Report, Site, SiteKey,
+};
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
 
 /// The generated module, relative to the root: every limit with a snapshot field.
@@ -648,8 +650,8 @@ const CLI: Cli = Cli {
 pub const GATE: &dyn Gate = &LimitRead;
 
 impl Gate for LimitRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/limit_read_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/limit_read_gate.py")
     }
 
     fn lists(&self) -> bool {

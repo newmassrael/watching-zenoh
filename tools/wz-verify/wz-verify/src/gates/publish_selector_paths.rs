@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const LEDGER_REL: &str = "crates/wz-session-core/src/published_selector_paths.txt";
@@ -279,8 +279,8 @@ pub struct PublishSelectorPaths;
 pub const GATE: &dyn Gate = &PublishSelectorPaths;
 
 impl Gate for PublishSelectorPaths {
-    fn python(&self) -> &'static str {
-        "scripts/lib/publish_selector_paths.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/publish_selector_paths.py")
     }
 
     fn wired(&self) -> bool {

@@ -30,7 +30,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
 
@@ -779,8 +779,8 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for ArmedOracle {
-    fn python(&self) -> &'static str {
-        "scripts/lib/armed_oracle_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/armed_oracle_census.py")
     }
 
     fn wired(&self) -> bool {

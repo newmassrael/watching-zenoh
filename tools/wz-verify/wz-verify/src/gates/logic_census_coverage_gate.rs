@@ -29,7 +29,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const CENSUS_DIR: &str = "docs/zenoh-logic-as-sce-kinds";
@@ -765,8 +765,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &LogicCensusCoverage;
 
 impl Gate for LogicCensusCoverage {
-    fn python(&self) -> &'static str {
-        "scripts/lib/logic_census_coverage_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/logic_census_coverage_gate.py")
     }
 
     fn wired(&self) -> bool {

@@ -45,7 +45,7 @@ use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
 
@@ -2926,8 +2926,8 @@ fn grade(cx: &Context, require: bool) -> Report {
 }
 
 impl Gate for PlatformSurfaceMatrix {
-    fn python(&self) -> &'static str {
-        "scripts/lib/platform_surface_matrix.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/platform_surface_matrix.py")
     }
 
     fn wired(&self) -> bool {
@@ -2991,7 +2991,9 @@ impl Gate for PlatformSurfaceMatrix {
             let mut report = Report::default();
             report.err(format!(
                 "{prog}: error: --run is served by {}",
-                self.python()
+                match self.origin() {
+                    Origin::Script(script) | Origin::Retired(script) => script,
+                }
             ));
             report.code = 2;
             return report;

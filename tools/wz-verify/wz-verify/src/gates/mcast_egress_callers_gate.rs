@@ -41,7 +41,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const ENTRY_POINT: &str = "attach_mcast_group";
 const ATOM_FEATURE: &str = "router-multicast-faces";
@@ -751,8 +751,8 @@ pub struct McastEgressCallersGate;
 pub const GATE: &dyn Gate = &McastEgressCallersGate;
 
 impl Gate for McastEgressCallersGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/mcast_egress_callers_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify mcast_egress_callers_gate")
     }
 
     fn wired(&self) -> bool {

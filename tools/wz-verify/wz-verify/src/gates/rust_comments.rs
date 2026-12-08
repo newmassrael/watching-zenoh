@@ -19,7 +19,7 @@
 //! 1. The script ignores every argument and runs its selftest; so does the port's `main`, and
 //!    its check is the selftest too.
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// Whether a raw string opens at `i`: its body's start and its terminator.
 fn raw_string_open(text: &[char], i: usize) -> Option<(usize, String)> {
@@ -303,8 +303,8 @@ pub struct RustComments;
 pub const GATE: &dyn Gate = &RustComments;
 
 impl Gate for RustComments {
-    fn python(&self) -> &'static str {
-        "scripts/lib/rust_comments.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/rust_comments.py")
     }
 
     fn wired(&self) -> bool {

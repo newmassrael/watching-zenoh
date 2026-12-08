@@ -33,7 +33,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The integer door, its allocating form, and its form on a structured writer.
@@ -1041,8 +1041,8 @@ pub const GATE: &dyn Gate = &JsonIntegerCell;
 pub struct JsonIntegerCell;
 
 impl Gate for JsonIntegerCell {
-    fn python(&self) -> &'static str {
-        "scripts/lib/json_integer_cell_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify json_integer_cell_gate")
     }
 
     fn wired(&self) -> bool {

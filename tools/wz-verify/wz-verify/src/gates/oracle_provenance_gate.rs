@@ -44,7 +44,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use super::oracle_pin_gate::population;
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 
 const RESOLVER_LIB: &str = "crates/wz-integration-tests/src/lib.rs";
@@ -540,8 +540,8 @@ pub struct OracleProvenance;
 pub const GATE: &dyn Gate = &OracleProvenance;
 
 impl Gate for OracleProvenance {
-    fn python(&self) -> &'static str {
-        "scripts/lib/oracle_provenance_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify oracle_provenance_gate")
     }
 
     fn wired(&self) -> bool {

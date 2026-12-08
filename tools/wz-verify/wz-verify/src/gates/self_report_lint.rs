@@ -30,7 +30,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 
 /// A phrase and how it matches: `token` case-sensitively on a word boundary, `prose` as a
@@ -298,8 +298,8 @@ pub struct SelfReport;
 pub const GATE: &dyn Gate = &SelfReport;
 
 impl Gate for SelfReport {
-    fn python(&self) -> &'static str {
-        "scripts/lib/self_report_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify self_report_lint")
     }
 
     fn wired(&self) -> bool {

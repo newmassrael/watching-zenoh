@@ -34,7 +34,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// The enumeration every plane walks, through `message_lists`, which projects this one.
@@ -404,8 +404,8 @@ pub struct MessageProducerLint;
 pub const GATE: &dyn Gate = &MessageProducerLint;
 
 impl Gate for MessageProducerLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/message_producer_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify message_producer_lint")
     }
 
     fn wired(&self) -> bool {

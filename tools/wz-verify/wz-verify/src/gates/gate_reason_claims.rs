@@ -72,7 +72,7 @@ use wz_corpus::item_tables::{self as rust, Tables};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::resolved_spans;
 use crate::text::{fnmatch, py_str, py_str_list};
 
@@ -1688,8 +1688,8 @@ const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive e
     .description("every backticked token in a gate's own tables must exist");
 
 impl Gate for GateReasonClaims {
-    fn python(&self) -> &'static str {
-        "scripts/lib/gate_reason_claims.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/gate_reason_claims.py")
     }
 
     fn wired(&self) -> bool {

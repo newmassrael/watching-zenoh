@@ -41,7 +41,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const BUILDER_FILE: &str = "crates/wz-session-core/src/interest_build.rs";
@@ -906,8 +906,8 @@ pub const GATE: &dyn Gate = &RouterInterestQos;
 pub struct RouterInterestQos;
 
 impl Gate for RouterInterestQos {
-    fn python(&self) -> &'static str {
-        "scripts/lib/router_interest_qos_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify router_interest_qos_gate")
     }
 
     fn wired(&self) -> bool {

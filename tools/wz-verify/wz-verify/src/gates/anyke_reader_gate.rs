@@ -34,7 +34,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// The files allowed to hold an `_anyke` reader, and the implementation each reading in it
@@ -314,8 +314,8 @@ pub struct AnykeReaderGate;
 pub const GATE: &dyn Gate = &AnykeReaderGate;
 
 impl Gate for AnykeReaderGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/anyke_reader_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify anyke_reader_gate")
     }
 
     fn wired(&self) -> bool {

@@ -34,7 +34,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 
 const WINDOW: usize = 6;
@@ -116,8 +116,8 @@ pub struct AcceptDeadline;
 pub const GATE: &dyn Gate = &AcceptDeadline;
 
 impl Gate for AcceptDeadline {
-    fn python(&self) -> &'static str {
-        "scripts/lib/accept_deadline_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify accept_deadline_lint")
     }
 
     fn wired(&self) -> bool {

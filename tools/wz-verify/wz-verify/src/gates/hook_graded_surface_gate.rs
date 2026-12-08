@@ -29,7 +29,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const HOOK: &str = ".githooks/pre-commit";
 const SURFACES: [&str; 4] = ["index-paths", "index-content", "worktree", "not-a-file"];
@@ -392,8 +392,8 @@ impl HookGradedSurface {
 }
 
 impl Gate for HookGradedSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_graded_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify hook_graded_surface_gate")
     }
 
     fn wired(&self) -> bool {

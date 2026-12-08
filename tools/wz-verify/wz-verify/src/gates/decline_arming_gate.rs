@@ -36,7 +36,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{safe_load, Y};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const VAR: &str = "WZ_DECLINED_EXPECT";
@@ -765,8 +765,8 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for DeclineArming {
-    fn python(&self) -> &'static str {
-        "scripts/lib/decline_arming_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify decline_arming_gate")
     }
 
     fn wired(&self) -> bool {

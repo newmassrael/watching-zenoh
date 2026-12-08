@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const INBOUND: &str = "crates/wz-session-core/src/inbound.rs";
@@ -210,8 +210,8 @@ pub struct CensusArmGateLint;
 pub const GATE: &dyn Gate = &CensusArmGateLint;
 
 impl Gate for CensusArmGateLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/census_arm_gate_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify census_arm_gate_lint")
     }
 
     fn wired(&self) -> bool {

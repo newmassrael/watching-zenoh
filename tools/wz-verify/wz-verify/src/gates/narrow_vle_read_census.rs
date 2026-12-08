@@ -31,7 +31,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// The trees whose Rust wz owns the reader choice in.
 pub const TREES: [&str; 2] = ["crates", "out"];
@@ -628,8 +628,8 @@ pub struct NarrowVleReadCensus;
 pub const GATE: &dyn Gate = &NarrowVleReadCensus;
 
 impl Gate for NarrowVleReadCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/narrow_vle_read_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify narrow_vle_read_census")
     }
 
     fn wired(&self) -> bool {

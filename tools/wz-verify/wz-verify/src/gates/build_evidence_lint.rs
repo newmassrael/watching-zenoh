@@ -53,7 +53,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
 use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 pub const HELPER: &str = "scripts/lib/build-evidence.sh";
@@ -769,8 +769,8 @@ pub struct BuildEvidenceLint;
 pub const GATE: &dyn Gate = &BuildEvidenceLint;
 
 impl Gate for BuildEvidenceLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/build_evidence_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify build_evidence_lint")
     }
 
     fn wired(&self) -> bool {

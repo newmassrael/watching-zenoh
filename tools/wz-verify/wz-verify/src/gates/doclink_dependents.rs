@@ -33,7 +33,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 static LINK: LazyLock<Re> = LazyLock::new(|| {
@@ -437,8 +437,8 @@ pub struct DoclinkDependents;
 pub const GATE: &dyn Gate = &DoclinkDependents;
 
 impl Gate for DoclinkDependents {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doclink_dependents.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doclink_dependents")
     }
 
     fn wired(&self) -> bool {

@@ -28,7 +28,7 @@
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const OLD: &str = concat!(
     "AGPL-3.0-or-later",
@@ -306,8 +306,8 @@ pub struct RelicenseSpdx;
 pub const GATE: &dyn Gate = &RelicenseSpdx;
 
 impl Gate for RelicenseSpdx {
-    fn python(&self) -> &'static str {
-        "scripts/lib/relicense_spdx.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/relicense_spdx.py")
     }
 
     fn wired(&self) -> bool {

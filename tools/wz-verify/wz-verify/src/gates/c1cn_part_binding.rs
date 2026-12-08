@@ -48,7 +48,7 @@ use std::collections::BTreeSet;
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list, py_tuple};
 
 pub const LAYER: &str = "--layer C1cn";
@@ -682,8 +682,8 @@ pub struct C1cnPartBinding;
 pub const GATE: &dyn Gate = &C1cnPartBinding;
 
 impl Gate for C1cnPartBinding {
-    fn python(&self) -> &'static str {
-        "scripts/lib/c1cn_part_binding.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify c1cn_part_binding")
     }
 
     fn wired(&self) -> bool {

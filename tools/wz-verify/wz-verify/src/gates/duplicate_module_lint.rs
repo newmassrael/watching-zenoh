@@ -28,7 +28,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// A module declaration at file scope: column zero, so a nested `mod` is not read as a sibling.
 static DECL: LazyLock<Re> = LazyLock::new(|| {
@@ -178,8 +178,8 @@ pub struct DuplicateModuleLint;
 pub const GATE: &dyn Gate = &DuplicateModuleLint;
 
 impl Gate for DuplicateModuleLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/duplicate_module_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify duplicate_module_lint")
     }
 
     fn wired(&self) -> bool {

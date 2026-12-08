@@ -9,7 +9,7 @@ include!(concat!(env!("OUT_DIR"), "/gates.rs"));
 #[cfg(test)]
 mod tests {
     use super::{ALL, FILES};
-    use crate::gate::Reads;
+    use crate::gate::{Origin, Reads, COMMAND};
     use regex::Regex;
 
     #[test]
@@ -19,15 +19,44 @@ mod tests {
             assert_eq!(
                 gate.name(),
                 *file,
-                "{} lives in the file of another",
-                gate.python()
+                "{file}: a gate lives in the file of another"
             );
-            assert_eq!(gate.python(), format!("scripts/lib/{file}.py"));
+            match gate.origin() {
+                Origin::Script(script) => assert_eq!(script, format!("scripts/lib/{file}.py")),
+                Origin::Retired(command) => {
+                    assert_eq!(command, format!("{COMMAND}{file}"));
+                    // Red if a gate replaces a script while every hook and lane still runs it.
+                    assert!(gate.wired(), "{file}: retired but not wired");
+                }
+            }
         }
         let mut names: Vec<&str> = ALL.iter().map(|gate| gate.name()).collect();
         names.dedup();
         assert_eq!(names.len(), ALL.len());
         assert!(names.contains(&"policy_read_gate") && names.contains(&"limit_read_gate"));
+    }
+
+    #[test]
+    fn a_gate_names_its_script_while_this_repository_holds_it_and_only_then() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(3)
+            .expect("the crate lives at tools/wz-verify/wz-verify");
+        for (gate, file) in ALL.iter().zip(FILES) {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test reads which scripts this repository holds, in no run of a gate"
+            )]
+            let held = root.join(format!("scripts/lib/{file}.py")).is_file();
+            // Red when a port names a script the tree no longer holds, or is retired while the
+            // script is still here.
+            assert_eq!(
+                matches!(gate.origin(), Origin::Script(_)),
+                held,
+                "{file}: {:?}",
+                gate.origin()
+            );
+        }
     }
 
     /// A declaration as the plan reads it: the graph, the paths, the variables, what is outside.

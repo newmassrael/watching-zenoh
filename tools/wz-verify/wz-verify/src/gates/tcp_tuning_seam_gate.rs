@@ -38,7 +38,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::solo_plane_page_lint::blank_noncode;
 
 /// The script's docstring, its `--help` description.
@@ -678,8 +678,8 @@ struct TcpTuningSeam;
 pub const GATE: &dyn Gate = &TcpTuningSeam;
 
 impl Gate for TcpTuningSeam {
-    fn python(&self) -> &'static str {
-        "scripts/lib/tcp_tuning_seam_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify tcp_tuning_seam_gate")
     }
 
     fn wired(&self) -> bool {

@@ -51,7 +51,7 @@ use wz_corpus::{py, Corpus};
 use super::no_heap_ratchet_gate::pyjson::{self, dumps, float_repr, repr, str_of, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::verify_plan;
 
 const TABLE: &str = "deploy/coverage_floor.json";
@@ -1076,8 +1076,8 @@ pub const GATE: &dyn Gate = &CoverageFloor;
 pub struct CoverageFloor;
 
 impl Gate for CoverageFloor {
-    fn python(&self) -> &'static str {
-        "scripts/lib/coverage_floor_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify coverage_floor_gate")
     }
 
     fn wired(&self) -> bool {

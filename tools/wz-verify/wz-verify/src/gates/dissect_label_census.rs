@@ -34,7 +34,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
@@ -505,8 +505,8 @@ pub struct DissectLabelCensus;
 pub const GATE: &dyn Gate = &DissectLabelCensus;
 
 impl Gate for DissectLabelCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/dissect_label_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify dissect_label_census")
     }
 
     fn wired(&self) -> bool {

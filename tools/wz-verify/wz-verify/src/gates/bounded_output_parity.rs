@@ -30,7 +30,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const CAPI: &str = "crates/wz-capi-dissect/src/lib.rs";
 const CLI: &str = "crates/wz-analyze/src/lib.rs";
@@ -337,8 +337,8 @@ pub struct BoundedOutputParity;
 pub const GATE: &dyn Gate = &BoundedOutputParity;
 
 impl Gate for BoundedOutputParity {
-    fn python(&self) -> &'static str {
-        "scripts/lib/bounded_output_parity.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify bounded_output_parity")
     }
 
     fn wired(&self) -> bool {

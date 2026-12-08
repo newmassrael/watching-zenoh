@@ -26,7 +26,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::retarget_test_refs;
 use crate::pylib::test_sources;
 use crate::text::py_str;
@@ -365,8 +365,8 @@ fn report(got: Result<(Vec<String>, u8), String>) -> Report {
 }
 
 impl Gate for LaneReach {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_reach_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_reach_gate.py")
     }
 
     fn wired(&self) -> bool {

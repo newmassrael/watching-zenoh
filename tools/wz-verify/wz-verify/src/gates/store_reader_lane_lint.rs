@@ -37,7 +37,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 
 /// What makes a script a store reader.
 const STORE_MARKERS: [&str; 3] = ["mnemosyne-cli", "workspace.atomic.json", "inventory_kinds"];
@@ -448,8 +448,8 @@ pub struct StoreReaderLaneLint;
 pub const GATE: &dyn Gate = &StoreReaderLaneLint;
 
 impl Gate for StoreReaderLaneLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/store_reader_lane_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify store_reader_lane_lint")
     }
 
     fn wired(&self) -> bool {

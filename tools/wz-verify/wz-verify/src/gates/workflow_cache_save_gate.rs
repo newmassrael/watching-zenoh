@@ -26,7 +26,7 @@
 //!    corpus's files under `scripts/`, not a glob of the disk: a file git ignores is not read.
 //! 2. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step or a `strategy` that is not one) is read as absent, where the script dies.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_save_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_save_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A python script under `scripts/` that the parser refuses is read as not reaching the
 //!    reader, as the script reads a `SyntaxError`; the script dies on the `ValueError` a null
@@ -45,7 +45,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const KCONFIG_ACTION: &str = "./.github/actions/kconfig-interpreter";
 const KCONFIG_ACTION_FILE: &str = ".github/actions/kconfig-interpreter/action.yml";
@@ -909,8 +909,8 @@ pub struct WorkflowCacheSave;
 pub const GATE: &dyn Gate = &WorkflowCacheSave;
 
 impl Gate for WorkflowCacheSave {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_save_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_save_gate")
     }
 
     fn wired(&self) -> bool {
@@ -955,7 +955,7 @@ impl Gate for WorkflowCacheSave {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -1642,7 +1642,7 @@ mod tests {
             (refused.code, refused.stderr.as_str()),
             (
                 2,
-                "usage: scripts/lib/workflow_cache_save_gate.py [--selftest]\n"
+                "usage: wz-verify workflow_cache_save_gate [--selftest]\n"
             )
         );
     }

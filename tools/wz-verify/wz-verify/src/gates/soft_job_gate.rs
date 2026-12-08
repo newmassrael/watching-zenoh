@@ -55,7 +55,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Tracer;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 const WORKFLOWS_DIR: &str = ".github/workflows";
@@ -3015,8 +3015,8 @@ pub const GATE: &dyn Gate = &SoftJobGate;
 pub struct SoftJobGate;
 
 impl Gate for SoftJobGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/soft_job_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/soft_job_gate.py")
     }
 
     fn wired(&self) -> bool {

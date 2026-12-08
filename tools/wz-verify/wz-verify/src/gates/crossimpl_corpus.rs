@@ -38,7 +38,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 use crate::text::py_str_list;
 
@@ -1532,8 +1532,8 @@ pub struct CrossimplCorpus;
 pub const GATE: &dyn Gate = &CrossimplCorpus;
 
 impl Gate for CrossimplCorpus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/crossimpl_corpus.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/crossimpl_corpus.py")
     }
 
     fn wired(&self) -> bool {

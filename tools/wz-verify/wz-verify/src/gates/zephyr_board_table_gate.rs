@@ -39,7 +39,7 @@ use wz_corpus::py::{self, decode_replace, dirname, normpath, universal_newlines,
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::atomic_ledger::{changelog_entries, entry, Entries};
 use crate::text::{py_str, py_str_list, py_tuple};
 
@@ -2126,8 +2126,8 @@ pub struct ZephyrBoardTable;
 pub const GATE: &dyn Gate = &ZephyrBoardTable;
 
 impl Gate for ZephyrBoardTable {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zephyr_board_table_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zephyr_board_table_gate.py")
     }
 
     fn wired(&self) -> bool {

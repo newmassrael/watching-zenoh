@@ -38,7 +38,7 @@ use wz_corpus::py::{is_space, py_repr_str};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::fnmatch;
 
 /// The command line's source: its `USAGE` constant is the surface.
@@ -2014,8 +2014,8 @@ pub struct AnalysisSurfaceParity;
 pub const GATE: &dyn Gate = &AnalysisSurfaceParity;
 
 impl Gate for AnalysisSurfaceParity {
-    fn python(&self) -> &'static str {
-        "scripts/lib/analysis_surface_parity.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify analysis_surface_parity")
     }
 
     fn wired(&self) -> bool {

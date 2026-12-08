@@ -39,7 +39,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Tracer;
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::{
     checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin, UPSTREAM,
 };
@@ -572,8 +572,8 @@ struct TransportStatsSurface;
 pub const GATE: &dyn Gate = &TransportStatsSurface;
 
 impl Gate for TransportStatsSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/transport_stats_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify transport_stats_surface_gate")
     }
 
     fn wired(&self) -> bool {

@@ -25,7 +25,7 @@
 
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::solo_plane_page_lint::blank_noncode;
 
 /// The crate where the defects landed: the consumer of both halves.
@@ -166,8 +166,8 @@ pub struct DatagramHalfLint;
 pub const GATE: &dyn Gate = &DatagramHalfLint;
 
 impl Gate for DatagramHalfLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/datagram_half_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify datagram_half_lint")
     }
 
     fn wired(&self) -> bool {

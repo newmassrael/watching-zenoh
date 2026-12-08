@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Report};
 use crate::gates::gate_reason_claims::{pin_file_sources, UPSTREAM_SOURCES};
 use crate::text::py_str_list;
 
@@ -1077,8 +1077,8 @@ pub struct UpstreamFeatureCensus;
 pub const GATE: &dyn Gate = &UpstreamFeatureCensus;
 
 impl Gate for UpstreamFeatureCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_feature_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_feature_census.py")
     }
 
     fn wired(&self) -> bool {

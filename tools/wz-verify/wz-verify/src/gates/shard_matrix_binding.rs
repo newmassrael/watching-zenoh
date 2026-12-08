@@ -33,7 +33,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 
-use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str_list;
 
 const MATRIX_REF: &str = "${{ matrix.shard }}";
@@ -316,8 +316,8 @@ pub const GATE: &dyn Gate = &ShardMatrixBinding;
 pub struct ShardMatrixBinding;
 
 impl Gate for ShardMatrixBinding {
-    fn python(&self) -> &'static str {
-        "scripts/lib/shard_matrix_binding.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify shard_matrix_binding")
     }
 
     fn wired(&self) -> bool {

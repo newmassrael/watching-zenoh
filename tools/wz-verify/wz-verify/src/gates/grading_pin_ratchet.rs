@@ -34,7 +34,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
@@ -233,8 +233,8 @@ pub const GATE: &dyn Gate = &GradingPinRatchet;
 pub struct GradingPinRatchet;
 
 impl Gate for GradingPinRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/grading_pin_ratchet.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify grading_pin_ratchet")
     }
 
     fn wired(&self) -> bool {
@@ -334,8 +334,8 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = GradingPinRatchet.selftest(&cx);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("grading_pin_ratchet.py: error: unrecognized arguments: --selftest\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify grading_pin_ratchet: error: unrecognized arguments: --selftest\n"
+        ));
     }
 }

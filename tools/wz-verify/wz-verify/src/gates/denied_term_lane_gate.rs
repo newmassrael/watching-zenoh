@@ -35,7 +35,7 @@ use wz_corpus::py::{is_space, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 static DENY: LazyLock<Re> = LazyLock::new(|| Re::new(r#"not\s+"([^"]{3,60})""#, pyre::NONE));
 static DOC: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s*///", pyre::NONE));
@@ -544,8 +544,8 @@ pub struct DeniedTermLaneGate;
 pub const GATE: &dyn Gate = &DeniedTermLaneGate;
 
 impl Gate for DeniedTermLaneGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/denied_term_lane_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify denied_term_lane_gate")
     }
 
     fn wired(&self) -> bool {

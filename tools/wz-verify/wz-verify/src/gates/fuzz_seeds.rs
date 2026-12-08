@@ -38,7 +38,7 @@ use std::collections::HashSet;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const CAPTURES: &str = "captures/";
@@ -639,8 +639,8 @@ pub struct FuzzSeeds;
 pub const GATE: &dyn Gate = &FuzzSeeds;
 
 impl Gate for FuzzSeeds {
-    fn python(&self) -> &'static str {
-        "scripts/lib/fuzz_seeds.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/fuzz_seeds.py")
     }
 
     fn wired(&self) -> bool {

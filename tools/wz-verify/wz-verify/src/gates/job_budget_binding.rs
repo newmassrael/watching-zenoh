@@ -35,7 +35,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str;
 
 /// `bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 30`
@@ -242,8 +242,8 @@ pub struct JobBudgetBinding;
 pub const GATE: &dyn Gate = &JobBudgetBinding;
 
 impl Gate for JobBudgetBinding {
-    fn python(&self) -> &'static str {
-        "scripts/lib/job_budget_binding.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify job_budget_binding")
     }
 
     fn wired(&self) -> bool {

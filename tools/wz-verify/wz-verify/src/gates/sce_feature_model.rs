@@ -40,7 +40,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{xml, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The crates whose generated state machines are gated, and where each one's model lives.
@@ -408,8 +408,8 @@ fn unreadable(e: &wz_corpus::Error) -> Report {
 }
 
 impl Gate for SceFeatureModel {
-    fn python(&self) -> &'static str {
-        "scripts/lib/sce_feature_model.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/sce_feature_model.py")
     }
 
     fn wired(&self) -> bool {

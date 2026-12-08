@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// The verdict list being read, by name: the method, the field and a local all say `reasons`.
 static READS_LIST: LazyLock<Re> = LazyLock::new(|| Re::new(r"\breasons\b", pyre::NONE));
@@ -366,8 +366,8 @@ pub struct VerdictAssertionLint;
 pub const GATE: &dyn Gate = &VerdictAssertionLint;
 
 impl Gate for VerdictAssertionLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/verdict_assertion_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify verdict_assertion_lint")
     }
 
     fn wired(&self) -> bool {

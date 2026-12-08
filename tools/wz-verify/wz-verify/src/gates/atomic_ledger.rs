@@ -25,7 +25,7 @@ use std::path::Path;
 use wz_corpus::py::{dumps, json_loads, normpath, py_str, sha256_hex, Dump, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 
 /// The store's main file.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -380,8 +380,8 @@ pub struct AtomicLedger;
 pub const GATE: &dyn Gate = &AtomicLedger;
 
 impl Gate for AtomicLedger {
-    fn python(&self) -> &'static str {
-        "scripts/lib/atomic_ledger.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/atomic_ledger.py")
     }
 
     fn check(&self, cx: &Context) -> Report {

@@ -33,7 +33,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const LIB: &str = "crates/wz-runtime-tokio/src/lib.rs";
 const ANCHOR_ROOTS: [&str; 3] = [
@@ -330,8 +330,8 @@ pub struct ScoutingSocketAxisCensus;
 pub const GATE: &dyn Gate = &ScoutingSocketAxisCensus;
 
 impl Gate for ScoutingSocketAxisCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/scouting_socket_axis_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify scouting_socket_axis_census")
     }
 
     fn wired(&self) -> bool {

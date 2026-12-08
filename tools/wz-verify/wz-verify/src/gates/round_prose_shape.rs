@@ -25,7 +25,7 @@
 
 use wz_corpus::py;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// What a complete bullet ends with.
@@ -170,8 +170,8 @@ fn bullets(cx: &Context, paths: &[String]) -> Report {
 }
 
 impl Gate for RoundProseShape {
-    fn python(&self) -> &'static str {
-        "scripts/lib/round_prose_shape.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify round_prose_shape")
     }
 
     fn wired(&self) -> bool {

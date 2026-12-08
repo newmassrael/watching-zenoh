@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const LOCK: &str = "oracles/Cargo.lock";
 const GOLDEN: &str = "crates/wz-session-core/src/stats_registry/zenoh_stats.golden";
@@ -162,8 +162,8 @@ pub struct ZenohStatsGolden;
 pub const GATE: &dyn Gate = &ZenohStatsGolden;
 
 impl Gate for ZenohStatsGolden {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zenoh_stats_golden.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zenoh_stats_golden.py")
     }
 
     fn wired(&self) -> bool {

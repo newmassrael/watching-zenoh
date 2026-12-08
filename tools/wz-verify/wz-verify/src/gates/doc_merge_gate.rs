@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str_list, py_tuple};
 
 /// The tree graded, relative to the root.
@@ -626,8 +626,8 @@ pub struct DocMerge;
 pub const GATE: &dyn Gate = &DocMerge;
 
 impl Gate for DocMerge {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_merge_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doc_merge_gate")
     }
 
     fn wired(&self) -> bool {

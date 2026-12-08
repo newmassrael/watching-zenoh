@@ -31,7 +31,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const MANIFEST: &str = "crates/Cargo.toml";
@@ -296,8 +296,8 @@ const CLI: Cli = Cli::new(&[
 .description("Every member Layer C1 excludes from `cargo test --workspace` must be tested by another lane, and must actually be a member.");
 
 impl Gate for WorkspaceExcludeLane {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workspace_exclude_lane_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workspace_exclude_lane_gate")
     }
 
     fn wired(&self) -> bool {

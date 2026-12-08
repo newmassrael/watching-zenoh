@@ -30,7 +30,7 @@ use wz_corpus::py::{py_repr, strip, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 pub const ALL_FEATURES: &str = "--all-features";
@@ -1111,8 +1111,8 @@ pub struct DocFeatureSets;
 pub const GATE: &dyn Gate = &DocFeatureSets;
 
 impl Gate for DocFeatureSets {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_feature_sets.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/doc_feature_sets.py")
     }
 
     fn wired(&self) -> bool {

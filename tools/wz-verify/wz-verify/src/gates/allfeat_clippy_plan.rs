@@ -32,7 +32,7 @@
 use wz_corpus::py::{self, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 use crate::gates::doc_feature_sets::{
     clippy_arguments, ALL_FEATURES, ALL_TARGETS, METADATA_KEY, NO_DEFAULT_FEATURES,
 };
@@ -587,8 +587,8 @@ impl AllfeatClippyPlan {
 }
 
 impl Gate for AllfeatClippyPlan {
-    fn python(&self) -> &'static str {
-        "scripts/lib/allfeat_clippy_plan.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify allfeat_clippy_plan")
     }
 
     fn wired(&self) -> bool {

@@ -38,7 +38,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const WORKFLOWS: &str = ".github/workflows";
@@ -505,8 +505,8 @@ pub struct SilentSkipGate;
 pub const GATE: &dyn Gate = &SilentSkipGate;
 
 impl Gate for SilentSkipGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/silent_skip_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify silent_skip_gate")
     }
 
     fn wired(&self) -> bool {

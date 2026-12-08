@@ -36,7 +36,7 @@ use wz_corpus::ast::{C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 static CITE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -534,8 +534,8 @@ fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
 }
 
 impl Gate for TreeCitation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/tree_citation_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify tree_citation_gate")
     }
 
     fn wired(&self) -> bool {

@@ -25,7 +25,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::host_lock_gate::{cooperative_tree, LIBRARY};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
@@ -755,8 +755,8 @@ struct LogFacade;
 pub const GATE: &dyn Gate = &LogFacade;
 
 impl Gate for LogFacade {
-    fn python(&self) -> &'static str {
-        "scripts/lib/log_facade_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/log_facade_gate.py")
     }
 
     fn check(&self, cx: &Context) -> Report {

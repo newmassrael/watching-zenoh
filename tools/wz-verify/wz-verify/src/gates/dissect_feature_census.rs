@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wz_corpus::py::J;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const CODECS_PACKAGE: &str = "wz-codecs";
@@ -256,8 +256,8 @@ pub struct DissectFeatureCensus;
 pub const GATE: &dyn Gate = &DissectFeatureCensus;
 
 impl Gate for DissectFeatureCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/dissect_feature_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify dissect_feature_census")
     }
 
     fn wired(&self) -> bool {

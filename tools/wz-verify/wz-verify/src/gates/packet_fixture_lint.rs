@@ -33,7 +33,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const FIXTURE_CRATE: &str = "wz-packet-fixtures";
 
@@ -456,8 +456,8 @@ pub struct PacketFixtureLint;
 pub const GATE: &dyn Gate = &PacketFixtureLint;
 
 impl Gate for PacketFixtureLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/packet_fixture_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify packet_fixture_lint")
     }
 
     fn wired(&self) -> bool {

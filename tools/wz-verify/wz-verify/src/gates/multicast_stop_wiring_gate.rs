@@ -36,7 +36,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 /// A drive-loop entry point declaration, by prefix, so a new one is in the population as soon
 /// as it is written.
@@ -354,8 +354,8 @@ const CLI: Cli = Cli::new(&[
 .description("R2333 (no register item) — a SHIPPED multicast drive loop that runs for the\nnode's life must be one a host can ask to stop.\n\nThe citation is `no register item` in the sense `debt_plane_census.py` uses: the\nitem this answers for -- unregistered open-debt item 15, the PARTIAL atom track,\nand inside it the `transport-multicast` atom's residual -- lives in an\nagent-memory register outside this repository, which has no store id for\n`gate_provenance_lint.py` to resolve. The item is named in prose here.\n\n## The defect this closes\n\n`transport-multicast`'s recorded residual read, verbatim: \"NO PRODUCTION CALLER\nDRIVES IT. `spawn_router_mcast_egress` still runs the no-signal entry point with\n`max_iters: None`\". The library had grown the graceful stop at R311y772 and its\nWIRE half -- the departing `Close` multicast to the group -- at R311y782, and\nboth were tested. What no test could see is that nothing shipped ever asked. A\nwz router therefore left its group SILENTLY, and every member held a stale peer\nentry for it until the lease expired.\n\nR2333 wired both router group faces to a stop handle. This gate is the part that\nkeeps them wired, and it exists because the defect is INVISIBLE to the test\nsuite by construction: a drive loop with no stop is not a failing test, it is a\nmissing caller, and `cargo test` cannot fail on an absence.\n\n## The population is DERIVED, and the derivation is the point\n\nThe residual named ONE function. That is who noticed, not the population.\n\n* The ENTRY POINTS are read out of the tree: every `pub [async] fn` whose name\n  starts `drive_multicast_session` or is `run_multicast_session`. Adding a\n  fourth entry point does not need this file edited.\n* Whether an entry point can be stopped is read from its OWN SIGNATURE -- does\n  it take a `watch::Receiver<bool>` -- not from a list of names here.\n* The CALL SITES are every call of one of those in SHIPPED source: tracked\n  `*.rs` outside `tests/`, `benches/`, `examples/`, `vendor/` and `out/`, with\n  each file's `#[cfg(test)] mod tests` block cut out first. A test may drive an\n  unbounded loop and drop it; a shipped host cannot.\n* The SUBSET that must be stoppable is derived from the call's own argument\n  text: `max_iters: None` means \"the loop runs for the node's life\", which is\n  the property that makes an un-stoppable loop a defect. A bounded call\n  (`max_iters: Some(..)`) ends on its own and is not in scope -- that is why\n  the MCU e2e host, which is bounded, is not reported here and why its loop's\n  missing stop signal stays the separately-recorded open half.\n\nAn EMPTY population FAILS. A gate whose subject has silently moved would\notherwise report green forever, which is the failure mode this tree has paid\nfor repeatedly.\n\n## What is checked\n\nFor every unbounded shipped call:\n\n1. the entry point it calls must be shutdown-capable by its own signature; and\n2. when that entry point takes the signal as an `Option`, the call must pass\n   something other than `None` -- capability is not wiring, and\n   `drive_multicast_session_with_membership(.., None)` is exactly the shape the\n   router ingress face had.\n");
 
 impl Gate for MulticastStopWiring {
-    fn python(&self) -> &'static str {
-        "scripts/lib/multicast_stop_wiring_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify multicast_stop_wiring_gate")
     }
 
     fn wired(&self) -> bool {
@@ -501,8 +501,8 @@ mod tests {
         assert_eq!(r.code, 2);
         assert_eq!(
             r.stderr,
-            "usage: multicast_stop_wiring_gate.py [-h] [--repo REPO] [--list]\n\
-             multicast_stop_wiring_gate.py: error: unrecognized arguments: --bogus\n"
+            "usage: wz-verify multicast_stop_wiring_gate [-h] [--repo REPO] [--list]\n\
+             wz-verify multicast_stop_wiring_gate: error: unrecognized arguments: --bogus\n"
         );
         let r = MulticastStopWiring.main(&cx, &argv(&["--repo"]));
         assert!(r

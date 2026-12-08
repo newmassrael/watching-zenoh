@@ -38,7 +38,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::crossimpl_corpus::unescape_rust_string;
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::{feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
 
@@ -972,8 +972,8 @@ pub struct LaneFeatureMembershipGate;
 pub const GATE: &dyn Gate = &LaneFeatureMembershipGate;
 
 impl Gate for LaneFeatureMembershipGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_feature_membership_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_feature_membership_gate")
     }
 
     fn wired(&self) -> bool {

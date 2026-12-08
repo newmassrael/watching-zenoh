@@ -45,7 +45,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const HOOK: &str = ".githooks/pre-push";
@@ -652,8 +652,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &HookGateBoundary;
 
 impl Gate for HookGateBoundary {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_gate_boundary_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify hook_gate_boundary_gate")
     }
 
     fn wired(&self) -> bool {
@@ -784,7 +784,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: hook_gate_boundary_gate.py [-h] [--check] [--selftest]\nhook_gate_boundary_gate.py: error: pass exactly one of --check / --selftest\n"
+            "usage: wz-verify hook_gate_boundary_gate [-h] [--check] [--selftest]\nwz-verify hook_gate_boundary_gate: error: pass exactly one of --check / --selftest\n"
         );
     }
 }

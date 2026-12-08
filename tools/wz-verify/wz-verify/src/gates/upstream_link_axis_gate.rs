@@ -31,7 +31,7 @@ use wz_corpus::py::{decode_replace, strip, strip_chars, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
 
@@ -1100,8 +1100,8 @@ pub struct UpstreamLinkAxis;
 pub const GATE: &dyn Gate = &UpstreamLinkAxis;
 
 impl Gate for UpstreamLinkAxis {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_link_axis_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_link_axis_gate.py")
     }
 
     fn wired(&self) -> bool {

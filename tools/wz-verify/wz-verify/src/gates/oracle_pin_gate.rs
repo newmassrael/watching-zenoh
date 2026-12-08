@@ -37,7 +37,7 @@ use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::artifact_root;
 
 const BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
@@ -464,8 +464,8 @@ impl OraclePin {
 }
 
 impl Gate for OraclePin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/oracle_pin_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/oracle_pin_gate.py")
     }
 
     fn wired(&self) -> bool {

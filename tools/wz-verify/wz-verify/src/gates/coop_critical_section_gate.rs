@@ -41,7 +41,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
 use crate::pylib::cargo_workspaces;
 use crate::text::{py_str, py_str_list};
@@ -524,8 +524,8 @@ pub struct CoopCriticalSection;
 pub const GATE: &dyn Gate = &CoopCriticalSection;
 
 impl Gate for CoopCriticalSection {
-    fn python(&self) -> &'static str {
-        "scripts/lib/coop_critical_section_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify coop_critical_section_gate")
     }
 
     fn wired(&self) -> bool {

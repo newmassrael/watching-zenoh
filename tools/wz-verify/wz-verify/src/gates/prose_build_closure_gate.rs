@@ -31,7 +31,7 @@ use serde_json::Value;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::cargo_workspaces;
 
 fn re(pattern: &str, flags: pyre::Flags) -> Re {
@@ -773,8 +773,8 @@ pub const GATE: &dyn Gate = &ProseBuildClosureGate;
 pub struct ProseBuildClosureGate;
 
 impl Gate for ProseBuildClosureGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/prose_build_closure_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify prose_build_closure_gate")
     }
 
     fn wired(&self) -> bool {

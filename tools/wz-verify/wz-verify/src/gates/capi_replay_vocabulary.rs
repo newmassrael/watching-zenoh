@@ -37,7 +37,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const UPSTREAM: &str = "crates/wz-replay/src";
 const ABI: &str = "crates/wz-capi-replay/src/lib.rs";
@@ -334,8 +334,8 @@ pub struct CapiReplayVocabulary;
 pub const GATE: &dyn Gate = &CapiReplayVocabulary;
 
 impl Gate for CapiReplayVocabulary {
-    fn python(&self) -> &'static str {
-        "scripts/lib/capi_replay_vocabulary.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify capi_replay_vocabulary")
     }
 
     fn wired(&self) -> bool {

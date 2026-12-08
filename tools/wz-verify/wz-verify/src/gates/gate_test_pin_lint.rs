@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const BLOCK_OPENER: &str = "for name in \\";
@@ -238,8 +238,8 @@ impl GateTestPinLint {
 }
 
 impl Gate for GateTestPinLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/gate_test_pin_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify gate_test_pin_lint")
     }
 
     fn wired(&self) -> bool {

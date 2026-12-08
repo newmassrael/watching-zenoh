@@ -50,7 +50,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_list, py_str, py_tuple};
 
 const PROG: &str = "reduced_docs_gate.py";
@@ -1157,8 +1157,8 @@ pub struct ReducedDocs;
 pub const GATE: &dyn Gate = &ReducedDocs;
 
 impl Gate for ReducedDocs {
-    fn python(&self) -> &'static str {
-        "scripts/lib/reduced_docs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/reduced_docs_gate.py")
     }
 
     fn wired(&self) -> bool {

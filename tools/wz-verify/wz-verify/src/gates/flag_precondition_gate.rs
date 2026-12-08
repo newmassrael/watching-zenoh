@@ -38,7 +38,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const DEMO_SRC: &str = "crates/wz-ap-demo/src";
@@ -1012,8 +1012,8 @@ fn tree_of(cx: &Context) -> Result<Tree<'_>, Report> {
 }
 
 impl Gate for FlagPrecondition {
-    fn python(&self) -> &'static str {
-        "scripts/lib/flag_precondition_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify flag_precondition_gate")
     }
 
     fn wired(&self) -> bool {
@@ -1247,12 +1247,12 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\
-             flag_precondition_gate.py: error: unrecognized arguments: --selftest\n"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\
+             wz-verify flag_precondition_gate: error: unrecognized arguments: --selftest\n"
         );
         let help = GATE.main(&cx, &["--help".to_string()]);
         assert!(help.stdout.starts_with(
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\nR2144 (no register item)"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\nR2144 (no register item)"
         ));
         assert!(help
             .stdout

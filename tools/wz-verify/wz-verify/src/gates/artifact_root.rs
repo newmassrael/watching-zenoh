@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 use wz_corpus::py::normpath;
 use wz_corpus::trace::LOCATION;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 /// The variable the rule reads.
@@ -177,8 +177,8 @@ pub struct ArtifactRoot;
 pub const GATE: &dyn Gate = &ArtifactRoot;
 
 impl Gate for ArtifactRoot {
-    fn python(&self) -> &'static str {
-        "scripts/lib/artifact_root.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/artifact_root.py")
     }
 
     fn wired(&self) -> bool {

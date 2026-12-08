@@ -38,7 +38,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 const RUNCI: &str = "scripts/run-ci.sh";
@@ -894,8 +894,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &UnguardedTestFilterLint;
 
 impl Gate for UnguardedTestFilterLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unguarded_test_filter_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unguarded_test_filter_lint")
     }
 
     fn wired(&self) -> bool {

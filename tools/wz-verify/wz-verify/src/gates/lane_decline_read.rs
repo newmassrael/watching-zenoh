@@ -36,7 +36,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`.
@@ -501,8 +501,8 @@ pub struct LaneDeclineRead;
 pub const GATE: &dyn Gate = &LaneDeclineRead;
 
 impl Gate for LaneDeclineRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_decline_read.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_decline_read.py")
     }
 
     fn wired(&self) -> bool {

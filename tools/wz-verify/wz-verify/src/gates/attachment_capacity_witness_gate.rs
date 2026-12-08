@@ -42,7 +42,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 const NODE_DEPLOYMENT: &str = "deploy/codec_node.yaml";
@@ -691,8 +691,8 @@ pub struct AttachmentCapacityWitnessGate;
 pub const GATE: &dyn Gate = &AttachmentCapacityWitnessGate;
 
 impl Gate for AttachmentCapacityWitnessGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/attachment_capacity_witness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify attachment_capacity_witness_gate")
     }
 
     fn wired(&self) -> bool {

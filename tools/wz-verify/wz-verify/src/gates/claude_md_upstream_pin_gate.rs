@@ -32,7 +32,7 @@ use wz_corpus::ast::{C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const CLAUDE_MD: &str = "CLAUDE.md";
@@ -531,8 +531,8 @@ fn selftest_over(census: Result<String, String>) -> Report {
 }
 
 impl Gate for ClaudeMdUpstreamPin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/claude_md_upstream_pin_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify claude_md_upstream_pin_gate")
     }
 
     fn wired(&self) -> bool {

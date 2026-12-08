@@ -40,7 +40,7 @@ use wz_corpus::{py, Corpus};
 
 use wz_corpus::argparse::Group;
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Report};
 use crate::gates::logic_census_coverage_gate;
 use crate::gates::workflow_cache_budget_gate::{iso_text, today};
 use crate::gates::z8_expectation_gate::shlex_split;
@@ -1911,8 +1911,8 @@ impl CompletenessGate {
 }
 
 impl Gate for CompletenessGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/completeness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/completeness_gate.py")
     }
 
     fn wired(&self) -> bool {

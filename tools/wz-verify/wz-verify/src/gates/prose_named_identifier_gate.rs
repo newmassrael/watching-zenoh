@@ -48,7 +48,7 @@ use wz_corpus::py::{basename, lstrip, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{pyparse, pytok, Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
 
 static CODE_SPAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]{1,160})`", pyre::NONE));
@@ -1107,8 +1107,8 @@ const CLI: Cli = Cli::new(&[
 .description("prose-named identifier gate");
 
 impl Gate for ProseNamedIdentifier {
-    fn python(&self) -> &'static str {
-        "scripts/lib/prose_named_identifier_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify prose_named_identifier_gate")
     }
 
     fn wired(&self) -> bool {

@@ -113,7 +113,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{py, SourceFile, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use wz_corpus::argparse::{Arg, Cli};
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
@@ -2630,8 +2630,8 @@ pub struct UpstreamCitationAnchor;
 pub const GATE: &dyn Gate = &UpstreamCitationAnchor;
 
 impl Gate for UpstreamCitationAnchor {
-    fn python(&self) -> &'static str {
-        "scripts/lib/upstream_citation_anchor_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/upstream_citation_anchor_gate.py")
     }
 
     fn wired(&self) -> bool {

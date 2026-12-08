@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 use wz_corpus::argparse::{Arg, Args, Cli};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 use super::no_heap_ratchet_gate::{os_error, path_str};
@@ -580,8 +580,8 @@ pub const GATE: &dyn Gate = &CensusShardPlan;
 pub struct CensusShardPlan;
 
 impl Gate for CensusShardPlan {
-    fn python(&self) -> &'static str {
-        "scripts/lib/census_shard_plan.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/census_shard_plan.py")
     }
 
     fn wired(&self) -> bool {

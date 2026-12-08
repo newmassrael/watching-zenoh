@@ -42,7 +42,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::pylib::{deepenable_audit, feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
 
@@ -1226,8 +1226,8 @@ impl ConfigKeyFixtureGate {
 }
 
 impl Gate for ConfigKeyFixtureGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/config_key_fixture_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify config_key_fixture_gate")
     }
 
     fn wired(&self) -> bool {

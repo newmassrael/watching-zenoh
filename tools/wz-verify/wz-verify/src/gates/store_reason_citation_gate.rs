@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 use wz_corpus::{py, Tracer};
 
-use crate::gate::{standard_main, Context, Gate, Report};
+use crate::gate::{standard_main, Context, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::{
     own_directory_names, pinned, residue_ratchet_report, rootless_candidate_teachers,
     rootless_locations, rootless_residue_by_segment, scan, segment_occurrences_by_file,
@@ -422,8 +422,8 @@ pub struct StoreReasonCitation;
 pub const GATE: &dyn Gate = &StoreReasonCitation;
 
 impl Gate for StoreReasonCitation {
-    fn python(&self) -> &'static str {
-        "scripts/lib/store_reason_citation_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify store_reason_citation_gate")
     }
 
     fn wired(&self) -> bool {
@@ -1264,8 +1264,8 @@ mod tests {
         assert!(!checked.stderr.contains("usage:"), "{}", checked.stderr);
         let refused = GATE.main(&cx, &["--bogus".to_string()]);
         assert_eq!(refused.code, 2);
-        assert!(refused
-            .stderr
-            .ends_with("store_reason_citation_gate.py: error: unrecognized arguments: --bogus\n"));
+        assert!(refused.stderr.ends_with(
+            "wz-verify store_reason_citation_gate: error: unrecognized arguments: --bogus\n"
+        ));
     }
 }

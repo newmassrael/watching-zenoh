@@ -33,7 +33,7 @@ use wz_corpus::py::py_repr_str;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// The script whose table this port reads.
 const SCRIPT: &str = "scripts/lib/capi_abi_pin.py";
@@ -303,8 +303,8 @@ pub struct CapiAbiPin;
 pub const GATE: &dyn Gate = &CapiAbiPin;
 
 impl Gate for CapiAbiPin {
-    fn python(&self) -> &'static str {
-        SCRIPT
+    fn origin(&self) -> Origin {
+        Origin::Script(SCRIPT)
     }
 
     fn wired(&self) -> bool {

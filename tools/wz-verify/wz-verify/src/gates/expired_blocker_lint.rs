@@ -29,7 +29,7 @@ use wz_corpus::py::{splitlines, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// The crates whose comments this walks.
 const CRATES: [&str; 3] = [
@@ -239,8 +239,8 @@ pub struct ExpiredBlockerLint;
 pub const GATE: &dyn Gate = &ExpiredBlockerLint;
 
 impl Gate for ExpiredBlockerLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/expired_blocker_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify expired_blocker_lint")
     }
 
     fn wired(&self) -> bool {

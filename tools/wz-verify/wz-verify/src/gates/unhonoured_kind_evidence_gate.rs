@@ -45,7 +45,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, strip, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const SOURCE: &str = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
@@ -776,8 +776,8 @@ pub const GATE: &dyn Gate = &UnhonouredKindEvidence;
 pub struct UnhonouredKindEvidence;
 
 impl Gate for UnhonouredKindEvidence {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unhonoured_kind_evidence_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unhonoured_kind_evidence_gate")
     }
 
     fn wired(&self) -> bool {

@@ -32,7 +32,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
 
 pub const LEGS_FILE: &str = "scripts/lib/nondefault-tests-gate.sh";
@@ -1198,8 +1198,8 @@ pub struct NondefaultFeatureLegsGate;
 pub const GATE: &dyn Gate = &NondefaultFeatureLegsGate;
 
 impl Gate for NondefaultFeatureLegsGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/nondefault_feature_legs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/nondefault_feature_legs_gate.py")
     }
 
     fn wired(&self) -> bool {

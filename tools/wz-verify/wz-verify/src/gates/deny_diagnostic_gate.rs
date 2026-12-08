@@ -31,7 +31,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const CRATES: &str = "crates";
 /// The wording's single source, and the call every host must make.
@@ -244,8 +244,8 @@ pub struct DenyDiagnostic;
 pub const GATE: &dyn Gate = &DenyDiagnostic;
 
 impl Gate for DenyDiagnostic {
-    fn python(&self) -> &'static str {
-        "scripts/lib/deny_diagnostic_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify deny_diagnostic_gate")
     }
 
     fn wired(&self) -> bool {

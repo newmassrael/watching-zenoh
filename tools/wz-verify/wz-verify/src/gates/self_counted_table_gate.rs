@@ -32,7 +32,7 @@ use wz_corpus::py::{is_space, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 static BINDING: LazyLock<Re> = LazyLock::new(|| {
@@ -453,8 +453,8 @@ pub struct SelfCountedTableGate;
 pub const GATE: &dyn Gate = &SelfCountedTableGate;
 
 impl Gate for SelfCountedTableGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/self_counted_table_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify self_counted_table_gate")
     }
 
     fn wired(&self) -> bool {

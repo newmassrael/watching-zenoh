@@ -35,7 +35,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 use crate::text::fnmatch;
 
@@ -404,8 +404,8 @@ pub struct ForeignQueryReadiness;
 pub const GATE: &dyn Gate = &ForeignQueryReadiness;
 
 impl Gate for ForeignQueryReadiness {
-    fn python(&self) -> &'static str {
-        "scripts/lib/foreign_query_readiness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify foreign_query_readiness_gate")
     }
 
     fn wired(&self) -> bool {

@@ -35,7 +35,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{prog, Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
@@ -245,8 +245,8 @@ pub struct LaneLocalityClaimGate;
 pub const GATE: &dyn Gate = &LaneLocalityClaimGate;
 
 impl Gate for LaneLocalityClaimGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_locality_claim_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_locality_claim_gate")
     }
 
     fn wired(&self) -> bool {

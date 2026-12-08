@@ -58,7 +58,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{CargoRun, Corpus};
 
-use crate::gate::{Context, Gate, Reads, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 
 /// What a run reads: the cargo graph of the workspace, and no file of the tree beside it.
 pub const READS: Reads = Reads {
@@ -580,8 +580,8 @@ struct NostdWorkspaceMembers;
 pub const GATE: &dyn Gate = &NostdWorkspaceMembers;
 
 impl Gate for NostdWorkspaceMembers {
-    fn python(&self) -> &'static str {
-        "scripts/lib/nostd_workspace_members.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify nostd_workspace_members")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

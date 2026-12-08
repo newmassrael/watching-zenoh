@@ -26,7 +26,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 
 static BIND: LazyLock<Re> = LazyLock::new(|| {
@@ -330,8 +330,8 @@ pub struct MulticastAddressCollision;
 pub const GATE: &dyn Gate = &MulticastAddressCollision;
 
 impl Gate for MulticastAddressCollision {
-    fn python(&self) -> &'static str {
-        "scripts/lib/multicast_address_collision_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify multicast_address_collision_gate")
     }
 
     fn wired(&self) -> bool {

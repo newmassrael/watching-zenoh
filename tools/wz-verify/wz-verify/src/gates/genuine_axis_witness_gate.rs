@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 use super::crossimpl_corpus;
 use super::negotiated_axis_witness_gate::{
@@ -538,8 +538,8 @@ pub const GATE: &dyn Gate = &GenuineAxisWitness;
 pub struct GenuineAxisWitness;
 
 impl Gate for GenuineAxisWitness {
-    fn python(&self) -> &'static str {
-        "scripts/lib/genuine_axis_witness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify genuine_axis_witness_gate")
     }
 
     fn wired(&self) -> bool {

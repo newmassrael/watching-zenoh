@@ -39,7 +39,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py::{self, py_repr, py_repr_str, J};
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::stack_frame_gate::{committed_peaks, declared_stack, IMAGES};
 
 const TABLE: &str = "deploy/resource_budget.json";
@@ -1006,8 +1006,8 @@ struct ResourceBudget;
 pub const GATE: &dyn Gate = &ResourceBudget;
 
 impl Gate for ResourceBudget {
-    fn python(&self) -> &'static str {
-        "scripts/lib/resource_budget_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/resource_budget_gate.py")
     }
 
     fn wired(&self) -> bool {

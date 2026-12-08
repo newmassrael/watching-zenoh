@@ -33,7 +33,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use gate::{held_main, traced_main, Context, Gate, Report};
+use gate::{held_main, traced_main, Context, Gate, Origin, Report};
 use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
@@ -100,9 +100,9 @@ fn gate(name: &str) -> Option<&'static dyn Gate> {
     gates::ALL.iter().copied().find(|gate| gate.name() == name)
 }
 
-/// Every gate and the script it ports, one per line, with `reads=` and what a run of it reads
-/// of the tree where its port declares that: `graph` for the cargo graph, then the paths, or
-/// `nothing`; then `env=` and the variables it reads, and `outside=` and what it reads outside
+/// Every gate and the script it ports, or `retired` where it replaced the script, one per line,
+/// with `reads=` and what a run of it reads of the tree where its port declares that: `graph`
+/// for the cargo graph, then the paths, or `nothing`; then `env=` and the variables it reads, and `outside=` and what it reads outside
 /// the tree, each `;`-separated, where it reads any.
 fn list(args: &[String]) -> u8 {
     if let Some(extra) = args.first() {
@@ -110,7 +110,11 @@ fn list(args: &[String]) -> u8 {
     }
     let mut out = String::new();
     for gate in gates::ALL {
-        out.push_str(&format!("{} {}", gate.name(), gate.python()));
+        let origin = match gate.origin() {
+            Origin::Script(script) => script,
+            Origin::Retired(_) => "retired",
+        };
+        out.push_str(&format!("{} {origin}", gate.name()));
         if let Some(reads) = gate.reads() {
             let items: Vec<&str> = reads
                 .graph
@@ -230,7 +234,7 @@ mod tests {
     #[test]
     fn every_gate_is_found_by_its_python_module_once() {
         for g in ALL {
-            assert_eq!(gate(g.name()).unwrap().python(), g.python());
+            assert_eq!(gate(g.name()).unwrap().origin(), g.origin());
         }
         assert!(gate("policy_read_gate").is_some());
         assert!(gate("policy-read").is_none());

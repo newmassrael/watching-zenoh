@@ -40,7 +40,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals, SourceFile};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::cargo_workspaces;
 
 const CORE: &str = "wz-session-core";
@@ -1299,8 +1299,8 @@ pub struct LayerDirection;
 pub const GATE: &dyn Gate = &LayerDirection;
 
 impl Gate for LayerDirection {
-    fn python(&self) -> &'static str {
-        "scripts/lib/layer_direction_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify layer_direction_gate")
     }
 
     fn wired(&self) -> bool {

@@ -30,7 +30,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Report};
 
 /// The script's docstring, which it prints for an argv it does not take.
 pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
@@ -300,8 +300,8 @@ pub struct WindowsLongpaths;
 pub const GATE: &dyn Gate = &WindowsLongpaths;
 
 impl Gate for WindowsLongpaths {
-    fn python(&self) -> &'static str {
-        "scripts/lib/windows_longpaths_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify windows_longpaths_gate")
     }
 
     fn wired(&self) -> bool {

@@ -70,19 +70,39 @@ impl Reads {
     }
 }
 
+/// Where a gate stands to the Python script it ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The script, from the root (`scripts/lib/policy_read_gate.py`), which the tree still
+    /// holds: `parity` runs it beside the gate.
+    Script(&'static str),
+    /// The script is retired, and the gate replaces it: the command that runs it,
+    /// [`COMMAND`] and the module's name (`wz-verify policy_read_gate`). No script is left to
+    /// run beside it, and nothing names one.
+    Retired(&'static str),
+}
+
+/// What a retired gate's command is before its module's name.
+pub const COMMAND: &str = "wz-verify ";
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.
 pub trait Gate: Sync {
-    /// The script it ports, relative to the root (`scripts/lib/policy_read_gate.py`).
-    fn python(&self) -> &'static str;
+    /// The script it ports while the tree holds it, or the command that replaced the script once
+    /// it is retired.
+    fn origin(&self) -> Origin;
 
     /// The Python module's name (the script's file stem): the gate's name on the command line
     /// and its module's file name.
     fn name(&self) -> &'static str {
-        let python = self.python();
-        let file = python.rsplit('/').next().unwrap_or(python);
-        file.strip_suffix(".py").unwrap_or(file)
+        match self.origin() {
+            Origin::Script(path) => {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                file.strip_suffix(".py").unwrap_or(file)
+            }
+            Origin::Retired(command) => command.strip_prefix(COMMAND).unwrap_or(command),
+        }
     }
 
     /// The arguments `scripts/run-ci.sh` and `.githooks/pre-push` run the script with, which
@@ -183,10 +203,13 @@ impl Report {
     }
 }
 
-/// The program name argparse gives a script: its file name.
+/// The program name a gate's usage and errors give: the script's file name, as argparse gives
+/// it, while the tree holds the script; the command that replaced it once it is retired.
 pub fn prog<G: Gate + ?Sized>(gate: &G) -> &'static str {
-    let python = gate.python();
-    python.rsplit('/').next().unwrap_or(python)
+    match gate.origin() {
+        Origin::Script(path) => path.rsplit('/').next().unwrap_or(path),
+        Origin::Retired(command) => command,
+    }
 }
 
 /// The argparse of a gate that takes `--check` and `--selftest`, with no description or help
@@ -414,7 +437,7 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_main, list_findings, Context, Gate, Reads, Report, Site};
+    use super::{held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site};
     use std::path::PathBuf;
     use wz_corpus::Read;
 
@@ -424,8 +447,8 @@ mod tests {
     }
 
     impl Gate for Probe {
-        fn python(&self) -> &'static str {
-            "scripts/lib/probe_gate.py"
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/probe_gate.py")
         }
 
         fn lists(&self) -> bool {
@@ -464,8 +487,8 @@ mod tests {
     }
 
     impl Gate for Reader {
-        fn python(&self) -> &'static str {
-            "scripts/lib/reader_gate.py"
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/reader_gate.py")
         }
 
         fn reads(&self) -> Option<Reads> {
@@ -568,8 +591,42 @@ mod tests {
     #[test]
     fn a_gate_is_named_by_its_python_module() {
         assert_eq!(Probe { lists: false }.name(), "probe_gate");
-        assert_eq!(super::prog(&Probe { lists: false }), "probe_gate.py");
+        assert_eq!(prog(&Probe { lists: false }), "probe_gate.py");
         assert_eq!(Probe { lists: false }.check_args(), ["--check"]);
+    }
+
+    /// A gate whose script is retired.
+    struct RetiredProbe;
+
+    impl Gate for RetiredProbe {
+        fn origin(&self) -> Origin {
+            Origin::Retired("wz-verify retired_gate")
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_retired_gate_is_named_by_its_module_and_runs_as_its_command() {
+        // Red if a retired gate's usage names the script it replaced, or its name keeps the
+        // command's word.
+        assert_eq!(RetiredProbe.name(), "retired_gate");
+        assert_eq!(prog(&RetiredProbe), "wz-verify retired_gate");
+        let usage = RetiredProbe.main(&Context::new(PathBuf::from("/nonexistent")), &[]);
+        assert_eq!(usage.code, 2);
+        assert!(
+            usage
+                .stderr
+                .starts_with("usage: wz-verify retired_gate [-h] [--check] [--selftest]\n"),
+            "{}",
+            usage.stderr
+        );
     }
 
     #[test]

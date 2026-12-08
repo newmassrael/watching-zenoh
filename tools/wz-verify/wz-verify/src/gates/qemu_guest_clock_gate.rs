@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pytok, strip, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const WRAPPER: &str = "scripts/qemu-arm.sh";
 const SUFFIXES: [&str; 6] = [".sh", ".py", ".rs", ".toml", ".yml", ".yaml"];
@@ -339,8 +339,8 @@ pub struct QemuGuestClock;
 pub const GATE: &dyn Gate = &QemuGuestClock;
 
 impl Gate for QemuGuestClock {
-    fn python(&self) -> &'static str {
-        "scripts/lib/qemu_guest_clock_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify qemu_guest_clock_gate")
     }
 
     fn wired(&self) -> bool {

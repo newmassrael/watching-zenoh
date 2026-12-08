@@ -46,7 +46,7 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 /// The system layer's table, relative to the root.
 pub const TABLE: &str = "docs/deterministic-tests/system-layer.tsv";
@@ -2535,8 +2535,8 @@ pub struct DeterministicTestLayer;
 pub const GATE: &dyn Gate = &DeterministicTestLayer;
 
 impl Gate for DeterministicTestLayer {
-    fn python(&self) -> &'static str {
-        "scripts/lib/deterministic_test_layer_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify deterministic_test_layer_gate")
     }
 
     fn wired(&self) -> bool {
@@ -2668,8 +2668,9 @@ mod tests {
         assert_eq!(none.code, 2);
         assert_eq!(
             none.stderr,
-            "usage: deterministic_test_layer_gate.py [-h] (--check | --selftest | --rows)\n\
-             deterministic_test_layer_gate.py: error: one of the arguments --check --selftest --rows is required\n"
+            "usage: wz-verify deterministic_test_layer_gate [-h]\n                                               \
+             (--check | --selftest | --rows)\n\
+             wz-verify deterministic_test_layer_gate: error: one of the arguments --check --selftest --rows is required\n"
         );
         let both = GATE.main(&cx, &["--check".to_string(), "--rows".to_string()]);
         assert!(both

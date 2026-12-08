@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// One test scope: `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) before a `mod <name> {`.
@@ -655,8 +655,8 @@ fn check(corpus: &Corpus, listing: bool) -> Report {
 }
 
 impl Gate for TestDoubleKnob {
-    fn python(&self) -> &'static str {
-        "scripts/lib/test_double_knob_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify test_double_knob_gate")
     }
 
     fn wired(&self) -> bool {

@@ -38,7 +38,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 use self::pyjson::{dumps, float_repr, loads, repr, str_of, Pj};
 
@@ -1647,8 +1647,8 @@ pub const GATE: &dyn Gate = &NoHeapRatchet;
 pub struct NoHeapRatchet;
 
 impl Gate for NoHeapRatchet {
-    fn python(&self) -> &'static str {
-        "scripts/lib/no_heap_ratchet_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/no_heap_ratchet_gate.py")
     }
 
     fn wired(&self) -> bool {

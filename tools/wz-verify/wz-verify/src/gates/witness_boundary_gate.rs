@@ -36,7 +36,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 const SCRIPT_REL: &str = "scripts/measure-codec-footprint.sh";
@@ -501,8 +501,8 @@ pub struct WitnessBoundaryGate;
 pub const GATE: &dyn Gate = &WitnessBoundaryGate;
 
 impl Gate for WitnessBoundaryGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/witness_boundary_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify witness_boundary_gate")
     }
 
     fn wired(&self) -> bool {

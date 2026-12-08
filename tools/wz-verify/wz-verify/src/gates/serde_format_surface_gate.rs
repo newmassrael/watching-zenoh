@@ -37,7 +37,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Docstring, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 
 /// The wz side. One file: the codec is a single module by construction.
@@ -675,8 +675,8 @@ pub const GATE: &dyn Gate = &SerdeFormatSurface;
 pub struct SerdeFormatSurface;
 
 impl Gate for SerdeFormatSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/serde_format_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify serde_format_surface_gate")
     }
 
     fn wired(&self) -> bool {
@@ -943,8 +943,8 @@ impl_tuple!(T0 / 0, T1 / 1, T2 / 2);
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = GATE.main(&cx, &["--check".to_string()]);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("serde_format_surface_gate.py: error: unrecognized arguments: --check\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify serde_format_surface_gate: error: unrecognized arguments: --check\n"
+        ));
     }
 }

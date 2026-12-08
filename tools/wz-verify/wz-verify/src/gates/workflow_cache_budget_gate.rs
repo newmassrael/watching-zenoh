@@ -24,7 +24,7 @@
 //! 2. A `generation_suffix` or `stale_patterns` entry is held to the `regex` crate's syntax,
 //!    not to Python's `re.compile`, and a refused one is worded with that crate's error. Every
 //!    entry the registry carries is valid to both.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_budget_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step that is not one) is read as absent, where the script dies.
@@ -37,7 +37,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
 
 pub const REGISTRY: &str = ".github/cache-classes.json";
@@ -2007,8 +2007,8 @@ pub struct WorkflowCacheBudget;
 pub const GATE: &dyn Gate = &WorkflowCacheBudget;
 
 impl Gate for WorkflowCacheBudget {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_budget_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_budget_gate")
     }
 
     fn wired(&self) -> bool {
@@ -2042,7 +2042,7 @@ impl Gate for WorkflowCacheBudget {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -2155,7 +2155,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]\n"
+            "usage: wz-verify workflow_cache_budget_gate [--selftest]\n"
         );
     }
 }

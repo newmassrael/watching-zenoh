@@ -35,7 +35,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
 
@@ -775,8 +775,8 @@ pub struct ReleasedPort;
 pub const GATE: &dyn Gate = &ReleasedPort;
 
 impl Gate for ReleasedPort {
-    fn python(&self) -> &'static str {
-        "scripts/lib/released_port_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify released_port_gate")
     }
 
     fn wired(&self) -> bool {

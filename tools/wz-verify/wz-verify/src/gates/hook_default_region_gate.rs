@@ -17,7 +17,7 @@
 //!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
 //!    Python's `OSError` text.
 
-use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{prog, Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -918,8 +918,8 @@ pub struct HookDefaultRegion;
 pub const GATE: &dyn Gate = &HookDefaultRegion;
 
 impl Gate for HookDefaultRegion {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_default_region_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/hook_default_region_gate.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

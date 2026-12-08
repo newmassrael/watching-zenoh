@@ -11,7 +11,8 @@
 //!     wz-verify [--root DIR] parity --all
 //!
 //! Without ARGS a gate runs with [`Gate::check_args`]; `--all` runs every registered gate so, but
-//! a [`Gate::wired`] one, whose script is no longer a gate. Naming a wired gate is refused.
+//! a [`Gate::wired`] one, whose script is no longer a gate, and a retired one, which has no script
+//! ([`Origin::Retired`]). Naming either is refused.
 //! The scripts run side by side on the machine's cores while the gates run here, one after
 //! another, over the one corpus. Exit 0 when every pair agrees, 1 when one does not, 2 for a
 //! command line it refuses.
@@ -23,7 +24,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::gate::{Context, Gate};
+use crate::gate::{Context, Gate, Origin};
 
 /// What one side printed, and its exit code (none when a signal ended it).
 #[derive(Debug, PartialEq, Eq)]
@@ -135,26 +136,39 @@ fn code(code: Option<i32>) -> String {
     code.map_or_else(|| "(a signal)".to_string(), |code| code.to_string())
 }
 
-/// Gates, each with the arguments it is run with.
-pub type Pairs = Vec<(&'static dyn Gate, Vec<String>)>;
+/// Gates, each with the script it is compared with and the arguments both are run with.
+pub type Pairs = Vec<(&'static dyn Gate, &'static str, Vec<String>)>;
+
+/// The script `gate` is compared with, or why there is none: a wired gate's script is no longer
+/// a gate, and a retired gate has none.
+fn script_of(gate: &dyn Gate) -> Result<&'static str, String> {
+    let name = gate.name();
+    match gate.origin() {
+        Origin::Retired(command) => Err(format!(
+            "{name} is retired: {command} replaced its script, so there is nothing to compare it \
+             with"
+        )),
+        Origin::Script(script) if gate.wired() => Err(format!(
+            "{name} is wired: {script} is no longer a gate, so there is nothing to compare it with"
+        )),
+        Origin::Script(script) => Ok(script),
+    }
+}
 
 /// The pairs `parity`'s arguments name, or the message of a usage error.
 pub fn pairs(all: &'static [&'static dyn Gate], args: &[String]) -> Result<Pairs, String> {
-    let defaults = |gate: &'static dyn Gate| {
-        let args = gate
-            .check_args()
+    let defaults = |gate: &'static dyn Gate| -> Vec<String> {
+        gate.check_args()
             .iter()
             .map(|arg| arg.to_string())
-            .collect();
-        (gate, args)
+            .collect()
     };
     match args {
         [] => Err("name a gate, or --all".to_string()),
         [flag] if flag == "--all" => Ok(all
             .iter()
             .copied()
-            .filter(|gate| !gate.wired())
-            .map(defaults)
+            .filter_map(|gate| Some((gate, script_of(gate).ok()?, defaults(gate))))
             .collect()),
         [flag, ..] if flag == "--all" => Err("--all takes no other argument".to_string()),
         [name, rest @ ..] => {
@@ -163,16 +177,10 @@ pub fn pairs(all: &'static [&'static dyn Gate], args: &[String]) -> Result<Pairs
                 .copied()
                 .find(|gate| gate.name() == name.as_str())
                 .ok_or_else(|| format!("no gate is called {name}"))?;
-            if gate.wired() {
-                return Err(format!(
-                    "{name} is wired: {} is no longer a gate, so there is nothing to compare it \
-                     with",
-                    gate.python()
-                ));
-            }
+            let script = script_of(gate)?;
             match rest {
-                [] => Ok(vec![defaults(gate)]),
-                [dashes, given @ ..] if dashes == "--" => Ok(vec![(gate, given.to_vec())]),
+                [] => Ok(vec![(gate, script, defaults(gate))]),
+                [dashes, given @ ..] if dashes == "--" => Ok(vec![(gate, script, given.to_vec())]),
                 [other, ..] => Err(format!("the script's arguments follow --, not {other}")),
             }
         }
@@ -198,21 +206,21 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
         for _ in 0..workers {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some((gate, args)) = pairs.get(i) else {
+                let Some((_, script, args)) = pairs.get(i) else {
                     return;
                 };
-                let run = python(root, gate.python(), args);
+                let run = python(root, script, args);
                 *scripts[i].lock().unwrap_or_else(|p| p.into_inner()) = Some(run);
             });
         }
         pairs
             .iter()
-            .map(|(gate, args)| rust(*gate, cx, args))
+            .map(|(gate, _, args)| rust(*gate, cx, args))
             .collect()
     });
     let mut out = String::new();
     let mut agree = 0;
-    for (((gate, args), script), gate_run) in pairs.iter().zip(scripts).zip(&gates) {
+    for (((gate, _, args), script), gate_run) in pairs.iter().zip(scripts).zip(&gates) {
         let script = script
             .into_inner()
             .unwrap_or_else(|p| p.into_inner())
@@ -237,12 +245,12 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
 #[cfg(test)]
 mod tests {
     use super::{compare, first_difference, pairs, python, Run};
-    use crate::gate::{Context, Gate, Report};
+    use crate::gate::{Context, Gate, Origin, Report};
 
-    struct Named(&'static str, bool);
+    struct Named(Origin, bool);
 
     impl Gate for Named {
-        fn python(&self) -> &'static str {
+        fn origin(&self) -> Origin {
             self.0
         }
 
@@ -260,9 +268,10 @@ mod tests {
     }
 
     static ALL: &[&dyn Gate] = &[
-        &Named("scripts/lib/a_gate.py", false),
-        &Named("scripts/lib/b_gate.py", false),
-        &Named("scripts/lib/w_gate.py", true),
+        &Named(Origin::Script("scripts/lib/a_gate.py"), false),
+        &Named(Origin::Script("scripts/lib/b_gate.py"), false),
+        &Named(Origin::Retired("wz-verify r_gate"), true),
+        &Named(Origin::Script("scripts/lib/w_gate.py"), true),
     ];
 
     fn run(stdout: &str, stderr: &str, code: i32) -> Run {
@@ -342,7 +351,7 @@ mod tests {
         let named: Vec<(&str, Vec<String>)> = pairs(ALL, &strings(&["--all"]))
             .unwrap()
             .into_iter()
-            .map(|(gate, args)| (gate.name(), args))
+            .map(|(gate, _, args)| (gate.name(), args))
             .collect();
         assert_eq!(
             named,
@@ -353,11 +362,11 @@ mod tests {
         );
         let one = pairs(ALL, &strings(&["b_gate", "--", "--list", "X"])).unwrap();
         assert_eq!(
-            (one[0].0.name(), one[0].1.clone()),
-            ("b_gate", strings(&["--list", "X"]))
+            (one[0].0.name(), one[0].1, one[0].2.clone()),
+            ("b_gate", "scripts/lib/b_gate.py", strings(&["--list", "X"]))
         );
         assert_eq!(
-            pairs(ALL, &strings(&["b_gate", "--"])).unwrap()[0].1,
+            pairs(ALL, &strings(&["b_gate", "--"])).unwrap()[0].2,
             Vec::<String>::new()
         );
         assert!(pairs(ALL, &[]).is_err());
@@ -367,10 +376,22 @@ mod tests {
     }
 
     #[test]
-    fn a_wired_gate_is_left_out_of_all_and_refused_by_name() {
+    fn a_wired_or_retired_gate_is_left_out_of_all_and_refused_by_name() {
         let all = pairs(ALL, &strings(&["--all"])).unwrap();
-        assert!(all.iter().all(|(gate, _)| gate.name() != "w_gate"));
+        assert!(all
+            .iter()
+            .all(|(gate, _, _)| !["w_gate", "r_gate"].contains(&gate.name())));
         assert_eq!(all.len(), 2);
+        // Red if a retired gate is compared with a script it no longer has.
+        for args in [&["r_gate"][..], &["r_gate", "--", "--check"][..]] {
+            assert_eq!(
+                pairs(ALL, &strings(args)).err().as_deref(),
+                Some(
+                    "r_gate is retired: wz-verify r_gate replaced its script, so there is nothing \
+                     to compare it with"
+                )
+            );
+        }
         for args in [&["w_gate"][..], &["w_gate", "--", "--check"][..]] {
             let refused = pairs(ALL, &strings(args)).err();
             assert_eq!(

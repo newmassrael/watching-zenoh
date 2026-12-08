@@ -34,7 +34,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 static RUST_SOURCE: LazyLock<Re> =
@@ -685,8 +685,8 @@ pub const GATE: &dyn Gate = &ExtIdentity;
 pub struct ExtIdentity;
 
 impl Gate for ExtIdentity {
-    fn python(&self) -> &'static str {
-        "scripts/lib/ext_identity_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify ext_identity_gate")
     }
 
     fn wired(&self) -> bool {
@@ -894,8 +894,8 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = ExtIdentity.main(&cx, &[]);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("ext_identity_gate.py: error: pass exactly one of --check / --selftest\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify ext_identity_gate: error: pass exactly one of --check / --selftest\n"
+        ));
     }
 }

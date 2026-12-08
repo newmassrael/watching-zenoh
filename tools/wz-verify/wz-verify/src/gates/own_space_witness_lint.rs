@@ -30,7 +30,7 @@ use wz_corpus::py::universal_newlines;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const SRC_ROOT: &str = "crates/wz-session-core/src";
 static FAN_PARAM: LazyLock<Re> =
@@ -201,8 +201,8 @@ pub struct OwnSpaceWitnessLint;
 pub const GATE: &dyn Gate = &OwnSpaceWitnessLint;
 
 impl Gate for OwnSpaceWitnessLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/own_space_witness_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify own_space_witness_lint")
     }
 
     fn wired(&self) -> bool {

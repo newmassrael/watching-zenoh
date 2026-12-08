@@ -38,7 +38,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The release the arm was derived at.
@@ -1746,8 +1746,8 @@ pub struct ZenohCArchiveArm;
 pub const GATE: &dyn Gate = &ZenohCArchiveArm;
 
 impl Gate for ZenohCArchiveArm {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zenoh_c_archive_arm.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zenoh_c_archive_arm.py")
     }
 
     fn wired(&self) -> bool {

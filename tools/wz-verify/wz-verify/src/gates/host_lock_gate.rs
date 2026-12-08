@@ -26,7 +26,7 @@ use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::doc_feature_sets::documentation_sets;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
@@ -567,8 +567,8 @@ struct HostLock;
 pub const GATE: &dyn Gate = &HostLock;
 
 impl Gate for HostLock {
-    fn python(&self) -> &'static str {
-        "scripts/lib/host_lock_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/host_lock_gate.py")
     }
 
     fn check(&self, cx: &Context) -> Report {

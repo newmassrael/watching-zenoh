@@ -33,7 +33,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::analysis_surface_parity::{capi_symbols, cli_flags, CAPI, CLI, NO_REACH_PATH};
 use crate::text::py_str_list;
 
@@ -793,8 +793,8 @@ pub struct AnalysisSurfaceConfigFree;
 pub const GATE: &dyn Gate = &AnalysisSurfaceConfigFree;
 
 impl Gate for AnalysisSurfaceConfigFree {
-    fn python(&self) -> &'static str {
-        "scripts/lib/analysis_surface_config_free.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify analysis_surface_config_free")
     }
 
     fn wired(&self) -> bool {

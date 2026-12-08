@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
-use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site};
+use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Report, Site};
 use crate::text::{captures_not_after, is_word, py_list, py_str_list, py_tuple};
 
 /// The generated module, relative to the root: it defines the build defaults.
@@ -393,8 +393,8 @@ const CLI: Cli = Cli {
 pub const GATE: &dyn Gate = &PolicyRead;
 
 impl Gate for PolicyRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/policy_read_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/policy_read_gate.py")
     }
 
     fn cli(&self) -> Cli {

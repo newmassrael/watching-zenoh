@@ -28,7 +28,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::round_fed_gate_reach::module_invocations;
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const SCRIPTS: &str = "scripts/";
 const LIB: &str = "scripts/lib/";
@@ -1164,8 +1164,8 @@ impl ScriptExerciseCensus {
 }
 
 impl Gate for ScriptExerciseCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/script_exercise_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/script_exercise_census.py")
     }
 
     fn cli(&self) -> Cli {

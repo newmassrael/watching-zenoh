@@ -36,7 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
@@ -979,8 +979,8 @@ fn census(cx: &Context, arg: Option<&str>) -> Report {
 }
 
 impl Gate for DissectNameCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/dissect_name_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify dissect_name_census")
     }
 
     fn wired(&self) -> bool {

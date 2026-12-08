@@ -47,7 +47,7 @@ use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::Tracer;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const GITLINK_MODE: &str = "160000";
@@ -813,8 +813,8 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &HomePathRangeGate;
 
 impl Gate for HomePathRangeGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/home_path_range_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify home_path_range_gate")
     }
 
     fn wired(&self) -> bool {
@@ -1007,11 +1007,11 @@ mod tests {
 
     #[test]
     fn the_argv_is_read_as_the_script_reads_it() {
-        const USAGE: &str = "usage: home_path_range_gate.py [-h] [--selftest] [--term TERM]
-                               [--range REV_RANGE] [--repo REPO]";
+        const USAGE: &str = "usage: wz-verify home_path_range_gate [-h] [--selftest] [--term TERM]
+                                      [--range REV_RANGE] [--repo REPO]";
 
-        const HELP: &str = "usage: home_path_range_gate.py [-h] [--selftest] [--term TERM]
-                               [--range REV_RANGE] [--repo REPO]
+        const HELP: &str = "usage: wz-verify home_path_range_gate [-h] [--selftest] [--term TERM]
+                                      [--range REV_RANGE] [--repo REPO]
 
 R3190 (no register item) -- A HOME PATH IN A COMMIT IS PUBLISHED EVEN WHEN THE
 TIP IS CLEAN.
@@ -1034,7 +1034,7 @@ options:
         assert_eq!(
             bare.stderr,
             format!(
-                "{USAGE}\nhome_path_range_gate.py: error: --term and --range are required (or \
+                "{USAGE}\nwz-verify home_path_range_gate: error: --term and --range are required (or \
                  --selftest)\n"
             )
         );
@@ -1043,12 +1043,12 @@ options:
         let ambiguous = run(&["--r", "x"]);
         assert_eq!(ambiguous.code, 2);
         assert!(ambiguous.stderr.ends_with(
-            "home_path_range_gate.py: error: ambiguous option: --r could match --range, --repo\n"
+            "wz-verify home_path_range_gate: error: ambiguous option: --r could match --range, --repo\n"
         ));
         let missing = run(&["--term"]);
-        assert!(missing
-            .stderr
-            .ends_with("home_path_range_gate.py: error: argument --term: expected one argument\n"));
+        assert!(missing.stderr.ends_with(
+            "wz-verify home_path_range_gate: error: argument --term: expected one argument\n"
+        ));
         let help = run(&["-h"]);
         assert_eq!((help.code, help.stdout.as_str()), (0, HELP));
         let graded = run(&["--te", "/home/x", "--ra", "a..b"]);

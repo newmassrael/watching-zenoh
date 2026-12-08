@@ -33,7 +33,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::atom_test_graph;
 use crate::gates::upstream_citation_anchor_gate::{resolved_spans, UPSTREAM_ROOTS};
 use crate::pylib::test_sources;
@@ -393,8 +393,8 @@ pub struct DepthAxisCensus;
 pub const GATE: &dyn Gate = &DepthAxisCensus;
 
 impl Gate for DepthAxisCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/depth_axis_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/depth_axis_census.py")
     }
 
     fn wired(&self) -> bool {

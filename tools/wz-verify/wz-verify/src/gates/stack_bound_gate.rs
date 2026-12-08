@@ -41,7 +41,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::gates::stack_frame_gate::{COLD, IMAGES, POLLED_TASK, REGISTER_CALL};
 
 /// The rules for the calls through a register, relative to the root.
@@ -1567,8 +1567,8 @@ struct StackBound;
 pub const GATE: &dyn Gate = &StackBound;
 
 impl Gate for StackBound {
-    fn python(&self) -> &'static str {
-        "scripts/lib/stack_bound_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/stack_bound_gate.py")
     }
 
     fn wired(&self) -> bool {

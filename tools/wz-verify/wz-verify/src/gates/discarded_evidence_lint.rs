@@ -30,7 +30,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 const CRATES: &str = "crates";
 
@@ -142,8 +142,8 @@ pub struct DiscardedEvidence;
 pub const GATE: &dyn Gate = &DiscardedEvidence;
 
 impl Gate for DiscardedEvidence {
-    fn python(&self) -> &'static str {
-        "scripts/lib/discarded_evidence_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify discarded_evidence_lint")
     }
 
     fn wired(&self) -> bool {

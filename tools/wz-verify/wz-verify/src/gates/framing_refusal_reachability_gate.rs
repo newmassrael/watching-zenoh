@@ -41,7 +41,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::py_str;
 
 const SUBJECT: &str = "crates/wz-runtime-tokio/src/lib.rs";
@@ -396,8 +396,8 @@ pub struct FramingRefusalReachabilityGate;
 pub const GATE: &dyn Gate = &FramingRefusalReachabilityGate;
 
 impl Gate for FramingRefusalReachabilityGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/framing_refusal_reachability_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify framing_refusal_reachability_gate")
     }
 
     fn wired(&self) -> bool {

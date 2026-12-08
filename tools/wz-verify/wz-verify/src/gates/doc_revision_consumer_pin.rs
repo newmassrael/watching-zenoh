@@ -42,7 +42,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 const SSOT: &str = "crates/wz-capture/src/doc_revision.rs";
@@ -344,8 +344,8 @@ pub struct DocRevisionConsumerPin;
 pub const GATE: &dyn Gate = &DocRevisionConsumerPin;
 
 impl Gate for DocRevisionConsumerPin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/doc_revision_consumer_pin.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify doc_revision_consumer_pin")
     }
 
     fn wired(&self) -> bool {

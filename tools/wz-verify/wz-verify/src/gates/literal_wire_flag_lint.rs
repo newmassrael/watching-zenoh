@@ -32,7 +32,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// A hex literal OR-ed into a header byte, in either order (the script's verbose pattern,
 /// written on one line).
@@ -134,8 +134,8 @@ pub struct LiteralWireFlagLint;
 pub const GATE: &dyn Gate = &LiteralWireFlagLint;
 
 impl Gate for LiteralWireFlagLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/literal_wire_flag_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify literal_wire_flag_lint")
     }
 
     fn wired(&self) -> bool {

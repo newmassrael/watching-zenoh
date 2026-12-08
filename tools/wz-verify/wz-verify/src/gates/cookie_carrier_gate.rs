@@ -32,7 +32,7 @@ use wz_corpus::py::{decode_replace, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::py_str_list;
 
@@ -373,8 +373,8 @@ pub struct CookieCarrier;
 pub const GATE: &dyn Gate = &CookieCarrier;
 
 impl Gate for CookieCarrier {
-    fn python(&self) -> &'static str {
-        "scripts/lib/cookie_carrier_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify cookie_carrier_gate")
     }
 
     fn wired(&self) -> bool {

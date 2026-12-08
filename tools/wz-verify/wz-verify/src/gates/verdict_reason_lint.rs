@@ -31,7 +31,7 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 /// The declaration the population is read out of.
 pub const ENUM_FILE: &str = "crates/wz-capture/src/report.rs";
@@ -344,8 +344,8 @@ pub struct VerdictReasonLint;
 pub const GATE: &dyn Gate = &VerdictReasonLint;
 
 impl Gate for VerdictReasonLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/verdict_reason_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/verdict_reason_lint.py")
     }
 
     fn wired(&self) -> bool {

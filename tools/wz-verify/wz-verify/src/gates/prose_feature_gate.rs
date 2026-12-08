@@ -27,7 +27,7 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 
@@ -366,8 +366,8 @@ pub const GATE: &dyn Gate = &ProseFeature;
 pub struct ProseFeature;
 
 impl Gate for ProseFeature {
-    fn python(&self) -> &'static str {
-        "scripts/lib/prose_feature_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/prose_feature_gate.py")
     }
 
     fn check(&self, cx: &Context) -> Report {
