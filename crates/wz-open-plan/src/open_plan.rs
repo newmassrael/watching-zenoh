@@ -149,6 +149,10 @@ pub struct EngineCarries {
     /// ([`OpenPlan::link_socket_buffers`]). Without them the keys are [`KeyState::Unmapped`]
     /// ([`engine_acts_on`]) and the plan holds no layer.
     pub link_socket_buffers: bool,
+    /// The keys every transport of the node counts payloads under (`stats/filters`), which the
+    /// engine installs on each link it makes ([`OpenPlan::stats_filters`]). Without them the key
+    /// is [`KeyState::Unmapped`] and the plan holds no filter.
+    pub stats_filters: bool,
 }
 
 impl EngineCarries {
@@ -174,6 +178,7 @@ impl EngineCarries {
         link_weights: false,
         peer_linkstate: false,
         link_socket_buffers: false,
+        stats_filters: false,
     };
 
     /// An engine that carries every one of them.
@@ -197,6 +202,7 @@ impl EngineCarries {
         link_weights: true,
         peer_linkstate: true,
         link_socket_buffers: true,
+        stats_filters: true,
     };
 }
 
@@ -304,6 +310,7 @@ pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
         "routing/interests/timeout" => E::CARRIES.interest_timeout,
         "routing/router/linkstate/transport_weights" => E::CARRIES.link_weights,
         "routing/peer/mode" => E::CARRIES.peer_linkstate,
+        "stats/filters" => E::CARRIES.stats_filters,
         "scouting/timeout" => return (!E::CARRIES.scout).then_some(KeyState::Inert),
         _ if path.starts_with("scouting/multicast/") => {
             return (!E::CARRIES.scout).then_some(KeyState::Inert)
@@ -518,16 +525,15 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
 
 /// Keys the runtime's reader honours for a wz NODE whose effect lives in a part of that node this
 /// engine does not have: the plugin plane of the storage host searches
-/// `plugins_loading/search_dirs`, and the node's stats registry hands `stats/filters` to the
-/// sessions it counts, which this engine does not install. Stating one here asks for something
-/// that will not happen, so it is [`KeyState::Unmapped`] and reported among [`OpenPlan::ignored`]
-/// although the reader read it.
+/// `plugins_loading/search_dirs`. Stating one here asks for something that will not happen, so it
+/// is [`KeyState::Unmapped`] and reported among [`OpenPlan::ignored`] although the reader read it.
+/// `stats/filters` is not here: an engine that installs them says so
+/// ([`EngineCarries::stats_filters`]).
 ///
 /// `aggregation/*` is not here: the registry of faces gives every session it holds the
 /// aggregates ([`SessionDefaults::aggregation`]), and an open that runs as a node, which does not
 /// carry them, is refused by name (`OpenArguments::router_refusal`).
-pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] =
-    &["plugins_loading/search_dirs", "stats/filters"];
+pub const NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON: &[&str] = &["plugins_loading/search_dirs"];
 
 /// The state of `path` for a session that reaches `reach` when it is a key only a session applies
 /// ([`SESSION_HONOURED_KEYS`](crate::zenoh_config::SESSION_HONOURED_KEYS), and the keys of the
@@ -1531,6 +1537,12 @@ pub struct OpenPlan {
     /// give them ([`EngineCarries::link_socket_buffers`]), whose plan reports the stated keys among
     /// [`Self::ignored`] instead.
     pub link_socket_buffers: LinkSocketBuffers,
+    /// The keys every transport of the node counts payloads under, in the document's order:
+    /// `stats/filters`, each filter's `key`. Empty for a document that states none, upstream's
+    /// default, and for an engine that does not install them
+    /// ([`EngineCarries::stats_filters`]), whose plan reports the stated key among
+    /// [`Self::ignored`] instead.
+    pub stats_filters: Vec<String>,
 }
 
 /// What an admin space is opened under, read off the document that enables it: what upstream's
@@ -2085,6 +2097,10 @@ impl OpenPlan {
             Some(node) if E::CARRIES.link_socket_buffers => node.link_socket_buffers,
             _ => LinkSocketBuffers::default(),
         };
+        let stats_filters = match &node {
+            Some(node) if E::CARRIES.stats_filters => node.stats_filters.clone(),
+            _ => Vec::new(),
+        };
 
         Ok(Self {
             role,
@@ -2126,6 +2142,7 @@ impl OpenPlan {
             process_limits,
             admin_space,
             link_socket_buffers,
+            stats_filters,
         })
     }
 
@@ -2416,6 +2433,54 @@ mod tests {
         let everything =
             plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
         assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
+    }
+
+    /// `stats/filters` reaches the plan of an engine that installs them, in the document's order,
+    /// and is reported among the ignored keys of one that does not, whose plan holds none. The
+    /// CONTROL is a document that states none, whose plan holds none either way. Turned red by a
+    /// plan that carries the filters for an engine that does not install them, or reports them
+    /// ignored by one that does.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn the_stats_filters_reach_the_plan_of_an_engine_that_installs_them() {
+        const FILTERS: &str = "stats/filters";
+        let stated = format!(
+            r#"{{ {OFF}, stats: {{ filters: [{{ key: "home/**" }}, {{ key: "garden/*" }}] }} }}"#
+        );
+        let silent = format!("{{ {OFF} }}");
+        let carried =
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
+        assert_eq!(carried.stats_filters, ["home/**", "garden/*"]);
+        assert!(
+            !carried.ignored.iter().any(|key| key == FILTERS),
+            "{:?}",
+            carried.ignored
+        );
+        assert_eq!(engine_key_state::<Everything>(FILTERS), None);
+        let dropped = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
+        assert!(
+            dropped.stats_filters.is_empty(),
+            "{:?}",
+            dropped.stats_filters
+        );
+        assert!(
+            dropped.ignored.iter().any(|key| key == FILTERS),
+            "{:?}",
+            dropped.ignored
+        );
+        assert_eq!(
+            engine_key_state::<Nothing>(FILTERS),
+            Some(KeyState::Unmapped)
+        );
+        for silent_plan in [
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &silent),
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &silent),
+        ] {
+            assert!(
+                silent_plan.expect("a plan").stats_filters.is_empty(),
+                "CONTROL"
+            );
+        }
     }
 
     /// The plan carries the socket buffers a document states for its `tcp/` and `tls/` links,

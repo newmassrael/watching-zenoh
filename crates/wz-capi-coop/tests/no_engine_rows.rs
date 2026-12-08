@@ -101,6 +101,7 @@ fn config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        stats: None,
     }
 }
 

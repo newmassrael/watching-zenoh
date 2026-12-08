@@ -295,11 +295,10 @@ pub(crate) const STATEMENTS: [Statement; 45] = [
         cfg: None,
         asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_QOS"]),
     },
-    // The engine counts under no filter yet, so the reader refuses `stats/filters` by the key.
     Statement {
         var: "DEP_WZ_OPEN_PLAN_TRANSPORT_STATS",
         cfg: None,
-        asked_by: Asker::Nobody,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_STATS"]),
     },
 ];
 

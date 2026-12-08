@@ -1192,3 +1192,30 @@ fn a_slot_kept_in_a_word_reads_back_as_itself() {
         );
     }
 }
+
+/// A registry named only as it is read reports as one made under those names: the same
+/// registry, and so the same document, every family headed by the stated zid, role and version.
+/// The CONTROL is the document before the naming, which differs. Turned red by a naming that
+/// leaves any of the three as the registry was made with.
+#[test]
+fn a_registry_reported_as_a_node_reads_as_one_made_as_it() {
+    let mut made = StatsRegistry::new("a1b2", WhatAmI::Router, "v1");
+    let mut unnamed = StatsRegistry::new("", WhatAmI::Peer, "");
+    for registry in [&mut made, &mut unnamed] {
+        let transport = registry.open_unicast_transport("c3d4", WhatAmI::Client, None);
+        registry.close_transport(transport, 5);
+    }
+    let document = |registry: &StatsRegistry| {
+        let mut doc = String::new();
+        registry.encode_metrics(&mut doc, MetricsQuery::default());
+        doc
+    };
+    assert_ne!(
+        document(&unnamed),
+        document(&made),
+        "CONTROL: the names head the document"
+    );
+    let named = unnamed.reported_as("a1b2", WhatAmI::Router, "v1");
+    assert_eq!(document(&named), document(&made));
+    assert_eq!(named, made);
+}

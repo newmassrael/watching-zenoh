@@ -92,6 +92,9 @@ impl EngineBuild for CoopBuild {
         // channel of (`PosixTcpDial::of_layer`); a build without them reports the keys among the
         // plan's ignored ones.
         link_socket_buffers: cfg!(feature = "stream-socket-buffers"),
+        // The keys the document's `stats/filters` states, which each link counts its payloads
+        // under from its making (`CoopConfig::stats`).
+        stats_filters: cfg!(feature = "transport-stats"),
     };
 }
 
@@ -220,6 +223,22 @@ pub enum PlanNotOpened {
     EndpointKey(&'static str),
 }
 
+/// What a session of `plan` counts beside its links' counters ([`crate::SessionStats`]): the keys
+/// `stats/filters` states, and the registry of its transports where the plan enables the admin
+/// space whose `metrics` leg reads it; `None` for a plan that asks for neither. A list past the
+/// count a transport counts under is one the reader refuses, so such a list here is a document it
+/// could not read.
+#[cfg(feature = "transport-stats")]
+fn stats_of(plan: &OpenPlan) -> Result<Option<crate::SessionStats>, PlanNotOpened> {
+    let registry = plan.admin_space.is_some();
+    if plan.stats_filters.is_empty() && !registry {
+        return Ok(None);
+    }
+    let filters = wz_session_core::stats_registry::StatsKeyFilters::new(plan.stats_filters.clone())
+        .map_err(|_| PlanNotOpened::Refused(OpenRefusal::DocumentUnreadable))?;
+    Ok(Some(crate::SessionStats { filters, registry }))
+}
+
 /// The pending handshakes a session of `plan` admits: those the document states
 /// (`transport/unicast/accept_pending`), held to those the session's places admit, so one past them
 /// waits on its port, as one past upstream's count is closed. The one reading of it, which the open's
@@ -279,6 +298,8 @@ impl PlannedOpen {
                 feature: "transport-multilink",
             }));
         }
+        #[cfg(feature = "transport-stats")]
+        let stats = stats_of(&plan)?;
         // A session asked for an admin space it cannot answer would open without one, and the
         // queries of it would meet nothing that says why.
         #[cfg(not(feature = "admin-space"))]
@@ -465,6 +486,11 @@ impl PlannedOpen {
             scout_answer: None,
             // A document states no judge of received samples: the ABI that judges names one.
             sample_judge: None,
+            #[cfg(feature = "transport-stats")]
+            stats,
+            // A plan read for a build without it that stated filters was refused by the key.
+            #[cfg(not(feature = "transport-stats"))]
+            stats: None,
         };
         Ok(Self {
             config,
@@ -1517,6 +1543,62 @@ mod tests {
         assert!(opened(r#"{ mode: "client" }"#, Some("client"), ROUTER)
             .admin_space
             .is_none());
+    }
+
+    /// A build with `transport-stats` carries a document's `stats/filters` into the open, in the
+    /// document's order, for each link to count its payloads under, and keeps the registry of the
+    /// session's transports where the document enables the admin space that reads it. The CONTROL
+    /// is a document that asks for neither, which keeps nothing. Turned red by a factory that
+    /// drops the filters, keeps a registry no admin space reads, or reports the key ignored.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn the_documents_stats_filters_are_the_sessions() {
+        const FILTERED: &str =
+            r#"{ mode: "client", stats: { filters: [{ key: "home/**" }, { key: "garden/*" }] } }"#;
+        let stats = |document| opened(document, Some("client"), ROUTER).config.stats;
+        assert!(stats(r#"{ mode: "client" }"#).is_none(), "CONTROL");
+        let filtered = stats(FILTERED).expect("the document states filters");
+        assert_eq!(filtered.filters.keys(), ["home/**", "garden/*"]);
+        assert!(!filtered.registry, "no admin space reads a registry");
+        let read = plan(FILTERED, Some("client"), ROUTER).expect("a document this engine reads");
+        assert!(
+            !read.ignored.iter().any(|key| key == "stats/filters"),
+            "{:?}",
+            read.ignored
+        );
+        #[cfg(feature = "admin-space")]
+        {
+            let kept = stats(r#"{ mode: "client", adminspace: { enabled: true } }"#)
+                .expect("the admin space reads the registry");
+            assert!(kept.registry);
+            assert!(kept.filters.is_empty());
+        }
+    }
+
+    /// A build without `transport-stats` counts under no filter: a document that states some
+    /// opens with none and reports the key among those its engine ignores, or is refused by the key
+    /// where the reader was built without the counts too. Turned red by `CoopBuild::CARRIES`
+    /// stating the filters without the counts.
+    #[cfg(not(feature = "transport-stats"))]
+    #[test]
+    fn a_build_without_the_counts_holds_no_filter() {
+        const { assert!(!CoopBuild::CARRIES.stats_filters) };
+        match plan(
+            r#"{ mode: "client", stats: { filters: [{ key: "home/**" }] } }"#,
+            Some("client"),
+            ROUTER,
+        ) {
+            Ok(read) => {
+                assert!(
+                    read.ignored.iter().any(|key| key == "stats/filters"),
+                    "{:?}",
+                    read.ignored
+                );
+                let open = PlannedOpen::of(read, choices()).expect("a plan this engine opens");
+                assert!(open.config.stats.is_none());
+            }
+            Err(refusal) => assert_eq!(refusal, OpenRefusal::StatsNotInBuild),
+        }
     }
 
     /// A document that states more than one link to a peer has the session run the multilink

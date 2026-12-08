@@ -1057,11 +1057,16 @@ shared-key-ids = [
 # pico's build (pico has no transport counters), no counter is kept and the text has none of them.
 # A group's session counts what it sends and receives into counters of its own (`wz-session-mcu`'s
 # `transport-stats`), which the engine sums with its links'.
-# A Rust surface only: neither zenoh-c nor zenoh-pico reports transport counters through C.
+# Each link counts its payloads under the keys of the document's `stats/filters`, which the plan's
+# reader reads with it (`wz-open-plan`'s `transport-stats`), and with `admin-space` a session whose
+# admin space is on keeps the registry of its transports its `metrics` leg is written from.
+# Neither zenoh-c nor zenoh-pico has a door of its own for transport counters: a C program reads
+# them through that leg.
 transport-stats = [
     "wz-session-core/transport-stats",
     "wz-session-mcu/transport-stats",
     "wz-router-core?/transport-stats",
+    "wz-open-plan?/transport-stats",
 ]
 # The node's resource snapshot (`wz_capi_port::SessionApi::message_reading`): what the receive paths of the
 # session's links and the sessions of its groups counted, those up and those let go of, as one

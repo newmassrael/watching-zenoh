@@ -1825,6 +1825,17 @@ impl StatsRegistry {
         }
     }
 
+    /// This registry as the node `zid` in role `whatami`, built as `build_version`, reports it:
+    /// what a host that counts its transports apart from where it names its node states as it
+    /// answers, so the document's every family is headed by the names the rest of its answer
+    /// gives (the cooperative engine's admin space).
+    pub fn reported_as(mut self, zid: &str, whatami: WhatAmI, build_version: &str) -> Self {
+        self.local_zid = String::from(zid);
+        self.local_whatami = whatami;
+        self.build_version = String::from(build_version);
+        self
+    }
+
     fn register(&mut self, labels: TransportLabels) -> StatsTransportId {
         let id = StatsTransportId(self.next_id);
         // A 64-bit count of registrations does not come back round.

@@ -13,7 +13,7 @@
 //! | key under `@/<zid>/<whatami>/` | document | where it is read |
 //! |---|---|---|
 //! | (the root) | `zid`, `version`, `metadata`, `locators`, `sessions`, `plugins` | the faces the session stands on, or its router's, and the ports it listens on |
-//! | `metrics` | the build's information | |
+//! | `metrics` | the build's information, and where the build counts (`transport-stats`) and the session keeps the registry (`SessionStats::registry`), every transport's counts | the registry of the session's transports (`Session::stats_registry`), which each link that comes up opens and each lost one closes |
 //! | `linkstate/<region>` | each graph the node holds; a peer's, `graph {}` without gossip; none for a client | the router's tables, or the session's gossip |
 //! | `route/successor/**`, `zext/limits/<plane>` | a router's successor routes, each plane of a node's tables | the router's tables |
 //! | `config` | the document the session was opened with, as its `config/**` writes changed it | the open, then each write the configuration permits (`config`) |
@@ -164,6 +164,12 @@ impl AdminSpace {
         } = self.read(engine);
         let locators = SessionApi::listen_locators(engine);
         let whatami = self.whatami.to_str();
+        // The registry of the session's transports, read at each query as a tokio node's is, and
+        // named as the rest of the answer names the node.
+        #[cfg(feature = "transport-stats")]
+        let stats = engine
+            .stats_registry()
+            .map(|registry| registry.reported_as(&self.zid_hex, self.whatami, &self.version));
         let ctx = AdminAnswerCtx {
             zid_hex: &self.zid_hex,
             whatami,
@@ -171,6 +177,11 @@ impl AdminSpace {
             locators: &locators,
             metadata_json: stated.metadata_json,
             read: stated.read,
+            #[cfg(feature = "transport-stats")]
+            stats: stats.as_ref(),
+            // A build that counts nothing serves the build-info block alone, upstream's body
+            // without its `stats` feature.
+            #[cfg(not(feature = "transport-stats"))]
             stats: None,
             multicast_peers: &multicast_peers,
         };

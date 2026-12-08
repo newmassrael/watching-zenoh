@@ -1824,6 +1824,7 @@ fn client_config() -> CoopConfig {
         shared_memory: None,
         scout_answer: None,
         sample_judge: None,
+        stats: None,
     }
 }
 
@@ -6366,6 +6367,9 @@ mod scout_autoconnect;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;
+// The registry of the session's transports its admin space reads.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod stats_registry;
 mod step;
 // Two threads of the host step one session at once.
 #[cfg(feature = "threads")]

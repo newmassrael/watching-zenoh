@@ -4657,6 +4657,8 @@ unsafe fn open_on_coop(
                 // zenoh-pico judges no sample it receives.
                 #[cfg(not(feature = "config-e2e"))]
                 sample_judge: None,
+                // zenoh-pico keeps no transport counters.
+                stats: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads

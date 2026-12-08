@@ -288,6 +288,10 @@ pub use reach::{RowClaim, RowsRefused};
 mod ledger;
 use ledger::{Due, Ledger, Seen};
 
+// The registry of the session's transports its admin space's metrics leg is written from.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod face_stats;
+
 // A build without a read task, or whose read task reaches each value under a lock of its own
 // (`build.rs`): the read steps each face's link session itself (`direct`).
 mod direct;
@@ -872,6 +876,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// Always `None` in a build without `sample-verdict`, whose [`SessionSampleJudge`] has no
     /// value.
     pub sample_judge: Option<SessionSampleJudge>,
+    /// What the session counts beside its links' counters (zenoh's `stats`), `None` for nothing
+    /// more: the keys each link counts payloads under (`stats/filters`), installed on each link
+    /// as it is made, before it carries anything, and whether the session keeps the registry of
+    /// its transports its admin space's metrics leg is written from. Always `None` in a build
+    /// without `transport-stats`, whose [`SessionStats`] has no value.
+    pub stats: Option<SessionStats>,
 }
 
 impl<E> CoopConfig<E> {
@@ -1020,6 +1030,7 @@ impl CoopConfig {
             shared_memory,
             scout_answer,
             sample_judge,
+            stats,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -1065,6 +1076,7 @@ impl CoopConfig {
             shared_memory,
             scout_answer,
             sample_judge,
+            stats,
         };
         (config, endpoints, listen)
     }
@@ -1299,6 +1311,29 @@ pub enum SessionCompression {
 #[cfg(not(feature = "transport-compression"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCompression {}
+
+/// What [`CoopConfig::stats`] holds: what the session counts beside its links' counters
+/// (`transport-stats`).
+#[cfg(feature = "transport-stats")]
+#[derive(Debug, Clone, Default)]
+pub struct SessionStats {
+    /// The keys each link counts payloads under, as upstream's node counts every face's under
+    /// the filters of its configuration
+    /// (`zenoh/src/net/routing/dispatcher/tables.rs` @ `config.stats.filters().iter().map(|f| &*f.key),`).
+    pub filters: wz_session_core::stats_registry::StatsKeyFilters,
+    /// Whether the session keeps the registry of its transports its admin space's metrics leg is
+    /// written from (`admin-space`): a transport each link that comes up opens and its loss
+    /// closes, read at each answer. A session whose admin space is off keeps none, so no closed
+    /// transport waits for a read that never comes; a build without `admin-space` keeps none.
+    pub registry: bool,
+}
+
+/// What [`CoopConfig::stats`] holds in a build without `transport-stats`: the session's links
+/// count nothing, so the type has no value and the field is `None`, as [`SessionCompression`]
+/// is without `transport-compression`, and takes no room.
+#[cfg(not(feature = "transport-stats"))]
+#[derive(Debug, Clone)]
+pub enum SessionStats {}
 
 /// What [`CoopConfig::usrpwd`] holds: the dictionary the session's links ask of the peers they
 /// take and the user and password they present to the peers they dial (`auth-usrpwd`).
@@ -6817,6 +6852,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// of at the close (`resource-snapshot`), so the session's reading never falls when one ends.
     #[cfg(all(feature = "resource-snapshot", feature = "group"))]
     retired_groups: wz_session_core::resource_snapshot::BuildReceiveLedger,
+    /// The registry of the session's transports its admin space's metrics leg is written from,
+    /// for a session whose config keeps one ([`SessionStats::registry`]).
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    face_stats: Option<face_stats::FaceStats>,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
     /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
@@ -9353,6 +9392,10 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
     traffic_policy: Option<&'a SessionTrafficPolicy>,
+    /// The keys the session's links count payloads under, which each link is given when it is
+    /// made ([`CoopConfig::stats`]); `None` for none.
+    #[cfg(feature = "transport-stats")]
+    stats_filters: Option<&'a wz_session_core::stats_registry::StatsKeyFilters>,
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
@@ -9393,6 +9436,13 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
         #[cfg(feature = "routing-namespace")]
         if let Some(namespace) = self.namespace {
             actions.set_namespace(namespace.clone());
+        }
+        // The keys a payload is counted under are the link's before it sends anything, as
+        // upstream's face counts under its node's filters from its making. A build that counts
+        // refuses no list.
+        #[cfg(feature = "transport-stats")]
+        if let Some(filters) = self.stats_filters {
+            let _ = actions.set_stats_key_filters(filters.clone());
         }
         // The key ids every node shares, on both sides of the link before it carries anything:
         // the link's actions, with the key-wire form stated for the endpoint it was dialled to or
@@ -13824,6 +13874,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.routed_matches).write(None);
             #[cfg(feature = "scout-answer")]
             addr_of_mut!((*at).engine.scout_answer).write(scout_answer);
+            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+            addr_of_mut!((*at).engine.face_stats).write(
+                config
+                    .stats
+                    .as_ref()
+                    .filter(|stats| stats.registry)
+                    .map(|_| face_stats::FaceStats::new()),
+            );
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -13944,6 +14002,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         entropy: _,
                         #[cfg(all(feature = "resource-snapshot", feature = "group"))]
                             retired_groups: _,
+                        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+                            face_stats: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
@@ -15847,6 +15907,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .n_dropped
             .saturating_add(usize::try_from(rejoined).unwrap_or(usize::MAX));
         report
+    }
+
+    /// The registry of the session's transports as of now, which its admin space's metrics leg is
+    /// written from (`transport-stats`, `admin-space`): each link up counted as it stands, each
+    /// lost one kept with what it counted until a read past the collection delay retires it, as a
+    /// tokio node's registry is read. `None` for a session whose config keeps none
+    /// ([`SessionStats::registry`]) and for a closed one. A link whose session another thread
+    /// holds is read as the last read found it.
+    #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+    pub(crate) fn stats_registry(&self) -> Option<wz_session_core::stats_registry::StatsRegistry> {
+        let mut core = self.live()?;
+        core.0.engine.face_stats.as_ref()?;
+        let now_ms = core.0.engine.clock.now_us() / 1000;
+        let counted: Vec<(usize, wz_session_core::stats_registry::TransportMetrics)> = core
+            .0
+            .up_wires_at()
+            .filter_map(|(at, wire)| {
+                lend_actions(&wire, |actions: &LinkActions<C, SinkOf<L>>| {
+                    actions.stats_metrics()
+                })
+                .map(|metrics| (at, metrics))
+            })
+            .collect();
+        core.0
+            .engine
+            .face_stats
+            .as_mut()
+            .map(|stats| stats.read(counted, now_ms))
     }
 
     /// What the receive paths of the session's links and groups counted (`resource-snapshot`),
