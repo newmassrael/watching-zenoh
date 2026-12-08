@@ -682,11 +682,12 @@ COOP_ENGINE = r"wz_capi_coop::"
 # The cooperative engine's listening role (`wz-capi-coop`'s `listen`): the listeners its links open
 # on a port, which the session's driver holds (`wz_runtime_coop::faces::LinkSupervisor::listen`)
 # since d781d9310 moved the ports out of the engine. The witness is what only an open port makes.
-# The IP stack's port is held by value as one enum (`ip_stack::IpListenerOf`, 106c92481c), so its
-# calls inline into the driver and the type is named only by what holds it (the driver's table of
+# The IP stack's port is held by value, a port of one protocol (`ip_stack::StreamPort`,
+# `ip_stack::DatagramPort`) or one enum of them (`ip_stack::LinkPort`, 83c5abbc52), so its calls
+# inline into the driver and the type is named only by what holds it (the driver's table of
 # ports); the stream listener under a `tcp/` or `tls/` port stays behind its table of functions
 # (`stream_link::StreamListen`), whose `accept` is linked by a build that opens such a port alone.
-COOP_LISTEN = (r"wz_runtime_coop::ip_stack::Ip(Udp|Tls)?Listener(Of)?<"
+COOP_LISTEN = (r"wz_runtime_coop::ip_stack::(?:Stream|Datagram|Link)Port<"
                r"|as wz_runtime_coop::stream_link::StreamListen>::accept")
 # The cooperative engine's scouting window (`wz_capi_coop::scout`) and the session's window it
 # pumps: what a cooperative build that scouts has and the tokio engine's `SCOUTING` is not.
@@ -4341,6 +4342,8 @@ def cmd_selftest() -> int:
         (COOP_ENGINE, "<wz_capi_coop::engine::Session<L, C>>::open"),
         (COOP_LISTEN, "<wz_runtime_posix::stream::PosixTcpListener as "
                       "wz_runtime_coop::stream_link::StreamListen>::accept"),
+        (COOP_LISTEN, "wz_session_core::bounded::drop_row::<wz_runtime_coop::faces::Listening<"
+                      "wz_runtime_coop::ip_stack::StreamPort<S, T, P, N, X>>>"),
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
         (ROUTER_NODE, "wz_capi_core::drive::router_node::run"),
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
