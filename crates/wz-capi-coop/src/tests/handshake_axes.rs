@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The levels a session's links announce in place of its own (`CoopConfig::handshake_offer`)
-//! and the axes each face's handshake settled (`CoopEngine::negotiated_axes`): a client that
+//! and the axes each face's handshake settled (`Session::negotiated_axes`): a client that
 //! lowers its patch level and its request-id resolution settles both ends of its link on them,
 //! the listener answering the lower of its own and the client's, as upstream's acceptor does
 //! (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs` @

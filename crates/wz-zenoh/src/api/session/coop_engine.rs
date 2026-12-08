@@ -519,7 +519,7 @@ impl CoopSession {
     }
 
     /// The axes the handshake of each face of a link that stands settled, beside its peer's zid
-    /// (`wz_capi_coop::CoopEngine::negotiated_axes`).
+    /// (`wz_capi_coop::Session::negotiated_axes`).
     #[cfg(feature = "internal")]
     pub(super) fn negotiated_axes(
         &self,

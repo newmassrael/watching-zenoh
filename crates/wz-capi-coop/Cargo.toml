@@ -1134,7 +1134,7 @@ auth-pubkey = [
 # field holds no value.
 handshake-offer = ["wz-runtime-coop/handshake-offer"]
 # The axes each face's handshake settled, copied into the face's record when its link comes up and
-# read by `CoopEngine::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
+# read by `Session::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
 # of a session it did not establish measures a negotiation by. Named by no final build.
 negotiated-axes = ["connectivity"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
