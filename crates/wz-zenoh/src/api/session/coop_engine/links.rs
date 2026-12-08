@@ -711,7 +711,6 @@ mod host_link_tests {
     }
 }
 
-/// The serial wire of `host_link_tests`.
 #[cfg(all(test, target_os = "linux"))]
 mod serial_wire;
 
