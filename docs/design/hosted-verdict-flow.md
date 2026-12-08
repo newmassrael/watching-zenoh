@@ -63,20 +63,37 @@ by `workflow_run` `requested` of CI, Nightly and Platform on `main`: a stall hol
 while a later run of it waits, and a later run being requested is that moment, an event GitHub does
 not drop the way it drops a schedule. The schedule stays as the net.
 
-### 2.3 The landing judge compiles the shipped library
+### 2.3 The shipped library compiles before it lands, as a presubmit lane
 
-Pre-push gate 1g: on a push that moves `main` (the queue's integrator), when the landing moves the
-digest of lane C1pw (`lane_digest.py --digest C1pw` at the base and at the commit for `main`), the
-lane runs in the fleet (`bx --checks ci -- python3 scripts/lib/runci_plan.py --only C1pw`: each
-release profile's library, its debug and its release build, `cargo check` for x64 Windows,
-`pico_windows_package.py --type-check-release`) and a red refuses the landing. The lane is the one
-definition the night runs; the judge does not define a second. A landing that moves nothing the
-library reads pays the two digest reads and no build.
+Lane C1pw (`pico_windows_package.py --type-check-release`: each release profile's library, its
+debug and its release build, `cargo check` for x64 Windows) is the one check that compiles the
+release profiles, and it is postsubmit, nightly, because it was never measured
+(`scripts/lib/lanes.toml`). A landing that breaks only the release profile therefore reaches
+`main` (bea2eb31a3, paid by 84c336916d). The check belongs in the presubmit tier
+(`docs/design/two-tier-verification.md`, section 4), which runs a lane on a branch before it
+lands, only when the branch moves the lane's digest, and keeps the pass as a receipt. It does not
+belong in the integrator's pre-push hook:
 
-Cost: not measured. A `bx` call costs 40 s on a quiet workstation to 300 s under load before its
-command starts (2026-12-04), so this row can pass the owner's bound of about 120 s for the hook and
-five minutes for a landing (2026-12-05) on the landings that move the library. The bound is the
-owner's; the measured cost of the first landings that run the gate is the record it is decided on.
+- The integrator's clone does not share the submitter's receipt store (two-tier section 10), so a
+  hook row would run again what the branch's presubmit run already judged, and a red found there
+  returns an item after it waited its turn in the queue.
+- The queue lands one item at a time (`[land] window_max = 1`), so what a hook row costs every
+  later item waits for. Each `bx` call costs 40 s to 300 s before cargo starts (2026-12-04); at
+  08:30Z on 2026-12-08 every fleet host had no free core, the integrator's host 1 GB of its 5 GB
+  free with a run of this repository waiting there for 2 GB. The landing's five minutes
+  (2026-12-05) is spent by the call's own cost under load before one check runs.
+
+What moves it, in order:
+
+1. A postsubmit run of C1pw on `main` records its time (`unit_times.py`): presubmit is earned by
+   a measurement (rule 3).
+2. At most 300 s: its entry declares `tier = "presubmit"`. Over: it is parted by profile, each
+   part a unit of its own, and each part is measured again.
+3. Its interpreter is the pinned kconfiglib bx's tool store provides (`[tools.kconfiglib]`, the
+   copy the landing's `abi-file` action already uses), so its reason line goes with the move.
+
+The landing then pays nothing for it, and a branch that moves nothing the library reads pays
+nothing either.
 
 ## 3. What this leaves
 
