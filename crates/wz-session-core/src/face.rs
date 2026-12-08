@@ -268,7 +268,8 @@ pub struct FaceSnapshot {
     /// In the snapshot of a face's departure, whether its transport was closed whole (by this
     /// side, by the peer's Close of the session, by a sender that found no room) rather than lost
     /// with its last link: upstream deletes no link of a transport it closes
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`) and deletes a lost last
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `pub(super) async fn delete(&self) -> ZResult<()> {`) and deletes a lost last
     /// link before the transport it ends (`:185-219`). `false` for a face that stands.
     pub closed_whole: bool,
 }

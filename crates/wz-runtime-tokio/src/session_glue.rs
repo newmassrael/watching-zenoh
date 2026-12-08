@@ -751,7 +751,7 @@ pub use wz_session_core::driver_loop::DriverLoopOutcome;
 // what its link returned and the time, and it walks the unit where the link read it.
 use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::{Admission, EventSink};
-use wz_session_core::face_read::{FaceRead, FaceRx, ReadInput};
+use wz_session_core::face_read::{FaceRead, FaceRx, HandedRx};
 use wz_session_core::judged::JudgedFacts;
 use wz_session_core::link::LinkEvent;
 use wz_session_core::unicast_rx::{RxReassembly, UnicastRx};
@@ -811,11 +811,7 @@ fn read_event<Router: RxReassembly, H: EventSink>(
                 engine,
                 now_ms,
             });
-            read.walk(
-                ReadInput::Batch(LentDatagram::frame(&frame.bytes)),
-                now_ms,
-                hand,
-            );
+            read.walk_handed(LentDatagram::frame(&frame.bytes), now_ms, hand);
         }
         LinkEvent::Ready => {
             let outcome = wz_session_core::drive::dispatch_link_ready(engine);
@@ -1453,7 +1449,7 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
 impl RecordIntake for () {}
 
 /// The receive of a link that hands its datagrams up (`LinkEvent::Rx`), as the face's walk drives
-/// it with the datagram the read task was handed (`ReadInput::Batch`): the session's receive lent
+/// it with the datagram the read task was handed (`FaceRead::walk_handed`): the session's receive lent
 /// with its actions and engine. The link holds nothing for a take, and the loop's own deadlines
 /// serve the session (`SessionDrive::fired`), so a walk of it serves nothing.
 struct PushedRx<'a, Router> {
@@ -1465,16 +1461,6 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        sink: &mut F,
-    ) {
-        self.rx
-            .dispatch_datagram(datagram, self.actions, self.engine, now_ms, sink);
-    }
-
     fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
         false
     }
@@ -1493,6 +1479,18 @@ impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
 
     fn established(&self) -> bool {
         self.actions.handshake_completed()
+    }
+}
+
+impl<Router: RxReassembly> HandedRx for PushedRx<'_, Router> {
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        self.rx
+            .dispatch_datagram(datagram, self.actions, self.engine, now_ms, sink);
     }
 }
 

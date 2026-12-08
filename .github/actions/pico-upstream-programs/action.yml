@@ -37,6 +37,10 @@ runs:
       with:
         python-version-file: .github/python-version
 
+    # The runner reads the build's configuration with the pinned Kconfig interpreter.
+    - name: The pinned Kconfig interpreter
+      uses: ./.github/actions/kconfig-interpreter
+
     # The router's version is read from the script that owns it and its channel from the
     # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
     - name: Read the router's pin (version from the builder script, channel from the release record)

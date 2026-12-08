@@ -20,6 +20,8 @@ use core::num::NonZeroUsize;
 
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DueLend, DueWord};
+#[cfg(feature = "session-unicast")]
+use crate::face_read::FaceRx;
 use crate::handshake_encode::encode_multicast_close_into_slice;
 use crate::link::LostCause;
 use crate::multicast_dispatch::{
@@ -29,8 +31,6 @@ use crate::multicast_params::{MulticastOutcome, MulticastParams};
 use crate::multicast_rx::{dispatch_multicast_inbound_held, GroupDatagram, MulticastRxNext};
 use crate::multicast_stats::MulticastStatsRecorder;
 use crate::runtime_cell::WordCell;
-#[cfg(feature = "session-unicast")]
-use crate::{drive::LentDatagram, face_read::FaceRx};
 
 /// The socket a group's session sends and receives through, as its step uses it.
 pub trait GroupLink {
@@ -991,16 +991,6 @@ where
     G: TableGrowth,
     W2: WordCell,
 {
-    // A group's reads take each datagram from its socket with its source: none is lent from
-    // outside, so there is nothing to walk here.
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        _datagram: LentDatagram<'_>,
-        _now_ms: u64,
-        _sink: &mut F,
-    ) {
-    }
-
     fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
         if !self.holds_input() || !sink.takes_another() {
             return false;

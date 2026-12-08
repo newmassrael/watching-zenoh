@@ -3848,6 +3848,7 @@ dependencies = [
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-host-sync",
  "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",

@@ -153,8 +153,8 @@ impl AdminSpace {
     {
         let (sessions, multicast_peers) = admin_rows(engine.admin_faces());
         let declarations = engine.admin_declarations(&self.zid_hex);
-        let locators = engine.listen_locators();
-        let linkstate = self.linkstate(engine.linkstate_regions());
+        let locators = SessionApi::listen_locators(engine);
+        let linkstate = self.linkstate(SessionApi::linkstate_regions(engine));
         let whatami = self.whatami.to_str();
         let ctx = AdminAnswerCtx {
             zid_hex: &self.zid_hex,
@@ -175,7 +175,7 @@ impl AdminSpace {
             limits: &[],
             read: stated.read,
         };
-        engine.answer_query(row, query.keyexpr, &mut |out| {
+        SessionApi::answer_query(engine, row, query.keyexpr, &mut |out| {
             let outcome = answer_admin_query(
                 query,
                 out,

@@ -89,8 +89,21 @@ What moves it, in order:
    a measurement (rule 3).
 2. At most 300 s: its entry declares `tier = "presubmit"`. Over: it is parted by profile, each
    part a unit of its own, and each part is measured again.
-3. Its interpreter is the pinned kconfiglib bx's tool store provides (`[tools.kconfiglib]`, the
-   copy the landing's `abi-file` action already uses), so its reason line goes with the move.
+3. The machine it is placed on can make the venv its provisioner installs the pinned kconfiglib
+   into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
+   for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
+   C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
+   before they built. The planner now reads it off the lane's function
+   (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
+   that starts provisioning.
+
+   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
+   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   teaching the provisioner to reuse it would make every machine's entry stale and leave the
+   landing's action no machine until each is provisioned again; and the lane's verdict is the
+   same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
+   and the provisioner are among the files its analysis reads). The lane's `reason` stays: the
+   installed copy is the machine's.
 
 The landing then pays nothing for it, and a branch that moves nothing the library reads pays
 nothing either.
@@ -158,29 +171,48 @@ One night of `nightly.yml` a day is 860 job-minutes, 12 % of the 7,200 left, and
 takes at least 172 minutes of wall time. The dispatcher moves no cost: it runs the night the
 schedule asked for, once a day at most, and only when `main` moved.
 
-**Not yet moved, the same defect:** `ci.yml`'s night and `platform.yml`. A dispatch of `ci.yml`
-runs every job, the push tier with the night (`lanes_gate.py` `NIGHTLY_RUN`), so its night needs
-a dispatch input the jobs' `if` read, a change of those words in `lanes_gate.py` and
-`soft_job_gate.py` and of every nightly job's `if`. `platform.yml`'s dispatch takes inputs that
-narrow a run, so a reader must tell a whole run from a narrowed one, and
-`platform_trigger_paths_gate.py` holds that the workflow keeps its schedule. Each is a step of its
-own on this rule, with its own period.
+**`ci.yml`'s night** moved the same way, as a second step. Its dispatch takes one input,
+`night`; a job's `if` names its run in the words `lanes_gate.py` holds (`PUSH_RUN`
+`(github.event_name != 'workflow_dispatch' || !inputs.night)`, `NIGHTLY_RUN`
+`(github.event_name == 'workflow_dispatch' && inputs.night)`), and `soft_job_gate.py` and its
+port count a push's jobs by the same words. The night is named "CI night" (`run-name`), which is
+how the dispatcher and `nightly-verdict` tell it from a push run, and the concurrency group is
+keyed by `night` too, so a manual dispatch of the push run's jobs does not replace a waiting
+night. A schedule beside the push is now a CADENCE finding: its run would be neither.
+
+**One night at a time.** The two schedules sat twelve hours apart so that the nights of a day
+queued for the pool one after the other. The dispatcher keeps that by rule, not by clock: while
+a night of any workflow is in flight it dispatches none, and of the nights due the one whose last
+night is oldest goes first (`night_dispatch.py`, `choose`).
+
+**`platform.yml`'s night** moved as a third step. Its dispatch takes inputs that narrow a run
+(`host`, `only`); a run over both hosts and every target is the night, named "Platform night",
+and the concurrency group is keyed by that too. The trigger-paths gate held that the workflow
+kept its schedule; its reason is that the lane judges every change to a crate it builds, which a
+push path list over the lane's dependency closure did until 2026-12-07 and a run over the whole
+tree does once a night. A schedule promised that night and gave it 1 time of 4, so the gate now
+holds the workflow to a whole night of the dispatcher's table instead.
+
+**The table.** Which workflows have nights, the inputs that dispatch each and the name it is read
+by are data, `scripts/lib/nights.json`, read by the dispatcher and by the trigger-paths gate.
+`night_dispatch.py --check` holds each workflow to it: the workflow takes the dispatch with the
+inputs named, its `run-name` names the night, and no schedule starts it beside the dispatcher.
 
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
   the other repository holds; the lever is in that repository (latest-only groups and a push tier
   of its own), and this tree can only ask for it.
-- **The record run: the recommendation is to remove it.** It was added because `main` had no
+- **The record run is removed (owner, 2026-12-08).** It was added because `main` had no
   successful push run in 60 (2026-12-07); section 1 shows why: every push run that started ran to
-  its end (59 of 59) and each found a content red, and none was cut. A record run judges the push
+  its end (59 of 59) and each found a content red, and none was cut. A record run judged the push
   tier on the commit `main` is at, which the next push run judges too: the push run in flight is
-  never cancelled and the newest landing's run starts when it ends (2.1). It costs what a push run
+  never cancelled and the newest landing's run starts when it ends (2.1). It cost what a push run
   costs, 69 to 90 job-minutes on six runners for 72 to 114 minutes, eight times a day asked (550 to
-  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It adds no
-  verdict a push run does not give and takes runners from the push runs that do. Removing it is the
-  owner's decision (2026-12-07); with it go `RECORD_CRON` in `lanes_gate.py` and
-  `soft_job_gate.py` and the `run-name` that names it.
+  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It added no
+  verdict a push run does not give and took runners from the push runs that do. With it went its
+  cron and `run-name` in `ci.yml`, the cron in the concurrency group's key, and `RECORD_CRON` in
+  `lanes_gate.py` and `soft_job_gate.py`; a push job's `if` is `(github.event_name != 'schedule')`.
 - **One run per landing.** At the landing rate measured in `docs/verdicts-in-the-fleet.md` (Hosted
   runs on main) a group per commit needs more runners than the pool has; the group judges the
   newest landing each time its run ends, and that run answers for every landing it contains.

@@ -32,7 +32,6 @@ This package is the single-threaded arm (`host-peer-ext-admin-st`): its `config.
 | `manual.html` | the manual of the library |
 | `release/bin/wz_capi_pico-1.dll` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
-| `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of the library's own doors |
 | `include/zext/` | the headers `zext.h` includes, one per domain of those doors |

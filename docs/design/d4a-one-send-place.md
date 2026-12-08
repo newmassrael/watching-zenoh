@@ -189,15 +189,15 @@ Out of scope:
   `tx_last` queues the bytes at `Priority::Background`, or overtakes the queue for a link taken
   down at once: a link that writes each frame whole has nothing of its own to finish first.
 - Upstream's order is the same. Its Close is pushed into the Background queue
-  (`io/zenoh-transport/src/unicast/universal/transport.rs:420`,
+  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
   `p.push_transport_message(msg, Priority::Background);`), and its transmit task pulls the most
   urgent priority that has a batch pending first
-  (`io/zenoh-transport/src/common/pipeline.rs:1036`,
+  (`io/zenoh-transport/src/common/pipeline.rs` @
   `while let Some(prio) = self.status.get_pending() {`, the lowest set bit of the pending mask,
   `fn get_pending` at `:843`). So the Close leaves behind every batch staged before it,
   including the batches of more urgent priorities.
 - One difference is kept on purpose. Upstream writes no Close on a link it takes down as
-  unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs:106`,
+  unresponsive (`io/zenoh-transport/src/unicast/universal/tx.rs` @
   `// Do not enqueue a Close frame on an unresponsive pipeline:`), because the push could wait for
   a batch without end. wz never waits for room to keep its Close (the bytes sit in their own
   cell), so it writes the Close there too, and the peer is told why.
@@ -209,7 +209,8 @@ Out of scope:
   it transmitted in (`src/transport/unicast/lease.c`, `if (!ztu->_common._transmitted) {`). So
   the cell stays free for a frame that has something to say. A KeepAlive with nothing owed
   before it is written at once, as upstream's tx task writes one between batches, outside the
-  pipeline, at the control priority (`io/zenoh-transport/src/unicast/universal/link.rs:348-354`).
+  pipeline, at the control priority (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `_ = keep_alive_tracker.wait_if(write_priority.unwrap_or(Priority::Control) == Priority::Control) => {`).
 - A message that must not be dropped is answered room behind an owed frame only while the cell is
   free, unless its session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
 - Left open:
@@ -217,12 +218,14 @@ Out of scope:
     cell too. A batch behind a full cell is lost there. No shipped form is that build.
 - A link taken down at once (`close_and_take_down`) gets its Close through the same last
   write in every profile, the lend-only one included. Upstream's close pushes a Close on every
-  link (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`); the unresponsive case
+  link (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+  `async fn close(&self, reason: u8) -> ZResult<()> {`); the unresponsive case
   is the difference above.
 - When the link closes (`carry_link_intents`, `LinkIntent::Close`), the batches the places
   still keep are offered to it once more before `close_blocking`, ahead of its Close. Upstream's
   transmit task, cancelled, drains its pipeline and writes every batch left
-  (`io/zenoh-transport/src/unicast/universal/link.rs:370-371`), each within the keep-alive
+  (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `// Drain the transmission pipeline and write remaining bytes on the wire`), each within the keep-alive
   period. The coop link writes what its stream takes without waiting, as it writes what it owes
   at close; a batch the stream does not take is lost, as upstream's is on its flush timeout.
 
@@ -307,10 +310,10 @@ asserted. zenoh-pico has one write buffer, so 1 is the pico preset's contract an
 client's.
 
 Upstream zenoh at the pinned version holds a queue of batches per priority. Each priority's
-refill ring is filled with `num` batches (`io/zenoh-transport/src/common/pipeline.rs`, the
-loop `for _ in 0..*num {`, with `RBLEN = QueueSizeConf::MAX`). `num` is the configured
+refill ring is filled with `num` batches (`io/zenoh-transport/src/common/pipeline.rs` @
+`for _ in 0..*num {`, with `RBLEN = QueueSizeConf::MAX`). `num` is the configured
 queue size: 2 for every priority by default, at least 1 and at most 16
-(`commons/zenoh-config/src/defaults.rs`, `impl Default for QueueSizeConf` and
+(`commons/zenoh-config/src/defaults.rs` @ `impl Default for QueueSizeConf {`, and
 `QueueSizeConf::MIN` / `MAX`). A host preset that keeps that contract needs a depth of N per
 conduit. What a depth of N needs, not done here:
 

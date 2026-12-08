@@ -89,7 +89,6 @@ use wz_runtime_coop::stream_link::DialPeer;
 #[cfg(not(feature = "threads"))]
 use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace};
-use wz_session_core::drive::LentDatagram;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::driver_loop::{InPlaceRecord, RecordKind};
 use wz_session_core::face_read::ThroughInput;
@@ -2618,15 +2617,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> FaceRx
     for LinkRx<L, C, Abi>
 {
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        sink: &mut F,
-    ) {
-        self.stepped(|pump| pump.walk_datagram(datagram, now_ms, sink));
-    }
-
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         self.stepped(|pump| pump.take_input_now(now_ms, sink))
     }
@@ -4395,7 +4385,8 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// go of it, for the router's retiring of the face after the look (`CoopFace::message_reading`):
     /// the row holds no link by then. Cleared when the router is handed the row's next link.
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
-    last_reading: std::sync::Mutex<Option<wz_session_core::resource_snapshot::BuildMessageReading>>,
+    last_reading:
+        wz_host_sync::Mutex<Option<wz_session_core::resource_snapshot::BuildMessageReading>>,
     /// Where the session of the link placed in the row lies, its actions with the link's state
     /// and the session's kernel they hold, from its placing until the parts that hold its wire go
     /// (`PlacedActions`): the row holds them, so a link made after the open takes no cell of the
@@ -4819,11 +4810,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fn kept_reading_slot(
         &self,
-    ) -> std::sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
+    ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>
     {
-        self.last_reading
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.last_reading.lock()
     }
 
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
@@ -4930,7 +4919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(feature = "router", wz_face_joins))]
             addr_of_mut!((*at).routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
-            addr_of_mut!((*at).last_reading).write(std::sync::Mutex::new(None));
+            addr_of_mut!((*at).last_reading).write(wz_host_sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
             #[cfg(wz_face_joins)]
             {

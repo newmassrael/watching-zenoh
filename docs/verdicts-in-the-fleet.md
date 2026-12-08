@@ -213,7 +213,7 @@ How each lever was decided:
 |---|---|---|
 | cancel a run in flight when a newer push arrives | not used | the owner's decision of 2026-10-01 keeps the run in flight; a replaced run already costs nothing (no job ran in any of the 474 replaced CI and Platform runs above), and cutting the run in flight would throw away the only verdict on the way |
 | start only six jobs on a push | used (2026-12-07, `ci.yml` PUSH TIER) | run 47711311365 (4c466326f4) made 42 jobs and 70 minutes in 32 still waited for a runner, so the group held every later landing pending; the six runs created behind it were each replaced with no job run (47712664541: `total_count` 0). A run of six jobs of at most 30 minutes ends within the hour, and the newest landing's run starts then |
-| group the scheduled run of `ci.yml` apart from the pushes | used | the group is keyed by `github.event_name` too: in one group a push would replace a waiting night, and a night in flight would hold every push behind it for hours |
+| group the night of `ci.yml` apart from the pushes | used | the group is keyed by `github.event_name` and the dispatch's `night` input too: in one group a push would replace a waiting night, and a night in flight would hold every push behind it for hours |
 
 Lanes judged once a night instead of on every push (`cadence = "nightly"` in
 `scripts/lib/lanes.toml`, run by `nightly.yml`, which `night-dispatch.yml` starts once a day when
@@ -240,7 +240,8 @@ A postsubmit lane nothing on a push stands in for stays on the push: C1cs and F 
 
 That still left 42 jobs on a push, and the run of 4c466326f4 (47711311365) had 32 of them
 waiting for a runner 70 minutes after it started. So the same day a push was held to six jobs,
-and every other job of `ci.yml` moved to its own scheduled run (12:13 UTC), the jobs of F,
+and every other job of `ci.yml` moved to its own run, the night (a schedule at 12:13 UTC until
+2026-12-08, a dispatch of `night-dispatch.yml` since), the jobs of F,
 C1cap, C1bz, C1cf and E with them: `ci.yml`'s PUSH TIER. Each job below is in one tier, and
 `soft_job_gate.py` fails a push that could hold more than six runners at once (PUSH_JOBS) or
 whose longest chain of jobs by `timeout-minutes` passes 60 minutes (PUSH_TIME). A presubmit

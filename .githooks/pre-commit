@@ -585,7 +585,9 @@ fi
 # that stages no module of scripts/lib pays nothing.
 staged_lib_py=$(_staged_matching '^scripts/lib/[^/]+\.py$') || exit 1
 if [[ -n "$staged_lib_py" ]]; then
-    if ! python3 -I scripts/lib/sibling_import_path_gate.py --check ':'; then
+    sibling_rc=0
+    python3 -I scripts/lib/sibling_import_path_gate.py --check ':' || sibling_rc=$?
+    if (( sibling_rc )); then
         echo "  Put the line before the import and stage the module again." >&2
         exit 1
     fi

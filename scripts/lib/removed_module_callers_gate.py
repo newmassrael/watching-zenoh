@@ -329,10 +329,16 @@ def commit_subject(spec: str) -> Subject:
     return Subject(spec, removed_paths(listing), tree_paths(sha), sha, f"{sha}:")
 
 
-def range_subject(spec: str) -> Subject:
+def range_ends(spec: str) -> tuple[str, str]:
+    """The base and the tip `spec` names as BASE..TIP, or a Refusal of any other form."""
     base_spec, sep, tip_spec = spec.partition("..")
     if not sep or not base_spec or not tip_spec or tip_spec.startswith("."):
         raise Refusal(f"`{spec}` is not BASE..TIP")
+    return base_spec, tip_spec
+
+
+def range_subject(spec: str) -> Subject:
+    base_spec, tip_spec = range_ends(spec)
     base, tip = commit_of(base_spec), commit_of(tip_spec)
     kept = tree_paths(tip)
     net = git("diff", "-z", "--name-status", "-M", "--diff-filter=DR", base, tip)
@@ -469,11 +475,12 @@ def selftest() -> int:
     refused = []
     for bad in ("HEAD", "..HEAD", "HEAD..", "a...b"):
         try:
-            range_subject(bad)
+            range_ends(bad)
         except Refusal:
             refused.append(bad)
     expect("a range that is not BASE..TIP is refused, not read as one commit",
            refused == ["HEAD", "..HEAD", "HEAD..", "a...b"])
+    expect("CONTROL: BASE..TIP is read as its two ends", range_ends("main..HEAD") == ("main", "HEAD"))
 
     # The hooks run this gate on the index and on what a push moves a ref by, the populations it
     # was written for.

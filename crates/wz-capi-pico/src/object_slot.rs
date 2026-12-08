@@ -1429,10 +1429,18 @@ mod tests {
             });
         #[cfg(feature = "connectivity")]
         let walked = crate::session_ext::held_hub(walked);
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        let walked = walked.with_lookup(crate::scout::LOOKUP_PLACE);
         assert_eq!(HELD, walked);
         // A publisher's, a subscriber's, a querier's and a get's handles are their rows: a build of
-        // those alone holds no entity place, and one with a kind that keeps a place holds it.
-        let keeps_a_place = cfg!(any(feature = "connectivity", feature = "advanced"));
+        // those alone holds no entity place, and one with a kind that keeps a place, or that looks
+        // its node up, holds it.
+        let keeps_a_place = cfg!(any(
+            feature = "connectivity",
+            feature = "advanced",
+            feature = "scout",
+            feature = "scout-mcu"
+        ));
         assert_eq!(
             HELD != HeldPlaces::handle(HANDLE),
             keeps_a_place,

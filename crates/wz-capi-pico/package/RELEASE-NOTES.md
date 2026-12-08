@@ -7,9 +7,11 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 ## What this release carries
 
-- The pico C ABI library for one width of Windows, in a debug and a release build, each with its
-  import library (the symbols, `.pdb`, are kept apart): `x86_64-pc-windows-msvc` in the x64 package,
-  `i686-pc-windows-msvc` in the x86 one. "This build" below names the target of this package.
+- The pico C ABI library for one width of Windows, its release build with its import library (the
+  symbols, `.pdb`, are kept apart): `x86_64-pc-windows-msvc` in the x64 package,
+  `i686-pc-windows-msvc` in the x86 one. "This build" below names the target of this package. A
+  program of Visual Studio's Debug configuration links it as a Release one does; no debug build of
+  the library ships.
 - The library in the one form a release carries: a single library, built without Rust's standard
   library, on the cooperative engine over the system's own calls, its memory from the process heap
   and a panic ending the process.
@@ -41,8 +43,8 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 Before this package was published, the workflow that built it extracted the zip, held every file
 to `manifest.json`, then, with MSVC's `cl` of the package's width, compiled the static assertions
 that each type a program allocates holds what the library writes into it, and compiled every
-example and a package check program against the package's own headers and import library, for
-the debug and the release build, and ran each. The check program holds the library to the
+example and a package check program against the package's own headers and import library, in
+Visual Studio's Release and Debug configurations, and ran each. The check program holds the library to the
 conformance digest of `build-statement.json` and reads `config\message-catalog.sample.json5`
 through it.
 
