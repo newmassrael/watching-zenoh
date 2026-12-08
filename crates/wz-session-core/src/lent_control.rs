@@ -3078,42 +3078,70 @@ mod tests {
         Ok(bytes)
     }
 
-    /// A session of the `implied` form writes a Declare as zenoh-pico does, with no `ext_qos` and
-    /// no `Z` bit: the final of an interest is `3e 00 1a`, the borrowed final of the same form is
-    /// the same bytes, and both are framed at the declare QoS, a token reply too; the `stamped`
-    /// form keeps `ext_qos` `0x21 0x08`. A build whose domain holds only `stamped` writes that
-    /// whatever form it is asked. Turned red by an envelope that stamps under `implied`
-    /// (`declare_ext_qos::declare_envelope_header`, `lent_control::envelope_chain`), or a token
-    /// reply framed at the default QoS under `implied` (`WrittenDeclaration::qos`).
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn an_implied_declare_is_written_as_zenoh_picos_and_framed_at_the_declare_qos() {
+    /// The two forms of a Declare's envelope: `ext_qos` `0x21 0x08` under `stamped`, nothing
+    /// under `implied`, as zenoh-pico writes one, where the build's domain holds it; a build
+    /// whose domain holds only `stamped` writes that whatever form it is asked.
+    fn final_reply_forms() -> [(DeclareQosExt, &'static [u8]); 2] {
         use crate::policy_binding::PolicyValue;
-        let stamped = [0xBE, 0x00, 0x21, 0x08, 0x1A];
-        let implied: &[u8] =
+        const STAMPED: &[u8] = &[0xBE, 0x00, 0x21, 0x08, 0x1A];
+        let implied: &'static [u8] =
             if <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied) {
                 &[0x3E, 0x00, 0x1A]
             } else {
-                &stamped
+                STAMPED
             };
-        let last = LentDeclaration::FinalReply { interest_id: 0 };
-        for (form, expected) in [
-            (DeclareQosExt::Stamped, &stamped[..]),
+        [
+            (DeclareQosExt::Stamped, STAMPED),
             (DeclareQosExt::Implied, implied),
-        ] {
-            let written = last.written_as(form);
-            let bytes = written_by(&written).expect("written");
-            assert_eq!(bytes, expected, "{form:?}");
+        ]
+    }
+
+    /// A session of the `implied` form writes a Declare as zenoh-pico does, with no `ext_qos` and
+    /// no `Z` bit: the final of an interest is `3e 00 1a`; the `stamped` form keeps `ext_qos`
+    /// `0x21 0x08`. Turned red by an envelope that stamps under `implied`
+    /// (`declare_ext_qos::declare_envelope_header`).
+    #[test]
+    fn an_implied_final_is_written_as_zenoh_picos() {
+        for (form, expected) in final_reply_forms() {
             assert_eq!(
                 declare_final_reply(form, 0).encode_to_vec(),
                 expected,
                 "{form:?}"
             );
+        }
+    }
+
+    /// The lent declaration a lend-only session or a group writes is the owned one's bytes in
+    /// either form, and is framed at the declare QoS, a token reply too under `implied`. Compiled
+    /// where the lent declaration is (`LentDeclaration`). Turned red by an envelope that stamps
+    /// under `implied` (`lent_control::envelope_chain`), or a token reply framed at the default
+    /// QoS under `implied` (`WrittenDeclaration::qos`).
+    #[cfg(any(
+        feature = "session-multicast",
+        all(
+            feature = "tx-lend-only",
+            any(
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "liveliness-token"
+            )
+        )
+    ))]
+    #[test]
+    fn an_implied_lent_declare_is_written_as_zenoh_picos_and_framed_at_the_declare_qos() {
+        let last = LentDeclaration::FinalReply { interest_id: 0 };
+        for (form, expected) in final_reply_forms() {
+            let written = last.written_as(form);
+            let bytes = written_by(&written).expect("written");
+            assert_eq!(bytes, expected, "{form:?}");
             assert_eq!(written.encoded_len(), expected.len(), "{form:?}");
             assert_eq!(written.qos(), QOS_DECLARE, "{form:?}");
         }
         #[cfg(feature = "liveliness-token")]
         {
+            use crate::policy_binding::PolicyValue;
             let reply = LentDeclaration::TokenReply {
                 token_id: 3,
                 keyexpr: "demo/t",
