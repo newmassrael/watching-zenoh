@@ -163,6 +163,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
             names_session: false,
             asks_again: true,
             after_loss: policy.lookup_after_loss(),
+            dials: crate::look_up::LookAsk::dials_under(&plan.runtime_limits),
         }))
     }
     #[cfg(not(all(feature = "lookup-walk", feature = "scout-survey")))]
