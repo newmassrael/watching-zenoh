@@ -7593,7 +7593,7 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
-      - name: Set up Python (a test leg is judged by scripts/lib/test_sets.py)
+      - name: Set up Python (a test leg is judged by scripts/lib/test_legs.py)
         uses: actions/setup-python@v5
         with:
           python-version-file: .github/python-version

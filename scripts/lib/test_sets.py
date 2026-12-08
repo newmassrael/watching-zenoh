@@ -14,22 +14,12 @@ one repair), and four gates (`count_guard_lint`, `guarded_count_gate`,
 its lane did. The number was never the fact a leg needs: a leg needs every test its command
 selects to run and pass, at least one of them, and none to vanish without a reason.
 
-## The verdict of a leg (`verdict`)
+## The verdict of a leg, and what a layer ran
 
-The harness says what a command selects. `_runci_guarded_test <label> <command>` runs the command
-twice, as `argv` writes it: once listing (`--list` among libtest's arguments) and once running,
-both with `--format pretty`, so the names are printed whatever a `-q` after the `--` asked
-(libtest's `get_format` lets an explicit format win), and without cargo's own `-q`, which hides
-the `Running <target>` line that says which binary a name belongs to. Both outputs are read per
-test binary (`Running <target> (<path>)`, `Doc-tests <crate>`), and the leg passes when, in every
-binary, the names run are the names listed, none failed, at least one test is listed and at
-least one passed. A filter that matches nothing, a binary whose tests all cfg out, a test the run
-skipped and a test that failed are each red, named. The names the leg ran are left in the run's
-directory of sets (`--sets`), one file a leg.
-
-A name is `<package>|<target>|<test path>`: the package the command names (`-p`, `--package`,
-or the directory of `--manifest-path`), else the binary's crate; the target as cargo prints it
-(`src/lib.rs`, `tests/x.rs`, `doc`); the test path as libtest lists it.
+Both run inside a lane and are `scripts/lib/test_legs.py`'s, which names none of the records, so
+that no lane's digest moves when they do: a leg passes when the names its command ran are the
+names its listing gives, all passed and at least one; a layer, when it ends, prints the rows its
+legs ran. A name is `<package>|<target>|<test path>`, a row `<label> :: <name>`.
 
 ## The record of a layer, judged outside the lane (`close`, `--pend`, `--file-pending`)
 
@@ -72,9 +62,6 @@ ratio over those keys (`--same-tier`: the tier's own readings alone, for a count
 larger, which is the later reading: as with the names, order and repetition do not change it.
 
 Usage:
-    test_sets.py argv list|run -- ARGV...
-    test_sets.py verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
-    test_sets.py close --layer Y --sets DIR
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
     test_sets.py --timed LAYER --tier TIER [--same-tier]
@@ -100,6 +87,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import row_table  # noqa: E402
+from test_legs import (CLOSED, RAN, SEP, binaries, binary_key, escape, leg_argv,  # noqa: E402
+                       listed, package_of, ran_lines, row_key, rows_digest)
 import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -117,9 +106,6 @@ RECORD_HEADER = ("# The names the legs of one layer of scripts/run-ci.sh have ru
 REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: a row",
                   "# \"<layer> :: <package>|<target>|<test path>\" = \"<why it went>\"",
                   "# (scripts/lib/test_sets.py, close).")
-SEP = " :: "
-RAN = "test-sets ran"
-CLOSED = "test-sets closed"
 GONE_DIR = "gone"
 TIMED = "test-sets timed"
 # What a leg of a layer took, the latest reading a key: a row "<key>" = "<stamp> <seconds>", the
@@ -140,13 +126,6 @@ RETIRED = ("count_guard_lint", "guarded_count_gate", "guarded_count_lattice_gate
 GUARDED_FILES = ("scripts/*.sh", "scripts/lib/*.sh", "scripts/lib/*.py", ".github/workflows/*.yml",
                  ".githooks/*")
 
-_RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S.*?) \((.+)\)\s*$")
-_DOCTESTS = re.compile(r"^\s*Doc-tests (\S+)\s*$")
-_LISTED = re.compile(r"^(.+): (?:test|benchmark)\s*$")
-_RAN = re.compile(r"^test (.+?) \.\.\. ")
-_FAILED = re.compile(r"^test (.+?) \.\.\. FAILED\s*$")
-_SUMMARY = re.compile(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed")
-_HASH = re.compile(r"-[0-9a-f]{16}$")
 # A count before the command of a guarded test: digits, '+', or a plain variable (an array's
 # expansion is a command).
 _COUNT_ARG = re.compile(r"""^["']?(?:\+|[0-9]+|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["']?$""")
@@ -164,230 +143,6 @@ _PASSED_COUNT_PY = re.compile(r"ok\\{1,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w
 # ---------------------------------------------------------------------------
 # the two commands of a leg
 # ---------------------------------------------------------------------------
-
-def leg_argv(argv: list[str], listing: bool) -> list[str]:
-    """The command a leg runs to list (`listing`) or to run its tests: `argv` without cargo's own
-    `-q` / `--quiet` and with `--format pretty` (and `--list`) among libtest's arguments, after
-    its `--`, one added when it has none. A command with no cargo runs a test binary, whose
-    every argument is libtest's: the words are added at its end."""
-    at = next((i for i, w in enumerate(argv) if pathlib.PurePath(w).name in ("cargo", "cargo.exe")),
-              None)
-    if at is None:
-        return argv + ["--format", "pretty"] + (["--list"] if listing else [])
-    end = argv.index("--", at) if "--" in argv[at:] else len(argv)
-    cargo = [w for w in argv[at:end] if w not in ("-q", "--quiet")]
-    libtest: list[str] = []
-    rest = iter(argv[end + 1:])
-    for word in rest:
-        if word == "--format":
-            next(rest, None)
-        elif word.startswith("--format=") or word == "--list":
-            continue
-        else:
-            libtest.append(word)
-    libtest += ["--format", "pretty"] + (["--list"] if listing else [])
-    return argv[:at] + cargo + ["--"] + libtest
-
-
-# ---------------------------------------------------------------------------
-# names
-# ---------------------------------------------------------------------------
-
-def escape(text: str) -> str:
-    """`text` with the characters a row table's key may not hold written as %XX."""
-    out = []
-    for ch in text:
-        if ch in '%"\\' or ord(ch) < 0x20 or ord(ch) == 0x7F:
-            out.append(f"%{ord(ch):02X}")
-        else:
-            out.append(ch)
-    return "".join(out).strip(" ")
-
-
-def package_of(argv: list[str]) -> str | None:
-    """The one package a cargo command names, or None: `-p X`, `-pX`, `--package X`,
-    `--package=X`, else the directory of `--manifest-path` when it is not the workspace's."""
-    named: list[str] = []
-    manifest = None
-    i = 0
-    while i < len(argv):
-        word = argv[i]
-        if word == "--":
-            break
-        value = argv[i + 1] if i + 1 < len(argv) else None
-        if word in ("-p", "--package") and value is not None:
-            named.append(value)
-            i += 1
-        elif word.startswith("--package="):
-            named.append(word.split("=", 1)[1])
-        elif word.startswith("-p") and len(word) > 2 and not word.startswith("--"):
-            named.append(word[2:])
-        elif word == "--manifest-path" and value is not None:
-            manifest = value
-            i += 1
-        elif word.startswith("--manifest-path="):
-            manifest = word.split("=", 1)[1]
-        i += 1
-    if len(named) == 1:
-        return named[0]
-    if not named and manifest:
-        parent = pathlib.PurePath(manifest).parent.name
-        if parent and parent != "crates":
-            return parent
-    return None
-
-
-def binary_key(argv: list[str]) -> str:
-    """The key of the one binary a command that runs a test binary itself prints for: the file's
-    name without its hash, the last word naming a built test binary, else the first path."""
-    paths = [w for w in argv if "/" in w and not w.startswith("-")]
-    built = [w for w in paths if _HASH.search(pathlib.PurePath(w).name)]
-    word = (built or paths or argv[:1] or ["test"])[-1 if built else 0]
-    return f"{_HASH.sub('', pathlib.PurePath(word).name)}|bin"
-
-
-def binaries(text: str, single: str | None = None) -> dict[str, list[str]]:
-    """The lines of a cargo test output each binary printed, keyed `<crate>|<target>`: the
-    crate the binary's file is named after (its hash taken off) and the target cargo names.
-    An output that names no binary is one binary's, keyed `single` when it is given."""
-    out: dict[str, list[str]] = {}
-    current: list[str] | None = [] if single is not None else None
-    if current is not None:
-        out[single] = current
-    for line in text.splitlines():
-        m = _RUNNING.match(line)
-        if m:
-            if single is not None and out.get(single) is current and not _ran_any(current):
-                del out[single]
-            stem = _HASH.sub("", pathlib.PurePath(m.group(2).strip()).name.removesuffix(".exe"))
-            current = out.setdefault(f"{stem}|{m.group(1).strip()}", [])
-            continue
-        m = _DOCTESTS.match(line)
-        if m:
-            if single is not None and out.get(single) is current and not _ran_any(current):
-                del out[single]
-            current = out.setdefault(f"{m.group(1)}|doc", [])
-            continue
-        if current is not None:
-            current.append(line)
-    return out
-
-
-def _ran_any(lines: list[str]) -> bool:
-    return any(_LISTED.match(line) or _RAN.match(line) for line in lines)
-
-
-def listed(lines: list[str]) -> set[str]:
-    return {m.group(1).rstrip() for line in lines if (m := _LISTED.match(line))}
-
-
-def ran(lines: list[str], names: set[str]) -> tuple[set[str], set[str]]:
-    """The listed names a binary's run printed, and the names it printed that no listing holds.
-    libtest prints a test's mode after its name (` - should panic`, ` - compile fail`), so a
-    printed name is the listed one it starts with followed by ` - `."""
-    seen: set[str] = set()
-    stray: set[str] = set()
-    for line in lines:
-        m = _RAN.match(line)
-        if not m:
-            continue
-        name = m.group(1).rstrip()
-        while name not in names and " - " in name:
-            name = name.rsplit(" - ", 1)[0].rstrip()
-        (seen if name in names else stray).add(name)
-    return seen, stray
-
-
-def failed(lines: list[str]) -> set[str]:
-    return {m.group(1).rstrip() for line in lines if (m := _FAILED.match(line))}
-
-
-def summed(text: str) -> tuple[int, int]:
-    """The passed and failed tests of every libtest summary in `text`."""
-    p = f = 0
-    for line in text.splitlines():
-        m = _SUMMARY.match(line)
-        if m:
-            p += int(m.group(1))
-            f += int(m.group(2))
-    return p, f
-
-
-# ---------------------------------------------------------------------------
-# the verdict of a leg
-# ---------------------------------------------------------------------------
-
-def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list[str], list[str]]:
-    """The findings of one leg and the names it ran (`<package>|<target>|<test path>`)."""
-    findings: list[str] = []
-    if rc != 0:
-        findings.append(f"the command exited {rc}")
-    package = package_of(argv)
-    single = None if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in argv) \
-        else binary_key(argv)
-    want = {key: listed(lines) for key, lines in binaries(list_text, single).items()}
-    got = binaries(run_text, single)
-    names: list[str] = []
-    for key in sorted(set(want) | set(got)):
-        crate, target = key.split("|", 1)
-        listed_here = want.get(key)
-        if listed_here is None:
-            findings.append(f"{key}: the run printed a binary the listing did not")
-            continue
-        lines = got.get(key)
-        if lines is None:
-            if listed_here:
-                findings.append(f"{key}: listed {len(listed_here)} test(s), and the run never "
-                                "started the binary")
-            continue
-        seen, stray = ran(lines, listed_here)
-        for name in sorted(listed_here - seen):
-            findings.append(f"{key}: listed and not run: {name}")
-        for name in sorted(stray):
-            findings.append(f"{key}: run and not listed: {name}")
-        for name in sorted(failed(lines)):
-            findings.append(f"{key}: failed: {name}")
-        names.extend(f"{package or crate}|{target}|{name}" for name in seen)
-    if not any(want.values()):
-        findings.append("the command lists no test: its filter, features or cfg select nothing")
-    p, f = summed(run_text)
-    if f:
-        findings.append(f"libtest reports {f} failed")
-    if any(want.values()) and p == 0:
-        findings.append("no test passed: every one listed was ignored")
-    return findings, sorted(set(names))
-
-
-def leg_file(sets: pathlib.Path, layer: str, label: str, argv: list[str]) -> pathlib.Path:
-    digest = hashlib.sha256("\0".join([label, *argv]).encode()).hexdigest()[:12]
-    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("_")[:60] or "leg"
-    return sets / layer / f"{slug}.{digest}.txt"
-
-
-def write_leg(path: pathlib.Path, label: str, names: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join([f"# {label}\n", *(f"{n}\n" for n in names)]), encoding="utf-8")
-
-
-def read_legs(directory: pathlib.Path) -> dict[str, set[str]]:
-    """The names each label ran, from the leg files of one layer's directory."""
-    out: dict[str, set[str]] = {}
-    if not directory.is_dir():
-        return out
-    for path in sorted(directory.glob("*.txt")):
-        lines = path.read_text(encoding="utf-8").splitlines()
-        if not lines or not lines[0].startswith("# "):
-            continue
-        out.setdefault(lines[0][2:], set()).update(line for line in lines[1:] if line)
-    return out
-
-
-# ---------------------------------------------------------------------------
-# the record of a layer
-# ---------------------------------------------------------------------------
-
-def row_key(label: str, name: str) -> str:
-    return f"{escape(label)}{SEP}{escape(name)}"
 
 
 def record_rows(text: str | None) -> set[str]:
@@ -426,16 +181,6 @@ def judge_layer(layer: str, ran: set[str], record: set[str],
     return findings, grown, gone
 
 
-def _rows_digest(rows: set[str]) -> str:
-    return hashlib.sha256("".join(f"{k}\n" for k in sorted(rows)).encode()).hexdigest()[:12]
-
-
-def ran_lines(layer: str, legs: dict[str, set[str]]) -> str:
-    """What a layer prints of the tests its legs ran, a row a line, and the line that closes the
-    block with its count and digest, so a reader of a log that lost lines knows it did."""
-    rows = {row_key(label, name) for label, names in legs.items() for name in names}
-    return ("".join(f"{RAN}: {layer} {key}\n" for key in sorted(rows))
-            + f"{CLOSED}: {layer} {len(rows)} {_rows_digest(rows)}\n")
 
 
 def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
@@ -458,7 +203,7 @@ def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
             continue
         layer, count, digest = (line[at + len(closed):].split() + ["", "", ""])[:3]
         rows = open_.pop(layer, set())
-        if count == str(len(rows)) and digest == _rows_digest(rows):
+        if count == str(len(rows)) and digest == rows_digest(rows):
             blocks[layer] = rows
             cut.discard(layer)
         else:
@@ -467,7 +212,7 @@ def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
     return blocks, [f"{layer}: the log holds part of the tests the layer ran, so it is not judged; "
                     "read the lane's whole output" for layer in sorted(cut)]
 def pending_name(layer: str, rows: set[str]) -> str:
-    return f"{layer}.{_rows_digest(rows)}.txt"
+    return f"{layer}.{rows_digest(rows)}.txt"
 def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[pathlib.Path]:
     """One pending file a layer, named by its rows, so two runs that grew alike write one file."""
     written = []
@@ -940,50 +685,6 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
 # self test
 # ---------------------------------------------------------------------------
 
-LIST_OUT = """\
-   Compiling wz-x v0.1.0
-     Running unittests src/lib.rs (target/debug/deps/wz_x-0123456789abcdef)
-a::one: test
-a::two: test
-a::slow: test
-
-3 tests, 0 benchmarks
-     Running tests/e2e.rs (target/debug/deps/e2e-fedcba9876543210)
-walks: test
-panics: test
-
-2 tests, 0 benchmarks
-   Doc-tests wz_x
-src/lib.rs - Thing (line 3): test
-
-1 test, 0 benchmarks
-"""
-
-RUN_OUT = """\
-     Running unittests src/lib.rs (target/debug/deps/wz_x-0123456789abcdef)
-
-running 3 tests
-test a::one ... ok
-test a::two ... ok
-test a::slow ... ignored, takes a minute
-
-test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out
-     Running tests/e2e.rs (target/debug/deps/e2e-fedcba9876543210)
-
-running 2 tests
-test walks ... printed by the test
-ok
-test panics - should panic ... ok
-
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-   Doc-tests wz_x
-
-running 1 test
-test src/lib.rs - Thing (line 3) - compile fail ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
-"""
-
 
 def selftest() -> int:
     ok = bad = 0
@@ -996,73 +697,6 @@ def selftest() -> int:
             bad += 1
             print(f"  test-sets selftest FAIL: {name} {detail}", file=sys.stderr)
 
-    expect("the listing drops cargo's quiet and adds the format and --list after the --",
-           leg_argv(["env", "A=1", "cargo", "test", "-p", "a", "--quiet", "--", "x", "--format=terse",
-                     "-q"], True)
-           == ["env", "A=1", "cargo", "test", "-p", "a", "--", "x", "-q", "--format", "pretty",
-               "--list"], leg_argv(["env", "A=1", "cargo", "test", "-p", "a", "--quiet", "--", "x"],
-                                   True))
-    expect("a command with no -- is given one, and the run has no --list",
-           leg_argv(["timeout", "600", "/x/bin/cargo", "test", "-q", "--lib", "f"], False)
-           == ["timeout", "600", "/x/bin/cargo", "test", "--lib", "f", "--", "--format", "pretty"])
-    expect("a test binary run by itself takes the words at its end",
-           leg_argv(["sudo", "-E", "target/debug/deps/t-0123456789abcdef", "f", "--ignored"], True)
-           == ["sudo", "-E", "target/debug/deps/t-0123456789abcdef", "f", "--ignored", "--format",
-               "pretty", "--list"])
-    binary = ["sudo", "-E", "target/debug/deps/wz_tap-0123456789abcdef", "live::"]
-    findings, names = judge("live::a: test\nlive::b: test\n",
-                            "running 2 tests\ntest live::a ... ok\ntest live::b ... ok\n"
-                            "test result: ok. 2 passed; 0 failed; 0 ignored\n", 0, binary)
-    expect("a binary's own output, which names no binary, is that binary's",
-           findings == [] and names == ["wz_tap|bin|live::a", "wz_tap|bin|live::b"], (findings, names))
-
-    argv = ["cargo", "test", "-p", "wz-x", "--", "a::"]
-    findings, names = judge(LIST_OUT, RUN_OUT, 0, argv)
-    expect("a leg that ran what it listed passes", findings == [], findings)
-    expect("its names carry the package, the target and the test path",
-           names == ["wz-x|doc|src/lib.rs - Thing (line 3)", "wz-x|src/lib.rs|a::one",
-                     "wz-x|src/lib.rs|a::slow", "wz-x|src/lib.rs|a::two",
-                     "wz-x|tests/e2e.rs|panics", "wz-x|tests/e2e.rs|walks"], names)
-    _, by_crate = judge(LIST_OUT, RUN_OUT, 0, ["cargo", "test", "--workspace"])
-    expect("without one named package the binary's crate names it",
-           "wz_x|src/lib.rs|a::one" in by_crate and "e2e|tests/e2e.rs|walks" in by_crate, by_crate)
-    skipped = RUN_OUT.replace("test a::two ... ok\n", "")
-    findings, _ = judge(LIST_OUT, skipped, 0, argv)
-    expect("a listed test the run never printed is red",
-           any("listed and not run: a::two" in f for f in findings), findings)
-    failing = RUN_OUT.replace("test a::two ... ok", "test a::two ... FAILED").replace(
-        "2 passed; 0 failed; 1 ignored", "1 passed; 1 failed; 1 ignored")
-    findings, _ = judge(LIST_OUT, failing, 101, argv)
-    expect("a failed test is red by name and by the exit",
-           any("failed: a::two" in f for f in findings) and any("exited 101" in f for f in findings),
-           findings)
-    head = "     Running unittests src/lib.rs (target/debug/deps/wz_x-0123456789abcdef)\n"
-    findings, _ = judge(head + "\n0 tests, 0 benchmarks\n",
-                        head + "\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; "
-                        "0 measured; 9 filtered out\n", 0, argv)
-    expect("a command that lists nothing is red though it exits 0",
-           any("lists no test" in f for f in findings), findings)
-    head = "     Running tests/t.rs (target/debug/deps/t-0123456789abcdef)\n"
-    findings, _ = judge(head + "slow: test\n",
-                        head + "test slow ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; "
-                        "0 measured; 0 filtered out\n", 0, argv)
-    expect("a leg whose every test was ignored is red", any("no test passed" in f for f in findings),
-           findings)
-    stray = RUN_OUT.replace("test a::one ... ok", "test a::one ... ok\ntest a::three ... ok")
-    findings, _ = judge(LIST_OUT, stray, 0, argv)
-    expect("a test run and not listed is red",
-           any("run and not listed: a::three" in f for f in findings), findings)
-    findings, _ = judge(LIST_OUT, RUN_OUT.split("   Doc-tests")[0], 0, argv)
-    expect("a binary listed and never started is red",
-           any("wz_x|doc: listed 1 test(s), and the run never started" in f for f in findings),
-           findings)
-    expect("the package is read from each spelling cargo takes",
-           [package_of(a) for a in (["test", "-p", "a"], ["test", "-pa"], ["test", "--package=a"],
-                                     ["test", "--package", "a", "--", "-p", "b"],
-                                     ["test", "--manifest-path", "../tools/a/Cargo.toml"],
-                                     ["test", "--manifest-path", "Cargo.toml"],
-                                     ["test", "-p", "a", "-p", "b"])]
-           == ["a", "a", "a", "a", "a", None, None])
 
     runci = ('layer_x() {\n'
              '    wz_test_args p one\n'
@@ -1353,63 +987,8 @@ def selftest() -> int:
 # main
 # ---------------------------------------------------------------------------
 
-def split_command(argv: list[str]) -> tuple[list[str], list[str]]:
-    """The options before the first `--` and the command after it."""
-    if "--" not in argv:
-        return argv, []
-    at = argv.index("--")
-    return argv[:at], argv[at + 1:]
-
-
-def main_argv(argv: list[str]) -> int:
-    opts, command = split_command(argv)
-    if len(opts) != 1 or opts[0] not in ("list", "run") or not command:
-        print("test-sets: argv takes list|run -- ARGV...", file=sys.stderr)
-        return 2
-    words = leg_argv(command, opts[0] == "list")
-    sys.stdout.write("".join(f"{w}\0" for w in words))
-    return 0
-
-
-def main_verdict(argv: list[str]) -> int:
-    opts, command = split_command(argv)
-    p = argparse.ArgumentParser(prog="test_sets.py verdict")
-    p.add_argument("--list", type=pathlib.Path, required=True)
-    p.add_argument("--run", type=pathlib.Path, required=True)
-    p.add_argument("--rc", type=int, required=True)
-    p.add_argument("--label", required=True)
-    p.add_argument("--layer", required=True)
-    p.add_argument("--sets", type=pathlib.Path, required=True)
-    p.add_argument("--ran", type=pathlib.Path,
-                   help="write the number of the tests the leg ran as listed here")
-    args = p.parse_args(opts)
-    findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
-                            args.run.read_text(encoding="utf-8", errors="replace"), args.rc, command)
-    write_leg(leg_file(args.sets, args.layer, args.label, command), args.label, names)
-    if args.ran is not None:
-        args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
-    for line in findings:
-        print(f"  {args.label} FAIL: {line}")
-    if not findings:
-        print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
-    return 1 if findings else 0
-
-
-def main_close(argv: list[str]) -> int:
-    p = argparse.ArgumentParser(prog="test_sets.py close")
-    p.add_argument("--layer", required=True)
-    p.add_argument("--sets", type=pathlib.Path, required=True)
-    args = p.parse_args(argv)
-    legs = read_legs(args.sets / args.layer)
-    if legs:
-        sys.stdout.write(ran_lines(args.layer, legs))
-    return 0
-
 
 def main(argv: list[str]) -> int:
-    sub = {"argv": main_argv, "verdict": main_verdict, "close": main_close}
-    if argv[:1] and argv[0] in sub:
-        return sub[argv[0]](argv[1:])
     p = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--selftest", action="store_true")

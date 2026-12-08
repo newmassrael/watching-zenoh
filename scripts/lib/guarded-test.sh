@@ -16,9 +16,9 @@
 #
 # The command (a `cargo test`, or a test binary run by itself, behind any wrapper
 # such as `env`, `sudo` or `valgrind`) runs in `crates/` twice: once listing its
-# tests and once running them, both as `scripts/lib/test_sets.py argv` writes them.
+# tests and once running them, both as `scripts/lib/test_legs.py argv` writes them.
 # The names the run printed must be the names the listing gave, none failed, at
-# least one listed and one passed (`test_sets.py verdict`). Inside a layer of
+# least one listed and one passed (`test_legs.py verdict`). Inside a layer of
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
 # the layer's record, which `run_layer` holds them to when the layer ends; outside
 # one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
@@ -36,7 +36,7 @@ _RUNCI_GUARDED_RAN=0
 _runci_guarded_test() {
     local label="$1"
     shift
-    local py="${WZ_PYTHON:-python3}" tool="$_wz_gt_root/scripts/lib/test_sets.py"
+    local py="${WZ_PYTHON:-python3}" tool="$_wz_gt_root/scripts/lib/test_legs.py"
     local work word rc=0 layer="${_RUNCI_TEST_LAYER:-}" sets="${_RUNCI_TEST_SETS:-}"
     local -a list_argv=() run_argv=()
     _RUNCI_GUARDED_RAN=0
@@ -53,7 +53,7 @@ _runci_guarded_test() {
     while IFS= read -r -d '' word; do run_argv+=("$word"); done \
         < <("$py" -I "$tool" argv run -- "$@")
     if (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
-        echo "  ${label} FAIL: `$*` gives no command to list and run (test_sets.py argv)"
+        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py argv)"
         rm -rf "$work"
         return 1
     fi

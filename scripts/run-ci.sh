@@ -1569,7 +1569,7 @@ _runci_read_lane() {
 }
 
 # The names each guarded test of a layer ran, a directory a layer, read when the layer ends
-# (`_runci_guarded_test`, `scripts/lib/test_sets.py`).
+# (`_runci_guarded_test`, `scripts/lib/test_legs.py`).
 _RUNCI_TEST_SETS="${RUNCI_TEST_SETS:-$WZ_ARTIFACTS/target/test-sets}"
 _RUNCI_TEST_LAYER=""
 
@@ -1615,9 +1615,9 @@ run_layer() {
             return 1
         fi
         # The rows the layer's legs ran, for the verification run to judge against the layer's
-        # record (scripts/lib/test_sets.py --pend): a lane does not read deploy/test-sets, whose
-        # every landing would otherwise move the lane's digest.
-        if ! python3 -I scripts/lib/test_sets.py close --layer "$name" --sets "$_RUNCI_TEST_SETS"; then
+        # record: no lane reads the records, whose every landing would otherwise move the lane's
+        # digest, nor runs the module that does (scripts/lib/test_legs.py, its docstring).
+        if ! python3 -I scripts/lib/test_legs.py close --layer "$name" --sets "$_RUNCI_TEST_SETS"; then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (the rows its legs ran could not be" \
                  "printed, above; $((SECONDS - start))s)" >&2
             FAILED_LAYERS+=("$name (test record)")
@@ -3377,6 +3377,7 @@ layer_c0_test_discipline() {
     # counts its tests by hand and every record, removal and timing row is in its form.
     _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest
     _runci_leg test_sets --after test_sets.selftest -- python3 scripts/lib/test_sets.py --check
+    _runci_leg test_legs.selftest -- python3 scripts/lib/test_legs.py --selftest
     # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
     # the merges that met in them, then every row id closed or a name and the driver declared.
     _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest

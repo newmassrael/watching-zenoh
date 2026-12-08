@@ -654,6 +654,7 @@ run = "python3 -I scripts/lib/test_sets.py --file-pending deploy/test-sets/pendi
 inputs = [
     "deploy/test-sets/**",
     "scripts/lib/test_sets.py",
+    "scripts/lib/test_legs.py",
     "scripts/lib/row_table.py",
     "scripts/lib/runci_sandbox.py",
 ]
