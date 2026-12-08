@@ -15,7 +15,7 @@ mod apfull_router_reconcile_pico_interop;
 mod apfull_storage_plane_pico_interop;
 mod bsd_af_tcpdump_adjudicator;
 mod close_scope_zenohd_witness;
-mod coop_peer_to_pico_sub;
+mod coop_peer_to_pico;
 mod hal_timer_routing;
 mod ip_protocol_opinion_split;
 mod layer3_inbound_declare;

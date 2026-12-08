@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the legs whose wz end is a peer of a zenoh-pico client share: a wz peer on the zenoh API
+//! over the cooperative engine, listening on a loopback TCP port, and a zenoh-pico example program
+//! dialled into it as a client, whose lines say what pico decoded.
+//!
+//! The wz end sends only once what it sends to matches pico's entity ([`publisher_matching`],
+//! [`querier_matching`]): a message sent before the peer has read pico's declaration reaches no
+//! face, so the readiness pico prints is not enough on its own. Where pico asks and wz answers,
+//! the wz end declares what answers before pico is started.
+
+use std::fs::File;
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use wz_host_test_support::free_port;
+use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
+use zenoh::pubsub::Publisher;
+use zenoh::query::Querier;
+use zenoh::{Config, Session, Wait};
+
+/// The line `z_sub_attachment.c` and `z_queryable.c` print once their entity is declared (the
+/// line each prints before the call is not).
+pub(super) const DECLARED: &str = "Press CTRL-C to quit...";
+
+/// The line `z_get.c` prints once its session opened, before it sends its one query.
+pub(super) const QUERYING: &str = "Sending Query";
+
+/// How many times a pico client is started before the leg is named failed: its one-shot open
+/// can miss on a loaded host, which is a retry and not a verdict.
+const OPEN_ATTEMPTS: usize = 6;
+
+/// How long one pico client is given to dial, open and say it is ready.
+const READY_WAIT: Duration = Duration::from_secs(8);
+
+/// A zenoh-pico example program run as a client, and what it printed.
+pub(super) struct PicoClient {
+    program: &'static str,
+    child: ChildGuard,
+    stdout: File,
+}
+
+impl PicoClient {
+    /// Everything the client printed so far.
+    pub(super) fn captured(&mut self) -> String {
+        read_captured(&mut self.stdout)
+    }
+
+    /// What the client printed once `done` holds of it, or, after `stall`, why the leg
+    /// stalled, naming `what` it waited for and the lines it had.
+    pub(super) fn printed(
+        &mut self,
+        stall: Duration,
+        what: &str,
+        done: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        let until = Instant::now() + stall;
+        loop {
+            let captured = self.captured();
+            if done(&captured) {
+                return Ok(captured);
+            }
+            if Instant::now() >= until {
+                return Err(format!(
+                    "stalled waiting for pico {} {what}.\n\
+                     --- captured stdout ---\n{captured}",
+                    self.program
+                ));
+            }
+            sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for PicoClient {
+    fn drop(&mut self) {
+        let _ = self.child.child_mut().kill();
+        let _ = self.child.child_mut().wait();
+    }
+}
+
+/// A peer of the zenoh API on the cooperative engine that listens on a free port of loopback and
+/// looks for nobody, and the endpoint a client dials it at.
+pub(super) fn listening_peer() -> (Session, String) {
+    let port = free_port();
+    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "peer",
+              listen: {{ endpoints: ["{endpoint}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    let peer = zenoh::open(config).wait().expect("the wz peer opens");
+    (peer, endpoint)
+}
+
+/// The pico example `program` on `key`, dialled into `endpoint` as a client, started again
+/// until it prints `ready`.
+pub(super) fn pico_client(
+    program: &'static str,
+    key: &str,
+    endpoint: &str,
+    ready: &str,
+) -> PicoClient {
+    let binary = zenoh_pico_cli_binary(program);
+    for attempt in 1..=OPEN_ATTEMPTS {
+        let stdout = tempfile::tempfile().expect("tempfile for the pico client's stdout");
+        let writer = stdout
+            .try_clone()
+            .expect("dup the pico client's stdout handle");
+        let mut client = PicoClient {
+            program,
+            child: ChildGuard::wrap(
+                program,
+                Command::new("stdbuf")
+                    .args(["-oL", "-eL"])
+                    .arg(&binary)
+                    .args(["-k", key, "-e", endpoint, "-m", "client"])
+                    .stdout(Stdio::from(writer))
+                    .stderr(Stdio::inherit())
+                    .spawn()
+                    .expect("spawn the pico client via stdbuf"),
+            ),
+            stdout,
+        };
+        match client.printed(READY_WAIT, "to say it is ready", |captured| {
+            captured.contains(ready)
+        }) {
+            Ok(_) => return client,
+            Err(why) => eprintln!("attempt {attempt}/{OPEN_ATTEMPTS}: {why}"),
+        }
+    }
+    panic!("no pico {program} client was ready through the wz peer in {OPEN_ATTEMPTS} attempts");
+}
+
+/// A wz peer listening on loopback and a pico `z_sub_attachment` client subscribed on
+/// `sub_key` through it.
+pub(super) fn peer_and_pico_subscriber(sub_key: &str) -> (Session, PicoClient) {
+    let (peer, endpoint) = listening_peer();
+    let subscriber = pico_client("z_sub_attachment", sub_key, &endpoint, DECLARED);
+    (peer, subscriber)
+}
+
+/// Wait until `what` holds, or panic naming `entity` after `stall`.
+fn matched(stall: Duration, entity: &str, what: impl Fn() -> bool) {
+    let until = Instant::now() + stall;
+    while !what() {
+        assert!(
+            Instant::now() < until,
+            "{entity} never matched pico's entity"
+        );
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// Wait until `publisher` matches a subscriber, pico's being the only one, or panic after
+/// `stall`.
+pub(super) fn publisher_matching(publisher: &Publisher<'_>, stall: Duration) {
+    matched(
+        stall,
+        &format!("the wz publisher on {}", publisher.key_expr()),
+        || {
+            publisher
+                .matching_status()
+                .wait()
+                .expect("the matching status of a declared publisher")
+                .matching()
+        },
+    );
+}
+
+/// Wait until `querier` matches a queryable, pico's being the only one, or panic after
+/// `stall`.
+pub(super) fn querier_matching(querier: &Querier<'_>, stall: Duration) {
+    matched(
+        stall,
+        &format!("the wz querier on {}", querier.key_expr()),
+        || {
+            querier
+                .matching_status()
+                .wait()
+                .expect("the matching status of a declared querier")
+                .matching()
+        },
+    );
+}

@@ -35,7 +35,7 @@
 //!
 //! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
 //! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
-//! (`coop_peer_to_pico_sub`). The peer declares its publisher, waits until the publisher matches
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
 //! pico's subscriber, and makes one Put of `text/plain`; what is
 //! waited for after it is the `with encoding: text/plain` line. A dropped encoding surfaces as
 //! the default `zenoh/bytes` in pico's output, so this leg also detects a feature dropped from
@@ -46,7 +46,7 @@ use std::time::Duration;
 use zenoh::bytes::Encoding;
 use zenoh::Wait;
 
-use super::coop_peer_to_pico_sub::{peer_and_pico_subscriber, publisher_matching};
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
 const PUBLISH_KEYEXPR: &str = "demo/enc";
 const SUB_KEYEXPR: &str = "demo/**";

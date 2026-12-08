@@ -35,7 +35,7 @@
 //!
 //! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
 //! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
-//! (`coop_peer_to_pico_sub`). The peer declares its publisher, waits until the publisher matches
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
 //! pico's subscriber, and makes one Put whose attachment is two kv
 //! pairs; what is waited for after it is the `with attachment:` line and one line per pair. The
 //! exact kv-pair wire bytes are locked by the `serialize_kv_attachment_*` unit tests in
@@ -47,7 +47,7 @@ use std::time::Duration;
 use wz_session_core::attachment::serialize_kv_attachment;
 use zenoh::Wait;
 
-use super::coop_peer_to_pico_sub::{peer_and_pico_subscriber, publisher_matching};
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
 const PUBLISH_KEYEXPR: &str = "demo/att";
 const SUB_KEYEXPR: &str = "demo/**";
