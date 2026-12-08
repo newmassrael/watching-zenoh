@@ -198,6 +198,37 @@ by are data, `scripts/lib/nights.json`, read by the dispatcher and by the trigge
 `night_dispatch.py --check` holds each workflow to it: the workflow takes the dispatch with the
 inputs named, its `run-name` names the night, and no schedule starts it beside the dispatcher.
 
+
+### 2.5 A release candidate is judged on its commit, with no ref
+
+A release is decided on one commit of the core, which a package repository pins; it carries no
+branch or tag of its own here. Every hosted run a release owes (the push run's jobs of `ci.yml`,
+each night of `scripts/lib/nights.json`, so `ci.yml`'s night, `nightly.yml` and `platform.yml`
+over both hosts) has to run on that commit, and its verdict has to be read back by the commit.
+
+- **Run.** `ci.yml`, `nightly.yml` and `platform.yml` take a dispatch input `sha`. They are
+  dispatched on `main`, so the workflow files are `main`'s, and every job checks out
+  `${{ inputs.sha }}`; empty, the checkout takes the dispatched ref's head as before.
+- **Name.** A dispatched run's `head_sha` is the branch's head, never the input, so the name is
+  what ties a run to its commit: `<title> @ <sha>`, the title the table gives the run
+  ("CI", "CI night", "Nightly", "Platform night"). `nightly.yml` names its own nights "Nightly"
+  now, so that no reader of the branch's nights takes a candidate's run for one.
+- **Groups.** The concurrency group of each carries `inputs.sha`: a candidate's run and the
+  branch's own never replace each other while they wait.
+- **Caches.** A candidate's run saves no cache (`!inputs.sha` in every save condition): it runs
+  on `main`'s ref, and an entry it wrote would be restored by `main`'s runs.
+- **Dispatch and verdict.** `night_dispatch.py --sha <commit> --apply` dispatches every run of the
+  candidate at once and prints each run's id; `night_dispatch.py --verdict <commit>` reads the
+  newest run of each name and prints one JSON line, the candidate's verdict (red when any run
+  ended other than in success, naming its red jobs; missing or pending while a run is not made
+  or not done; green otherwise) and each run's, with exit 0, 1 or 3 by that verdict.
+- **Held.** `night_dispatch.py --check` holds each workflow to it: the `sha` input, a `run-name`
+  of the `@` form, a checkout of this repository with that `ref` in every job, and no save a
+  candidate's run would make. `soft_job_gate.py` drops a candidate's run from `main`'s runs.
+
+Not a candidate's run: `mutation.yml` (Layer Cmut), which keeps its schedule and is no night of
+the table.
+
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which

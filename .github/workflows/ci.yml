@@ -55,17 +55,25 @@ on:
   # one night of any workflow at a time. A schedule was given 1 night of 4 asked from 2026-12-04
   # to 2026-12-08, 13 h 45 min late (docs/design/hosted-verdict-flow.md, 2.4). A dispatch
   # without it runs the push run's jobs.
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), under
+  # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
+  # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
+  # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
   workflow_dispatch:
     inputs:
       night:
         description: "Run the night (the jobs a push does not start) instead of the push run's jobs"
         type: boolean
         default: false
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
 
 # The night says so in its name, which night-dispatch.yml and the `nightly-verdict` job read to
-# tell it from the other runs; every other run keeps GitHub's own name, which a name of
-# whitespace alone leaves it.
-run-name: ${{ inputs.night && 'CI night' || ' ' }}
+# tell it from the other runs, and a run of a commit given by `sha` names the commit after it; every
+# other run keeps GitHub's own name, which a name of whitespace alone leaves it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.night && 'CI night' || 'CI', inputs.sha) || (inputs.night && 'CI night' || ' ') }}
 
 # PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
 # may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
@@ -164,7 +172,7 @@ run-name: ${{ inputs.night && 'CI night' || ' ' }}
 # (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
 # this block and `platform.yml`'s.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.night }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 env:
@@ -302,6 +310,7 @@ jobs:
         # run: this step's duration, and `Budget margin`'s percentage.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0  # full history for git-log-based commit↔ledger drift check
           filter: blob:none
@@ -444,7 +453,7 @@ jobs:
         with:
           shared-key: ci
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
             crates -> target
@@ -601,7 +610,7 @@ jobs:
       # is the whole of what the key's list names.
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -749,6 +758,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -802,6 +812,7 @@ jobs:
         # sce-codegen resolves through vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -883,7 +894,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -917,7 +928,7 @@ jobs:
 
       - name: Save the pinned mnemosyne-cli build
         # Only on a miss, and from the default branch, as every save here.
-        if: github.ref == 'refs/heads/main' && steps.mnemosyne-cli.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.sha && steps.mnemosyne-cli.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-mnemosyne-cli
@@ -1126,6 +1137,7 @@ jobs:
         # sce-codegen build resolves through vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -1152,7 +1164,7 @@ jobs:
       - name: Save apt archives
         # One install in this job, so the save sits right after it. `always()` and
         # the dirty gate are explained on the `feature-gates` copy.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1170,7 +1182,7 @@ jobs:
         with:
           shared-key: codegen-verify
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
@@ -1297,6 +1309,7 @@ jobs:
         # sce-forge-runtime and its siblings through vendor/sce path deps.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1323,7 +1336,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1454,6 +1467,7 @@ jobs:
         # sce-forge-runtime and its siblings through vendor/sce path deps.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1480,7 +1494,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1627,6 +1641,7 @@ jobs:
         # `6/7 arm(s) pass` there against `7/7` here — the same arm hosted named.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -1647,7 +1662,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1714,6 +1729,7 @@ jobs:
         # To be read off the next run: this step's seconds, and Layer C0's.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
           filter: blob:none
@@ -1734,7 +1750,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1775,7 +1791,7 @@ jobs:
 
       - name: Save the pinned mnemosyne-cli build
         # Only on a miss, and from the default branch, as every save here.
-        if: github.ref == 'refs/heads/main' && steps.mnemosyne-cli.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && !inputs.sha && steps.mnemosyne-cli.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-mnemosyne-cli
@@ -1863,6 +1879,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1882,7 +1899,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1966,6 +1983,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the multi-threaded package and run its regression test
@@ -2054,6 +2072,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -2119,6 +2138,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -2137,7 +2157,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -2182,6 +2202,7 @@ jobs:
         # The doors reach vendor/sce through wz-session-core's path dependencies.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       # No cargo cache: the cache budget (.github/cache-classes.json) has no
@@ -2284,6 +2305,7 @@ jobs:
         # only `git rev-parse --show-toplevel`, which a shallow clone answers.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -2342,7 +2364,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -2371,7 +2393,7 @@ jobs:
         with:
           shared-key: footprint
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 0 }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && matrix.shard == 0 }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: crates -> target
@@ -2439,6 +2461,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -2488,7 +2511,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -2555,7 +2578,7 @@ jobs:
             crates -> target
             oracles -> target
           key: interop
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
 
@@ -2718,7 +2741,7 @@ jobs:
         # green": a build that is not at the pin, or is missing the plugin or
         # the source tree, must never become the entry every later run
         # restores. Same paths and the same key as the restore.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-cache.outputs.cache-hit != 'true' && steps.zenohd-assert.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-cache.outputs.cache-hit != 'true' && steps.zenohd-assert.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -2780,7 +2803,7 @@ jobs:
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
-        if: always() && github.ref == 'refs/heads/main' && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -3216,7 +3239,7 @@ jobs:
         # Gated on the ANSWERS-at-the-pin check, not on the build: that check
         # rebuilds a poisoned restore, and only its success says the binary is
         # the one this key names.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-unixpipe-cache.outputs.cache-hit != 'true' && steps.zenohd-unixpipe-ensure.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-unixpipe-cache.outputs.cache-hit != 'true' && steps.zenohd-unixpipe-ensure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenohd-unixpipe
@@ -3280,7 +3303,7 @@ jobs:
 
       - name: Save the vsock-enabled zenohd (cache miss only)
         # The unixpipe save's twin, gated on this variant's own pin check.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-vsock-cache.outputs.cache-hit != 'true' && steps.zenohd-vsock-ensure.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-vsock-cache.outputs.cache-hit != 'true' && steps.zenohd-vsock-ensure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenohd-vsock
@@ -3329,7 +3352,7 @@ jobs:
       - name: Save the shared-memory zenohd (cache miss only)
         # Gated on the ensure step, which rebuilds a poisoned restore and so is the
         # only step whose success says the binary is the one this key names.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-shm-cache.outputs.cache-hit != 'true' && steps.zenohd-shm-ensure.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-shm-cache.outputs.cache-hit != 'true' && steps.zenohd-shm-ensure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenohd-shm
@@ -3368,7 +3391,7 @@ jobs:
       - name: Save the stats-enabled zenohd (cache miss only)
         # Gated on the ensure step, which rebuilds a poisoned restore and so is the
         # only step whose success says the binary is the one this key names.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-stats-cache.outputs.cache-hit != 'true' && steps.zenohd-stats-ensure.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-stats-cache.outputs.cache-hit != 'true' && steps.zenohd-stats-ensure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenohd-stats
@@ -3520,6 +3543,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -3580,7 +3604,7 @@ jobs:
         # See the `feature-gates` copy. This is the job the gate matters MOST
         # for: ~135 MB, which at the measured 27 kB/s is past its own
         # `timeout-minutes`, so it can only ever arrive across several runs.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -3691,6 +3715,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -3739,7 +3764,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -3897,7 +3922,7 @@ jobs:
       - name: Save Zephyr workspace + SDK cache
         # Save ONLY on a cache miss AND only after provision+verify succeeded
         # (success()) — a failed/partial provision never writes the cache key.
-        if: success() && github.ref == 'refs/heads/main' && steps.zephyr-cache.outputs.cache-hit != 'true'
+        if: success() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zephyr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -3918,7 +3943,7 @@ jobs:
         # Class `rust-zephyr` (two private entries, 109 and 60 MB).
         uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
@@ -4000,6 +4025,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -4022,7 +4048,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -4087,7 +4113,7 @@ jobs:
           echo "Zephyr provisioning verified (venv RUNS + zephyr tree + SDK arm toolchain)."
 
       - name: Save Zephyr workspace + SDK cache
-        if: success() && github.ref == 'refs/heads/main' && steps.zephyr-cache.outputs.cache-hit != 'true'
+        if: success() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zephyr-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -4100,7 +4126,7 @@ jobs:
         # Class `rust-zephyr`, as in the `zephyr-mcu` job.
         uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
@@ -4275,6 +4301,7 @@ jobs:
         # vendor/sce, so the lanes below do not build without it.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -4335,7 +4362,7 @@ jobs:
         # per job per run into a 10 GB repo-wide cap and evict the Rust caches.
         # The run_id suffix makes each save a NEW entry: saving under a key that
         # already exists is a no-op, which would freeze a partial archive forever.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -4762,6 +4789,7 @@ jobs:
         # sce_forge_runtime out of vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -4783,7 +4811,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -4894,6 +4922,7 @@ jobs:
         # sce_forge_runtime out of vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -4916,7 +4945,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5051,6 +5080,7 @@ jobs:
         # sce_forge_runtime out of vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: What the runner image already ships (measurement, not a gate)
@@ -5125,7 +5155,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5199,6 +5229,7 @@ jobs:
         # sce_forge_runtime out of vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5215,7 +5246,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5391,6 +5422,7 @@ jobs:
         # cmake-build vendor/zenoh-pico. A narrowed checkout breaks those lanes.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5448,7 +5480,7 @@ jobs:
         # per job per run into a 10 GB repo-wide cap and evict the Rust caches.
         # The run_id suffix makes each save a NEW entry: saving under a key that
         # already exists is a no-op, which would freeze a partial archive forever.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5609,6 +5641,7 @@ jobs:
         # vendor/lwip. A narrowed checkout breaks every lane below.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5672,7 +5705,7 @@ jobs:
         # per job per run into a 10 GB repo-wide cap and evict the Rust caches.
         # The run_id suffix makes each save a NEW entry: saving under a key that
         # already exists is a no-op, which would freeze a partial archive forever.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5689,7 +5722,7 @@ jobs:
         # the matrices that broke that moved to `tokio-matrices`.
         uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
@@ -5766,6 +5799,7 @@ jobs:
         # vendor/sce, and the engine builds RocksDB from its submodule.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5786,7 +5820,7 @@ jobs:
 
       - name: Save apt archives
         # See the `isolated-crates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5884,6 +5918,7 @@ jobs:
         # build scripts build vendor/lwip, vendor/mbedtls and the RocksDB sources.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5905,7 +5940,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -5978,6 +6013,7 @@ jobs:
         # sce_forge_runtime from vendor/sce.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -5998,7 +6034,7 @@ jobs:
 
       - name: Save apt archives
         # See the `isolated-crates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -6098,6 +6134,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -6114,7 +6151,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -6144,6 +6181,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       # ─── why this is its OWN job ─────────────────────────────────────────
@@ -6220,7 +6258,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -6260,7 +6298,7 @@ jobs:
         run: bash scripts/install-zenoh-c.sh
 
       - name: Save the zenoh-c oracle (cache miss only)
-        if: always() && github.ref == 'refs/heads/main' && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-cache.outputs.cache-hit != 'true' && steps.zenoh-c-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -6309,7 +6347,7 @@ jobs:
         run: bash scripts/install-zenoh-c-arm.sh unstable
 
       - name: Save the unstable-arm zenoh-c oracle (cache miss only)
-        if: always() && github.ref == 'refs/heads/main' && steps.zenoh-c-unstable-cache.outputs.cache-hit != 'true' && steps.zenoh-c-unstable-provision.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenoh-c-unstable-cache.outputs.cache-hit != 'true' && steps.zenoh-c-unstable-provision.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenoh-c-unstable
@@ -6367,7 +6405,7 @@ jobs:
       - name: Save the shared-memory zenohd (cache miss only)
         # Gated on the ensure step, which rebuilds a poisoned restore and so is the
         # only step whose success says the binary is the one this key names.
-        if: always() && github.ref == 'refs/heads/main' && steps.zenohd-shm-cache.outputs.cache-hit != 'true' && steps.zenohd-shm-ensure.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.zenohd-shm-cache.outputs.cache-hit != 'true' && steps.zenohd-shm-ensure.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenohd-shm
@@ -6397,7 +6435,7 @@ jobs:
         with:
           shared-key: capi-c-arms
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
           workspaces: |
@@ -6432,7 +6470,7 @@ jobs:
         # genuine ABI mismatch also withholds the save, and the next run pays the
         # four arm builds again. That is the conservative side of the choice; the
         # other side is restoring a table no run has shown to be complete.
-        if: always() && github.ref == 'refs/heads/main' && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms.outcome == 'success'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && steps.capi-c-arms-cache.outputs.cache-hit != 'true' && steps.capi-c-arms.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: target/zenoh-c-opaque/*.stderr
@@ -6682,6 +6720,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -6727,7 +6766,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -6868,6 +6907,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -6890,7 +6930,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -6953,6 +6993,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -6975,7 +7016,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -7025,6 +7066,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -7239,14 +7281,15 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
-          # job; platform.yml's jobs are one lane, Platform. Every run of nightly.yml is a night;
-          # a night of ci.yml or of platform.yml is a dispatch named so (scripts/lib/nights.json),
-          # their other dispatches running the push run's jobs or a narrowed leg.
-          for spec in "ci.yml:unnamed:event=workflow_dispatch&:CI night" "nightly.yml:unnamed::" \
+          # job; platform.yml's jobs are one lane, Platform. A night of each is a run named as
+          # scripts/lib/nights.json names it; the other dispatches of ci.yml and platform.yml run
+          # the push run's jobs or a narrowed leg, and a run of a candidate commit carries
+          # ` @ <sha>` after the name and judges that commit, not the branch.
+          for spec in "ci.yml:unnamed:event=workflow_dispatch&:CI night" "nightly.yml:unnamed::Nightly" \
               "platform.yml:Platform:event=workflow_dispatch&:Platform night"; do
             IFS=: read -r wf fallback event title <<<"$spec"
             newest="$(TITLE="$title" gh api "repos/$REPO/actions/workflows/$wf/runs?${event}branch=main&status=completed&per_page=20" \
-              --jq '[.workflow_runs[] | select(env.TITLE == "" or .display_title == env.TITLE)][0] | select(. != null) | "\(.id) \(.head_sha)"')"
+              --jq '[.workflow_runs[] | select(.display_title == env.TITLE)][0] | select(. != null) | "\(.id) \(.head_sha)"')"
             if [ -z "$newest" ]; then
               echo "nightly-verdict: no night of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
               continue
