@@ -15,8 +15,8 @@
 //! The wz peer states `transport/link/tx/batch_size: 64`; zenoh-pico's default unicast batch is
 //! 2048, so the two negotiate `min(64, 2048) = 64` and a 200-byte Put does not fit one batch.
 //! pico's 2048-byte RX buffer would accept an unfragmented frame as well, so pico's reassembled
-//! Sample alone cannot tell the two apart. The link runs through a wire tap (`wire_tap`), and
-//! the leg holds what the peer sent: every batch at most 64 bytes, and at least two of them
+//! Sample alone cannot tell the two apart. The link runs through a counting relay
+//! (`spawn_counting_relay`), and the leg holds what the peer sent: every batch at most 64 bytes, and at least two of them
 //! FRAGMENT messages.
 //!
 //! ## Harness shape
@@ -29,11 +29,14 @@
 
 use std::time::Duration;
 
+use wz_codecs::wire_const::T_MID_FRAGMENT;
 use wz_integration_tests::common::frag_payload;
+use wz_integration_tests::wire_tap::Side;
 use zenoh::Wait;
 
-use super::coop_peer_to_pico::{listening_peer_stating, pico_client, publisher_matching, DECLARED};
-use super::wire_tap::wire_tap;
+use super::coop_peer_to_pico::{
+    listening_peer_stating, pico_client, publisher_matching, relay_in_front_of, DECLARED,
+};
 
 // wz publishes on this leaf; pico subscribes the wildcard below so pico's receive-side
 // literal-keyexpr (id=0 + suffix) resolver and local matcher fire.
@@ -56,8 +59,8 @@ fn wz_tx_fragmented_put_reassembled_by_pico_zsub() {
     let (peer, endpoint) = listening_peer_stating(&format!(
         "transport: {{ link: {{ tx: {{ batch_size: {BATCH_SIZE} }} }} }},"
     ));
-    let tap = wire_tap(&endpoint);
-    let mut pico = pico_client("z_sub", SUB_KEYEXPR, &tap.endpoint(), DECLARED);
+    let (relay, through) = relay_in_front_of(&endpoint, T_MID_FRAGMENT);
+    let mut pico = pico_client("z_sub", SUB_KEYEXPR, &through, DECLARED);
     let publisher = peer
         .declare_publisher(PUBLISH_KEYEXPR)
         .wait()
@@ -76,16 +79,15 @@ fn wz_tx_fragmented_put_reassembled_by_pico_zsub() {
     ) {
         panic!("wz->pico TX-fragmentation interop FAILED.\n{msg}");
     }
-    let sent = tap.toward_client();
+    let lengths = relay.batch_lengths(Side::FromListener);
     assert!(
-        sent.lengths.iter().all(|&length| length <= BATCH_SIZE),
-        "the wz peer wrote a batch over the negotiated {BATCH_SIZE} B: {:?}",
-        sent.lengths
+        lengths.iter().all(|&length| length <= BATCH_SIZE),
+        "the wz peer wrote a batch over the negotiated {BATCH_SIZE} B: {lengths:?}"
     );
+    let fragments = relay.acceptor_to_dialer_count();
     assert!(
-        sent.fragments >= 2,
+        fragments >= 2,
         "the {PAYLOAD_LEN}B Put must leave the wz peer as a multi-chunk FRAGMENT chain at batch \
-         {BATCH_SIZE} (saw {} fragment batches)",
-        sent.fragments
+         {BATCH_SIZE} (saw {fragments} fragment batches)"
     );
 }

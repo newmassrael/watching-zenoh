@@ -21,8 +21,8 @@
 //! `vendor/zenoh-pico/src/transport/unicast/transport.c`). The wz peer states 64, pico's default
 //! is 2048, so the negotiated batch is 64 and any Put over it leaves pico as a fragment chain.
 //! wz's read is not bounded by the negotiated batch (an unfragmented frame would be received as
-//! well), so the delivery alone does not prove pico fragmented: the link runs through a wire tap
-//! (`wire_tap`), and each case holds what pico sent: every batch at most 64 bytes, and at least
+//! well), so the delivery alone does not prove pico fragmented: the link runs through a counting relay
+//! (`spawn_counting_relay`), and each case holds what pico sent: every batch at most 64 bytes, and at least
 //! two of them FRAGMENT messages. Both cases assert a byte-exact payload and exactly one
 //! delivery.
 //!
@@ -38,10 +38,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use wz_codecs::wire_const::T_MID_FRAGMENT;
+use wz_integration_tests::wire_tap::Side;
 use zenoh::Wait;
 
-use super::coop_peer_to_pico::{listening_peer_stating, pico_client_with};
-use super::wire_tap::{wire_tap, Batches};
+use super::coop_peer_to_pico::{listening_peer_stating, pico_client_with, relay_in_front_of};
 
 const KEYEXPR: &str = "demo/frag";
 /// The batch the peer states, below pico's 2048, so it is the one the link negotiates.
@@ -68,7 +69,10 @@ fn shell_safe_payload(len: usize) -> String {
 
 /// What one pico `z_put` against the wz peer delivered, and what pico sent on the wire.
 struct InteropOutcome {
-    sent: Batches,
+    /// The length of each batch pico wrote.
+    lengths: Vec<usize>,
+    /// How many of them open with a FRAGMENT message.
+    fragments: usize,
     deliveries: usize,
     byte_exact: bool,
 }
@@ -81,7 +85,7 @@ fn wz_acceptor_reassembles_pico_fragmented_put() {
     let payload = shell_safe_payload(200);
     let o = run_pico_put_against_wz_peer(&payload);
 
-    assert_pico_fragmented(&o.sent, 200);
+    assert_pico_fragmented(&o, 200);
     assert!(
         o.byte_exact,
         "the reassembled payload matches byte-for-byte"
@@ -98,7 +102,7 @@ fn wz_acceptor_accepts_pico_put_over_legacy_256_bound() {
     let payload = shell_safe_payload(257);
     let o = run_pico_put_against_wz_peer(&payload);
 
-    assert_pico_fragmented(&o.sent, 257);
+    assert_pico_fragmented(&o, 257);
     assert!(
         o.byte_exact,
         "the 257B payload (over the legacy 256B bound) is delivered byte-exact"
@@ -111,7 +115,7 @@ fn wz_acceptor_accepts_pico_put_over_legacy_256_bound() {
 
 /// pico sent no batch over the negotiated size, and its Put of `len` bytes as a chain of at
 /// least two FRAGMENT messages.
-fn assert_pico_fragmented(sent: &Batches, len: usize) {
+fn assert_pico_fragmented(sent: &InteropOutcome, len: usize) {
     assert!(
         sent.lengths.iter().all(|&length| length <= BATCH_SIZE),
         "pico wrote a batch over the negotiated {BATCH_SIZE} B: {:?}",
@@ -131,7 +135,7 @@ fn run_pico_put_against_wz_peer(payload: &str) -> InteropOutcome {
     let (peer, endpoint) = listening_peer_stating(&format!(
         "transport: {{ link: {{ tx: {{ batch_size: {BATCH_SIZE} }} }} }},"
     ));
-    let tap = wire_tap(&endpoint);
+    let (relay, through) = relay_in_front_of(&endpoint, T_MID_FRAGMENT);
     let deliveries = Arc::new(AtomicUsize::new(0));
     let byte_exact = Arc::new(AtomicBool::new(true));
     let _subscriber = {
@@ -150,7 +154,7 @@ fn run_pico_put_against_wz_peer(payload: &str) -> InteropOutcome {
             .wait()
             .expect("the wz peer declares its subscriber")
     };
-    let mut pico = pico_client_with("z_put", KEYEXPR, &tap.endpoint(), &["-v", payload], PUTTING);
+    let mut pico = pico_client_with("z_put", KEYEXPR, &through, &["-v", payload], PUTTING);
     let until = Instant::now() + STALL;
     while deliveries.load(Ordering::SeqCst) == 0 {
         assert!(
@@ -164,7 +168,8 @@ fn run_pico_put_against_wz_peer(payload: &str) -> InteropOutcome {
         "pico z_put did not exit after its one Put"
     );
     InteropOutcome {
-        sent: tap.toward_peer(),
+        lengths: relay.batch_lengths(Side::FromDialer),
+        fragments: relay.dialer_to_acceptor_count(),
         deliveries: deliveries.load(Ordering::SeqCst),
         byte_exact: byte_exact.load(Ordering::SeqCst),
     }
