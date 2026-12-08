@@ -1274,6 +1274,18 @@ fn check(cx: &Context, guard: f64) -> Report {
         }
         None => Keys::default(),
     };
+    // Said before the runs, as each run's line is as it ends, so a run cut short still says what
+    // it spared and why the rest run.
+    for (path, key) in &keys.key {
+        if let Key::Unkeyed(why) = key {
+            eprintln!("python-selftest-determinism: no key, runs every time: {path}: {why}");
+        }
+    }
+    eprintln!(
+        "python-selftest-determinism: {} member(s), {} judged by a receipt at their digest",
+        paths.len(),
+        keys.inherited.len()
+    );
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
     let runner = host_runner(cx, cx.root());
