@@ -1590,8 +1590,8 @@ required-features = ["os-host", "peer", "multi-thread"]
 name = "query_reply_heap"
 required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
 
-# What a client's put to the peer it dials allocates once both sessions opened: nothing. An
-# executable of its own because its `#[global_allocator]` counts every allocation of the puts.
+# What a client's put to the peer it dials allocates from its open on: nothing. An executable of
+# its own because its own `malloc` and kin stand in front of the C library's for the process.
 [[test]]
 name = "client_put_heap"
 required-features = ["os-host", "peer", "multi-thread"]
