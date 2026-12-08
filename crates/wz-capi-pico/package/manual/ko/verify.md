@@ -12,8 +12,8 @@
 
 ## 릴리스 내려받기
 
-라이브러리 릴리스(`v<version>` 태그)는 패키지 넷을 담습니다. 다중 스레드 빌드와 단일 스레드 빌드(이름의 `host-peer-ext-admin`
+라이브러리 릴리스(`v<version>` 태그)는 패키지 네 개를 담습니다. 다중 스레드 빌드와 단일 스레드 빌드(이름의 `host-peer-ext-admin`
 과 `host-peer-ext-admin-st`) 각각의 x64 와 x86 이며, 각각 Rust 표준 라이브러리 없는 단일 라이브러리(이름의
-`-nostd`)입니다. GitHub 릴리스의 자산으로, zip 마다 `.zip.sha256` 이 있고 넷을 이름으로 대는 `SHA256SUMS`
+`-nostd`)입니다. GitHub 릴리스의 자산으로, zip 마다 `.zip.sha256` 이 있고 네 패키지를 이름으로 대는 `SHA256SUMS`
 하나가 있습니다. 내려받은 디렉터리에서 `sha256sum -c SHA256SUMS`(또는 zip 의 `Get-FileHash -Algorithm
 SHA256` 을 그 줄과 비교)로 내려받은 것이 그 zip 인지 검사합니다.

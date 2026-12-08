@@ -15,7 +15,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 
 - `ZENOH_WINDOWS` 는 zenoh-pico 자체 Windows 빌드처럼 zenoh-pico 의 Windows 플랫폼 헤더를 고릅니다.
 - MSVC 의 `cl` 로 컴파일합니다. zenoh-pico 의 Windows 헤더는 인라인 함수 이름으로 `__asm__` 을 쓰는데,
-  GNU 모드 컴파일러는 이를 키워드로 읽습니다. 패키지 자체 시험은 모든 예제를 `cl` 로 컴파일합니다.
+  GNU 모드 컴파일러에서는 이 이름이 키워드입니다. 패키지 자체 시험은 모든 예제를 `cl` 로 컴파일합니다.
 - `zext_*` 확장 함수를 부르는 프로그램은 `zenoh-pico.h` 다음에 `zext.h` 를 포함합니다. 포함하지 않는
   프로그램은 zenoh-pico 로 그대로 옮길 수 있습니다.
 
@@ -36,7 +36,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 
 DLL 파일 이름의 `-1` 은 라이브러리 ABI 의 주 버전입니다. 이 패키지로 빌드한 프로그램은 같은 주 버전이면서
 리비전이 패키지의 것과 같거나 더 나중인 라이브러리 위에서 실행됩니다. 다른 주 버전의 라이브러리는 파일 이름이
-다르므로 둘을 나란히 설치할 수 있고, 프로그램이 엉뚱한 것을 적재하는 일은 없습니다. 가져오기 라이브러리는
+다르므로 두 라이브러리를 나란히 설치할 수 있고, 프로그램이 엉뚱한 것을 적재하는 일은 없습니다. 가져오기 라이브러리는
 주 버전 없는 이름(`wz_capi_pico.lib`)을 유지하고 DLL 의 전체 이름을 기록하므로, 프로그램은 주 버전과
 상관없이 같은 방식으로 링크합니다. 프로그램이 어느 라이브러리 위에서 실행되는지 아는 법은
 [프로그램이 실행되는 라이브러리 확인](compatibility.md)에 있습니다.
