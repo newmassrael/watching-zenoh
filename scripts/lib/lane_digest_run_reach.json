@@ -1,5 +1,5 @@
 {
- "about": "What a run of a python script reaches, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text and the options a call site gives (null: the whole script, as an importer's run reads it), the reader must give the case's options (whether its modes are read) and the paths that run names.",
+ "about": "What a python script's runs reach, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it) or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
  "cases": [
   {
    "case": "a run given an option whose branch surely returns reaches nothing after it",
@@ -146,6 +146,28 @@
     "docs/used.md"
    ],
    "text": "import functools\nimport sys\n\nHOOKS = []\n\n\ndef register(fn):\n    HOOKS.append(fn)\n    return fn\n\n\n@register\ndef hook():\n    print(\"docs/hook.md\")\n\n\n@functools.lru_cache(maxsize=None)\ndef cached():\n    print(\"docs/cached.md\")\n\n\nclass Table:\n    PATH = \"docs/class.md\"\n\n    def method(self):\n        print(\"docs/method.md\")\n\n\ndef used():\n    print(\"docs/used.md\")\n\n\ndef unused():\n    print(\"docs/unused.md\")\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        used()\n        getattr(__import__(__name__), 'unused')()\n"
+  },
+  {
+   "case": "a script run with an option and without it reads the branch each run takes",
+   "given": null,
+   "options": true,
+   "reads": [
+    "docs/other.md",
+    "docs/self.md"
+   ],
+   "sites": "python3 scripts/lib/x.py\npython3 scripts/lib/x.py --selftest\n",
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "two runs that each pass one option read each option's branch, and not past both",
+   "given": null,
+   "options": true,
+   "reads": [
+    "docs/check.md",
+    "docs/self.md"
+   ],
+   "sites": "python3 scripts/lib/x.py --check\npython3 scripts/lib/x.py --selftest\n",
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef check():\n    print(\"docs/check.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    ap.add_argument(\"--check\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    if args.check:\n        return check()\n    print(\"docs/usage.md\")\n    return 2\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n"
   }
  ]
 }

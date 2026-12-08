@@ -148,7 +148,8 @@ whole, the script read by a command), or a directory or a glob the lane reads ho
 
 What a python script reads is read from its code. When a shell line runs it with options it spells,
 and the script parses its command line once with argparse, the body of an `if args.<flag>:` whose
-`store_true` option no such line passes is left out (`call_modes`, `py_options`, `_py_reached`):
+`store_true` option no such line passes is left out (`call_modes`, `py_options`, `_py_reached`),
+each place a line runs it read as a run of its own (`python_runs_refs`):
 every lane's `run_layer` runs `lane_decline_read.py --read`, and only Layer C0 runs its `--audit`,
 which reads the whole dispatch script. A call site that may pass more than its words show (a variable
 where an option could stand, the script named outside a command), a script spawned by another, or
@@ -1590,6 +1591,28 @@ def python_refs(text: str, given: frozenset[str] | None = None,
                       _refs_doc, _refs_of)
 
 
+def python_runs_refs(text: str, runs: frozenset[frozenset[str]] | None,
+                     used: frozenset[str] | None = None) -> PyRefs | None:
+    """What the runs `runs` of a python text name together (`call_modes`), each read alone by
+    `python_refs`: the whole text when `runs` is None or none, and the module imported when
+    `used` is given. Lists keep each item once, in the order the runs give them first."""
+    if used is not None or not runs:
+        return python_refs(text, None, used)
+    got = [python_refs(text, run) for run in sorted(runs, key=sorted)]
+    if len(got) == 1 or any(refs is None for refs in got):
+        return got[0] if len(got) == 1 else None
+    uses: dict[str, frozenset[str] | None] = {}
+    for refs in got:
+        for mod, names in refs.uses.items():
+            before = uses.get(mod, frozenset())
+            uses[mod] = None if names is None or before is None else before | names
+    return PyRefs(list(dict.fromkeys(m for refs in got for m in refs.imports)),
+                  list(dict.fromkeys(f for refs in got for f in refs.found)),
+                  list(dict.fromkeys(c for refs in got for c in refs.cargo)),
+                  any(refs.runs_lane for refs in got), uses,
+                  tuple(dict.fromkeys(e for refs in got for e in refs.environ)))
+
+
 def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[str] | None) -> PyRefs | None:
     parsed = _py_text(text)
     if parsed is None:
@@ -2132,17 +2155,18 @@ def _site_words(rest: str) -> list[str]:
     return words
 
 
-def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] | None:
-    """The dests of the `store_true` options of the python script `path` that the lines of a shell
-    text running it pass. None, every mode, when the script's options cannot be read (`opts` None),
+def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozenset[str]] | None:
+    """The runs of the python script `path` that the lines of a shell text make: for each place a
+    line runs it, the dests of the `store_true` options it passes there. Each run is read alone
+    (`python_runs_refs`): one run's options do not hold in another's. None, every mode, when the
+    script's options cannot be read (`opts` None),
     when no line runs it, or when a line may pass more than its words show: a word the shell computes
     where an option could stand, a cluster of short options, the script named anywhere but after its
     interpreter or at the start of a command (an assignment, a loop's list)."""
     if opts is None:
         return None
     site = re.compile(rf"(?<![\w.-]){re.escape(posixpath.basename(path))}(?![\w.-])")
-    given: set[str] = set()
-    found = False
+    runs: set[frozenset[str]] = set()
     for line in executed(text).splitlines():
         for m in site.finditer(line):
             # Back over the rest of the word the name ends (`"$ROOT/scripts/lib/x.py"`).
@@ -2154,7 +2178,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
                 before.pop()
             if not (before and _INTERPRETER.fullmatch(before[-1])) and not _COMMAND_START.search(line[:k]):
                 return None
-            found = True
+            given: set[str] = set()
             # The words after the one the name ends (its closing quote, if any, is part of it).
             words = _site_words(re.sub(r"^[^\s;|&)<>]*", "", line[m.end():]))
             i = 0
@@ -2181,7 +2205,8 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
                 given |= hit
                 if takes and not hit and not eq:
                     i += 1
-    return frozenset(given) if found else None
+            runs.add(frozenset(given))
+    return frozenset(runs) if runs else None
 
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
@@ -2192,24 +2217,24 @@ _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
 
 
 def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-             given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
+             runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file (see
     `_names_in`), once per paths and gitlinks of trees that are commits: `_names_in` reads
     no file's content, and the lanes of a tree, or of a base and a change to its sources, read
     the same texts."""
     commit = getattr(tree, "commit", None)
     if commit is None:
-        return _names_in(text, base, tree, dirs, kind, given, used)
+        return _names_in(text, base, tree, dirs, kind, runs, used)
     if commit not in _NAMED_TREES:
         _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
-    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, given, used)
+    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, runs, used)
     if key not in _NAMED:
-        _NAMED[key] = _names_in(text, base, tree, dirs, kind, given, used)
+        _NAMED[key] = _names_in(text, base, tree, dirs, kind, runs, used)
     return _NAMED[key]
 
 
 def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-              given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
+              runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file.
 
     `kind` "shell": every script it names runs (`bash x.sh`, `source x.sh`, `python3 x.py`) and every
@@ -2217,8 +2242,9 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     code uses, and a script named on a line that starts a program runs; every other path in a
     string of its code is read (one in a docstring or a comment is not). "code": what it imports
     as a "python" text imports, and nothing it reads -- the planner, whose part in a unit is already
-    the unit and the hosted env the spec holds. `given` narrows a "python" or "code" text to the
-    code its call sites' options reach, `used` to the code importing it reaches (`python_refs`).
+    the unit and the hosted env the spec holds. `runs` narrows a "python" or "code" text to the
+    code the runs its call sites make reach (`call_modes`), `used` to the code importing it
+    reaches (`python_runs_refs`).
     A name that follows a backslash in a string is no path (`_escaped`)."""
     scripts: set[str] = set()
     files: set[str] = set()
@@ -2253,7 +2279,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             if not _escaped(body, m.start(1), shell=True):
                 take(m.group(1), True)
         return Named(scripts, files, found_dirs, links, imported)
-    refs = python_refs(text, given, used)
+    refs = python_runs_refs(text, runs, used)
     if refs is None:
         # Not python this reader can parse: read it as a shell text reads, which runs more.
         return names_in(text, base, tree, dirs, "shell")
@@ -3343,10 +3369,10 @@ class _Reach:
         self.gates: dict[str, str | None] = {}
         #: each gate run read, by the gate and whether it runs the selftest alone
         self.gate_runs: set[tuple[str, bool]] = set()
-        # The modes each script has been read in; a call site that adds one reads it again. Keyed
+        # The runs each script has been read in; a call site that adds one reads it again. Keyed
         # by the path and whether it is read as the planner's code, which names no input: a module
         # the planner and a lane's script both import is read for each.
-        self.modes_read: dict[tuple[str, bool], frozenset[str] | None] = {}
+        self.modes_read: dict[tuple[str, bool], frozenset[frozenset[str]] | None] = {}
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
@@ -3382,9 +3408,9 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
-#: `names_in`, its path, the options its call sites pass or None for every mode, the names its
+#: `names_in`, its path, the runs its call sites make (`call_modes`) or None for every mode, the names its
 #: importers use when it is imported and not run, the text whose reading queued this one or "").
-_Reading = tuple[str, str, str, str, "frozenset[str] | None", "frozenset[str] | None", str]
+_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str]
 
 
 def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
@@ -3397,7 +3423,7 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
         reading = (where, parent)
         body = executed(text)
         if kind == "python":
-            refs = python_refs(text, modes, used)
+            refs = python_runs_refs(text, modes, used)
             if refs is None:
                 r.unresolved.append(f"{where} does not parse as python, so what it spawns is unknown")
             else:
@@ -5319,13 +5345,17 @@ def selftest() -> int:
     expect("an argv list's computed words that say how it builds leave the package its constants name",
            how is not None and how.cargo == [("build", ("build", "-p", "core")), ("test", ("test", "-p", "app", "--")),
                                              ("build", None)], how and how.cargo)
-    # Red if a run reaches the code after a statement that surely ends its block, or a branch of a
-    # test of the whole command line whose words it is not given; if a path joined onto a directory
-    # the code made with tempfile names a path of the tree; or if a case that may run anything is
-    # narrowed. The table is the one the Rust port's test reads, so the two readers give one answer.
+    # Red if two call sites' runs are read as one run, if a run reaches the code after a statement
+    # that surely ends its block, or a branch of a test of the whole command line whose words it is
+    # not given; if a path joined onto a directory the code made with tempfile names a path of the
+    # tree; or if a case that may run anything is narrowed. The table is the one the Rust port's test reads, so the two readers give one answer.
     reach = json.loads((_SELF.parent / "lane_digest_run_reach.json").read_text(encoding="utf-8"))
     for case in reach["cases"]:
-        refs = python_refs(case["text"], None if case["given"] is None else frozenset(case["given"]))
+        if "sites" in case:
+            runs = call_modes(case["sites"], "scripts/lib/x.py", py_options(case["text"]))
+            refs = python_runs_refs(case["text"], runs)
+        else:
+            refs = python_refs(case["text"], None if case["given"] is None else frozenset(case["given"]))
         got_reads = None if refs is None else sorted({f for f, _ in refs.found})
         got_options = py_options(case["text"]) is not None
         expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
@@ -5510,9 +5540,13 @@ def selftest() -> int:
            opts is not None and opts.flags == {"--read": "read", "--audit": "audit"} and opts.valued == {"--lane"}, opts)
     where = "scripts/lib/reader.py"
     # Red if a call site's words stop deciding the modes, or a site that may pass more is narrowed.
-    for site, want in (('python3 scripts/lib/reader.py --read --lane "$1"\n', frozenset({"read"})),
-                       ('out="$(python3 -I "$ROOT/scripts/lib/reader.py" --aud 2>&1)"\n', frozenset({"audit"})),
-                       ('scripts/lib/reader.py --lane x\n', frozenset()),
+    # Red if two call sites' options are read as one run's: each site is a run of its own.
+    for site, want in (('python3 scripts/lib/reader.py --read --lane "$1"\n', frozenset({frozenset({"read"})})),
+                       ('out="$(python3 -I "$ROOT/scripts/lib/reader.py" --aud 2>&1)"\n',
+                        frozenset({frozenset({"audit"})})),
+                       ('scripts/lib/reader.py --lane x\n', frozenset({frozenset()})),
+                       ('python3 scripts/lib/reader.py\npython3 scripts/lib/reader.py --read --audit\n',
+                        frozenset({frozenset(), frozenset({"read", "audit"})})),
                        ('python3 scripts/lib/reader.py "$@"\n', None),
                        ('s=scripts/lib/reader.py\npython3 "$s" --audit\n', None),
                        ('python3 scripts/lib/reader.py -ra\n', None),
