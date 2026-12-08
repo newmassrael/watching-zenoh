@@ -4,7 +4,7 @@
 //! `accept-deadline`: a test that spawns an external process never waits forever in `accept()`
 //! for it.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! accept_deadline_lint`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. The population is
 //! `test_sources.under(root, "crates/**/tests")` ([`crate::pylib::test_sources::under`]), read

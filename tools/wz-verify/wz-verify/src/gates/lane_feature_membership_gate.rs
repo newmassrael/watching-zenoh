@@ -5,7 +5,7 @@
 //! `#[ignore]` note declares, every ignored test must be selected by some lane, and every owner a note
 //! names (`Layer <X> runs via`) must be a registered layer that selects the test.
 //!
-//! The gate the pre-push hook and Layer C0s of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! lane_feature_membership_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. run-ci.sh's builds are
 //! read by [`feature_closure::cargo_builds`], its helper calls by [`retarget_test_refs::expand`],

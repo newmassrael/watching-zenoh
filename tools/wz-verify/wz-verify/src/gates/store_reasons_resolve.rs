@@ -4,7 +4,7 @@
 //! `store-reasons`: every anchored upstream claim in an inventory reason of the store still
 //! holds at the pin, in its three forms (anchored, `@ REMOVED` and `@ ABSENT`).
 //!
-//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh store_reasons_resolve`. It is the port of the script of the same name,
 //! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
 //! roots are [`UPSTREAM_ROOTS`] and the checkout [`pinned`], both the anchor gate's port; no

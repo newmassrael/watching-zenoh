@@ -5,7 +5,7 @@
 //! enumeration the census planes walk (`message_lists_with_origin`), so a new owner of a
 //! `MessageList` cannot be censused by nothing.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! message_producer_lint`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. `--selftest` alone runs the
 //! owner/borrower cases; any other argv is the check. Everything it prints goes to stdout.

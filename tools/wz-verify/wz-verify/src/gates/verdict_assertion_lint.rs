@@ -5,7 +5,7 @@
 //! pins the whole list somewhere in the same function, or calls (or is called by) a test-scope
 //! function that does.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! verdict_assertion_lint`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. The masking is the script's
 //! own (comments, string and char literals blanked, a lifetime left alone), kept as it is so that a

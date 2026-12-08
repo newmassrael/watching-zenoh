@@ -4,7 +4,7 @@
 //! `serde-format-surface`: the serialization format's type surface, derived from upstream's
 //! codec and wz's by one parser and compared, five axes, an empty upstream population red.
 //!
-//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh serde_format_surface_gate`. It is the port of the script of the same name,
 //! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
 //! upstream file is read from the pinned checkout the anchor gate resolves ([`cite::pinned`]).

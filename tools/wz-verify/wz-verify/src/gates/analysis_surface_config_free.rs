@@ -4,7 +4,7 @@
 //! `analysis-surface-config-free`: the two analysis surfaces (the command line and the C ABI)
 //! do not reach configuration, derived by four arms (binding, closure, copy, vocabulary).
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! analysis_surface_config_free`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. The surfaces' sources,
 //! their flags and symbols and the `NO_REACH_PATH` table are the parity gate's port

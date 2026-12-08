@@ -4,7 +4,7 @@
 //! `doc-merge`: a module is documented in its own file: a `mod NAME;` whose file opens with
 //! inner docs (`//!`) carries no outer doc (`///`) of its own.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! doc_merge_gate`. It is the port of the script of the same name, whose output it gave byte for
 //! byte; that script is deleted, and the rule is this file's.
 //!

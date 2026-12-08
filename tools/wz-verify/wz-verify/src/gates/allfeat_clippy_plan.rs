@@ -4,7 +4,7 @@
 //! `allfeat-clippy-plan`: the configurations every workspace member is clippied in (Layer
 //! C1bf), and which shard runs each.
 //!
-//! The gate the pre-push hook and Layer C1bf of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C1bf of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! allfeat_clippy_plan`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. The sets and their arguments are
 //! [`crate::gates::doc_feature_sets::clippy_arguments`]'s. It reads its argv by hand: `plan

@@ -4,7 +4,7 @@
 //! `build-evidence`: a build the tree's scripts run must not have its output thrown away, piped
 //! into `grep -q`, or shown only as a `tail`.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! build_evidence_lint`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. With no argument (as `run-ci.sh`
 //! and the push hook run it) it runs its selftest and then holds the tree; with `--selftest`

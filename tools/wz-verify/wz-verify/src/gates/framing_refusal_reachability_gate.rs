@@ -5,7 +5,7 @@
 //! carries a `// REACHED-BY: <test> (<LostCause>)` marker naming a test in the same file that
 //! mentions that cause, and a population of zero is a failure.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! framing_refusal_reachability_gate`. It is the port of the script of the same name, whose output
 //! it gave byte for byte; that script is deleted, and the rule is this file's. No argument is the
 //! check, `--selftest` first is the selftest (mutations of the live source), and any other first

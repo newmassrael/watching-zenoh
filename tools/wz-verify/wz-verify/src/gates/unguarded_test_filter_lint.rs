@@ -4,7 +4,7 @@
 //! `unguarded_test_filter_lint`: a `cargo test` that names a test filter in run-ci.sh must say
 //! how many tests it expected to run.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! unguarded_test_filter_lint`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. The lexer reads the file
 //! character by character as the script's did, so every offset and line agrees.

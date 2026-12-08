@@ -3,7 +3,7 @@
 
 //! `mcast-egress-callers`: who can attach a multicast egress group, and under which feature.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! mcast_egress_callers_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's.
 //!

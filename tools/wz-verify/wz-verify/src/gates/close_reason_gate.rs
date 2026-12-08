@@ -4,7 +4,7 @@
 //! `close-reason`: the discriminants of wz's `CloseReason` are the numbers upstream's `reason`
 //! module gives the same reasons, and zenoh-pico's `_Z_CLOSE_*` defines agree with upstream.
 //!
-//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh close_reason_gate`. It is the port of the script of the same name, whose
 //! output it gave byte for byte; that script is deleted, and the rule is this file's. The pinned
 //! checkout is [`pinned`]'s, the anchor gate's resolver, as the script delegated to it. The script

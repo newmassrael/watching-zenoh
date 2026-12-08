@@ -4,7 +4,7 @@
 //! `barrier-needle`: an e2e barrier must not wait on a string that no producer in the tree can
 //! print.
 //!
-//! The gate the pre-push hook and Layer C0s of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! barrier_needle_gate`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. Exit codes: 0 green, 1 a finding,
 //! 2 the gate cannot see its subject (and a command line other than `--check` or `--selftest`).

@@ -4,7 +4,7 @@
 //! `verdict-reason lint`: every `VerdictReason` variant arrives with a wire name, a doc comment
 //! and a test that names it.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! verdict_reason_lint`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's.
 //!

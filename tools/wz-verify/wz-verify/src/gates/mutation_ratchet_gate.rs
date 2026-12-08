@@ -4,7 +4,7 @@
 //! `mutation-ratchet`: how much of a change to the code its tests notice, held so that it can
 //! only grow.
 //!
-//! The gate the pre-push hook and Layers C0 and Cmut of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Cmut of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh mutation_ratchet_gate`. It is the port of the script of the same name,
 //! whose output it gave byte for byte; that script is deleted, and the rule is this file's. Layer
 //! Cmut runs cargo-mutants itself and hands its outcomes to `--check` and `--rows`, which read them

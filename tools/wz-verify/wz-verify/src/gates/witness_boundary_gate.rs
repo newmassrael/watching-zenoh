@@ -5,7 +5,7 @@
 //! function, in the module its path says, behind `#[inline(never)]`, so its presence in the
 //! baseline binary is a property of the source and not an optimizer decision.
 //!
-//! The gate the pre-push hook and Layer F of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer F of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! witness_boundary_gate`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. `--selftest` anywhere in the argv
 //! runs the selftest, any other argv the check, as the script read its argv; both print what the

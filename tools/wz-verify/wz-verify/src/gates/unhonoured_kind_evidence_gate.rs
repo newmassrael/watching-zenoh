@@ -5,7 +5,7 @@
 //! carries a verdict of why that naming is not proof wz honours it, and each verdict's anchor
 //! holds; each group of keys wz cannot act on names a thing absent from wz's code.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! unhonoured_kind_evidence_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and
 //! the hook run it with no argument.

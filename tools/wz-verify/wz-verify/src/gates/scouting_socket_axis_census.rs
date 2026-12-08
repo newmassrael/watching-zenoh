@@ -4,7 +4,7 @@
 //! `scouting-socket-axis-census`: which axes of the scouting socket config can move, and which
 //! of those are witnessed end-to-end between two wz nodes.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! scouting_socket_axis_census`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's.
 //!

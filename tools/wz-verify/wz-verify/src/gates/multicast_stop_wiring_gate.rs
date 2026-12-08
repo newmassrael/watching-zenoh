@@ -4,7 +4,7 @@
 //! `multicast-stop-wiring`: a shipped multicast drive loop that runs for the node's life is one
 //! its host can stop, and one that runs again after a lost group.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! multicast_stop_wiring_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. It has no selftest, as the
 //! script had none; the tests here drive each finding over built trees.

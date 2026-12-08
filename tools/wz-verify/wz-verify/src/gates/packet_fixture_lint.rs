@@ -4,7 +4,7 @@
 //! `packet-fixture-lint`: every crate that lays packets by hand names a test that reads the
 //! checksum counters back, and no fixture writes into a checksummed frame without refilling it.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! packet_fixture_lint`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's.
 //!

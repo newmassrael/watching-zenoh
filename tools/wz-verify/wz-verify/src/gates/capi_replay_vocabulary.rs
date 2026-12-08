@@ -3,7 +3,7 @@
 
 //! `capi-replay-vocabulary`: the replay ABI names what `wz-replay` says.
 //!
-//! The gate the pre-push hook and Layer C1cj of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C1cj of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! capi_replay_vocabulary`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's.
 //!

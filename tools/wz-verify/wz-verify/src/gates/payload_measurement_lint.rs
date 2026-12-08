@@ -4,7 +4,7 @@
 //! `payload-measurement lint`: a payload total of `wz-capture` is written only by the door that
 //! can say "unknown".
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! payload_measurement_lint`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. It takes no argument and has
 //! no selftest; the tests here drive each outcome over built trees.

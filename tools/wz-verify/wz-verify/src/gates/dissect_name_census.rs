@@ -3,7 +3,7 @@
 
 //! `dissect_name_census`: the dissect walkers' field names against the generated codecs'.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! dissect_name_census`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. It takes no argparse:
 //! `--selftest` as its first argument runs the selftest, any other first argument is the walker

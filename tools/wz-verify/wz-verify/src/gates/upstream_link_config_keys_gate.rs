@@ -5,7 +5,7 @@
 //! consumes is read by wz or named in its atom's reason, and every socket wz makes reaches the
 //! options seam.
 //!
-//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh upstream_link_config_keys_gate`. It is the port of the script of the same
 //! name, whose output it gave byte for byte; that script is deleted, and the rule is this file's.
 //! The key half reads the pinned upstream checkout ([`cite::pinned`], the anchor gate's resolver)

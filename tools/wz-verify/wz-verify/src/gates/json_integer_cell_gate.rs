@@ -4,7 +4,7 @@
 //! `json-integer-cell`: every JSON cell that takes the integer door is named where a consumer
 //! reads about it -- the integer paragraph of the dissect header and its document's revision row.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! json_integer_cell_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's.
 //!

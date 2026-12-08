@@ -4,7 +4,7 @@
 //! `lane-locality`: a live atom reason that calls a run-ci lane local-only must agree with the
 //! workflow that runs it.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! lane_locality_claim_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. The claims are every
 //! local-only assertion in a live `inventory_entries` reason of the store, with the lanes named

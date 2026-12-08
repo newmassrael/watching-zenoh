@@ -3,7 +3,7 @@
 
 //! `released-port`: a socket's number never outlives the socket while something dials it.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! released_port_gate`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. The population is every
 //! `.local_addr()` in a `.rs` file under `crates/`, read after comments are blanked and literal

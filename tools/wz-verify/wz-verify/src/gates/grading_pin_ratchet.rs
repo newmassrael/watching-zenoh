@@ -4,7 +4,7 @@
 //! `grading-pin-ratchet`: no graded inventory reason of the store still declares the upstream
 //! version the tree has moved off, unless a round re-declared it at the pin.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! grading_pin_ratchet`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and the hook
 //! run it with no argument.

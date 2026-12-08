@@ -5,7 +5,7 @@
 //! and nowhere else; the two doors look for the same warning text, and that text is still the
 //! generator's where its source is checked out.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! sce_codegen_spawn_lint`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's.
 //!

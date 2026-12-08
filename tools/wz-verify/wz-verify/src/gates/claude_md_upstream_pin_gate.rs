@@ -4,7 +4,7 @@
 //! `claude-md-upstream-pin`: `CLAUDE.md` and the Rust constants that hand the pin out state the
 //! upstream version `UPSTREAM_VERSION` holds.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! claude_md_upstream_pin_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. The constant is read
 //! from the census module's Python syntax (`wz_corpus::pyparse`), never by a pattern over its text.

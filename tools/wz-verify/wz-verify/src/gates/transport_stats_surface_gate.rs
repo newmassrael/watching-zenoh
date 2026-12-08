@@ -4,7 +4,7 @@
 //! `transport-stats-surface`: the `transport-stats` counter surface is upstream's, read from
 //! upstream's own `stats_default!` declarations at the pin and from wz's `DirectionReport`.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! transport_stats_surface_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. The pinned checkout is
 //! the one [`upstream_citation_anchor_gate`] resolves, and the pin is the tree's

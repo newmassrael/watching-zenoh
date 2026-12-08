@@ -4,7 +4,7 @@
 //! `coverage-floor`: the line, branch and function coverage of the cooperative engine's crates,
 //! and of the modules a row names, held to a committed floor so that it can only rise.
 //!
-//! The gate the pre-push hook and Layer Vcov of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer Vcov of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! coverage_floor_gate`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. CI runs `--declared` and
 //! `--selftest`; the coverage lane runs `--check` and `--fill` on the export it wrote. The lane's

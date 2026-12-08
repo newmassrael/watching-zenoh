@@ -4,7 +4,7 @@
 //! `negotiated-axis`: every handshake-negotiated axis is asserted somewhere, as a number a
 //! command produces rather than a sentence a reply makes.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! negotiated_axis_witness_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's.
 //!

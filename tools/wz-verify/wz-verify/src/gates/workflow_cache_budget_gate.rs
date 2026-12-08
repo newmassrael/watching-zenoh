@@ -3,7 +3,7 @@
 
 //! `workflow-cache-budget`: every hosted cache key class is declared, owned and budgeted.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! workflow_cache_budget_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
 //! or with `--selftest` alone.

@@ -3,7 +3,7 @@
 
 //! `shard-matrix-binding`: a sharded job's matrix lists exactly the shards its count names.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! shard_matrix_binding`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. The workflow is read with
 //! `wz_corpus::yaml::safe_load`, PyYAML's reading.

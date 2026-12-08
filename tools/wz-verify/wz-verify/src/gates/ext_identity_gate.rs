@@ -5,7 +5,7 @@
 //! non-test read of an extension header's id field in a crate's `src` is classified, and no codec
 //! chain names its entries by the id.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! ext_identity_gate`. It is the port of the script of the same name, whose output it gave byte for
 //! byte; that script is deleted, and the rule is this file's.
 //!

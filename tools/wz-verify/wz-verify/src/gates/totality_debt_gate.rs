@@ -4,7 +4,7 @@
 //! `totality-debt`: the release code of the C ABI library's core crates is total, and what
 //! is not yet total is a register that only shrinks.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! totality_debt_gate`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. Comments are removed as the
 //! script removed them (`rust_comments::strip_comments`), so its line numbers, spans and counts

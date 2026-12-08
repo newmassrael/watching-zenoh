@@ -4,7 +4,7 @@
 //! `narrow-vle`: every narrow VLE read in wz-owned Rust is adjudicated against the upstream codec
 //! that decides whether it refuses or truncates.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! narrow_vle_read_census`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. Each row of [`ADJUDICATED`]
 //! carries, beside its verdict, the reason the upstream codec decides it so: a row is reasoned

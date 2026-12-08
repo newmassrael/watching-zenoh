@@ -4,7 +4,7 @@
 //! `replication-fingerprint-recipe`: the storage-replication configuration fingerprint recipe,
 //! derived from the pinned zenoh source and from wz's own, compared input by input.
 //!
-//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
 //! `scripts/wz-verify.sh replication_fingerprint_recipe_gate`. It is the port of the script of the
 //! same name, whose output it gave byte for byte; that script is deleted, and the rule is this
 //! file's. The pinned checkout is found by [`crate::gates::upstream_citation_anchor_gate::pinned`],

@@ -5,7 +5,7 @@
 //! `timeout-minutes`, hands the margin script exactly `timeout-minutes * 60` seconds, and writes
 //! the start stamp the margin step reads; a population of zero gated jobs fails.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! job_budget_binding`. It is the port of the script of the same name, whose output it gave byte
 //! for byte; that script is deleted, and the rule is this file's. It reads no argument and has no
 //! selftest, so every argv, `--selftest` included, is the check.

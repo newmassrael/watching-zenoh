@@ -5,7 +5,7 @@
 //! test that carries a payload over the heap-free capacity, and the Rust mirror of that capacity
 //! agrees with the codec deployment.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! attachment_capacity_witness_gate`. It is the port of the script of the same name, whose output
 //! it gave byte for byte; that script is deleted, and the rule is this file's. The scanner that
 //! finds a `#[test]` body is the script's (comments and string literals blanked, char literals

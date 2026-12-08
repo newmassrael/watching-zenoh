@@ -4,7 +4,7 @@
 //! `router-interest-qos`: every Interest a router-plane file emits goes through a builder that
 //! stamps `ext_qos`, and the router-plane builder is used by the router plane only.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! router_interest_qos_gate`. It is the port of the script of the same name, whose output it gave
 //! byte for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and the
 //! hook run it with no argument.

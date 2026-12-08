@@ -3,7 +3,7 @@
 
 //! `foreign-query-readiness`: a foreign one-shot query is spawned under a bounded retry.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! foreign_query_readiness_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's. It runs its selftest
 //! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else they

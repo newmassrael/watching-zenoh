@@ -4,7 +4,7 @@
 //! `workspace-exclude-lane`: every member Layer C1 excludes from `cargo test --workspace` is
 //! tested by another lane, and is a member.
 //!
-//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! workspace_exclude_lane_gate`. It is the port of the script of the same name, whose output it
 //! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
