@@ -223,6 +223,21 @@ estimates over the bodies named in section 2.
    the one lock; the endpoint kept in one form (H7's residue). It is last because its api share
    rests on A5 and S3c, which are U's own S3 steps, and its client share is the smallest per file.
 
+   Read against main `495fc4b2d2` (2026-12-08), two of the three stand already and close here.
+   One plan: every ABI reads a document by one reading, `OpenPlan::resolve`
+   (`wz-capi-c/src/session.rs` @ `let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;`,
+   `wz-zenoh/src/api/session/coop_engine.rs` @ `OpenPlan::resolve_under::<ZenohCoop>(role, stated,`),
+   and two factories make an engine's config of it, the cooperative engine's
+   (`wz-capi-coop/src/open_plan.rs` @ `pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {`)
+   and the tokio engine's (`wz-capi-core/src/open_plan.rs` @ `impl IntoArguments for OpenPlan {`),
+   which goes with that engine (`tokio-engine-exit.md` T7); no walk is written twice, and the
+   config written field by field (H7's residue) is a diet, not a body to delete. The close: one
+   take ends every face's link, with a Close where the dialect tells peers so
+   (`wz-capi-coop/src/engine.rs` @ `fn end_links(&mut self) {`, its
+   `.end_faces(&mut self.session.faces, tells_peers, drain, |face| {`), S3c's; what the close
+   keeps beside it is its work with no lock held. What is left of P5 is the open's own bodies,
+   read in 4e.
+
 P8's later steps (the walks of `face_table` and `row_pool` as one body) and P4, P6, P7 stay
 this lane's, in the order of section 5.
 
@@ -300,6 +315,54 @@ again (a put held back takes the session no time, a bare put of a row with no wa
 stands across puts); a put a subscriber of the session wants answered `NotPlain` with nothing
 taken (`tests/local.rs`).
 
+
+### 4e. P5's open read to the line (2026-12-08)
+
+Read on main `495fc4b2d2` by `size_ledger_gate.py --explain --bodies --lines`, the client
+(`pico-client-coop-nostd`) and the api twin (`pico-api-coop-nostd`), each byte at the line
+its owner is read from. The lent policy is gone (`wz-capi-coop/build.rs` @ `fn table_policy() -> TablePolicy {`:
+region or on use), so every open of these cases is a region's.
+
+| body | client | api | where its bytes are |
+|---|---:|---:|---|
+| `lend_session` | 2,950 | 4,661 | the tables lent one by one through the arena's lender (`TransportRows::lent_from`, `PlaceRows::lent_from`, the places' `claimed_place`, `TableLender`'s spans and `finish`), then each written at the engine's place |
+| `assemble` | 2,398 | 4,864 | on the api, choosing the region: `OpenRegions::region_of` unrolled over the build's shapes (`arena.rs` @ `for held in self.regions.as_ref() {`: 351 + 271 + 172 + 60 + 51 + 42 B) and `PlanShape::of` (209 B); the rest the config, the links and the parts made at the open |
+| the open's other bodies | 920 | 2,660 | `engine_of` (364, 1,475), `assemble`'s closures (556, 671), on the api `OpenHold`'s drop (302) and a table of the links' cells (212) |
+| `open_links`, `place_link_session` | 2,918 | 10,980 | the dial and the link's session, A5's and S1's, not P5's |
+
+Three walks run at every open over what the build fixed when it was compiled:
+
+1. **The region chosen by comparison.** An api build lays out a region for each shape it opens
+   (the client, the listener, the udp listener of each kind, the group, each under every layout
+   `held-publish-drop` allows: `wz-capi-pico/src/session.rs` @ `const fn preset_layouts(`), five on the
+   twin, and the open compares its config's shape with each in turn. About 1,100 B of the api's
+   `assemble`; nothing on the client, whose one shape is one comparison.
+2. **The tables lent one by one.** The region's plan was laid out by `ArenaRegion::of` when the
+   build was compiled, every table's rows counted, yet the open lends each table again through the
+   lender's bump in the plan's order, each lend with a refusal of its own and the lender's
+   `finish` asked twice. The plan already holds what the lend recomputes; a lend that disagreed
+   with it would be the open's fault, not the config's.
+3. **Two forms in one body.** `lend_session` (425 lines) and `assemble` (826) carry the region's
+   and the on-use form side by side, 64 `cfg`s of `wz_on_use` between them; neither form reads
+   as one body.
+
+The structure that takes them, in steps that each land at a net decrease or at none:
+
+- **P5-3a, one body per form.** `lend_session` becomes the region's lend and the on-use form's
+  count, each a body of its own, `OpenHold` and `assemble` likewise, what both do in shared
+  helpers. 0 B (each build compiles one form); it is what the next steps change in one place.
+- **P5-3b, each table at the place the plan laid out for it.** The region's plan keeps every
+  table's offset beside its rows, laid out by the same `const fn`; the open makes each table over
+  its place in the block, and the lender, its per-table refusals and `finish` leave the region's
+  open: the one refusal left is the block's reservation. Estimate: client -600 to -1,000, api
+  -900 to -1,500 (the lender, `claimed_place`'s refusals and the refusal plumbing of
+  `lend_session`).
+- **P5-3c, the region named by the build, not found.** The build knows which shape each kind of
+  open is (its regions are laid out from the same `const fn` as the shape of a config,
+  `PlanShape::of`), so the open asks the one region of its shape by its place in the build's set
+  and compares that one alone. Estimate: api -700 to -1,000; client 0.
+
+Not P5's: `open_links` and `place_link_session` (A5, S1), and the tokio factory (T7).
 
 ## 5. Order, and the first step
 
