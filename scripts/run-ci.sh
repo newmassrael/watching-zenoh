@@ -5417,6 +5417,53 @@ layer_c0det_python_selftest_determinism() {
     _runci_legs_close
 }
 
+# ─── Layer FM — every model of docs/formal, judged by SCE's judge ──────────
+#
+# The models of docs/formal are wz's promises (docs/formal/README.md). Each manifest
+# (docs/formal/models.json and docs/formal/*/models.json) is judged by the judge of the SCE revision
+# wz pins, `sce-codegen formal models --manifest` (SCE ADR 0146), the binary reached as every other
+# consumer reaches it (`sce_codegen_ensure`): every module and configuration declared, each run
+# answering as declared and a holding run exploring the states it records, each part taken out by a
+# run that fails without it. Exit 1 is a verdict; 15 is "a pinned tool is missing" (`sce-codegen
+# formal install` fetches them), a FAIL where WZ_SCE_ORACLE_REQUIRE=1 and a SKIP elsewhere.
+#
+# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 has the judge
+# fetch TLC and Apalache, each with the Java it runs on, before it judges. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
+# (0 <= K < N) judges the part K+1 of N of each manifest's runs (`--shard`), as each job of the
+# matrix does; every part checks each declaration whole.
+layer_fm_formal_models() {
+    sce_codegen_ensure "Layer FM"
+    case $? in
+        0) ;;
+        2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+        *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
+    esac
+    local bin manifest rc failed=0 shard=()
+    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        "$bin" formal install --tool tlc || return 1
+        "$bin" formal install --tool apalache || return 1
+    fi
+    if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
+        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    for manifest in docs/formal/models.json docs/formal/*/models.json; do
+        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        rc=$?
+        case $rc in
+            0) ;;
+            15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
+                fi ;;
+            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+        esac
+    done
+    return "$failed"
+}
+
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
 #
 # R311y726 (N14) — the behavioural half of the `VerdictReason` discipline, and
@@ -31511,6 +31558,7 @@ run_layer A5 layer_a5_apfull_membership || overall=1
 run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
+run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1

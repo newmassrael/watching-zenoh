@@ -1300,4 +1300,41 @@ S == INSTANCE AppTransportService WITH
         refusedFull <- refusedFull, drainOwed <- AbsDrainOwed, pending <- waiting
 
 Refines == S!Spec
+
+(***************************************************************************)
+(* Mutants. Each is a step that a configuration which must fail puts in    *)
+(* place of one of this module's (TLC's "<-"), declared there "against"    *)
+(* it; no step here reads one.                                             *)
+(***************************************************************************)
+\* For HostTakeClose: next_due hands a close out and leaves it due, so it is handed out again.
+HostTakeCloseKeepsDue(l) ==
+    /\ hostPh = "idle" /\ closeDue[l] /\ MayCall(l)
+    /\ hostPh' = "close" /\ hostL' = l
+    /\ tcalls' = [tcalls EXCEPT ![l] = @ + 1]
+    /\ freed' = [freed EXCEPT ![l] = @ \/ Done(l, m[l], released[l], closeDue[l], drainDue[l],
+                                                 "close", l, tcalls[l] + 1)]
+    /\ UNCHANGED <<m, released, closeDue, drainDue, sending, writables, sinceBegin>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, openCalled, closeCalls, openAns>>
+    /\ UNCHANGED <<wanted, off, offEnd, tk, taken, blocks, owesWritable, spurious, pendingOpen,
+                      blockedAns, writableSince, fatal, handed, read, refusedFull, waitsDrained,
+                      given>>
+    /\ UNCHANGED <<waiting, lent>>
+
+\* For Writable: the counter of writables wraps one past its modulus.
+WritableOverWrap(l) ==
+    /\ Held(l) /\ m[l] # "Closed"
+    /\ owesWritable[l] \/ spurious[l] < MaxSpurious
+    /\ owesWritable' = [owesWritable EXCEPT ![l] = FALSE]
+    /\ spurious' = IF owesWritable[l] THEN spurious ELSE [spurious EXCEPT ![l] = @ + 1]
+    /\ writables' = [writables EXCEPT ![l] = (@ + 1) % (WrapAt + 1)]
+    /\ sinceBegin' = [sinceBegin EXCEPT ![l] = TRUE]
+    /\ writableSince' = [writableSince EXCEPT ![l] = TRUE]
+    /\ m' = IF m[l] = "Blocked" THEN [m EXCEPT ![l] = "Open"] ELSE m
+    /\ UNCHANGED <<released, freed, closeDue, drainDue, sending>>
+    /\ UNCHANGED <<taken, blocks, pendingOpen, blockedAns, fatal>>
+    /\ UNCHANGED <<calls, openOut, closeOut, drainOut, tcalls, openCalled, closeCalls, openAns,
+                      hostPh, hostL, wanted, off, offEnd, tk, handed, read, refusedFull,
+                      waitsDrained, given>>
+    /\ UNCHANGED <<waiting, lent>>
+
 ====
