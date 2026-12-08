@@ -8465,7 +8465,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "threads"))]
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
             // A get the sweep timed out is handed out once the lock is let go of (`SessionServed`).
-            core.sweep_gets(now_us);
+            #[cfg(feature = "query")]
+            core.session.time_out_gets(now_us / 1000);
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
             let written = core.session.matching.written();
@@ -9989,7 +9990,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(test)]
                 core.engine.services.set(core.engine.services.get() + 1);
                 // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
-                core.sweep_gets(now_us);
+                #[cfg(feature = "query")]
+                core.session.time_out_gets(now_us / 1000);
             }
             let moved = if moves_link {
                 #[cfg(test)]

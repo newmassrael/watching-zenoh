@@ -1821,12 +1821,14 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
    what it touches (the table below, read off each body), and goes where that says, not where its
    impl block stands now:
    - a method that touches the session's parts alone and reads no type of this crate goes to
-     wz-session-core, an inherent method of `SessionState` over the parts its bounds name
-     (`free_place`, `members_went`, `sweep_gets`): the logic lies with the data, and the crate
-     still knows nothing of the engine (`wz_config`'s rule that the core hands nothing). Where the
-     engine chose by its own feature, the method chooses by the part's type: `members_went` holds a
-     departure untold where the watchers watch (`FaceReports::WATCHES`, the engine's `connectivity`)
-     and frees the peer's row at once where they cannot;
+     wz-session-core, onto the part that holds what it reads: the logic lies with the data, and
+     the crate still knows nothing of the engine (`wz_config`'s rule that the core hands
+     nothing). `free_place` becomes `FaceTable::first_free_place` and `members_went`
+     `FaceTable::peers_went`, which choose by the type of the reports handed in where the engine
+     chose by its own feature: a departure is held untold where the reports can watch
+     (`FaceReports::WATCHES`, the engine's `connectivity`) and the peer's row freed at once where
+     they cannot; `sweep_gets` becomes `SessionState::time_out_gets`, over the tables the parts
+     name;
    - a method that touches only the session's parts but reads this crate's records or types stays
      here: the wires and facts of a face's record (`up_wire`, `up_wires_on`, `established_wires_at`,
      `answer_wire`, `has_router_peer`), the dispatch (`hand`), the replay's order (`place`,
@@ -1857,7 +1859,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `publish_verdicts` | `engine.rs` | engine: transport, speaks_on_faces, verdicts_at, plans_at, policy; session: app, matching; calls: filters_left_unasked, peers, wanted_here | `Declarations` |
 | `wanted_here` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `passes_ended_links` | `engine.rs` | engine: config | `Ending` |
-| `free_place` | `engine.rs` | session: faces | wz-session-core `SessionState` |
+| `free_place` | `engine.rs` | session: faces | wz-session-core `FaceTable::first_free_place` |
 | `install_key_gates` | `engine.rs` | engine: key_gate; session: app, gets | `Declarations` |
 | `keep_peer_interests` | `engine.rs` | engine: policy; session: app | `Declarations` |
 | `open_ports` | `engine.rs` | engine: port_wake, transport, config, policy; calls: listen_behind, listen_retrying, goes_on_without | `LinkPlan` |
@@ -1902,7 +1904,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `has_router_peer` | `engine.rs` | session: faces | `FaceWires` |
 | `retract_keyexpr` | `engine.rs` | calls: place, retract | `Declarations` |
 | `ask_liveliness_subscriber` | `engine.rs` | session: app; calls: announce | `Declarations` |
-| `members_went` | `engine.rs` | session: faces, watchers | wz-session-core `SessionState` |
+| `members_went` | `engine.rs` | session: faces, watchers | wz-session-core `FaceTable::peers_went` |
 | `upkeep_group` | `engine.rs` | engine: groups, retired_groups, lose_link; session: faces; calls: members_went, rejoin_group_at, join_group, hold_group_room | `Groups` |
 | `ask_filters_of` | `engine.rs` | engine: policy; session: app | `Groups` |
 | `ask_group` | `engine.rs` | engine: groups; session: faces, take_entity_id; calls: ask_liveliness_of, ask_filters_of | `Groups` |
@@ -1939,7 +1941,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `groups_hold_input` | `engine.rs` | engine: groups | `Groups` |
 | `drop_groups` | `engine.rs` | engine: groups | `Ending` |
 | `end_links` | `engine.rs` | engine: links_let_go, groups, retired_groups, config, rooms; session: faces, departed, app, matching; calls: drop_groups | `Ending` |
-| `sweep_gets` | `engine.rs` | session: app | wz-session-core `SessionState` |
+| `sweep_gets` | `engine.rs` | session: app | wz-session-core `SessionState::time_out_gets` |
 | `face_router` | `engine/direct.rs` | engine: policy, face_chains | `FaceWires` |
 | `besides_due` | `engine/faces_added.rs` | engine: besides; session: faces | `AddedFaces` |
 | `besides_pending` | `engine/faces_added.rs` | engine: config, besides; session: faces | `AddedFaces` |
@@ -1994,8 +1996,8 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 - **(3a)** wz-session-core: the parts `Engine` and `Holds` and `SessionState`'s two fields; the coop
   engine names `()` for both, so nothing of it moves. The layout (`repr(C)`) comes with (3c), where
   the engine's half enters the state.
-- **(3b)** the three methods to `SessionState`, and the rest of `Core`'s methods into the extension
-  traits of the table, implemented for `Core`.
+- **(3b)** the three methods to wz-session-core, and the rest of `Core`'s methods into the
+  extension traits of the table, implemented for `Core`.
 - **(3c)** wz-capi-coop: the parts named (`EngineHalf`, `StateHolds`), the traits implemented for the
   state, `Core` deleted, `.session.` taken out of every path.
 

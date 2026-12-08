@@ -346,7 +346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place of the face table no face holds. `None` where every place is held, a departed face's
     /// kept for what it still owes among them.
     fn place_for(&self, id: FaceId) -> Option<HeldFace> {
-        let at = self.free_place()?;
+        let at = self.session.faces.first_free_place()?;
         Some(HeldFace::new(at, id))
     }
 

@@ -199,6 +199,21 @@ impl<P: SessionParts> SessionState<P> {
     pub fn next_get_deadline_ms(&self) -> Option<u64> {
         self.tables().next_get_deadline()
     }
+
+    /// End the session's gets whose deadline passed by `now_ms`, each timed out where it stands,
+    /// its callback owed a timeout after what it held. The tables keep a due time at or before the
+    /// earliest deadline of a standing get, read with no walk, so a call no get is due at walks
+    /// none; a walk runs to its end, where the tables settle the due time on the gets still
+    /// standing.
+    pub fn time_out_gets(&mut self, now_ms: u64) {
+        let tables = self.tables_mut();
+        if tables.next_get_deadline().is_some_and(|due| due <= now_ms) {
+            let mut cursor = 0;
+            while let Some(get) = tables.next_expired_get(now_ms, &mut cursor) {
+                tables.time_out_get(get);
+            }
+        }
+    }
 }
 
 /// The request ids of a session's gets of its own queryables, counted apart from the ids its links
@@ -281,18 +296,48 @@ mod tests {
         type Published<Row> = crate::session_tables::Unpublished;
     }
 
-    type Tables = SessionTables<NoCallbacks, Built>;
+    /// Rows that hold no callback, whose tables keep the session's gets.
+    enum GetCallbacks {}
 
-    /// The parts of an engine whose application's half is its tables alone, which builds no
-    /// face's set, reports its faces to `$watchers` and keeps no other part.
+    impl RowCallbacks for GetCallbacks {
+        type Subscriber = ();
+        type Queryable = ();
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = Absent;
+        type LivelinessPresence = Absent;
+        type FilterPresence = Absent;
+        type GetPresence = crate::session_tables::Present;
+        type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
+    }
+
+    /// Tables a test's state is opened with: of no rows, of the build's policy.
+    trait BuiltApp {
+        fn built() -> Self;
+    }
+
+    impl<F: RowCallbacks> BuiltApp for SessionTables<F, Built> {
+        fn built() -> Self {
+            crate::built_tables::of_build::<F>()
+        }
+    }
+
+    /// The parts of an engine whose application's half is its tables alone, of rows that hold
+    /// `$calls` (none where unnamed), which builds no face's set, reports its faces to `$watchers`
+    /// and keeps no other part.
     macro_rules! tables_only {
         ($name:ident, $watchers:ty) => {
+            tables_only!($name, $watchers, NoCallbacks);
+        };
+        ($name:ident, $watchers:ty, $calls:ty) => {
             enum $name {}
 
             impl SessionParts for $name {
                 type Engine = ();
-                type App = Tables;
-                type Callbacks = NoCallbacks;
+                type App = SessionTables<$calls, Built>;
+                type Callbacks = $calls;
                 type Storage = Built;
                 type Keys = KeySpace;
                 type Watchers = $watchers;
@@ -307,11 +352,13 @@ mod tests {
                 type LocalRequests = LocalRequests;
                 type Holds = ();
 
-                fn tables(app: &Tables) -> &Tables {
+                fn tables(app: &SessionTables<$calls, Built>) -> &SessionTables<$calls, Built> {
                     app
                 }
 
-                fn tables_mut(app: &mut Tables) -> &mut Tables {
+                fn tables_mut(
+                    app: &mut SessionTables<$calls, Built>,
+                ) -> &mut SessionTables<$calls, Built> {
                     app
                 }
             }
@@ -319,6 +366,7 @@ mod tests {
     }
 
     tables_only!(Unwatched, ());
+    tables_only!(WithGets, (), GetCallbacks);
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
     tables_only!(Watched, WatchedPlane);
 
@@ -392,7 +440,6 @@ mod tests {
     where
         P: SessionParts<
             Engine = (),
-            App = Tables,
             Departed = (),
             Faces = (),
             DeclWatches = (),
@@ -405,11 +452,12 @@ mod tests {
             LocalRequests = LocalRequests,
             Holds = (),
         >,
+        P::App: BuiltApp,
         P::Watchers: Default,
     {
         SessionState {
             engine: (),
-            app: crate::built_tables::of_build::<NoCallbacks>(),
+            app: <P::App as BuiltApp>::built(),
             departed: (),
             faces: (),
             watchers: Default::default(),
@@ -438,6 +486,50 @@ mod tests {
             state.next_get_deadline_ms(),
             state.tables().next_get_deadline(),
             "read off the tables"
+        );
+    }
+
+    /// The gets whose deadline passed are timed out where they stand, and only those: a get due
+    /// later stands on, and the tables' due time moves past the get that timed out. A call before
+    /// any deadline ends none. Turned red by a call that ends a get not yet due, or leaves a due one
+    /// standing (`SessionState::time_out_gets`).
+    #[test]
+    fn the_gets_past_their_deadline_time_out_and_the_others_stand() {
+        use crate::query_mode::ConsolidationMode;
+        use crate::reply_acceptance::ReplyAcceptance;
+        use crate::reply_sink::DeadlineTold;
+        use crate::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle};
+        let ask = |deadline| PendingGetAsk {
+            kind: GetKind::Query,
+            accept: ReplyAcceptance::Any,
+            mode: ConsolidationMode::None,
+            legs: 1,
+            deadline,
+            told: DeadlineTold::Reply,
+        };
+        let end = |state: &SessionState<WithGets>, get: PendingGetHandle| {
+            state.tables().kept_pending_get(get).map(|row| row.end())
+        };
+        let mut state = new_state::<WithGets>();
+        let early = state.tables_mut().begin_get(ask(50), ()).unwrap().handle;
+        let late = state.tables_mut().begin_get(ask(100), ()).unwrap().handle;
+        state.time_out_gets(40);
+        assert_eq!(
+            (end(&state, early), end(&state, late)),
+            (Some(GetEnd::Standing), Some(GetEnd::Standing)),
+            "no deadline passed"
+        );
+        state.time_out_gets(60);
+        assert_eq!(end(&state, early), Some(GetEnd::TimedOut));
+        assert_eq!(
+            end(&state, late),
+            Some(GetEnd::Standing),
+            "a get due later stands"
+        );
+        assert_eq!(
+            state.next_get_deadline_ms(),
+            Some(100),
+            "the due time moved past the get that timed out"
         );
     }
 

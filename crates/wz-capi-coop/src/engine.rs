@@ -9653,15 +9653,6 @@ const GROUP_PLACE: usize = group::FIRST_GROUP_PLACE;
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Core<L, C, Abi>
 {
-    /// The first place past the dial role's no face holds a row at, where the next face taken
-    /// beside it goes (a group's place is its row's, `group::group_place`): none where every place
-    /// is held, and none in a table of the dial role's face alone.
-    #[cfg(feature = "listen")]
-    fn free_place(&self) -> Option<usize> {
-        let faces = &self.session.faces;
-        (1..faces.places()).find(|at| faces.kind(*at).is_none())
-    }
-
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
     /// key it declares and a local declaration are judged, and on the replies of its own
     /// queryables; each face is given it as its link comes up (`Self::link_tables`). Before the
@@ -10793,26 +10784,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.announce(DeclaredRow::of(handle), None, legs);
     }
 
-    /// Each member of the group whose face lies at place `at` went with the group's session, which
-    /// ended: its departure held untold, as a member's that left alone is, its row kept until that
-    /// is told. A member that went before is not told again.
-    #[cfg(feature = "group")]
-    fn members_went(&mut self, at: usize) {
-        let faces = &mut self.session.faces;
-        loop {
-            let Some(id) = faces.peers_of(at).next().map(|(id, _)| id) else {
-                break;
-            };
-            #[cfg(feature = "connectivity")]
-            let went = faces.depart_peer(at, id, &self.session.watchers);
-            #[cfg(not(feature = "connectivity"))]
-            let went = faces.drop_peer(at, id);
-            if !went {
-                break;
-            }
-        }
-    }
-
     /// Move the group whose row lies at place `at` on, at `now_us`, a reading of the session's
     /// clock; a place no group stands at is passed over. A group whose session ended on its own
     /// (its link was lost) takes with it what its members declared and the gets asked of them, as
@@ -10849,7 +10820,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "resource-snapshot")]
             self.engine.retired_groups.retire(&group.ended_reading());
             self.engine.lose_link(&mut self.session, id);
-            self.members_went(face.at());
+            // Each member went with the group's session, as a member's that left alone does.
+            self.session
+                .faces
+                .peers_went(face.at(), &self.session.watchers);
             let redialled = redial_ms
                 .filter(|_| rejoins && outcome.warrants_rejoin())
                 .map(again_at);
@@ -19996,33 +19970,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         call.hand(sample);
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
-    /// End the gets whose deadline passed by `now_us`: a get whose deadline has passed ends with
-    /// zenoh's timeout reply and its Final, at the step's bookkeeping, because the entries are the
-    /// registry's.
-    fn sweep_gets(&mut self, now_us: u64) {
-        #[cfg(feature = "query")]
-        {
-            let now_ms = now_us / 1000;
-            let tables = tables_mut(&mut self.session.app);
-            // The tables keep a due time at or before the earliest deadline of a standing get, read
-            // with no walk, so a step no get is due at walks none; a get due ends in place, timed
-            // out, and the delivery after the hold hands out what it held and its timeout. The walk
-            // runs to its end, where the tables settle the due time on the gets still standing.
-            if tables.next_get_deadline().is_some_and(|due| due <= now_ms) {
-                let mut cursor = 0;
-                while let Some(get) = tables.next_expired_get(now_ms, &mut cursor) {
-                    tables.time_out_get(get);
-                }
-            }
-        }
-        #[cfg(not(feature = "query"))]
-        let _ = now_us;
     }
 }
 

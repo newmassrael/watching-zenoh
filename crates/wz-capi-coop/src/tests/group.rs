@@ -2451,7 +2451,7 @@ mod watched {
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
-    /// group's session that tells its members nothing (`Core::members_went` not called), whose
+    /// group's session that tells its members nothing (`FaceTable::peers_went` not called), whose
     /// standing member is then never told gone and is listed twice once it comes back, or one that
     /// tells a member gone again whose departure was told.
     #[test]
