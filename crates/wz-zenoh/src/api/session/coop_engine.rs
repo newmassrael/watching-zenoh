@@ -2771,6 +2771,33 @@ mod tests {
         );
     }
 
+    /// A client whose lookup found no node fails in upstream's word for it, where a dial that
+    /// reached none of the endpoints it was told keeps upstream's words for that (the CONTROL).
+    /// Turned red by the lookup's refusal left to the dial's arm or to the engine's own words.
+    #[test]
+    fn a_lookup_that_found_no_node_fails_in_upstreams_word() {
+        use super::{open_error, OpenScope};
+        use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
+        let unreachable =
+            |why| super::OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Dial(0), why));
+        let scope = |dialled: Option<&str>| OpenScope {
+            dialled: dialled.map(str::to_owned),
+            listen: Vec::new(),
+            listen_deadline: false,
+        };
+        let reached_none = open_error(
+            unreachable(Refusal::NoAnswerInTime),
+            scope(Some("[tcp/10.0.0.1:7447]")),
+        )
+        .to_string();
+        assert!(
+            reached_none.starts_with("Unable to connect to any of [tcp/10.0.0.1:7447]"),
+            "CONTROL: {reached_none}"
+        );
+        let found_none = open_error(unreachable(Refusal::NoNodeFound), scope(None)).to_string();
+        assert!(found_none.starts_with("timeout"), "{found_none}");
+    }
+
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
     /// session, and the peer is listed among the session's transports. Turned red by an engine
     /// that reports no locator (the provided empty answer), a locator still naming port 0, or
