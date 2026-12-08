@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `atom_test_graph`: the derived join of an atom's own code and the tests that name it
-//! (Layer A3).
+//! `atom_test_graph`: the derived join of an atom's own code and the tests that name it (Layer A3).
 //!
-//! The port of `scripts/lib/atom_test_graph.py`, whose header states the three arms: ARM 1
-//! (the symbols a feature's cfg sites gate, a feature owning a site only when it is NECESSARY to
-//! it), ARM 2 (the identifiers an executing test region names) and ARM 3 (the public API of an
-//! in-tree crate only that feature pulls). Run, the script is its self-check and nothing else; the
-//! gates that import it (`depth_axis_census`) call [`graph`].
+//! The derivation the ports that grade an atom's tests read ([`graph`]). It is the port of the
+//! script of the same name, whose output it gave byte for byte, and the rule is this file's; the
+//! script stays, with its self-check, for the modules that import it until they are ported:
+//! `scripts/audit-catalog-status.sh` (Layer A3), which runs its self-check and its derivation,
+//! `lib/depth_axis_census.py` and `lib/token_plane_parity_gate.py`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An atom's code is joined to the tests that name it in three arms: ARM 1, the symbols a feature's
+//! cfg sites gate, a feature owning a site only when it is NECESSARY to it; ARM 2, the identifiers
+//! an executing test region names; ARM 3, the public API of an in-tree crate only that feature
+//! pulls. Run, the gate is its self-check and nothing else.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files under `crates/` (tracked, a staged addition
 //!    included), where the script walks the disk (`os.walk`); both leave out every directory named
@@ -37,8 +43,16 @@ use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, SourceFile, Tracer};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::rust_comments::strip_comments;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// feature -> the symbols (or crate directories) credited to it.
 pub type Owned = BTreeMap<String, BTreeSet<String>>;
@@ -1446,6 +1460,14 @@ impl Gate for AtomTestGraph {
         Origin::Script("scripts/lib/atom_test_graph.py")
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
     /// The script is its self-check and nothing else.
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
@@ -1491,6 +1513,12 @@ impl Gate for AtomTestGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "atom_test_graph");
+    }
 
     #[test]
     fn atom_test_graph_fixtures_hold() {

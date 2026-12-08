@@ -10607,7 +10607,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// against the same ceiling there. Naming it at all is what makes
     /// `WZ_RUNTIME` able to pace a running node -- an unnamed production spawn
     /// lands on whichever runtime is ambient, which is the defect
-    /// `subsystem_spawn_gate.py` exists to stop coming back.
+    /// the gate `subsystem_spawn_gate` exists to stop coming back.
     #[cfg(feature = "liveliness-get")]
     pub fn spawn_liveliness_get_reaper(&self, timeout_ms: u64) -> tokio::task::JoinHandle<()>
     where

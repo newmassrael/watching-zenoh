@@ -3440,9 +3440,9 @@ layer_c0_test_discipline() {
     _runci_leg runci_leg_ledger_gate --after runci_leg_ledger_gate.selftest -- bash scripts/wz-verify.sh runci_leg_ledger_gate --check
     # Every script under scripts/ is run by a lane, selftested by one, imported by a script that
     # is, or declared with the reason no lane runs it and the owner action that does
-    # (scripts/lib/script_exercise_census.py). A tool no lane ran rotted for a day unseen.
-    _runci_leg script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --selftest
-    _runci_leg script_exercise_census --after script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --check
+    # (scripts/wz-verify.sh script_exercise_census). A tool no lane ran rotted for a day unseen.
+    _runci_leg script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --selftest
+    _runci_leg script_exercise_census --after script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --check
     # The selftests of the tools that census found run by hand, by a hook or by another tool and
     # by no lane: each drives its rules on synthetic input, a text read with no build. The
     # message catalog's selftest ends by checking the fixture's tables are current.
@@ -3466,7 +3466,7 @@ layer_c0_test_discipline() {
     _runci_leg retarget_test_refs.selftest -- python3 scripts/lib/retarget_test_refs.py --selftest
     _runci_leg wz_node.selftest -- python3 scripts/lib/wz_node.py --selftest
     _runci_leg wz_key_set.selftest -- python3 scripts/lib/wz_key_set.py --selftest
-    _runci_leg atomic_ledger -- python3 scripts/lib/atomic_ledger.py --check
+    _runci_leg atomic_ledger -- bash scripts/wz-verify.sh atomic_ledger --check
     _runci_leg allfeat_clippy_plan -- bash scripts/wz-verify.sh allfeat_clippy_plan --check
     _runci_leg capture_anonymise.corpus --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/corpus
     _runci_leg capture_anonymise.upstream --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/upstream
@@ -3760,8 +3760,8 @@ layer_c0_test_discipline() {
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
-    _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
-    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
+    _runci_leg hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate --selftest
+    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate
     # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
     # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
     # true conflict), and the history's own where the clone holds it.
@@ -3958,8 +3958,8 @@ layer_c0_test_discipline() {
     # Population DERIVED from the code (those seed rules plus the transitive
     # importers), deferrals carry a measured reason and are PRINTED, and an
     # empty population is a FAILURE.
-    _runci_leg round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py --selftest >/dev/null
-    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py
+    _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
+    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
     # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
     # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
     # itself needs a push's diff range and hosted CI already runs every selftest
@@ -4336,7 +4336,7 @@ layer_c0_test_discipline() {
     # The table of scripts/measure-link-policies.sh (docs/link-policy-effects.md): the median and
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
-    _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
+    _runci_leg link_policy_table.selftest -- bash scripts/wz-verify.sh link_policy_table --selftest
     # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
@@ -4726,13 +4726,13 @@ layer_c0_test_discipline() {
     # A machine reads a policy from the snapshot its creator hands it, never from the build: every
     # read of the build defaults is at a site the gate's list allows, with its reason, and a listed
     # site that stopped reading is refused too. The selftest drives each rule over a fixture tree.
-    _runci_leg policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --selftest
-    _runci_leg policy_read_gate --after policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --check
+    _runci_leg policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --selftest
+    _runci_leg policy_read_gate --after policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --check
     # The same rule for the limits: a table reads its limit from the snapshot its creator hands
     # it and the build's constant only to size storage. The pending limits (readers not moved
     # yet) and the allowed sites are held to the code both ways.
-    _runci_leg limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --selftest
-    _runci_leg limit_read_gate --after limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --check
+    _runci_leg limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --selftest
+    _runci_leg limit_read_gate --after limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --check
     # A crate on the cooperative runtime enters a critical section only through the runtime's
     # door (`wz_runtime_coop::cs::with`), which a host build makes the runtime's own lock: a
     # section past it leaves a name no host library defines, which only the Windows linker refuses.
@@ -4750,8 +4750,8 @@ layer_c0_test_discipline() {
     # facade back in the cooperative library without `std`, which its size case refuses. The host
     # crates exempt are listed, each held outside that library's graph. The selftest drives each
     # rule over a fixture workspace.
-    _runci_leg log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --selftest
-    _runci_leg log_facade_gate --after log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --check
+    _runci_leg log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --selftest
+    _runci_leg log_facade_gate --after log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --check
     # The release code of the C ABI library's core crates is total (docs/c-abi-architecture.md P6):
     # each crate denies the totality lints outside a test build, and a module still allowed them
     # is a row of the register in that document's section 7, which only shrinks. The selftest
@@ -5479,11 +5479,11 @@ layer_c0s_test_lane_discipline() {
 # also in C0. Two runs that differ wait for the night.
 layer_c0det_python_selftest_determinism() {
     _runci_legs_open C0det || return 1
-    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
+    _runci_leg python_selftest_determinism.selftest -- bash scripts/wz-verify.sh python_selftest_determinism --selftest
     # Every selftest runs here with the tools its own lane provisions: the C ABI baseline gate's
     # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- python3 scripts/lib/python_selftest_determinism.py --check
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- bash scripts/wz-verify.sh python_selftest_determinism --check
     _runci_legs_close
 }
 
@@ -24651,7 +24651,7 @@ layer_z_zenohd_interop() {
     # installed answer beside it. Read off the ambient env it would merely happen
     # to agree whenever the caller had exported the same override, which is a
     # coincidence where the comment in `upstream_anchors` claims a guarantee.
-    WZ_ZENOHD_BIN="$zenohd" bash scripts/wz-verify.sh upstream_feature_census --upstream
+    WZ_ZENOHD_BIN="$zenohd" python3 scripts/lib/upstream_feature_census.py --upstream
     local census_rc=$?
     if [[ $census_rc -eq 2 ]]; then
         echo "  Z FAIL: the capability-feature census could not READ its input," \

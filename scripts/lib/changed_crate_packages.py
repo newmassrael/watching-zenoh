@@ -5,7 +5,8 @@
 this push touch".
 
 The citation is `no register item` for the reason `changed_gate_selftests.py`
-and `round_fed_gate_reach.py` both give for theirs: the class this closes is
+and the gate `round_fed_gate_reach` (`scripts/wz-verify.sh`) both give for
+theirs: the class this closes is
 recorded in the operator's agent-memory register
 (`project_prepush_preflight_has_no_structure`), which carries no store `debt-`
 id for `gate_provenance_lint` to resolve. Open-debt item 742 is a NEIGHBOUR,
