@@ -800,6 +800,11 @@ mod lent_delivery {
                     feature = "declare-final",
                     feature = "storage-profile",
                     any(feature = "liveliness-token", feature = "declare-subscriber")
+                ),
+                all(
+                    feature = "shared-application-half",
+                    feature = "liveliness-subscriber",
+                    feature = "liveliness-token"
                 )
             )
         ),
