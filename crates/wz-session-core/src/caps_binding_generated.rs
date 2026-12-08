@@ -1302,7 +1302,7 @@ pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 

@@ -189,10 +189,11 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
     };
     // The event ring's loss is the library's to say, not the program's source's: a build with the
     // ring states how many events it refused, so a reader of the snapshot is told of a log that is
-    // losing events beside the load that may be the reason.
+    // losing events beside the load that may be the reason. No log open is no count, not a count
+    // of none.
     #[cfg(feature = "event-ring")]
     let reading = ResourceReading {
-        events_dropped: Some(crate::event_log::global().dropped()),
+        events_dropped: super::events::dropped().ok(),
         ..reading
     };
     let messages = messages().unwrap_or_else(BuildMessageReading::empty);

@@ -1992,6 +1992,19 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "EVENT_RING_SLOTS": {
+              "description": "How many event records the node's event ring holds.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1073741823,
+              "default": 64,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "E2E_SENDER_SLOTS": {
               "description": "How many senders one receiving judge of end-to-end protected frames keeps a counter for, when the e2e-sender-demux capability is on.",
               "oneOf": [

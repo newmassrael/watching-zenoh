@@ -6341,14 +6341,21 @@ default = 64
 storage = "both"
 scope = "runtime"
 binding_heap = "open"
-binding_fixed = "build"
-read = "build"
+binding_fixed = "open"
+# The process's event log is no entity of a session: its owner opens when the ABI's first object
+# reserves the process's block, and carves the ring's slots from it at the rows the process's
+# runtime limits lend it (the snapshot of wz-session-core's process_limits, ProcessRows), under
+# the build's value.
+read = "snapshot"
+# Only a build with the event log reads it.
+read_by = "event-ring"
 wire = "none"
 help = '''
 How many event records the node's event ring holds. When the ring is full,
 the event-ring-full policy decides which record is lost: the oldest or the
 newest. Each record is a few words, a fixed size, so the ring's memory is this
-number times that size. At least 1.
+number times that size. At least 1. A run-time document may only lower the
+build's value.
 '''
 
 [limit.upstream]

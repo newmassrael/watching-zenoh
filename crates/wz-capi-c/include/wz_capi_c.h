@@ -1201,6 +1201,15 @@ typedef struct wz_capi_c_event_t {
     uint64_t timestamp; /* NTP64, or 0 where the clock did not know the date */
 } wz_capi_c_event_t;
 
+/* The log is the process's instruments', which the program's first config
+ * opens. A door before it answers WZ_CAPI_C_E_NOT_OPEN; one after the pico
+ * ABI of the same process gave its block back (zext_object_pool_release),
+ * until a next config opens them again, WZ_CAPI_C_E_RELEASED. Nothing is
+ * written or read, and a cursor does not move. Both are wz's own and
+ * outside zenoh-c's Z_E* range, as WZ_CAPI_C_E_FULL is. */
+#define WZ_CAPI_C_E_NOT_OPEN (-103)
+#define WZ_CAPI_C_E_RELEASED (-104)
+
 /* WZ_CAPI_C_E_FULL when a full log under drop-newest refused the event
  * (it was counted); Z_ENULL for a NULL `args` with a count. */
 z_result_t wz_capi_c_event_emit(uint8_t level, uint16_t source, const uint64_t *args,
@@ -1214,7 +1223,8 @@ z_result_t wz_capi_c_event_read(uint64_t *cursor, wz_capi_c_event_t *out, uint64
 /* Every event before sequence number `upto` has been read and may be
  * overwritten. Only forward. */
 z_result_t wz_capi_c_event_release(uint64_t upto);
-/* Events a full log refused under drop-newest; 0 under overwrite-oldest. */
+/* Events a full log refused under drop-newest; 0 under overwrite-oldest,
+ * and 0 with no log open, which refused nothing. */
 uint32_t wz_capi_c_event_dropped(void);
 
 /* ---- The supervisor (feature supervision) -------------------------- *

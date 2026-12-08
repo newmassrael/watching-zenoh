@@ -98,6 +98,13 @@ static void check_clock(void) {
 
 static void check_events(void) {
     const uint64_t args[3] = {11u, 22u, 33u};
+    CHECK(wz_capi_c_event_emit(3, 7, args, 3) == WZ_CAPI_C_E_NOT_OPEN,
+          "no config made yet, so no log open");
+    CHECK(WZ_CAPI_C_E_NOT_OPEN == -103 && WZ_CAPI_C_E_RELEASED == -104,
+          "the codes of no log are their own");
+    z_owned_config_t config;
+    CHECK(z_config_default(&config) == Z_OK, "the first config opens the log");
+    z_config_drop(z_config_move(&config));
     CHECK(wz_capi_c_event_emit(3, 7, args, 3) == Z_OK, "an event is written");
     CHECK(wz_capi_c_event_emit(3, 7, NULL, 1) == Z_ENULL,
           "NULL arguments with a count are Z_ENULL");

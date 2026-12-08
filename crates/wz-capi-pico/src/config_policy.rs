@@ -1951,14 +1951,16 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
 /// `zext/limits` member is read: the limits of the machines the process makes apart from any
 /// session, its supervisor of checkpoints (`SUPERVISION_CHECKPOINTS`), its message catalogs
 /// (`MESSAGE_CATALOG_ENTRIES`), its reception supervisors (`E2E_SUPERVISED_STREAMS`), its
-/// receiving judges' sender slots (`E2E_SENDER_SLOTS`) and its keyers' fields and instances
-/// (`INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`), each at most the build's value. A limit the
+/// receiving judges' sender slots (`E2E_SENDER_SLOTS`), its keyers' fields and instances
+/// (`INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) and the slots of its event log
+/// (`EVENT_RING_SLOTS`, `event-ring`), each at most the build's value. A limit the
 /// document does not state keeps the build's value, and a second call replaces the first.
 ///
 /// The process's first machine of those takes the limits: the first call of a
 /// `zext_supervision_*` door, `zext_stream_supervisor_new`, `zext_message_catalog_new`,
-/// `zext_e2e_receiver_new` or a door that makes an instance keyer.
-/// A call after it is refused with `Z_EINVAL` and the process keeps the limits it took.
+/// `zext_e2e_receiver_new` or a door that makes an instance keyer, and in a build with
+/// `event-ring` the process's first object, which lays the event log in the block it reserves
+/// (`crate::process_pool`). A call after it is refused with `Z_EINVAL` and the process keeps the limits it took.
 ///
 /// Text that is no JSON5 object, a document nested deeper than `CONFIG_DOCUMENT_DEPTH` (the
 /// outermost object being 1), a `zext` member whose shape is refused, a profile, a policy, key ids,

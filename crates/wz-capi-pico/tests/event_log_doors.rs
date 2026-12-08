@@ -5,7 +5,10 @@
 //! plane).
 //!
 //! One test, in a process of its own, because the log is the process's: the arms run in order
-//! against it, and a second test in this binary would read what the first wrote.
+//! against it, and a second test in this binary would read what the first wrote. The log is the
+//! process's instruments', which the first object opens over the block it reserves and
+//! `zext_object_pool_release` lets go with it: the doors are refused by name before the one and
+//! after the other.
 //!
 //! The build here keeps the default policy, `overwrite-oldest`, so the arms that need a full log
 //! to refuse (`drop-newest`) are the unit tests of `wz-node-time`, which name that policy.
@@ -16,8 +19,33 @@ use wz_capi_pico::event_log::{
     zext_event_advance, zext_event_emit, zext_event_get_dropped, zext_event_read, zext_event_t,
     ZEXT_EVENT_EMPTY, ZEXT_EVENT_LOST, ZEXT_EVENT_RECORD,
 };
-use wz_capi_pico::result::{Z_ERR_NULL, Z_OK};
+use wz_capi_pico::result::{ZEXT_ERR_PROCESS_NOT_OPEN, Z_ERR_NULL, Z_OK};
+use wz_capi_pico::{z_config_default, z_config_drop, z_config_move, z_owned_config_t};
 use wz_session_core::caps::EVENT_RING_SLOTS;
+
+/// Make a config and drop it: the process's first object, which reserves the process's block and
+/// opens the instruments over it, and leaves no object held.
+unsafe fn first_object() {
+    let mut config = std::mem::MaybeUninit::<z_owned_config_t>::uninit();
+    assert_eq!(z_config_default(config.as_mut_ptr()), Z_OK);
+    let mut config = config.assume_init();
+    z_config_drop(z_config_move(&mut config));
+}
+
+/// Each door answers `code` and moves nothing, as it does with no log to reach.
+unsafe fn every_door_answers(code: i8) {
+    let args = [1u64];
+    assert_eq!(zext_event_emit(1, 1, args.as_ptr(), 1), code);
+    let mut cursor = 0u64;
+    let mut out = zext_event_t::default();
+    assert_eq!(
+        zext_event_read(&mut cursor, &mut out, std::ptr::null_mut(), 0),
+        code
+    );
+    assert_eq!(cursor, 0, "the cursor did not move");
+    assert_eq!(zext_event_advance(1), code);
+    assert_eq!(zext_event_get_dropped(), 0, "no log refused nothing");
+}
 
 unsafe fn read(cursor: &mut u64, args: &mut [u64]) -> zext_event_t {
     let mut out = zext_event_t::default();
@@ -36,6 +64,10 @@ unsafe fn read(cursor: &mut u64, args: &mut [u64]) -> zext_event_t {
 #[test]
 fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers() {
     unsafe {
+        // ARM 0: no first object yet, so no log: every door is refused by name.
+        every_door_answers(ZEXT_ERR_PROCESS_NOT_OPEN);
+        first_object();
+
         // ARM 1: nothing written yet.
         let mut cursor = 0u64;
         assert_eq!(read(&mut cursor, &mut []).kind, ZEXT_EVENT_EMPTY);
@@ -109,5 +141,35 @@ fn an_event_written_through_the_door_is_read_back_whole_by_any_number_of_readers
             zext_event_read(std::ptr::null_mut(), &mut out, std::ptr::null_mut(), 0),
             Z_ERR_NULL
         );
+
+        released_and_opened_again();
     }
 }
+
+/// ARM 8: giving the process's block back lets the log go with it, and every door is refused as
+/// released; ARM 9: the next first object opens a new log over the block it reserves, which
+/// starts from the first sequence number.
+#[cfg(feature = "object-pool")]
+unsafe fn released_and_opened_again() {
+    use wz_capi_pico::object_pool::zext_object_pool_release;
+    use wz_capi_pico::result::ZEXT_ERR_PROCESS_RELEASED;
+
+    assert_eq!(zext_object_pool_release(), Z_OK, "no object is held");
+    every_door_answers(ZEXT_ERR_PROCESS_RELEASED);
+
+    first_object();
+    let args = [5u64];
+    assert_eq!(zext_event_emit(2, 9, args.as_ptr(), 1), Z_OK);
+    let mut cursor = 0u64;
+    let mut buffer = [0u64; 1];
+    let event = read(&mut cursor, &mut buffer);
+    assert_eq!(
+        (event.kind, event.sequence, event.source, buffer[0]),
+        (ZEXT_EVENT_RECORD, 0, 9, 5),
+        "a new log, holding only what was written since"
+    );
+}
+
+/// A build without the doors that give the block back keeps the log open to the end.
+#[cfg(not(feature = "object-pool"))]
+unsafe fn released_and_opened_again() {}

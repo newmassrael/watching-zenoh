@@ -345,7 +345,17 @@ pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
 /// are changed between two deliveries only, so a record is never handed to a sink being replaced.
 pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
 
-// -57 to -64: not given out yet; the next domain takes -57 to -64.
+// -57 to -64: the process's instruments.
+
+/// A door of the event log (`zext_event_*`) was called before the process's instruments were
+/// opened: the program has made no first object (`z_config_default`), which reserves the
+/// process's block and opens them. Nothing was written or read.
+pub const ZEXT_ERR_PROCESS_NOT_OPEN: ZResult = -57;
+
+/// A door of the event log was called after `zext_object_pool_release` gave the process's block
+/// back, and with it the instruments, and before a next first object opened them again. Nothing
+/// was written or read.
+pub const ZEXT_ERR_PROCESS_RELEASED: ZResult = -58;
 
 #[cfg(test)]
 mod tests {
@@ -675,6 +685,8 @@ mod tests {
             ZEXT_ERR_POLICY_OFF,
             ZEXT_ERR_NOT_FOUND,
             ZEXT_ERR_KEY_ROLE_UNDECLARED,
+            ZEXT_ERR_PROCESS_NOT_OPEN,
+            ZEXT_ERR_PROCESS_RELEASED,
         ] {
             assert!((-64..=-9).contains(&own), "{own}");
         }

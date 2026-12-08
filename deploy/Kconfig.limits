@@ -1158,13 +1158,15 @@ config WZ_LIMIT_SERIALIZE_QUOTA_BYTES
 
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"
+	depends on WZ_CAP_EVENT_RING
 	range 1 1073741823
 	default 64
 	help
 	  How many event records the node's event ring holds. When the ring is full,
 	  the event-ring-full policy decides which record is lost: the oldest or the
 	  newest. Each record is a few words, a fixed size, so the ring's memory is this
-	  number times that size. At least 1.
+	  number times that size. At least 1. A run-time document may only lower the
+	  build's value.
 
 config WZ_LIMIT_EVENT_RECORD_ARGS
 	int "EVENT_RECORD_ARGS"

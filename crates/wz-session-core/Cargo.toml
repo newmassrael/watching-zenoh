@@ -1658,6 +1658,11 @@ serialize-quota = []
 # value is what a machine made anyway is bounded by.
 e2e-sender-demux = []
 instance-key = []
+# `event-ring`: the process's event log, whose records (`EVENT_RING_SLOTS`) the process's runtime
+# limits lend it (`process_limits::ProcessRows`) when its owner opens. The ring is this crate's
+# (`event_ring`) and the log `wz-node-time`'s; without it the row is not held and a statement of
+# the limit is refused by name.
+event-ring = []
 # `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`), for a queue
 # that credits its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the
 # policy of the same name, whose `on` the `carries-` feature admits), and the stop fragment that

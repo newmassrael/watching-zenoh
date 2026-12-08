@@ -69,6 +69,10 @@ pub struct ProcessRows {
     /// keyer (`instance-key`) alone: read it with [`Self::instances_per_message`] in any build.
     #[cfg(feature = "instance-key")]
     pub instances_per_message: usize,
+    /// The records the process's event log holds (`EVENT_RING_SLOTS`), in a build with the log
+    /// (`event-ring`) alone: the slots its open carves from the process's block.
+    #[cfg(feature = "event-ring")]
+    pub event_ring_slots: usize,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -107,6 +111,8 @@ impl ProcessRows {
             instance_key_fields: 0,
             #[cfg(feature = "instance-key")]
             instances_per_message: 0,
+            #[cfg(feature = "event-ring")]
+            event_ring_slots: 0,
         },
     };
 
@@ -211,6 +217,14 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        #[cfg(feature = "event-ring")]
+        let event_ring_slots = match lent::<{ caps::EVENT_RING_SLOTS }>(
+            "EVENT_RING_SLOTS",
+            Quota::at_most(limits.event_ring_slots()),
+        ) {
+            Ok(rows) => rows,
+            Err(refused) => return Err(refused),
+        };
         Ok(Self {
             supervision_checkpoints,
             message_catalog_entries,
@@ -225,6 +239,8 @@ impl ProcessRows {
             instance_key_fields,
             #[cfg(feature = "instance-key")]
             instances_per_message,
+            #[cfg(feature = "event-ring")]
+            event_ring_slots,
         })
     }
 }
@@ -256,6 +272,9 @@ pub struct ProcessStatement {
     /// The instances of one keyer, where stated (`INSTANCES_PER_MESSAGE`).
     #[cfg(feature = "instance-key")]
     pub instances_per_message: Option<usize>,
+    /// The records of the event log, where stated (`EVENT_RING_SLOTS`).
+    #[cfg(feature = "event-ring")]
+    pub event_ring_slots: Option<usize>,
 }
 
 impl ProcessStatement {
@@ -289,6 +308,8 @@ impl ProcessStatement {
             #[cfg(feature = "instance-key")]
             instances_per_message: stated("INSTANCES_PER_MESSAGE")
                 .then_some(rows.instances_per_message),
+            #[cfg(feature = "event-ring")]
+            event_ring_slots: stated("EVENT_RING_SLOTS").then_some(rows.event_ring_slots),
         })
     }
 
@@ -335,7 +356,17 @@ impl ProcessStatement {
                 true
             }
         };
-        quota && slots && keyer
+        let log = {
+            #[cfg(feature = "event-ring")]
+            {
+                self.event_ring_slots.is_none()
+            }
+            #[cfg(not(feature = "event-ring"))]
+            {
+                true
+            }
+        };
+        quota && slots && keyer && log
     }
 
     /// Whether `rows` holds every row it states.
@@ -375,6 +406,16 @@ impl ProcessStatement {
                 true
             }
         };
+        let log = {
+            #[cfg(feature = "event-ring")]
+            {
+                agrees(self.event_ring_slots, rows.event_ring_slots)
+            }
+            #[cfg(not(feature = "event-ring"))]
+            {
+                true
+            }
+        };
         agrees(self.supervision_checkpoints, rows.supervision_checkpoints)
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
@@ -386,6 +427,7 @@ impl ProcessStatement {
             && quota
             && slots
             && keyer
+            && log
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -416,6 +458,8 @@ impl ProcessStatement {
             instances_per_message: self
                 .instances_per_message
                 .unwrap_or(rows.instances_per_message),
+            #[cfg(feature = "event-ring")]
+            event_ring_slots: self.event_ring_slots.unwrap_or(rows.event_ring_slots),
         }
     }
 }
@@ -459,6 +503,8 @@ mod tests {
                 instance_key_fields: caps::INSTANCE_KEY_FIELDS,
                 #[cfg(feature = "instance-key")]
                 instances_per_message: caps::INSTANCES_PER_MESSAGE,
+                #[cfg(feature = "event-ring")]
+                event_ring_slots: caps::EVENT_RING_SLOTS,
             }
         );
         assert_eq!(
@@ -787,6 +833,43 @@ mod tests {
             assert_eq!(
                 ProcessRows::of(&limits).map(|rows| rows.message_catalog_entries),
                 Ok(caps::MESSAGE_CATALOG_ENTRIES)
+            );
+        }
+    }
+
+    /// The event log's records are the runtime's value lent under the build's: one lowered is the
+    /// row an open carves, stated and held to as any row is, and one over the build's is refused
+    /// by the limit's name. Turned red by rows that read the build's value, or a row lent under no
+    /// ceiling.
+    #[cfg(feature = "event-ring")]
+    #[test]
+    fn the_event_logs_records_are_lent_under_the_builds() {
+        use crate::limits::EventRingSlots;
+        if !EventRingSlots::DOMAIN.is_singleton() && caps::EVENT_RING_SLOTS > 1 {
+            let mut limits = RuntimeLimits::defaults();
+            limits
+                .select_event_ring_slots(1)
+                .expect("one is inside the domain");
+            assert_eq!(
+                ProcessRows::of(&limits).map(|rows| rows.event_ring_slots),
+                Ok(1)
+            );
+            let statement = ProcessStatement {
+                event_ring_slots: Some(1),
+                ..ProcessStatement::default()
+            };
+            assert!(!statement.is_empty());
+            assert!(!statement.agrees_with(&ProcessRows::BUILD));
+            assert_eq!(statement.over(ProcessRows::BUILD).event_ring_slots, 1);
+        }
+        let mut over = RuntimeLimits::defaults();
+        if over
+            .select_event_ring_slots(caps::EVENT_RING_SLOTS + 1)
+            .is_ok()
+        {
+            assert_eq!(
+                ProcessRows::of(&over).map_err(|refused| refused.limit),
+                Err("EVENT_RING_SLOTS")
             );
         }
     }

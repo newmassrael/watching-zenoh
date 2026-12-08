@@ -1448,7 +1448,7 @@ impl LimitSpec for EventRingSlots {
     type Value = usize;
     const LIMIT: &'static str = "EVENT_RING_SLOTS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "event-ring");
     const CAPACITY: Option<usize> = Some(caps::EVENT_RING_SLOTS);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 1073741823, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);

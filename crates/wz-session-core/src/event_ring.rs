@@ -11,9 +11,10 @@
 //! Text is not stored. The format a record is read with is a constant the reader holds, so a record
 //! costs a few words and nothing is formatted on the node.
 //!
-//! The ring holds the last `SLOTS` records. It reads no clock, allocates nothing, starts no task
-//! and takes no lock, so every host uses the one set of rules, and the whole of it can sit in a
-//! `static`, in a region a reset leaves alone.
+//! The ring holds the last records, as many as the slots its owner lends it ([`EventRing::new`]):
+//! the owner sizes them when it opens, from its limit, and the ring keeps no storage of its own.
+//! It reads no clock, allocates nothing, starts no task and takes no lock, so every host uses the
+//! one set of rules, and its slots can lie in a region a reset leaves alone.
 //!
 //! # One producer, many readers
 //!
@@ -29,8 +30,10 @@
 //!
 //! Every slot has a generation word `gen` beside its record, and the record is stored as plain
 //! 32-bit atomic words, so a reader that sees half a record sees an atomic value of each word and
-//! not a data race. For the record with sequence number `n`, in slot `n % SLOTS`, on lap
-//! `n / SLOTS`:
+//! not a data race. For the record with sequence number `n`, in slot `n` modulo the slots, on lap
+//! `n` over the slots (the producer, and a reader going from one record to the next, step to the
+//! next slot and wrap by a comparison; only a reader that starts at a number it was handed
+//! divides):
 //!
 //! * the producer stores `gen = 2 * lap + 1` (odd: being written), then the record words, then
 //!   `gen = 2 * lap + 2` (even: complete), and last the ring's `next` word, `n + 1`;
@@ -61,7 +64,7 @@
 //! # Windows
 //!
 //! The words a reader compares are 32 bits wide and compared modulo 2^32, as TCP compares its own.
-//! A reader must therefore read at least once in every `2^31` records, and in every `SLOTS * 2^30`
+//! A reader must therefore read at least once in every `2^31` records, and in every `slots * 2^30`
 //! records; a reader that sleeps past that cannot tell that it slept. At a record a microsecond that
 //! is more than half an hour for the first bound, and the second is larger for any ring of a
 //! hundred slots.
@@ -71,7 +74,7 @@ use core::sync::atomic::{fence, AtomicU32, Ordering};
 /// What a full ring does with the record it was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FullPolicy {
-    /// Write over the oldest record. The ring keeps the latest `SLOTS`.
+    /// Write over the oldest record. The ring keeps the latest, as many as it has slots.
     OverwriteOldest,
     /// Refuse the new record and count it. The ring keeps what it has until the [`Consumer`] frees
     /// it.
@@ -119,7 +122,10 @@ pub enum Read<const ARGS: usize> {
     },
 }
 
-struct Slot<const ARGS: usize> {
+/// One slot of a ring: a record's words and the generation word that guards them. A ring's slots
+/// are a run of these its owner lends it ([`EventRing::new`]); a slot of all zero bytes is an
+/// empty one, as [`Self::new`] makes.
+pub struct Slot<const ARGS: usize> {
     gen: AtomicU32,
     seq_lo: AtomicU32,
     seq_hi: AtomicU32,
@@ -132,7 +138,8 @@ struct Slot<const ARGS: usize> {
 }
 
 impl<const ARGS: usize> Slot<ARGS> {
-    const fn new() -> Self {
+    /// An empty slot.
+    pub const fn new() -> Self {
         Self {
             gen: AtomicU32::new(0),
             seq_lo: AtomicU32::new(0),
@@ -146,13 +153,23 @@ impl<const ARGS: usize> Slot<ARGS> {
     }
 }
 
-/// The ring: `SLOTS` records, each with up to `ARGS` integer arguments.
-pub struct EventRing<const SLOTS: usize, const ARGS: usize> {
-    slots: [Slot<ARGS>; SLOTS],
+impl<const ARGS: usize> Default for Slot<ARGS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The ring: the slots its owner lent it, each record with up to `ARGS` integer arguments.
+pub struct EventRing<'s, const ARGS: usize> {
+    slots: &'s [Slot<ARGS>],
     /// The sequence number of the next record to be written, as two words. Written only by the
     /// producer; the low word is what a reader polls, the pair is what a new reader starts from.
     next_lo: AtomicU32,
     next_hi: AtomicU32,
+    /// Where the next record is written: its slot and its lap. Written only by the producer,
+    /// before it publishes `next`, so a producer made after it starts there without dividing.
+    next_slot: AtomicU32,
+    next_lap: AtomicU32,
     /// The sequence number of the oldest record the [`Consumer`] has not freed, as two words.
     /// Written only by the consumer; read by the producer under [`FullPolicy::DropNewest`].
     tail_lo: AtomicU32,
@@ -162,12 +179,39 @@ pub struct EventRing<const SLOTS: usize, const ARGS: usize> {
     policy: FullPolicy,
 }
 
-/// The lap a sequence number is on, as the word a `gen` is made of.
-const fn lap_of<const SLOTS: usize>(sequence: u64) -> u32 {
-    // A ring has one slot or more (`assert_ring_shape`), so the division is defined.
-    match sequence.checked_div(SLOTS as u64) {
-        Some(lap) => lap as u32,
-        None => 0,
+/// Where a sequence number lies in a ring: its slot, and its lap, as the word a `gen` is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Place {
+    slot: usize,
+    lap: u32,
+}
+
+impl Place {
+    /// The place of the sequence number after this one in a ring of `slots` slots: the next slot,
+    /// or the first of the next lap past the last.
+    fn step(self, slots: usize) -> Self {
+        let slot = self.slot.saturating_add(1);
+        if slot < slots {
+            Self {
+                slot,
+                lap: self.lap,
+            }
+        } else {
+            Self {
+                slot: 0,
+                lap: self.lap.wrapping_add(1),
+            }
+        }
+    }
+
+    /// The `gen` of a record at this place being written.
+    const fn open(self) -> u32 {
+        self.lap.wrapping_mul(2).wrapping_add(1)
+    }
+
+    /// The `gen` of a record at this place once written.
+    const fn complete(self) -> u32 {
+        self.lap.wrapping_mul(2).wrapping_add(2)
     }
 }
 
@@ -178,47 +222,77 @@ pub const MAX_SLOTS: usize = (1 << 30) - 1;
 /// The most arguments a record carries: their count is one byte of the record's meta word.
 pub const MAX_ARGS: usize = 255;
 
-/// Stops the compilation of a ring of `slots` slots of `args` arguments unless it has one to
-/// [`MAX_SLOTS`] slots and at most [`MAX_ARGS`] arguments. [`EventRing::new`] evaluates it in a
-/// `const` block, so the shape is judged for each ring a program names, when the program is
-/// compiled, whether the ring is built in a `static` or at run time.
-const fn assert_ring_shape(slots: usize, args: usize) {
-    assert!(slots > 0, "a ring with no slot holds nothing");
-    assert!(
-        slots <= MAX_SLOTS,
-        "a ring this large cannot tell a lap from the lap before it"
-    );
+/// Stops the compilation of a ring of records of `args` arguments unless it is at most
+/// [`MAX_ARGS`]. [`EventRing::new`] evaluates it in a `const` block, so the argument count is
+/// judged for each ring a program names, when the program is compiled.
+const fn assert_record_shape(args: usize) {
     assert!(
         args <= MAX_ARGS,
         "the argument count is one byte of the record's meta word"
     );
 }
 
-impl<const SLOTS: usize, const ARGS: usize> EventRing<SLOTS, ARGS> {
-    /// An empty ring. A program that names a ring of no slot, of more than [`MAX_SLOTS`] slots or
-    /// of more than [`MAX_ARGS`] arguments does not compile.
-    pub const fn new(policy: FullPolicy) -> Self {
-        const { assert_ring_shape(SLOTS, ARGS) };
-        Self {
-            slots: [const { Slot::new() }; SLOTS],
+/// Whether `slots` slots can be a ring: one at least, and at most [`MAX_SLOTS`].
+const fn judge_slots(slots: usize) -> Result<(), RingRefused> {
+    if slots == 0 {
+        Err(RingRefused::NoSlot)
+    } else if slots > MAX_SLOTS {
+        Err(RingRefused::PastMaxSlots)
+    } else {
+        Ok(())
+    }
+}
+
+/// Why slots cannot be a ring ([`EventRing::new`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingRefused {
+    /// No slot was lent: a ring with no slot holds nothing.
+    NoSlot,
+    /// More than [`MAX_SLOTS`] slots were lent: a ring this large cannot tell a lap from the lap
+    /// before it.
+    PastMaxSlots,
+}
+
+impl<'s, const ARGS: usize> EventRing<'s, ARGS> {
+    /// An empty ring over `slots`, every one of which is empty. Refused, by name, when no slot is
+    /// lent or more than [`MAX_SLOTS`]. A program that names a ring of records of more than
+    /// [`MAX_ARGS`] arguments does not compile.
+    pub const fn new(slots: &'s [Slot<ARGS>], policy: FullPolicy) -> Result<Self, RingRefused> {
+        const { assert_record_shape(ARGS) };
+        if let Err(refused) = judge_slots(slots.len()) {
+            return Err(refused);
+        }
+        Ok(Self {
+            slots,
             next_lo: AtomicU32::new(0),
             next_hi: AtomicU32::new(0),
+            next_slot: AtomicU32::new(0),
+            next_lap: AtomicU32::new(0),
             tail_lo: AtomicU32::new(0),
             tail_hi: AtomicU32::new(0),
             dropped: AtomicU32::new(0),
             policy,
+        })
+    }
+
+    /// How many records the ring holds at most: the slots it was lent.
+    pub const fn capacity(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The place of `sequence`: one division, for a reader that starts at a number it was handed
+    /// or skips a gap. The ring has one slot or more, so both are defined.
+    fn place_of(&self, sequence: u64) -> Place {
+        let slots = self.slots.len() as u64;
+        Place {
+            slot: sequence.checked_rem(slots).unwrap_or(0) as usize,
+            lap: sequence.checked_div(slots).unwrap_or(0) as u32,
         }
     }
 
-    /// How many records the ring holds at most.
-    pub const fn capacity(&self) -> usize {
-        SLOTS
-    }
-
-    /// The slot `sequence` is written to: its place in the ring, which has one slot or more.
-    fn slot_of(&self, sequence: u64) -> Option<&Slot<ARGS>> {
-        let index = sequence.checked_rem(SLOTS as u64)?;
-        self.slots.get(usize::try_from(index).ok()?)
+    /// The slot at `place`.
+    fn slot_at(&self, place: Place) -> Option<&Slot<ARGS>> {
+        self.slots.get(place.slot)
     }
 
     /// What the ring does when it is full.
@@ -226,13 +300,13 @@ impl<const SLOTS: usize, const ARGS: usize> EventRing<SLOTS, ARGS> {
         self.policy
     }
 
-    /// A handle that makes readers and counts, for a ring kept in a `static`, which cannot be
-    /// split. Reading changes nothing, so no one can misuse it.
-    pub const fn observer(&self) -> Observer<'_, SLOTS, ARGS> {
+    /// A handle that makes readers and counts, for a ring its owner shares, which cannot be split.
+    /// Reading changes nothing, so no one can misuse it.
+    pub const fn observer(&self) -> Observer<'_, ARGS> {
         Observer { ring: self }
     }
 
-    /// The producer of a ring kept in a `static`, which `&mut self` cannot reach.
+    /// The producer of a ring its owner shares, which `&mut self` cannot reach.
     ///
     /// # Safety
     ///
@@ -240,50 +314,34 @@ impl<const SLOTS: usize, const ARGS: usize> EventRing<SLOTS, ARGS> {
     /// after the last was dropped, with whatever orders the two (a lock, a single thread). Two at
     /// once write the same slot, and a reader can then take half of one record and half of the
     /// other for a whole record.
-    pub unsafe fn producer(&self) -> Producer<'_, SLOTS, ARGS> {
-        Producer {
-            ring: self,
-            head: pair(&self.next_lo, &self.next_hi),
-        }
+    pub unsafe fn producer(&self) -> Producer<'_, ARGS> {
+        Producer::of(self)
     }
 
-    /// The consumer of a ring kept in a `static`.
+    /// The consumer of a ring its owner shares.
     ///
     /// # Safety
     ///
     /// At most one [`Consumer`] of this ring may be alive at any time, ordered as for
     /// [`Self::producer`]. Two at once both free what they pass, and the producer may then write
     /// over a record the slower of them has not read.
-    pub unsafe fn consumer(&self) -> Consumer<'_, SLOTS, ARGS> {
+    pub unsafe fn consumer(&self) -> Consumer<'_, ARGS> {
         Consumer {
-            reader: Reader {
-                ring: self,
-                cursor: Some(pair(&self.tail_lo, &self.tail_hi)),
-            },
+            reader: Reader::at(self, pair(&self.tail_lo, &self.tail_hi)),
         }
     }
 
     /// The three parts of the ring. Taking `&mut self` is what makes the producer the only one:
     /// until all three are dropped the ring cannot be split again.
-    pub fn split(
-        &mut self,
-    ) -> (
-        Producer<'_, SLOTS, ARGS>,
-        Consumer<'_, SLOTS, ARGS>,
-        Observer<'_, SLOTS, ARGS>,
-    ) {
+    pub fn split(&mut self) -> (Producer<'_, ARGS>, Consumer<'_, ARGS>, Observer<'_, ARGS>) {
         // Every field is an atomic, so the three parts share the ring; what makes the producer
         // the only one is the `&mut self` this reborrows from.
         let ring: &Self = self;
-        let head = pair(&ring.next_lo, &ring.next_hi);
         let tail = pair(&ring.tail_lo, &ring.tail_hi);
         (
-            Producer { ring, head },
+            Producer::of(ring),
             Consumer {
-                reader: Reader {
-                    ring,
-                    cursor: Some(tail),
-                },
+                reader: Reader::at(ring, tail),
             },
             Observer { ring },
         )
@@ -307,20 +365,33 @@ fn store_pair(lo: &AtomicU32, hi: &AtomicU32, value: u64) {
 }
 
 /// The only writer of a ring.
-pub struct Producer<'a, const SLOTS: usize, const ARGS: usize> {
-    ring: &'a EventRing<SLOTS, ARGS>,
+pub struct Producer<'a, const ARGS: usize> {
+    ring: &'a EventRing<'a, ARGS>,
     /// The next sequence number: the producer's own, so it never reads what it wrote.
     head: u64,
+    /// Where `head` is written.
+    at: Place,
 }
 
-impl<const SLOTS: usize, const ARGS: usize> Producer<'_, SLOTS, ARGS> {
+impl<'a, const ARGS: usize> Producer<'a, ARGS> {
+    /// The producer of `ring`, which starts where the last one stopped: the place it published
+    /// beside `next`, read after it, so no division is made.
+    fn of(ring: &'a EventRing<'a, ARGS>) -> Self {
+        let head = pair(&ring.next_lo, &ring.next_hi);
+        let at = Place {
+            slot: ring.next_slot.load(Ordering::Relaxed) as usize,
+            lap: ring.next_lap.load(Ordering::Relaxed),
+        };
+        Self { ring, head, at }
+    }
+
     /// Store a record. `args` beyond `ARGS` are ignored; fewer are stored as given and the rest
     /// read as zero.
     pub fn push(&mut self, level: u8, source: u16, timestamp: u64, args: &[u64]) -> Pushed {
         if self.ring.policy == FullPolicy::DropNewest {
             let tail = pair(&self.ring.tail_lo, &self.ring.tail_hi);
             // The tail is never past the head.
-            if self.head.saturating_sub(tail) >= SLOTS as u64 {
+            if self.head.saturating_sub(tail) >= self.ring.slots.len() as u64 {
                 let dropped = self.ring.dropped.load(Ordering::Relaxed);
                 self.ring
                     .dropped
@@ -330,30 +401,28 @@ impl<const SLOTS: usize, const ARGS: usize> Producer<'_, SLOTS, ARGS> {
         }
         let sequence = self.head;
         let args = args.get(..ARGS).unwrap_or(args);
-        self.open(sequence);
-        self.fill(sequence, level, source, timestamp, args);
-        self.close(sequence);
+        self.open();
+        self.fill(level, source, timestamp, args);
+        self.close();
         Pushed::Stored(sequence)
     }
 
-    /// The first half of a write: the slot is marked as being written.
-    fn open(&self, sequence: u64) {
-        if let Some(slot) = self.ring.slot_of(sequence) {
-            slot.gen.store(
-                lap_of::<SLOTS>(sequence).wrapping_mul(2).wrapping_add(1),
-                Ordering::Relaxed,
-            );
+    /// The first half of a write: the slot of `head` is marked as being written.
+    fn open(&self) {
+        if let Some(slot) = self.ring.slot_at(self.at) {
+            slot.gen.store(self.at.open(), Ordering::Relaxed);
         }
         // The marker is ordered before every word of the record, so a reader that sees a word of
         // this record sees the marker (or a later one) when it looks again.
         fence(Ordering::Release);
     }
 
-    /// The record's words.
-    fn fill(&self, sequence: u64, level: u8, source: u16, timestamp: u64, args: &[u64]) {
-        let Some(slot) = self.ring.slot_of(sequence) else {
+    /// The record's words, written as `head`.
+    fn fill(&self, level: u8, source: u16, timestamp: u64, args: &[u64]) {
+        let Some(slot) = self.ring.slot_at(self.at) else {
             return;
         };
+        let sequence = self.head;
         slot.seq_lo.store(sequence as u32, Ordering::Relaxed);
         slot.seq_hi
             .store((sequence >> 32) as u32, Ordering::Relaxed);
@@ -371,15 +440,19 @@ impl<const SLOTS: usize, const ARGS: usize> Producer<'_, SLOTS, ARGS> {
         }
     }
 
-    /// The second half: the slot is complete, and the ring says it has one more.
-    fn close(&mut self, sequence: u64) {
-        if let Some(slot) = self.ring.slot_of(sequence) {
-            slot.gen.store(
-                lap_of::<SLOTS>(sequence).wrapping_mul(2).wrapping_add(2),
-                Ordering::Release,
-            );
+    /// The second half: the slot is complete, the producer moves to the next place, and the ring
+    /// says it has one more.
+    fn close(&mut self) {
+        if let Some(slot) = self.ring.slot_at(self.at) {
+            slot.gen.store(self.at.complete(), Ordering::Release);
         }
-        self.head = sequence.saturating_add(1);
+        self.head = self.head.saturating_add(1);
+        self.at = self.at.step(self.ring.slots.len());
+        // Before `next`, which a later producer reads first.
+        self.ring
+            .next_slot
+            .store(self.at.slot as u32, Ordering::Relaxed);
+        self.ring.next_lap.store(self.at.lap, Ordering::Relaxed);
         store_pair(&self.ring.next_lo, &self.ring.next_hi, self.head);
     }
 
@@ -390,24 +463,34 @@ impl<const SLOTS: usize, const ARGS: usize> Producer<'_, SLOTS, ARGS> {
 }
 
 /// Reads records without freeing any. Any number may exist at once.
-pub struct Reader<'a, const SLOTS: usize, const ARGS: usize> {
-    ring: &'a EventRing<SLOTS, ARGS>,
-    /// The sequence number this reader reads next; `None` until its first read, when it starts at
-    /// the oldest record alive.
-    cursor: Option<u64>,
+pub struct Reader<'a, const ARGS: usize> {
+    ring: &'a EventRing<'a, ARGS>,
+    /// The sequence number this reader reads next, and where it lies; `None` until its first
+    /// read, when it starts at the oldest record alive.
+    cursor: Option<(u64, Place)>,
 }
 
-impl<const SLOTS: usize, const ARGS: usize> Reader<'_, SLOTS, ARGS> {
+impl<'a, const ARGS: usize> Reader<'a, ARGS> {
+    /// A reader of `ring` that reads `cursor` next.
+    fn at(ring: &'a EventRing<'a, ARGS>, cursor: u64) -> Self {
+        Self {
+            ring,
+            cursor: Some((cursor, ring.place_of(cursor))),
+        }
+    }
+
     /// The next record, or why there is none.
     pub fn poll(&mut self) -> Read<ARGS> {
         let ring = self.ring;
-        let cursor = match self.cursor {
+        let slots = ring.slots.len();
+        let (cursor, at) = match self.cursor {
             Some(cursor) => cursor,
             None => {
                 let next = pair(&ring.next_lo, &ring.next_hi);
-                let oldest = next.saturating_sub(SLOTS as u64);
-                self.cursor = Some(oldest);
-                oldest
+                let oldest = next.saturating_sub(slots as u64);
+                let start = (oldest, ring.place_of(oldest));
+                self.cursor = Some(start);
+                start
             }
         };
         let ahead = ring
@@ -417,12 +500,11 @@ impl<const SLOTS: usize, const ARGS: usize> Reader<'_, SLOTS, ARGS> {
         if ahead <= 0 {
             return Read::Empty;
         }
-        let Some(slot) = ring.slot_of(cursor) else {
+        let Some(slot) = ring.slot_at(at) else {
             return Read::Empty;
         };
-        let complete = lap_of::<SLOTS>(cursor).wrapping_mul(2).wrapping_add(2);
         let before = slot.gen.load(Ordering::Acquire);
-        let distance = before.wrapping_sub(complete) as i32;
+        let distance = before.wrapping_sub(at.complete()) as i32;
         if distance < 0 {
             // The producer published `next` after the slot was complete, so this is the slot of a
             // record not yet written: nothing to read.
@@ -433,7 +515,7 @@ impl<const SLOTS: usize, const ARGS: usize> Reader<'_, SLOTS, ARGS> {
             fence(Ordering::Acquire);
             let after = slot.gen.load(Ordering::Relaxed);
             if after == before && record.sequence == cursor {
-                self.cursor = Some(cursor.saturating_add(1));
+                self.cursor = Some((cursor.saturating_add(1), at.step(slots)));
                 return Read::Record(record);
             }
         }
@@ -441,14 +523,15 @@ impl<const SLOTS: usize, const ARGS: usize> Reader<'_, SLOTS, ARGS> {
         // is at least the one after this.
         let next_lo = ring.next_lo.load(Ordering::Acquire);
         let ahead = next_lo.wrapping_sub(cursor as u32) as i32;
-        let skip = i64::from(ahead).saturating_sub(SLOTS as i64).max(1) as u64;
-        self.cursor = Some(cursor.saturating_add(skip));
+        let skip = i64::from(ahead).saturating_sub(slots as i64).max(1) as u64;
+        let to = cursor.saturating_add(skip);
+        self.cursor = Some((to, ring.place_of(to)));
         Read::Lost { missed: skip }
     }
 
     /// The sequence number this reader reads next, once it has read.
     pub fn cursor(&self) -> Option<u64> {
-        self.cursor
+        self.cursor.map(|(cursor, _)| cursor)
     }
 }
 
@@ -474,44 +557,42 @@ fn copy<const ARGS: usize>(slot: &Slot<ARGS>) -> Record<ARGS> {
 /// The only reader that frees what it has read. Under [`FullPolicy::OverwriteOldest`] it is an
 /// ordinary reader; under [`FullPolicy::DropNewest`] what it passes is what the producer may
 /// overwrite.
-pub struct Consumer<'a, const SLOTS: usize, const ARGS: usize> {
-    reader: Reader<'a, SLOTS, ARGS>,
+pub struct Consumer<'a, const ARGS: usize> {
+    reader: Reader<'a, ARGS>,
 }
 
-impl<const SLOTS: usize, const ARGS: usize> Consumer<'_, SLOTS, ARGS> {
+impl<const ARGS: usize> Consumer<'_, ARGS> {
     /// The next record, or why there is none; a record read, or a gap skipped, is freed.
     pub fn poll(&mut self) -> Read<ARGS> {
         let read = self.reader.poll();
-        if let Some(cursor) = self.reader.cursor {
+        if let Some(cursor) = self.reader.cursor() {
             store_pair(&self.reader.ring.tail_lo, &self.reader.ring.tail_hi, cursor);
         }
         read
     }
-}
 
-impl<const SLOTS: usize, const ARGS: usize> Consumer<'_, SLOTS, ARGS> {
     /// Free everything before sequence number `upto`, for a caller that read the records through a
     /// reader of its own and says when it is done with them. Only forward, and never past what the
     /// producer has stored: a number past the end frees what there is.
     pub fn release(&mut self, upto: u64) {
         let ring = self.reader.ring;
         let stored = pair(&ring.next_lo, &ring.next_hi);
-        let cursor = self.reader.cursor.unwrap_or(0);
+        let cursor = self.reader.cursor().unwrap_or(0);
         let to = upto.min(stored).max(cursor);
-        self.reader.cursor = Some(to);
+        self.reader.cursor = Some((to, ring.place_of(to)));
         store_pair(&ring.tail_lo, &ring.tail_hi, to);
     }
 }
 
 /// A handle that makes readers and counts. `Copy`: any number of threads hold one.
 #[derive(Clone, Copy)]
-pub struct Observer<'a, const SLOTS: usize, const ARGS: usize> {
-    ring: &'a EventRing<SLOTS, ARGS>,
+pub struct Observer<'a, const ARGS: usize> {
+    ring: &'a EventRing<'a, ARGS>,
 }
 
-impl<'a, const SLOTS: usize, const ARGS: usize> Observer<'a, SLOTS, ARGS> {
+impl<'a, const ARGS: usize> Observer<'a, ARGS> {
     /// A reader that starts at the oldest record alive and frees nothing.
-    pub fn reader(&self) -> Reader<'a, SLOTS, ARGS> {
+    pub fn reader(&self) -> Reader<'a, ARGS> {
         Reader {
             ring: self.ring,
             cursor: None,
@@ -522,11 +603,8 @@ impl<'a, const SLOTS: usize, const ARGS: usize> Observer<'a, SLOTS, ARGS> {
     /// between calls (a C program holds a number, not a Rust value). A cursor that names a record
     /// already overwritten is not an error: the first read reports the gap and moves on. A cursor
     /// ahead of the ring reads nothing until the producer gets there.
-    pub fn reader_at(&self, cursor: u64) -> Reader<'a, SLOTS, ARGS> {
-        Reader {
-            ring: self.ring,
-            cursor: Some(cursor),
-        }
+    pub fn reader_at(&self, cursor: u64) -> Reader<'a, ARGS> {
+        Reader::at(self.ring, cursor)
     }
 
     /// How many records the producer refused under [`FullPolicy::DropNewest`]. Saturating: a
@@ -548,9 +626,17 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    type Ring = EventRing<4, 2>;
+    /// The slots of the tests' usual ring: four, of two arguments.
+    fn four() -> [Slot<2>; 4] {
+        [const { Slot::new() }; 4]
+    }
 
-    fn read_all<const S: usize, const A: usize>(reader: &mut Reader<'_, S, A>) -> Vec<Read<A>> {
+    /// A ring over `slots`, which a test lends one or more of.
+    fn ring_over<const A: usize>(slots: &[Slot<A>], policy: FullPolicy) -> EventRing<'_, A> {
+        EventRing::new(slots, policy).expect("the test lends one slot or more")
+    }
+
+    fn read_all<const A: usize>(reader: &mut Reader<'_, A>) -> Vec<Read<A>> {
         let mut out = Vec::new();
         loop {
             match reader.poll() {
@@ -571,51 +657,65 @@ mod tests {
             .collect()
     }
 
-    /// The ends of the shape a ring compiles with, and the build's own shape: one slot of no
-    /// argument, the most slots of the most arguments, and `EVENT_RING_SLOTS` of
-    /// `EVENT_RECORD_ARGS`. A ring of one slot of no argument is also built and holds a record.
+    /// The ends of the shape of a ring: one slot to `MAX_SLOTS`, records of the most arguments
+    /// and of the build's own count. A ring of one slot of no argument holds a record; one lent no
+    /// slot is refused by name, as is a count of slots past the most. Turned red by a ring built
+    /// over no slot, or by a bound one off at either end.
     #[test]
-    fn a_ring_of_one_slot_and_one_of_the_most_slots_and_arguments_are_allowed() {
-        const { assert_ring_shape(1, 0) };
-        const { assert_ring_shape(MAX_SLOTS, MAX_ARGS) };
-        const {
-            assert_ring_shape(
-                crate::caps::EVENT_RING_SLOTS,
-                crate::caps::EVENT_RECORD_ARGS,
-            )
-        };
-        let mut ring = EventRing::<1, 0>::new(FullPolicy::OverwriteOldest);
+    fn a_ring_of_one_slot_to_the_most_is_built_and_one_of_no_slot_is_refused() {
+        const { assert_record_shape(MAX_ARGS) };
+        const { assert_record_shape(crate::caps::EVENT_RECORD_ARGS) };
+        assert_eq!(judge_slots(1), Ok(()));
+        assert_eq!(judge_slots(MAX_SLOTS), Ok(()));
+        assert_eq!(judge_slots(0), Err(RingRefused::NoSlot));
+        assert_eq!(judge_slots(MAX_SLOTS + 1), Err(RingRefused::PastMaxSlots));
+        assert!(matches!(
+            EventRing::<0>::new(&[], FullPolicy::OverwriteOldest),
+            Err(RingRefused::NoSlot)
+        ));
+        let one = [const { Slot::<0>::new() }; 1];
+        let mut ring = ring_over(&one, FullPolicy::OverwriteOldest);
+        assert_eq!(ring.capacity(), 1);
         let (mut producer, _consumer, observer) = ring.split();
         assert_eq!(producer.push(1, 2, 3, &[]), Pushed::Stored(0));
         let mut reader = observer.reader();
         assert!(matches!(reader.poll(), Read::Record(record) if record.sequence == 0));
     }
 
-    /// The shape `EventRing::new` judges when it is compiled, judged here at run time to show
-    /// which shapes it refuses: a ring of no slot.
-    #[test]
-    #[should_panic(expected = "holds nothing")]
-    fn a_ring_of_no_slot_is_refused() {
-        assert_ring_shape(core::hint::black_box(0), 0);
-    }
-
-    /// A ring too large for its laps to be told apart.
-    #[test]
-    #[should_panic(expected = "cannot tell a lap")]
-    fn a_ring_whose_laps_cannot_be_told_apart_is_refused() {
-        assert_ring_shape(core::hint::black_box(MAX_SLOTS + 1), 0);
-    }
-
     /// A record of more arguments than one byte counts.
     #[test]
     #[should_panic(expected = "one byte of the record's meta word")]
     fn a_record_of_more_arguments_than_a_byte_counts_is_refused() {
-        assert_ring_shape(1, core::hint::black_box(MAX_ARGS + 1));
+        assert_record_shape(core::hint::black_box(MAX_ARGS + 1));
+    }
+
+    /// Stepping from a place to the next, which wraps by a comparison, lands where dividing the
+    /// sequence number puts it, over several laps of rings of one, three and four slots. Turned
+    /// red by a step that wraps one slot early or late, or that moves no lap at the wrap.
+    #[test]
+    fn a_step_lands_where_the_division_puts_the_next_record() {
+        let one = [const { Slot::<0>::new() }; 1];
+        let three = [const { Slot::<0>::new() }; 3];
+        let four = [const { Slot::<0>::new() }; 4];
+        for slots in [&one[..], &three[..], &four[..]] {
+            let ring = ring_over(slots, FullPolicy::OverwriteOldest);
+            let mut at = ring.place_of(0);
+            for sequence in 0..40u64 {
+                assert_eq!(
+                    at,
+                    ring.place_of(sequence),
+                    "{} slots, {sequence}",
+                    slots.len()
+                );
+                at = at.step(slots.len());
+            }
+        }
     }
 
     #[test]
     fn a_record_is_read_back_as_it_was_stored() {
-        let mut ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         let (mut producer, _consumer, observer) = ring.split();
         assert_eq!(
             producer.push(3, 0xBEEF, 77, &[1, u64::MAX]),
@@ -641,7 +741,8 @@ mod tests {
 
     #[test]
     fn fewer_arguments_than_the_ring_holds_read_as_zero_and_more_are_ignored() {
-        let mut ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         let (mut producer, _consumer, observer) = ring.split();
         producer.push(0, 0, 0, &[9]);
         producer.push(0, 0, 0, &[1, 2, 3, 4]);
@@ -658,7 +759,8 @@ mod tests {
 
     #[test]
     fn overwrite_oldest_keeps_the_latest_and_a_reader_that_fell_behind_is_told_how_many() {
-        let mut ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         let (mut producer, _consumer, observer) = ring.split();
         let mut early = observer.reader();
         producer.push(0, 0, 0, &[]);
@@ -674,7 +776,8 @@ mod tests {
 
     #[test]
     fn drop_newest_keeps_the_beginning_counts_the_refusals_and_the_consumer_frees_room() {
-        let mut ring = Ring::new(FullPolicy::DropNewest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::DropNewest);
         let (mut producer, mut consumer, observer) = ring.split();
         for _ in 0..4 {
             assert!(matches!(producer.push(0, 0, 0, &[]), Pushed::Stored(_)));
@@ -704,7 +807,8 @@ mod tests {
 
     #[test]
     fn release_frees_up_to_a_number_only_forward_and_never_past_what_was_stored() {
-        let mut ring = Ring::new(FullPolicy::DropNewest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::DropNewest);
         let (mut producer, mut consumer, _observer) = ring.split();
         for _ in 0..4 {
             producer.push(0, 0, 0, &[]);
@@ -734,7 +838,8 @@ mod tests {
 
     #[test]
     fn readers_are_independent_and_none_of_them_frees_anything() {
-        let mut ring = Ring::new(FullPolicy::DropNewest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::DropNewest);
         let (mut producer, _consumer, observer) = ring.split();
         for _ in 0..4 {
             producer.push(0, 0, 0, &[]);
@@ -752,7 +857,8 @@ mod tests {
 
     #[test]
     fn a_ring_in_a_static_is_written_one_producer_after_another_and_read_through_its_observer() {
-        let ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         // One producer at a time, as a lock would order them.
         for round in 0..3u64 {
             // SAFETY: the previous producer is dropped at the end of the previous iteration.
@@ -768,7 +874,8 @@ mod tests {
 
     #[test]
     fn a_reader_started_at_a_number_reads_from_there_and_is_told_of_a_gap_before_it() {
-        let ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         for _ in 0..10 {
             // SAFETY: one producer at a time, in turn.
             unsafe { ring.producer() }.push(0, 0, 0, &[]);
@@ -790,7 +897,8 @@ mod tests {
 
     #[test]
     fn a_ring_can_be_split_again_and_goes_on_from_where_it_was() {
-        let mut ring = Ring::new(FullPolicy::OverwriteOldest);
+        let slots = four();
+        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         {
             let (mut producer, _consumer, _observer) = ring.split();
             producer.push(0, 0, 0, &[]);
@@ -834,7 +942,7 @@ mod tests {
     }
 
     impl Watch {
-        fn read<const S: usize>(&mut self, reader: &mut Reader<'_, S, 2>) -> Read<2> {
+        fn read(&mut self, reader: &mut Reader<'_, 2>) -> Read<2> {
             let before = reader.cursor();
             let read = reader.poll();
             let after = reader.cursor().expect("a read leaves a cursor");
@@ -891,9 +999,10 @@ mod tests {
     ) {
         for seed in 1..=300u64 {
             let mut rng = Rng(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) | 1);
-            let mut ring = EventRing::<5, 2>::new(FullPolicy::OverwriteOldest);
+            let slots = [const { Slot::<2>::new() }; 5];
+            let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
             let (mut producer, _consumer, observer) = ring.split();
-            let mut readers: Vec<(Reader<'_, 5, 2>, Watch)> = (0..3)
+            let mut readers: Vec<(Reader<'_, 2>, Watch)> = (0..3)
                 .map(|_| (observer.reader(), Watch::default()))
                 .collect();
             let mut written = 0u64;
@@ -904,16 +1013,16 @@ mod tests {
                 match rng.next() % 4 {
                     0 | 1 => match phase {
                         0 => {
-                            producer.open(written);
+                            producer.open();
                             phase = 1;
                         }
                         1 => {
                             let (level, source, timestamp, args) = payload(written);
-                            producer.fill(written, level, source, timestamp, &args);
+                            producer.fill(level, source, timestamp, &args);
                             phase = 2;
                         }
                         _ => {
-                            producer.close(written);
+                            producer.close();
                             written += 1;
                             phase = 0;
                         }
@@ -950,7 +1059,8 @@ mod tests {
     fn under_real_threads_every_record_a_reader_returns_is_whole_and_in_order() {
         use std::sync::atomic::AtomicBool;
         const TOTAL: u64 = 300_000;
-        let mut ring = EventRing::<8, 2>::new(FullPolicy::OverwriteOldest);
+        let slots = [const { Slot::<2>::new() }; 8];
+        let mut ring = ring_over(&slots, FullPolicy::OverwriteOldest);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let (mut producer, _consumer, observer) = ring.split();

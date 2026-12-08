@@ -119,6 +119,14 @@ pub const WZ_CAPI_C_E_FULL: ZResult = -101;
 /// says the value is wrong: the same call is right in a build whose policy is on. Outside
 /// zenoh-c's `Z_E*` range for the same reason as the codes above.
 pub const WZ_CAPI_C_E_POLICY_OFF: ZResult = -102;
+/// A door of the event log (`wz_capi_c_event_*`) was called before the process's instruments were
+/// opened: the program has made no config yet, the first of which opens them (`wz_capi_c`'s own
+/// code, for the reason the codes above are). Nothing was written or read.
+pub const WZ_CAPI_C_E_NOT_OPEN: ZResult = -103;
+/// A door of the event log was called after the process's instruments were let go, by the pico
+/// ABI's `zext_object_pool_release` in a process that links both, and before a next config
+/// opened them again. Nothing was written or read.
+pub const WZ_CAPI_C_E_RELEASED: ZResult = -104;
 /// An unclassified failure (`Z_EGENERIC` = `INT8_MIN`). zenoh-c spells its
 /// catch-all as the type's minimum rather than as another small negative, so the
 /// value is transcribed rather than chosen.
@@ -146,6 +154,8 @@ mod tests {
             WZ_CAPI_C_E_VALUE_TOO_LARGE,
             WZ_CAPI_C_E_FULL,
             WZ_CAPI_C_E_POLICY_OFF,
+            WZ_CAPI_C_E_NOT_OPEN,
+            WZ_CAPI_C_E_RELEASED,
             Z_EGENERIC,
         ];
         for (i, a) in errs.iter().enumerate() {

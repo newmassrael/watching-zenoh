@@ -54,6 +54,9 @@ compile_error!(
 pub mod clock_registry;
 #[cfg(feature = "event-ring")]
 pub mod event_log;
+// The owner of the process's event log, which an ABI's first object opens over the process's block.
+#[cfg(feature = "event-ring")]
+pub mod instruments;
 pub mod node_clock;
 // What the doors of the observation plane do, for every C ABI: one behaviour, named by each ABI
 // for itself. Only the features of the instruments compile it.

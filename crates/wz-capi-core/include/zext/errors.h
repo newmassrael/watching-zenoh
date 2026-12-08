@@ -90,7 +90,7 @@
  *    -33 to -40   a closed key set (routing.h)
  *    -41 to -48   a catalog message's payload (payload.h)
  *    -49 to -56   the library's log (node.h)
- *    -57 to -64   not given out yet
+ *    -57 to -64   the process's instruments (node.h)
  */
 
 /* ---- -9 to -16: what any door answers ---------------------------------- */
@@ -180,5 +180,15 @@
 #define ZEXT_ERR_LOG_REENTERED (-49) /* called from inside the program's sink,
                                         its write or its drop: nothing
                                         changed */
+
+/* ---- -57 to -64: the process's instruments ------------------------------ */
+
+/* The doors of the event log (node.h), which the process's first object opens
+ * over the block it reserves, and zext_object_pool_release lets go with it. */
+#define ZEXT_ERR_PROCESS_NOT_OPEN (-57) /* no first object has opened them:
+                                           nothing was written or read */
+#define ZEXT_ERR_PROCESS_RELEASED (-58) /* the block was given back and no first
+                                           object has opened them since:
+                                           nothing was written or read */
 
 #endif /* INCLUDE_ZEXT_ERRORS_H */

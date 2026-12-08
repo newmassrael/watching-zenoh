@@ -285,14 +285,25 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
  *
  * The log is one ring for the process. When it is full, the build's
  * event-ring-full policy says which event is given up: the oldest
- * (overwrite-oldest) or the new one (drop-newest). */
+ * (overwrite-oldest) or the new one (drop-newest).
+ *
+ * The ring is the process's instruments', laid in the block the process's
+ * first object reserves (z_config_default, or any other first object), its
+ * slots as many as the runtime limits stated before it say
+ * (EVENT_RING_SLOTS, at most the build's). zext_object_pool_release gives
+ * the block back and the ring with it. A door before the first object
+ * answers ZEXT_ERR_PROCESS_NOT_OPEN, and one after the release, until a
+ * next first object opens a new ring, ZEXT_ERR_PROCESS_RELEASED: nothing
+ * is written or read, and a cursor does not move. Since revision
+ * @abi-revision. */
 #if defined(ZEXT_FEATURE_EVENT_RING) && ZEXT_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
  * program registered, or the system clock.
  *
  * Z_OK; ZEXT_ERR_OVERFLOW when a full log under drop-newest refused the event
- * (it is counted); ZEXT_ERR_NULL for a NULL args with a count. */
+ * (it is counted); ZEXT_ERR_NULL for a NULL args with a count;
+ * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
                                               const uint64_t *args,
                                               size_t arg_count);
@@ -303,18 +314,21 @@ ZEXT_API z_result_t ZEXT_CALL zext_event_emit(uint8_t level, uint16_t source,
  * args_capacity of them (args may be NULL when that is 0). Any number of
  * programs read the same log, each with a cursor of its own. Z_OK;
  * ZEXT_ERR_NULL for a NULL cursor or out; Z_EINVAL for a struct_size short of
- * the struct, nothing read or written. */
+ * the struct, nothing read or written; ZEXT_ERR_PROCESS_NOT_OPEN or
+ * ZEXT_ERR_PROCESS_RELEASED with no ring. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_read(uint64_t *cursor,
                                               zext_event_t *out, uint64_t *args,
                                               size_t args_capacity);
 
 /* Move the log's read mark: every event before sequence number upto has been
  * read and may be overwritten. Only forward. Under overwrite-oldest nothing
- * waits for it; under drop-newest it is what makes room. Z_OK. Since
+ * waits for it; under drop-newest it is what makes room. Z_OK;
+ * ZEXT_ERR_PROCESS_NOT_OPEN or ZEXT_ERR_PROCESS_RELEASED with no ring. Since
  * revision 11. */
 ZEXT_API z_result_t ZEXT_CALL zext_event_advance(uint64_t upto);
 
-/* How many events a full log refused under drop-newest. Since revision 11. */
+/* How many events a full log refused under drop-newest; 0 with no ring,
+ * which refused nothing. Since revision 11. */
 ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
 #endif /* ZEXT_FEATURE_EVENT_RING */
 

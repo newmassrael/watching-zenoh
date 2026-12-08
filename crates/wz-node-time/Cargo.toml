@@ -56,8 +56,9 @@ time-hlc = ["wz-session-core/clock-quality"]
 # The node's event log (the observation plane's ring of fixed-size records): one event ring the
 # node writes events into, stamped with the node clock, sized by `EVENT_RING_SLOTS` and
 # `EVENT_RECORD_ARGS`. The ring is written under the host's lock: `std` or `host-sync` (src/lib.rs
-# refuses a build with neither).
-event-ring = []
+# refuses a build with neither). Its slots are carved when the process's instruments open, at the
+# rows the process's runtime limits lend it (`process-runtime`).
+event-ring = ["wz-session-core/event-ring", "wz-session-core/process-runtime"]
 # A clock the application registered, which can be held over and can run free once the host's bound
 # on holdover has passed (the two states `clock-source` adds to the standing).
 clock-source = ["time-hlc", "wz-session-core/clock-source"]

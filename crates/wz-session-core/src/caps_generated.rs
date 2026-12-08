@@ -218,6 +218,12 @@ const _: () = assert!(
     "SERIALIZE_QUOTA_BYTES is stated for a build without serialize-quota, which reads it nowhere"
 );
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
+// Read by event-ring alone: a build without it states no value but the default.
+#[cfg(not(feature = "event-ring"))]
+const _: () = assert!(
+    EVENT_RING_SLOTS == 64,
+    "EVENT_RING_SLOTS is stated for a build without event-ring, which reads it nowhere"
+);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
 pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
