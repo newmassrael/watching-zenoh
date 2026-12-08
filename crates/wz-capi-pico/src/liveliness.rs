@@ -53,7 +53,7 @@ pub struct z_liveliness_token_options_t {
 /// pico `z_liveliness_subscriber_options_t` — `{ bool history }`
 /// (`api/liveliness.h:89-91`), 1 B measured. `history` requests the peer's
 /// CURRENT-state replay at declare time, which wz carries as the `history` of the port's
-/// liveliness subscriber order (`EntityOrder::LivelinessSubscriber`).
+/// liveliness subscriber order (`EntityOrder::liveliness_subscriber`).
 #[repr(C)]
 pub struct z_liveliness_subscriber_options_t {
     pub history: bool,

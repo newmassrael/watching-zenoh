@@ -3461,11 +3461,11 @@ mod cut {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
                         move |_query: &QueryRef<'_>,
                               row: QueryRow,
                               _queryable: wz_capi_port::QblId| {
@@ -3474,7 +3474,7 @@ mod cut {
                             slot.lock().unwrap().extend(held);
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second.engine);
