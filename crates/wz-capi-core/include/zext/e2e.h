@@ -356,6 +356,9 @@ typedef struct zext_moved_e2e_sender_t {
   zext_owned_e2e_sender_t _this;
 } zext_moved_e2e_sender_t;
 
+/* The options of a sender, read by zext_e2e_sender_new under SIZED STRUCTS
+ * (zext.h): the program sets struct_size, takes the defaults from
+ * zext_e2e_sender_options_default and changes what it needs. */
 typedef struct zext_e2e_sender_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -480,6 +483,9 @@ typedef struct zext_moved_e2e_receiver_t {
   zext_owned_e2e_receiver_t _this;
 } zext_moved_e2e_receiver_t;
 
+/* The options of a receiver, read by zext_e2e_receiver_new under SIZED
+ * STRUCTS (zext.h): the program sets struct_size, takes the defaults from
+ * zext_e2e_receiver_options_default and changes what it needs. */
 typedef struct zext_e2e_receiver_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

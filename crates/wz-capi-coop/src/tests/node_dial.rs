@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A link dialled for a node: the session's own endpoints where it dials them for one
-//! ([`crate::CoopConfig::dial_for`]), and a face attached for one
+//! A link dialled for a node: the session's own endpoints where its walk looked them up as one's
+//! ([`crate::DialFrom::LookedUp`], `tests::walk_lookup`), and a face attached for one
 //! (`crate::CoopEngine::attach_face_for`, `listen`). Its link comes up only to the node it
 //! names, as upstream's dial of a node it scouted (`zenoh/src/net/runtime/orchestrator.rs` @
 //! `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`).
@@ -11,14 +11,17 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_runtime_coop::faces::{DialEndpoint, NodeZid};
-use wz_runtime_coop::ClockSource;
 
-use super::sim::{Sim, SimEngine};
-use super::{CatchAll, ROUTER_ZID};
+#[cfg(feature = "listen")]
+use super::sim::Sim;
+#[cfg(feature = "listen")]
+use super::CatchAll;
 use crate::engine::dialled_for;
+#[cfg(feature = "listen")]
 use crate::CoopConfig;
 
 /// The simulation's seed: the session draws nothing the test reads.
+#[cfg(feature = "listen")]
 const SEED: u64 = 0xd4;
 
 /// Where the second stand-in accepts, beside the first's address.
@@ -106,71 +109,4 @@ fn a_link_is_dialled_for_the_sessions_node_or_its_endpoints_own() {
         assert_eq!(dialled_for(Some(&apart), Some(node)), None);
         assert_eq!(dialled_for(Some(&DialEndpoint::Port(0)), Some(node)), None);
     }
-}
-
-/// A client whose node is looked up behind its open, stating nothing to dial, opens alone with no
-/// face up; one that is not fails its open, as zenoh's client fails an open that reaches no node
-/// (the CONTROL, read first). Turned red by a looked-up client refused at its open, or a client
-/// that states nothing opened without its lookup.
-#[cfg(feature = "listen")]
-#[test]
-fn a_client_whose_node_is_looked_up_opens_alone() {
-    let opened = |looks_up: bool| {
-        let sim = Sim::new(SEED);
-        sim.spend_idle_waits();
-        let config = CoopConfig {
-            endpoints: Vec::new(),
-            looks_up,
-            max_faces: 1,
-            redial_ms: None,
-            ..sim.config()
-        };
-        let policy = crate::engine::resolve_policy(&config);
-        SimEngine::open_with_policy(sim.links(), sim.clock(), sim.entropy(), config, policy)
-            .map(|engine| engine.faces_up())
-    };
-    assert!(
-        matches!(opened(false), Err(crate::OpenError::NoEndpoint)),
-        "CONTROL: a client with nothing to dial reaches no node"
-    );
-    assert_eq!(
-        opened(true).expect("a looked-up client opens alone"),
-        0,
-        "with no face up until its lookup attaches one"
-    );
-}
-
-/// A session that dials its endpoints for a node opens to that node, and one that dials them for
-/// another node than the one that answers there does not open: its link closes at the InitAck.
-/// Turned red by a session's node left off its dials (`OpenedAs::node` not read), or read for no
-/// endpoint.
-#[test]
-fn a_session_dialled_for_a_node_opens_to_that_node_alone() {
-    // The open's waits spend the world's clock, so the open of a session whose link closed
-    // ends; the time it took is read beside its answer.
-    let opened = |node: NodeZid| {
-        let sim = Sim::new(SEED);
-        let _stand_in = sim.stand_in(CatchAll::None);
-        sim.spend_idle_waits();
-        let config = CoopConfig {
-            dial_for: Some(node),
-            ..sim.config()
-        };
-        let policy = crate::engine::resolve_policy(&config);
-        let opened =
-            SimEngine::open_with_policy(sim.links(), sim.clock(), sim.entropy(), config, policy)
-                .map(|_| ());
-        (opened, sim.clock().now_us())
-    };
-    let (refused, took_us) = opened(node(ROUTER_ZID ^ 0xff));
-    assert!(
-        refused.is_err(),
-        "a session opened to a node it does not dial for"
-    );
-    assert!(
-        took_us < 5_000_000,
-        "the open ended at the InitAck, not at its time of 5 s: {took_us} us, {refused:?}"
-    );
-    let (opened, _) = opened(node(ROUTER_ZID));
-    opened.expect("the session opens to the node it dials for");
 }

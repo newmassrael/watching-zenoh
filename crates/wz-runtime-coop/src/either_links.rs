@@ -318,6 +318,12 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for BothWaits<V, W> {
         }
     }
 
+    // Either stack may hold any of the session's handles, so each keeps for all of them.
+    fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+        self.system.hold_links(links)?;
+        self.program.hold_links(links)
+    }
+
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         if matches!(on, WaitOn::AppLink(_)) {
             self.program.wait_room(on, timeout_us)
@@ -548,6 +554,10 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
     // leaves its links to the pass's gathered wait, as its own waits always do.
     fn attach(&self, on: WaitOn) {
         on_waits!(self, waits => waits.attach(on))
+    }
+
+    fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+        on_waits!(self, waits => waits.hold_links(links))
     }
 
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
@@ -1153,6 +1163,79 @@ mod tests {
             panic!("made on the right");
         };
         assert_eq!(side.0.load(Ordering::Relaxed), 5, "the right side's");
+    }
+
+    /// Waits that count the handles kept for them, refusing past `most`.
+    struct Keeps {
+        kept: core::sync::atomic::AtomicUsize,
+        most: usize,
+    }
+    impl Keeps {
+        fn up_to(most: usize) -> Self {
+            Self {
+                kept: core::sync::atomic::AtomicUsize::new(0),
+                most,
+            }
+        }
+    }
+    impl LinkWaits for Keeps {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn hold_links(&self, links: usize) -> Result<(), crate::session_drive::LinksRefused> {
+            if links > self.most {
+                return Err(crate::session_drive::LinksRefused::NoMemory { bytes: links });
+            }
+            self.kept
+                .fetch_add(links, core::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    /// Either stack's waits keep the session's handles on the chosen side, and both stacks' on
+    /// each side, a refusal of either side the answer. Turned red by an either that leaves
+    /// `hold_links` to the provided form, which keeps nothing, or a `BothWaits` that asks one side.
+    #[test]
+    fn either_stacks_waits_keep_the_sessions_handles_on_the_chosen_side() {
+        use crate::session_drive::LinksRefused;
+        use core::sync::atomic::Ordering;
+
+        let left: EitherWaits<Keeps, Room<true>> = EitherWaits::Left(Keeps::up_to(8));
+        assert_eq!(left.hold_links(4), Ok(()));
+        let EitherWaits::Left(side) = &left else {
+            panic!("made on the left");
+        };
+        assert_eq!(side.kept.load(Ordering::Relaxed), 4, "the left side's");
+        let right: EitherWaits<Room<true>, Keeps> = EitherWaits::Right(Keeps::up_to(2));
+        assert_eq!(
+            right.hold_links(3),
+            Err(LinksRefused::NoMemory { bytes: 3 }),
+            "the right side's refusal"
+        );
+        #[cfg(feature = "link-settings")]
+        {
+            let both: EitherWaits<Keeps, Keeps> =
+                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(8)));
+            assert_eq!(both.hold_links(5), Ok(()));
+            let EitherWaits::Both(waits) = &both else {
+                panic!("made of both");
+            };
+            assert_eq!(waits.system.kept.load(Ordering::Relaxed), 5, "the system's");
+            assert_eq!(
+                waits.program.kept.load(Ordering::Relaxed),
+                5,
+                "the program's"
+            );
+            let refused: EitherWaits<Keeps, Keeps> =
+                EitherWaits::Both(BothWaits::new(Keeps::up_to(8), Keeps::up_to(1)));
+            assert!(
+                refused.hold_links(5).is_err(),
+                "either side's refusal is the answer"
+            );
+        }
     }
 
     /// Both stacks' waits register each link's wait with the waits of the stack it is a link of:

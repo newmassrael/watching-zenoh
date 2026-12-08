@@ -2094,6 +2094,13 @@ impl<P: Storage> EndpointTexts<P> {
         self.write(EndpointRole::Listen, text)
     }
 
+    /// Let go of every endpoint to dial, so the next written takes the first row again: what a
+    /// session whose endpoints to dial a lookup writes asks before each lookup writes them. The
+    /// rows are kept, so writing them again takes no memory.
+    pub fn clear_dials(&mut self) {
+        self.dial.clear();
+    }
+
     /// The text of the endpoint of `role` at `at`; empty past the last.
     #[inline(never)]
     pub fn text(&self, role: EndpointRole, at: usize) -> &str {
@@ -5818,6 +5825,27 @@ mod tests {
 
     /// The endpoint the named dials of these tests reach, written as the session's first.
     const NAMED: &str = "tcp/router.example:7447";
+
+    /// Endpoints to dial let go of are written again from the first row, up to the rows the
+    /// session reserved, and those to listen on stay. Turned red by a clear that keeps a text, or
+    /// one that lets go of the rows to listen on.
+    #[test]
+    fn endpoints_to_dial_let_go_of_are_written_again_from_the_first_row() {
+        let mut texts = EndpointTexts::counted(2, 1);
+        assert_eq!(texts.write_dial("tcp/10.0.0.1:7447"), Ok(0));
+        assert_eq!(texts.write_dial("tcp/10.0.0.2:7447"), Ok(1));
+        assert_eq!(texts.write_listen("tcp/0.0.0.0:7447"), Ok(0));
+        texts.clear_dials();
+        assert_eq!((texts.dials(), texts.dial_text(0)), (0, ""));
+        assert_eq!(texts.listen_text(0), "tcp/0.0.0.0:7447");
+        assert_eq!(texts.write_dial("udp/10.0.0.3:7447"), Ok(0));
+        assert_eq!(texts.write_dial("udp/10.0.0.4:7447"), Ok(1));
+        assert_eq!(
+            texts.write_dial("udp/10.0.0.5:7447"),
+            Err(EndpointTextRefused::Full)
+        );
+        assert_eq!(texts.dial_text(1), "udp/10.0.0.4:7447");
+    }
 
     /// The session's endpoints of a named dial: `endpoint` in the first row.
     fn texts_of(endpoint: &str) -> EndpointTexts<OnUse> {

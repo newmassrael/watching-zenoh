@@ -1244,7 +1244,7 @@ mod tests {
             use wz_runtime_coop::session_drive::LinkWaits;
             let (near, _far) = pair();
             let on = near.room_wait().expect("the stream's handle");
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             assert!(waits.wait_room(on, 1_000), "an empty stream takes bytes");
             let chunk = [0x5au8; 1024];
             let mut written = 0usize;

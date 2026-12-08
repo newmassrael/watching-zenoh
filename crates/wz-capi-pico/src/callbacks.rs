@@ -453,10 +453,17 @@ impl PicoQueryable {
     }
 }
 
+// zenoh-pico names entity id 0 as the responder of every reply (`crate::query`,
+// `name_the_responder`), so the id the session hands is not read.
 #[cfg(feature = "queryable")]
 impl QueryableCallback for PicoQueryable {
     #[inline]
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
+    fn ask(
+        &self,
+        query: &QueryRef<'_>,
+        row: QueryRow,
+        _queryable: wz_session_core::wire_id::EntityId,
+    ) {
         match self {
             Self::C(closure) => {
                 if let Some(call) = closure.parts.call {

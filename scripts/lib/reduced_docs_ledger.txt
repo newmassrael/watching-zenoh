@@ -131,7 +131,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/config.rs	1	error: unresolved link to `cra
 wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `LivelinessRegistry`: no item named `LivelinessRegistry` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `RemoteQueryableRegistry`: no item named `RemoteQueryableRegistry` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/declare.rs	1	error: unresolved link to `RemoteSubscriberRegistry`: no item named `RemoteSubscriberRegistry` in scope
-wz-runtime-tokio	wz-runtime-tokio/src/dynamic_volume.rs	1	error: unresolved link to `crate::filesystem_storage::FilesystemVolume`: no item named `filesystem_storage` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/group.rs	1	error[E0432]: unresolved import `crate::session_glue`: could not find `session_glue` in the crate root
 wz-runtime-tokio	wz-runtime-tokio/src/group.rs	1	error[E0432]: unresolved imports `crate::session::QueryOptions`, `crate::session::Queryable`, `crate::session::QueryableError`, `crate::session::QueryableOptions`, `crate::session::SubscribeError`, `crate::session::Unicast`: no `QueryOptions` in `session`, no `Queryable` in `session`, no `QueryableError` in `session`, no `QueryableOptions` in `session`, no `SubscribeError` in `session`, no `Unicast` in `session`
 wz-runtime-tokio	wz-runtime-tokio/src/lib.rs	2	error: unresolved link to `admin_write_permit`: no item named `admin_write_permit` in scope
@@ -252,7 +251,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/session_open.rs	2	error: unresolved link t
 wz-runtime-tokio	wz-runtime-tokio/src/session_open.rs	2	error: unresolved link to `wire_udp_socket`: no item named `wire_udp_socket` in scope
 wz-runtime-tokio	wz-runtime-tokio/src/shm_relay.rs	1	error[E0432]: unresolved import `crate::session_glue`: could not find `session_glue` in the crate root
 wz-runtime-tokio	wz-runtime-tokio/src/storage_gc_service.rs	1	error: unresolved link to `crate::storage_replication_service::DigestPublisher`: no item named `storage_replication_service` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-runtime-tokio/src/storage_manager_service.rs	1	error: unresolved link to `crate::filesystem_storage::FilesystemVolume::new`: no item named `filesystem_storage` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/storage_manager_service.rs	1	error: unresolved link to `crate::storage_manager_service::RuntimeStorageManager::stop_plugin`: the struct `RuntimeStorageManager` has no field or associated item named `stop_plugin`
 wz-runtime-tokio	wz-runtime-tokio/src/storage_service.rs	1	error: unresolved link to `crate::storage_gc_service`: no item named `storage_gc_service` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/storage_service.rs	1	error: unresolved link to `crate::storage_replication_service`: no item named `storage_replication_service` in module `wz_runtime_tokio`

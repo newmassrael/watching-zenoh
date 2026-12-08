@@ -1018,6 +1018,10 @@ mod ext_body_rules;
 // the width the wire carries.
 pub mod wire_id;
 
+// Where a table numbers the entities it declares: a count of its own, or one it shares with the
+// other tables of its session or of its node. Unconditional: every build with a table holds one.
+pub mod entity_ids;
+
 // The key expression a network message names, as the wire carries it, with no value for the id
 // `0` and no text. Unconditional: the builders of every message that names a key take it.
 pub mod wire_key;

@@ -50,6 +50,9 @@ use wz_integration_tests::common::{
     Z_SUB_INIT_TIMEOUT,
 };
 
+// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
+// run refuses --declare-id, by the row of its refusals that begins `--declare-id` (section 3.11,
+// demo-run-entities); the leg gains its form when that row is done.
 // wz-proves: declare-keyexpr wz->pico
 // wz-proves: keyexpr-mapping wz->pico partial
 //   partial: pico resolving wz's mapping id back to the literal proves wz's

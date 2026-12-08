@@ -8,7 +8,7 @@
 //!
 //! ## Waiting on a stack that has no threads
 //!
-//! A write takes what the connection has room for now and never waits
+//! A write takes what the connection has room for and never waits
 //! ([`StreamSocket::WRITES_NOW`]): the link owes the rest and waits for room outside the write,
 //! within the session's lease. A wait, for bytes or for room, returns when what it waits for has
 //! come or the time is out. lwIP here runs `NO_SYS`, on the one thread that drives the session,
@@ -100,7 +100,7 @@ where
         }
     }
 
-    // What the connection has room for now, `0` when it has none: the link owes the rest, and a
+    // What the connection has room for, `0` when it has none: the link owes the rest, and a
     // peer that never makes room is ended by the session's lease, not by a bound of the write's.
     fn write(&self, bytes: &[u8]) -> Result<usize, TcpError> {
         self.socket.borrow_mut().send_some(bytes)

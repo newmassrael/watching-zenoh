@@ -1,0 +1,337 @@
+[[entry]]
+id = "intro"
+source = "40e33537b49adf35"
+text = '''
+zext/payload.h 는 카탈로그 메시지의 페이로드와, 페이로드의 필드에서 읽은 샘플의 인스턴스를 선언합니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "971d002ec2b36f8d"
+title = '''상수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_instance_key_status_t"
+source = "d2f81c726fc6a58a"
+text = '''
+샘플 하나의 처리 결과입니다(zext_instance_key_t 의 status).
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_INDEXED"
+source = "ff254721fd1c075a"
+text = '''
+instance 가 샘플의 인덱스입니다
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_UNDECODABLE"
+source = "407d3e18219319e7"
+text = '''
+스키마의 메시지가 아니거나, 헤더보다 짧은 프레임입니다
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_ABSENT"
+source = "3ac4c629e221c24b"
+text = '''
+field 가 없는 키 필드를 가리킵니다
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_NOT_LISTED"
+source = "9baceda4dbee241a"
+text = '''
+field 가 값이 어느 목록에도 없는 키 필드를 가리킵니다
+'''
+
+[[entry]]
+id = "zext_instance_key_last_t"
+source = "72e74da41fac99c2"
+text = '''
+인스턴스의 마지막 값의 처리 결과입니다(zext_instance_key_t 의 last).
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_LAST_NOT_KEPT"
+source = "d3c0bc3fff1b7314"
+text = '''
+보관하지 않음, 또는 버려짐
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_LAST_RECORDED"
+source = "444b7ed2ae1a3a6f"
+text = '''
+페이로드가 이제 마지막 값입니다
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_LAST_NOT_INTACT"
+source = "745fed63ac912eaa"
+text = '''
+프레임이 온전하지 않습니다
+'''
+
+[[entry]]
+id = "ZEXT_INSTANCE_KEY_LAST_TOO_LONG"
+source = "d5451967d92ed83e"
+text = '''
+인스턴스의 공간보다 깁니다
+'''
+
+[[entry]]
+id = "section:instance-keys-instance-key"
+source = "c78b50aabcf526ef"
+title = '''인스턴스 키(instance-key)'''
+text = '''
+
+'''
+
+[[entry]]
+id = "note:section:instance-keys-instance-key"
+source = "f9c9bb7f30e04996"
+text = '''
+샘플이 메시지의 어느 인스턴스인지를 페이로드의 필드에서 읽습니다. 메시지는 인스턴스와 상관없이 하나의 키 표현식에 발행됩니다. 키어(KEYER)는 프로그램의 스키마로 읽는 페이로드 protobuf 메시지의 필드(정수, 번호로 읽는 열거형, 또는 문자열)를 빌드의 INSTANCE_KEY_FIELDS 개까지, 그리고 각 필드가 가질 수 있는 값을 밝힙니다. 샘플의 인스턴스는 그 목록들의 곱에서 샘플 값들의 위치이며(행 우선, 마지막 필드가 가장 빨리 변함), 최대 INSTANCES_PER_MESSAGE 개입니다. 인스턴스는 전송되지 않습니다. 노드는 메시지와 방향마다 키어 하나를, 보내거나 받는 값으로 만듭니다.
+
+인스턴스가 없는 샘플은 버려지고(DROPPED) 집계됩니다: 페이로드가 스키마의 메시지가 아니거나, 존재 여부가 있는 키 필드가 없거나(존재 여부가 없는 필드는 0 이나 빈 문자열로 읽음), 값이 어느 목록에도 없는 경우입니다. 버림은 description 이 밝힌 빈도로 보고됩니다. 조용한 간격 뒤의 첫 버림은 지난 보고 이후의 개수를 담으며, event-ring 기능이 있으면 각 보고는 ZEXT_EVENT_SOURCE_INSTANCE_KEY_DROPPED 의 이벤트이기도 합니다.
+
+인스턴스는 종단 간 확장 함수의 스트림(STREAM)입니다. e2e-receiver 가 있으면 zext_instance_keyer_judge 가 프레임을 페이로드가 속한 인스턴스의 수신자 스트림에서 판정하고, e2e-sender 가 있으면 zext_instance_keyer_protect 가 페이로드를 그 인스턴스의 송신자 카운터 스트림에서 보호합니다. 송신자마다 스트림을 두는 수신자(e2e-sender-demux)는 거부됩니다. 한 메시지에서 인스턴스 키와 송신자 슬롯은 함께 쓸 수 없습니다. 각 인스턴스의 마지막 값은 프로그램이 준 저장소에 보관됩니다.
+
+스키마(THE SCHEMA)는 프로그램을 빌드할 때 protoc 가 프로그램의 .proto 파일을 컴파일한 FileDescriptorSet(protoc --include_imports -o)이며, 바이트로 건넵니다. proto-text 기능(라이브러리 빌드의 config.h 에 있는 ZEXT_FEATURE_PROTO_TEXT)이 있는 빌드는 zext_proto_file_t 로 파일의 텍스트도 직접 읽습니다. 이 기능이 없는 빌드는 텍스트 리더를 링크하지 않으며, 텍스트를 읽는 확장 함수를 선언하지 않습니다.
+
+소유권과 스레드(OWNERSHIP AND THREADS). 종단 간 확장 함수와 같습니다. 판정하는 확장 함수와 보호하는 확장 함수는 키어의 잠금을 먼저, 이어서 수신자나 송신자의 잠금을 보유합니다. 불안정 표면에 속합니다.
+'''
+
+[[entry]]
+id = "zext_proto_file_t"
+source = "2802724e35d8c7ce"
+text = '''
+.proto 파일 하나입니다: 다른 파일이 가져올 때 쓰는 이름과 텍스트이며, 둘 다 NUL 로 끝나는 UTF-8 이고 호출 동안 빌려 받습니다. 프로그램이 할당하는 파일 배열의 간격이 이 크기이므로 크기는 이 헤더에서 고정됩니다. 더 필요한 파일은 새 타입이 됩니다.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_options_t"
+source = "66a1befb1096638d"
+text = '''
+키어의 옵션으로, zext_instance_keyer_new 가 SIZED STRUCTS(zext.h)에 따라 읽습니다: 각 인스턴스의 마지막 값을 위한 저장소입니다. 프로그램은 zext_instance_keyer_options_default 에서 기본값을 받습니다.
+'''
+
+[[entry]]
+id = "zext_instance_key_t"
+source = "f64d9baea8123377"
+text = '''
+키어가 샘플 하나에서 읽은 것으로, 페이로드에 키를 정하는 확장 함수가 씁니다: 샘플의 인스턴스, 또는 인스턴스가 없는 이유, 그리고 보고하는 버림입니다.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_counts_t"
+source = "133360d146fee0a9"
+text = '''
+키어가 버린 샘플의 개수를 이유별로 나눈 것입니다.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_options_default"
+source = "6cb834843f3c724c"
+text = '''
+키어 옵션의 기본값을 struct_size 를 넘지 않게 씁니다: 저장소 없음, 따라서 마지막 값을 보관하지 않음.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_from_descriptor_set"
+source = "f16de1a814e01199"
+text = '''
+bytes 에 있는 len 바이트의 스키마(FileDescriptorSet) 위에서, description 이 밝히는 메시지의 키어를 만듭니다. description 은 JSON 입니다:
+  {"message": "<full name, package included>",
+   "fields": [{"path": "<field>" or "<holder>.<field>",
+               "values": [<integer>, {"range": [<low>, <high>]}, ...]
+                         or ["<string>", ...]}, ...],
+   "report_interval_ms": <n>}
+options 는 NULL 이어도 됩니다(마지막 값 없음). 스키마, description, 저장소가 거부되어 ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이면, refusal(NULL 이어도 됨)이 schema, description, storage 로 시작하거나 초과한 한도를 밝히는 이유를 담습니다. 호출에 필요한 인자가 NULL 이거나, 길이가 있는데 bytes 가 NULL 이거나, value_capacity 가 있는데 저장소가 NULL 이면 ZEXT_ERR_NULL(-127); description 이 UTF-8 이 아니면 Z_EINVAL(-75).
+'''
+
+[[entry]]
+id = "zext_instance_keyer_new"
+source = "7cb541ecf5869ad1"
+text = '''
+같은 키어를 .proto 파일 file_count 개(각 파일과 그 파일이 가져오는 파일을 모두 읽음) 위에서 만들며, proto-text 가 있는 빌드에 있습니다. 개수가 있는데 files 가 NULL 이거나 이름이나 텍스트가 NULL 인 파일에도 ZEXT_ERR_NULL; UTF-8 이 아닌 텍스트가 있으면 Z_EINVAL.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_get_instances"
+source = "fbc571b5ac22c895"
+text = '''
+키어의 목록이 만드는 인스턴스의 개수입니다. 키어와 함께 쓰는 수신자나 송신자에 필요한 스트림의 개수입니다. 인자가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_index"
+source = "7cd446268a81da4b"
+text = '''
+now_ms 에 받았거나 보내려는 payload 가 어느 인스턴스인지 알려 줍니다. 인덱스가 정해진 페이로드는 인스턴스의 마지막 값이 됩니다. out 의 내용과 상관없이 Z_OK.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_flush"
+source = "696a6d69e65e57b7"
+text = '''
+간격이 지났으면 지난 보고 이후 보류한 버림의 보고입니다: true 이며, out 이 가장 최근 버림의 이유와 개수를 밝힙니다.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_get_counts"
+source = "f80410d288aaa121"
+text = '''
+이유별 버림을 out 에 씁니다. 인자가 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 이때 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_get_last"
+source = "42521a8b426f2514"
+text = '''
+인스턴스의 마지막 값을 복사합니다: Z_OK; 첫 값 전에는 Z_CHANNEL_NODATA(2); capacity 가 부족하면 ZEXT_ERR_OVERFLOW(-74)(len 은 값의 길이); 키어에 없는 인스턴스이거나 저장소가 없는 키어이면 Z_EINVAL.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_set_last"
+source = "dcaa7844e99725f1"
+text = '''
+value 를 인스턴스의 마지막 값으로 정합니다(예를 들어 발행자가 첫 값 전에 보내는 값). 인스턴스의 공간보다 긴 값이면 ZEXT_ERR_OVERFLOW.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_judge"
+source = "bdf8e17cf5f7cbc1"
+text = '''
+e2e-receiver 가 있으면: frame 을, 페이로드(수신자 헤더 다음의 내용)가 속한 인스턴스의 receiver 스트림에서 판정합니다. key 와 verdict 의 내용과 상관없이 Z_OK 이며, 버려진 프레임은 verdict 가 0 으로 채워지고 아무것도 옮기지 않습니다. 송신자마다 스트림을 두거나 키어의 인스턴스보다 스트림이 적은 수신자이면 ZEXT_ERR_CONFIG_INVALID_VALUE.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_protect"
+source = "0d23d626eaaeffa1"
+text = '''
+e2e-sender 가 있으면: payload 를 그 인스턴스의 sender 카운터 스트림에서 보호합니다. 페이로드에 인스턴스가 없으면 Z_EINVAL(key 가 이유를 밝히며, 아무것도 만들지 않고 카운터 값도 쓰지 않음); capacity 가 부족하면 ZEXT_ERR_OVERFLOW; 키어의 인스턴스보다 스트림이 적은 송신자이면 ZEXT_ERR_CONFIG_INVALID_VALUE.
+'''
+
+[[entry]]
+id = "zext_instance_keyer_drop"
+source = "6bb494332ed4efe4"
+text = '''
+이 호출이 돌아오면 마지막 값의 저장소는 다시 프로그램의 것입니다.
+'''
+
+[[entry]]
+id = "section:the-payload-of-a-catalog-message"
+source = "372a9b3dd187e71a"
+title = '''카탈로그 메시지의 페이로드'''
+text = '''
+프로그램이 실행 시에 건네는 .proto 파일에 따라 필드별로 설정하고 읽는 카탈로그 메시지의 페이로드입니다. 메시지를 이름으로, 필드를 경로로 알고, 그것들을 위해 생성한 코드가 없는 프로그램을 위한 것입니다. 프로그램은 스키마(SCHEMA)를 한 번 읽고(protoc 가 .proto 파일을 컴파일한 FileDescriptorSet, 또는 proto-text 가 있으면 zext_proto_file_t 의 모든 파일과 각 파일이 가져오는 파일), 카탈로그의 메시지 index 에 대해 스키마의 메시지 타입(패키지를 포함한 전체 이름)을 밝혀 페이로드(PAYLOAD)를 만들고, 필드 경로에 값을 설정하고, zext_message_payload_get_key_expr 가 주는 키에 put 할 protobuf 바이트를 인코딩하고, 샘플이 담은 바이트를 디코딩해 값을 다시 읽습니다. 불안정 표면에 속하며, message-payload 기능(message-catalog 를 포함함)이 있는 빌드에만 있습니다.
+
+경로(PATH)는 필드를 .proto 파일의 표기대로, 메시지 필드 안의 필드를 holder.field 로, 반복 필드의 요소를 인덱스로 가리킵니다: "origin.x", "path[2].y", "tags[0]". 반복 필드의 값은 인덱스와 함께 설정하고 읽으며, 인덱스 없이는 개수를 집계하고 지웁니다. 요소는 목록 길이보다 작은 인덱스에서는 대체되고, 길이와 같은 인덱스에서는 뒤에 추가됩니다. map 필드와 group 은 가리킬 수 없습니다. 디코딩된 map 과 스키마가 모르는 모든 필드는 전송 형식의 바이트로 보관되었다가 다시 인코딩됩니다.
+
+값(VALUE)은 같은 종류의 필드에만 들어갑니다: 정수는 담을 수 있는 정수 필드나 enum 필드에(닫힌 proto2 enum 은 값의 번호만 받음), double 은 float 나 double 에(float 가 담을 수 없는 유한한 값은 거부), 문자열은 문자열 필드나, 값의 이름으로 enum 에, 바이트는 bytes 에 들어갑니다. oneof 의 멤버를 설정하면 다른 멤버는 지워집니다. 설정하지 않은 필드는 protobuf 의 방식대로 읽힙니다. 존재 여부가 없는 필드(optional 이 아니고, oneof 에 속하지 않고, 메시지가 아닌 proto3 단일 필드)는 기본값으로, 존재 여부가 있는 필드나 없는 메시지의 모든 필드는 ZEXT_ERR_PAYLOAD_ABSENT 로 읽힙니다. 바이트는 필드 번호의 오름차순으로 쓰이며, 존재 여부가 없는 필드는 기본값이면 빠지고, 반복 숫자 필드는 [packed = ...] 가 달리 밝히지 않으면 proto3 에서는 packed, proto2 에서는 unpacked 로 쓰입니다. 설정하지 않은 proto2 required 필드가 있으면 인코딩이 거부됩니다.
+
+거부된 호출은 ZEXT_ERR_PAYLOAD_* 코드(errors.h)를, 버퍼가 너무 작거나 저장소에 공간이 남지 않았으면 ZEXT_ERR_OVERFLOW(-74)를 돌려주고 아무것도 바꾸지 않습니다. 단, 값이 저장소에 들어가지 않는 디코딩은 페이로드를 비워 둡니다. 거부될 수 있는 모든 확장 함수는 refusal 을 마지막 인자로 받으며 NULL 이어도 됩니다. refusal 은 그 호출이 거부된 이유의 문장을 담고, 거부되지 않았으면 null 상태입니다.
+
+저장소(STORAGE). 페이로드는 프로그램이 페이로드를 만들 때 준 저장소에 값을 보관하며, 저장소는 페이로드가 drop 될 때까지 프로그램의 것입니다. 값 fields 개(각 값, 반복 필드의 각 요소, 다른 필드를 담는 각 메시지 필드, 전송 형식 그대로 보관한 각 필드가 하나씩 차지)와, 문자열, 바이트, 보관한 필드의 bytes 바이트를 zext_message_payload_storage_size 가 알려 주는 크기에 담습니다. 이후 설정, 인코딩, 디코딩, 읽기는 힙에서 아무것도 받지 않습니다.
+
+소유권과 스레드(OWNERSHIP AND THREADS). 스키마는 한 번 읽으면 바뀌지 않고 각 페이로드는 자기를 만든 스키마를 보유하므로, 페이로드가 남아 있는 동안 스키마를 drop 해도 됩니다. 페이로드는 여러 스레드에서 한 번에 한 호출씩 부를 수 있습니다. 각 호출은 페이로드의 잠금을 보유합니다.
+'''
+
+[[entry]]
+id = "zext_payload_schema_from_descriptor_set"
+source = "2c09df8cbc53cab8"
+text = '''
+bytes 에 있는 len 바이트의 FileDescriptorSet(protoc --include_imports -o 가 쓰는 것)을 스키마로 읽습니다. 오류가 나면 언제나 this_ 는 null 상태입니다. ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이면 refusal(NULL 이어도 됨)이 바이트가 거부된 이유를 담습니다. this_ 가 NULL 이거나, 길이가 있는데 bytes 가 NULL 이면 ZEXT_ERR_NULL(-127).
+'''
+
+[[entry]]
+id = "zext_payload_schema_new"
+source = "92565041d0f273b1"
+text = '''
+모든 파일(각 파일과 그 파일이 가져오는 파일)을 스키마로 읽으며, proto-text 가 있는 빌드에 있습니다. 위와 같고, refusal 은 텍스트 리더의 진단을 담습니다. 개수가 있는데 files 가 NULL 이거나 이름이나 텍스트가 NULL 인 파일에도 ZEXT_ERR_NULL; UTF-8 이 아닌 텍스트이면 Z_EINVAL(-75).
+'''
+
+[[entry]]
+id = "zext_message_payload_options_t"
+source = "7f2e7a5adba76040"
+text = '''
+페이로드를 만드는 방식입니다: storage 에 있는 storage_len 바이트(크기가 0 이면 NULL)이며, zext_message_payload_storage_size 가 알려 주는 크기 이상이고, 프로그램의 메모리이며 페이로드가 drop 될 때까지 수정하지 않습니다.
+'''
+
+[[entry]]
+id = "zext_message_payload_options_default"
+source = "231da28de9543be6"
+text = '''
+저장소 없음, 값 없음, 바이트 없음.
+'''
+
+[[entry]]
+id = "zext_message_payload_storage_size"
+source = "9b7a2dcd65fb0abb"
+text = '''
+값 fields 개와 bytes 바이트의 페이로드가 시작 위치와 상관없이 차지하는 저장소를 out 에 씁니다(값도 바이트도 없으면, 그리고 오류가 나면 언제나 0). Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; 객체가 차지할 수 있는 크기를 넘으면 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
+'''
+
+[[entry]]
+id = "zext_message_payload_new"
+source = "53121d7aea80c506"
+text = '''
+catalog 의 메시지 index 에 대한 빈 페이로드로, schema 에서 message 라는 이름의 메시지 타입이며, options 가 준 저장소에 값을 보관합니다. Z_OK; 카탈로그에 없는 메시지이면 Z_EINVAL; 스키마에 그 이름의 메시지가 없거나, 저장소가 zext_message_payload_storage_size 가 알려 주는 크기보다 짧거나, 크기가 넘치면 ZEXT_ERR_CONFIG_INVALID_VALUE 이며 refusal 이 이유를 밝힘; 이름이 UTF-8 이 아니면 Z_EINVAL; 인자가 NULL 이거나 크기가 있는데 저장소가 NULL 이면 ZEXT_ERR_NULL. 오류가 나면 언제나 this_ 는 null 상태입니다.
+'''
+
+[[entry]]
+id = "zext_message_payload_get_key_expr"
+source = "379643ae597285a0"
+text = '''
+페이로드의 메시지를 put 할 키 표현식으로, 페이로드가 있는 동안 유효합니다. 페이로드가 NULL 이면 NULL 입니다.
+'''
+
+[[entry]]
+id = "zext_message_payload_set_int"
+source = "cef82a35ce9b594e"
+text = '''
+path 가 가리키는 필드를 설정합니다. Z_OK; ZEXT_ERR_PAYLOAD_PATH, _TYPE 또는 _RANGE; 저장소에 값을 위한 공간이 없으면 ZEXT_ERR_OVERFLOW; 경로나 문자열이 UTF-8 이 아니면 Z_EINVAL; 인자가 NULL 이면 ZEXT_ERR_NULL(len 이 0 이면 data 는 NULL 이어도 됨).
+'''
+
+[[entry]]
+id = "zext_message_payload_get_int"
+source = "580f29c56d51ecf9"
+text = '''
+path 가 가리키는 필드를 out 에 읽으며, out 은 Z_OK 일 때만 씁니다. ZEXT_ERR_PAYLOAD_PATH, _TYPE, _RANGE 또는 _ABSENT; Z_EINVAL; ZEXT_ERR_NULL. 문자열 확장 함수는 텍스트와 NUL 을, 바이트 확장 함수는 바이트를 쓰고, len 에 길이(NUL 제외)를 씁니다. capacity 가 너무 작으면 len 을 설정하고 out 은 그대로 둔 채 ZEXT_ERR_OVERFLOW 를 돌려주므로, capacity 0 으로 길이를 물을 수 있습니다. 문자열 확장 함수는 enum 필드를 값의 이름으로 읽습니다.
+'''
+
+[[entry]]
+id = "zext_message_payload_get_count"
+source = "88915d83a337d4a8"
+text = '''
+path 가 가리키는 반복 필드가 보유한 요소의 개수(없는 메시지 안이면 0)를 알려 줍니다. path 가 가리키는 필드나 요소 하나를 지웁니다(뒤의 요소는 앞으로 당겨짐). 모든 필드를 지웁니다.
+'''
+
+[[entry]]
+id = "zext_message_payload_encode"
+source = "973dad1b87e0c05e"
+text = '''
+페이로드의 protobuf 바이트를 out 에, 그 개수를 written 에 씁니다. capacity 가 부족하면 ZEXT_ERR_OVERFLOW 이며, 이때 written 은 개수를 담고 out 은 그대로(capacity 0 으로 크기를 물을 수 있음); 설정하지 않은 required 필드가 있으면 ZEXT_ERR_PAYLOAD_ABSENT; 라이터가 처리할 수 없는 packed 옵션이면 ZEXT_ERR_CONFIG_INVALID_VALUE.
+'''
+
+[[entry]]
+id = "zext_message_payload_decode"
+source = "42c5e5bb2b0b47d9"
+text = '''
+페이로드의 값을 바이트가 담은 값으로 대체합니다. 바이트가 스키마의 메시지가 아니면 ZEXT_ERR_PAYLOAD_WIRE 이며 페이로드는 그대로; 저장소에 공간이 없는 값이면 ZEXT_ERR_OVERFLOW 이며 페이로드는 비어 있음.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''

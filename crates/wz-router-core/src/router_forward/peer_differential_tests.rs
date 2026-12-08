@@ -880,6 +880,7 @@ impl NodeSession for RouterForwarder {
     }
     fn host_subscriber(&self, keyexpr: &str, log: HostedLog) {
         self.on_tables_mut().register_local_subscriber(
+            test_entity_id(),
             keyexpr,
             Box::new(move |sample| log.lock().unwrap().push(heard(sample))),
         );
@@ -889,9 +890,10 @@ impl NodeSession for RouterForwarder {
     }
     fn host_queryable(&self, keyexpr: &str, complete: bool, name: &'static str, log: HostedLog) {
         self.on_tables_mut().register_local_queryable(
+            test_entity_id(),
             keyexpr,
             complete,
-            Box::new(move |query, replies| {
+            Box::new(move |query, replies, _| {
                 log.lock().unwrap().push(format!("asked {}", query.keyexpr));
                 let _ = replies.send(wz_session_core::query_sink::AnswerParts::put(
                     name.as_bytes(),
@@ -1908,6 +1910,7 @@ fn a_peer_with_a_subscriber_that_echoes(
     let heard_by = Arc::clone(&log);
     let weak = Arc::downgrade(&fwd);
     fwd.on_tables_mut().register_local_subscriber(
+        test_entity_id(),
         "demo/**",
         Box::new(move |sample| {
             heard_by.lock().unwrap().push(heard(sample));
@@ -1970,6 +1973,7 @@ fn a_retracted_subscriber_is_not_given_what_was_queued_for_it() {
     let other = HostedLog::default();
     let other_log = Arc::clone(&other);
     fwd.on_tables_mut().register_local_subscriber(
+        test_entity_id(),
         "other/**",
         Box::new(move |sample| other_log.lock().unwrap().push(heard(sample))),
     );

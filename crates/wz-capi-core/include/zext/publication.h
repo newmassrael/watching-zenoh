@@ -56,6 +56,8 @@ extern "C" {
  * interleave. A split callback runs on the calling thread, inside that lock, so
  * it must not call its own sender. */
 
+/* What a sender does after the largest transfer number (THE TRANSFER NUMBER,
+ * above). */
 typedef uint8_t zext_segment_rollover_t;
 /* refuse the next message */
 #define ZEXT_SEGMENT_ROLLOVER_REFUSE ((zext_segment_rollover_t)0)

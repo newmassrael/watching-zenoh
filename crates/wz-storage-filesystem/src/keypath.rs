@@ -16,7 +16,7 @@
 //! It is deliberately pure: string and path translation with no IO. R2573 built
 //! and pinned it before anything called it, so the storage's switch-over would
 //! move onto a fixed contract; R2801 is that switch-over, and
-//! [`crate::filesystem_storage`] now places every value by these rules.
+//! [`FilesystemStorage`](crate::FilesystemStorage) now places every value by these rules.
 //!
 //! ## The contract, read from the counterparty at the matching version
 //!

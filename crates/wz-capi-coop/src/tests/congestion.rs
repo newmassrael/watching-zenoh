@@ -2209,7 +2209,7 @@ mod stalled_link {
     /// deadline. The publish succeeds, as zenoh's dropped put does, the session stays open, and
     /// the peer rejoins nothing of the cut chain. Turned red by a drop at the first want of room
     /// (a publish that took none of its wait), by a wait that ignores the fragments that left
-    /// (`SendWait::wait_us`), or by one past the message's own bound.
+    /// (`SendWait::deadline`), or by one past the message's own bound.
     #[test]
     fn a_droppable_chain_with_no_room_is_dropped_at_its_own_deadline() {
         each_seed(|seed| {

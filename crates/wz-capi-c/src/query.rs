@@ -701,31 +701,33 @@ fn queryable_sink(
     engine: EngineReach,
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
-    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-        let Some(call) = closure.callback() else {
-            return;
-        };
-        let mut marshal = QueryMarshal::new(view)
-            .with_call(row, engine.clone())
-            .with_promotion(promotion.clone());
-        // Bind AFTER the move out of `new` — final address only here.
-        marshal.bind();
-        let query_ptr = marshal.as_loaned();
-        let ctx = closure.context();
-        // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
-        // unwinding OUT of the C callback across this `extern "C"` boundary is
-        // UB and would tear down the drive thread, so it is caught here.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            call(query_ptr, ctx);
-        }));
-        if marshal.replies.get_mut().is_empty() {
-            return;
-        }
-        // A session gone answers nothing, as a kept query's does.
-        if let Some(session) = engine.upgrade() {
-            let _ = session.answer_query(row, view.keyexpr, &mut |out| marshal.flush(out));
-        }
-    })
+    QueryableSink::shared(
+        move |view: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+            let Some(call) = closure.callback() else {
+                return;
+            };
+            let mut marshal = QueryMarshal::new(view)
+                .with_call(row, engine.clone())
+                .with_promotion(promotion.clone());
+            // Bind AFTER the move out of `new` — final address only here.
+            marshal.bind();
+            let query_ptr = marshal.as_loaned();
+            let ctx = closure.context();
+            // SAFETY: `call` is the C callback and `marshal` outlives it. A panic
+            // unwinding OUT of the C callback across this `extern "C"` boundary is
+            // UB and would tear down the drive thread, so it is caught here.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                call(query_ptr, ctx);
+            }));
+            if marshal.replies.get_mut().is_empty() {
+                return;
+            }
+            // A session gone answers nothing, as a kept query's does.
+            if let Some(session) = engine.upgrade() {
+                let _ = session.answer_query(row, view.keyexpr, &mut |out| marshal.flush(out));
+            }
+        },
+    )
 }
 
 /// Escape a borrowed query onto the heap, bound to a deferred responder — what

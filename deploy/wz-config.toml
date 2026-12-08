@@ -448,9 +448,10 @@ help = "The demo executable: log timestamps (env_logger) and the files its argum
 # wz-ap-demo enables 54 of them (cargo's own resolution, read from the entry's manifest; an earlier
 # read of `cargo tree` that found 13 had been cut short by its repeated-subtree marks). The OS is
 # touched by few: sockets are opened in `udp_pipeline.rs`, `stream_link.rs`, `link_socket.rs` and
-# `session_open.rs`, the interface list by `link_interfaces.rs`, files by the `*_store.rs`,
-# `tls_config.rs` and `filesystem_storage.rs` modules, and the wall clock by `timestamp_source.rs`
-# (behind `timestamp-wall-clock`) and `stream_link.rs`' certificate-expiry sleep. The core
+# `session_open.rs`, the interface list by `link_interfaces.rs`, files by the `*_store.rs` and
+# `tls_config.rs` modules and the `wz-storage-filesystem` crate `storage-backend-filesystem` pulls,
+# and the wall clock by `timestamp_source.rs` (behind `timestamp-wall-clock`) and `stream_link.rs`'
+# certificate-expiry sleep. The core
 # (`wz-session-core`), the codecs and the switchboard schema use none of them: what their sources
 # say about `std::net` or `SystemTime` is documentation. The rows of a feature that only selects
 # protocol code say `[]`.
@@ -8384,9 +8385,16 @@ for none. On, it scouts again as its open did and opens a link to the first
 node that answers, which may be another node than the one it lost; a locator
 it reached before is not dialled again for its own sake, so a node that moved
 is found where it answers now. The open's own lookup is the same either way.
-Only the cooperative engine looks again, and only in a build whose sessions
-hold a link beside the one they opened with; a build without it refuses on.
+Only the cooperative engine looks again, as the first dial of the walk its
+session starts again after the loss, over sockets its arena holds.
 '''
+
+[policy.original_default]
+# zenoh-pico's client reopens a lost session by running its whole open again
+# (`vendor/zenoh-pico/src/net/session.c` @
+# `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`), which scouts again for a config
+# that names no locator (`ret = _z_locators_by_scout(config, zid, &connect_locators);`).
+zenoh-pico = "on"
 
 [[policy]]
 id = "listen-in-background"

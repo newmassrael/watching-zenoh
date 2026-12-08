@@ -22,9 +22,9 @@
 //! does. A C listener admits no zenohd, presenting a key or none, which is what a zenohd listener
 //! with an identity answers too: the set of peer keys a node builds from its config is empty
 //! upstream (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs`
-//! @ `// @TODO: populate lookup file`). A C client presents its key to a zenohd listener: zenohd
-//! decodes it and refuses it at that empty set, where a client stating no identity is refused for
-//! presenting none, each read off the line zenohd logs.
+//! @ `fn from_config`, which reads no file of known keys). A C client presents its key to a
+//! zenohd listener: zenohd decodes it and refuses it at that empty set, where a client stating no
+//! identity is refused for presenting none, each read off the line zenohd logs.
 //!
 //! `#[ignore]` (binary-dep e2e): needs `target/zenohd/zenohd` (set `WZ_ZENOHD_BIN` or run
 //! `scripts/build-zenohd.sh`). Run via Layer Z / `--ignored`, on each engine. This file is in
