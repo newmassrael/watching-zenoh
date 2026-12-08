@@ -8,7 +8,7 @@ or, in `own_transport.c` and `pico_app_transport.c`, over a stack the program im
 exits 0 when every check held. An example whose comment states `expect-line:` lines prints each as
 a line of its output, and the package's test holds its run to them. Every example but
 `pico_app_transport.c` includes
-`example_common.h` from the same directory. Build one as above, for instance
+`example_common.h` from the same directory. Build one as [a program is built](build.md), for instance
 `cl /std:c11 /DZENOH_WINDOWS /I include examples\e2e.c release\lib\wz_capi_pico.lib`.
 
 | File | What it shows |
@@ -31,7 +31,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 The example is one C file of the single-threaded arm, run as two processes on one port, since a
 session of one thread that dials waits in `z_open` for an answer only another process can give.
 Each process exits 0 when every check of its role held, and the package's test runs the two and
-holds both to it. Build it as above, for instance
+holds both to it. Build it as [a program is built](build.md), for instance
 `cl /std:c11 /DZENOH_WINDOWS /I include examples\pico_coop_single_thread.c release\lib\wz_capi_pico.lib`,
 then run `pico_coop_single_thread listen <port>` and, beside it, `pico_coop_single_thread dial <port>`.
 

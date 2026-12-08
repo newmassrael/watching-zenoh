@@ -108,7 +108,7 @@ A session's policies are composed lowest first: this build's defaults, the profi
 The door checks the document when it is handed, as the open will compose it, and answers
 `ZEXT_ERR_CONFIG_INVALID_VALUE` (-89), leaving the config with what it held before, for: text
 that is no JSON5 object; a `zext` member that is not an object, that names a member other than
-these four, or that names one twice; a profile, a policy, a value or a limit this build does
+the ones above, or that names one twice; a profile, a policy, a value or a limit this build does
 not have; a value of a policy that this build's domain leaves out; a policy or a limit only the
 build decides; a limit of a runtime rather than of a session; a limit's value that is neither a
 whole number nor `"unbounded"`; a refused part of `key-ids`; a name zenoh's configuration does
