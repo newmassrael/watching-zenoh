@@ -58,7 +58,7 @@
 //!     `demo/token` per zenoh-pico `**` semantics).
 //!
 //! The same round trip runs with both demos on the cooperative engine
-//! (`wz_liveliness_subscriber_round_trip_on_the_coop_engine`, Layer E4c), where the facts are
+//! (`wz_liveliness_subscriber_round_trip_on_the_coop_engine`, Layer E), where the facts are
 //! the same and the lines carry no token id: the zenoh API gives a token none (see `COOP`).
 //!
 //! Why this test rather than a smaller in-process integration:
@@ -71,25 +71,20 @@
 //! (which the R279 unit tests already cover at the builder level,
 //! but the end-to-end test cross-checks the full path).
 
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary,
-    wz_ap_demo_coop_engine_binary, ChildGuard, PortReservation, COOP_ENGINE,
+    graceful_terminate, read_captured, wait_for_substring, ChildGuard, DemoRun, PortReservation,
+    COOP_RUN, TOKIO_RUN,
 };
 
 /// The engine both demos of a run stand on, and the words its lines say the same facts in.
 struct Engine {
-    /// The demo binary the run spawns.
-    demo: fn() -> PathBuf,
-    /// What both demos are given beside their role.
-    args: &'static [&'static str],
+    /// The demos' engine and the lines every leg reads.
+    run: DemoRun,
     /// What the initiator is given beside its subscription.
     subscribe_args: &'static [&'static str],
-    /// The initiator's line once it reaches the acceptor.
-    dialled: &'static str,
     /// The acceptor's line once its token is declared.
     declared: &'static str,
     /// What a sample's line carries after its key.
@@ -98,10 +93,8 @@ struct Engine {
 
 /// The tokio run: its lines carry the id the tokio session numbers a token with.
 const TOKIO: Engine = Engine {
-    demo: wz_ap_demo_binary,
-    args: &[],
+    run: TOKIO_RUN,
     subscribe_args: &[],
-    dialled: "connected to",
     declared: "DECLARED TOKEN id=1",
     sample_tail: " token_id=1",
 };
@@ -112,10 +105,8 @@ const TOKIO: Engine = Engine {
 /// of tokens declared after it (`zenoh/src/api/session.rs` @ `InterestMode::CurrentFuture`), and the
 /// acceptor's token is declared before the initiator dials.
 const COOP: Engine = Engine {
-    demo: wz_ap_demo_coop_engine_binary,
-    args: &[COOP_ENGINE],
+    run: COOP_RUN,
     subscribe_args: &["--liveliness-subscribe-history"],
-    dialled: "OPENED SESSION",
     declared: "DECLARED TOKEN keyexpr='demo/token'",
     sample_tail: " slot=0",
 };
@@ -130,13 +121,13 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
 /// PUT and, once the acceptor ends, its DELETE reach the subscriber under the subscriber's filter
 /// and the token's key.
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E4c runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E runs via --ignored"]
 fn wz_liveliness_subscriber_round_trip_on_the_coop_engine() {
     round_trip(&COOP);
 }
 
 fn round_trip(engine: &Engine) {
-    let demo = (engine.demo)();
+    let demo = (engine.run.demo)();
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -155,8 +146,9 @@ fn round_trip(engine: &Engine) {
 
     let mut acceptor_child = ChildGuard::wrap(
         "wz-ap-demo acceptor (--listen --declare-token)",
-        Command::new(&demo)
-            .args(engine.args)
+        engine
+            .run
+            .command(&demo)
             .arg("--listen")
             .arg(&addr)
             .arg("--declare-token")
@@ -196,8 +188,9 @@ fn round_trip(engine: &Engine) {
 
     let mut initiator_child = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --liveliness-subscribe)",
-        Command::new(&demo)
-            .args(engine.args)
+        engine
+            .run
+            .command(&demo)
             .arg("--connect")
             .arg(&addr)
             .arg("--liveliness-subscribe")
@@ -212,7 +205,7 @@ fn round_trip(engine: &Engine) {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        engine.dialled,
+        engine.run.dialled,
         Duration::from_secs(5),
     );
 
@@ -254,7 +247,7 @@ fn round_trip(engine: &Engine) {
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
              --- captured acceptor stderr ---\n{acceptor_captured}",
-            engine.dialled
+            engine.run.dialled
         );
     }
 
