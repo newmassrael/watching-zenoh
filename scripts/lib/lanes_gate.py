@@ -144,12 +144,14 @@ def _crons(doc: dict) -> list[str]:
 
 def job_cadence(triggers: set[str], job: dict) -> str | None:
     """The run a job of a workflow started by `triggers` belongs to, "push" or "nightly"; None when
-    the job does not say and its workflow does not either (a push and a schedule both start it)."""
+    the job does not say and its workflow does not either (a push and a schedule both start it).
+    A workflow no push starts runs on a schedule or a dispatch alone, and each of its runs is a
+    night (nightly.yml, which night-dispatch.yml dispatches)."""
     pushed, scheduled = "push" in triggers, "schedule" in triggers
-    if not scheduled:
-        return "push" if pushed else None
     if not pushed:
         return "nightly"
+    if not scheduled:
+        return "push"
     cond = str(job.get("if") or "")
     push = PUSH_RUN in cond or PUSH_ONLY in cond
     nightly = NIGHTLY_RUN in cond
@@ -343,6 +345,11 @@ def _selftest_cadence() -> int:
         ({"ci.yml": {True: both, "jobs": clean["jobs"]}}, False, "the triggers under PyYAML's key for `on`"),
         ({"mutation.yml": {"on": {"schedule": None}, "jobs": {"b": job("B")}}}, False,
          "a nightly lane in a workflow only a schedule starts"),
+        # Red if a workflow only a dispatch starts reads as saying no run for its jobs.
+        ({"nightly.yml": {"on": {"workflow_dispatch": None}, "jobs": {"b": job("B")}}}, False,
+         "a nightly lane in a workflow only a dispatch starts"),
+        ({"nightly.yml": {"on": {"workflow_dispatch": None}, "jobs": {"a": job("A")}}}, True,
+         "a push lane in a workflow only a dispatch starts"),
         ({"ci.yml": {"on": {"push": None}, "jobs": {"a": job("A")}}}, False,
          "a push lane in a workflow only a push starts"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B")}}}, True,
