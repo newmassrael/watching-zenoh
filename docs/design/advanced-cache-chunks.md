@@ -78,9 +78,11 @@ pbuf pool.
   records.
   - Each reply's schema, payload and attachment are a chain's bytes, not one slice. So the reply
     path takes a gathered run of bytes (section 4).
-- **The subscriber's hold-back** keeps `RecordRing` over its own storage
-  (`ADVANCED_SUBSCRIBER_PENDING_BYTES`). It hands a held sample to a program's callback as one
-  slice, which a chain cannot give without a copy. It is not part of this step.
+- **The subscriber's hold-back** lays a table of the same chunks over its own storage
+  (`ADVANCED_SUBSCRIBER_PENDING_BYTES`, or the span its host lends it) and keeps each source's
+  held samples as a chain of records in it (section 4, `advanced_subscriber/held.rs`). The
+  storage is the subscriber's alone: its share is reserved, and no room is shared with another
+  subscriber or a cache.
 
 ## 3. The block table's API (fixed by the heap lane, branch size-chunks-1207 at `a5b5e5987a`)
 
@@ -138,15 +140,15 @@ header, error code or layout changes.
 
 Every consumer reads the gathered form through one pair of out-of-line bodies, `RunRef::each` and
 `RunRef::copy_into`: one slice is a run of one piece, and no consumer keeps a second path for it.
-The subscriber's hold-back is not moved onto the chunk table, by the coordinator's decision of
-2026-12-07. It does a different job: it lends each sample it held back to the application where
-it lies, as one view whose key, payload, schema and attachment are each one slice
-(`SampleRef`), and a chain of chunks cannot be lent so. Lending runs instead would widen
-`SampleRef` in every sample consumer of the workspace and make the pico library copy every
-delivered sample into its payload pool, since a `z_loaned_bytes_t` cannot view a walked run
-where it lies. A ring of variable-length contiguous records is the structure that lends such
-views, so the hold-back keeps its ring, and a recovered reply lent walked is copied once into
-one of its records (`RecordRing::place_parts`) before it is handed on.
+The subscriber's hold-back uses the same chunks and the same chain body (`Chunks`, `ChainRun`),
+by the coordinator's decision of 2026-12-08, which replaces the ring it kept until then. A held
+sample goes on as its runs (`WalkedSample`, `Delivery::Walked`), each part one slice or a walk
+across chunks, the way upstream `ZBytes` lends a fragmented payload. It is gathered once, and
+only at a door that must hand one slice on: the pico library copies it into a block of its
+payload pool, and the Rust door into a sample of its own (`Delivery::with_view`,
+`into_sample`). A record of one chunk is lent where it lies. A record taken out of its chain is
+read only through its token (`Kept`): who holds the token reads it with no lock and lets it go
+once.
 
 ## 5. Settings
 
