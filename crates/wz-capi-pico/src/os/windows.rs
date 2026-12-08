@@ -714,7 +714,6 @@ pub use threads::*;
 const LC_NUMERIC: core::ffi::c_int = 4;
 
 // The C runtime's locale and number reader, imported by DLL name as its heap is.
-#[cfg(feature = "advanced")]
 #[cfg_attr(
     target_arch = "x86",
     link(
@@ -739,7 +738,6 @@ extern "C" {
     fn crt_free_locale(locale: *mut c_void);
 }
 
-#[cfg(feature = "advanced")]
 #[cfg_attr(
     target_arch = "x86",
     link(
@@ -807,7 +805,7 @@ fn c_locale() -> Option<*mut c_void> {
     }
 }
 
-#[cfg(all(test, feature = "advanced"))]
+#[cfg(test)]
 #[cfg_attr(
     target_arch = "x86",
     link(
@@ -832,7 +830,7 @@ extern "C" {
     fn crt_setlocale(category: core::ffi::c_int, locale: *const c_char) -> *mut c_char;
 }
 
-#[cfg(all(test, feature = "advanced"))]
+#[cfg(test)]
 #[cfg_attr(
     target_arch = "x86",
     link(

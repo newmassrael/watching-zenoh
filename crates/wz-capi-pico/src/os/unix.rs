@@ -751,10 +751,7 @@ pub(crate) unsafe fn strtod_c(text: *const c_char, end: *mut *mut c_char) -> Opt
     }
 }
 
-#[cfg(all(
-    feature = "advanced",
-    any(target_os = "linux", target_vendor = "apple")
-))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 extern "C" {
     fn strtod_l(text: *const c_char, end: *mut *mut c_char, locale: libc::locale_t) -> f64;
 }
