@@ -3506,10 +3506,18 @@ mod cut {
 
         second.full.store(true, Ordering::SeqCst);
         let before = second.engine.group_reply_drops();
+        let answered = |count: usize| {
+            eventually("the refused query's Final to be kept or dropped", || {
+                second
+                    .engine
+                    .takes
+                    .refusals_answered
+                    .load(Ordering::Relaxed)
+                    == count
+            });
+        };
         assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
-        eventually("the third query to be refused", || {
-            second.engine.queries_refused() == 1
-        });
+        answered(1);
         assert_eq!(
             second.engine.group_reply_drops(),
             before,
@@ -3518,7 +3526,7 @@ mod cut {
         // The group's stage takes a Final while it has room of its own; once it holds what the
         // socket refused, a refused Final waits in the row, and the one after it finds the row's
         // place taken.
-        let mut asked: u64 = 1;
+        let mut asked = 1;
         while second.engine.group_reply_drops() == before && asked < 8 {
             asked += 1;
             assert_eq!(
@@ -3526,11 +3534,13 @@ mod cut {
                 Ok(1),
                 "one leg: the group"
             );
-            eventually("the query to be refused", || {
-                second.engine.queries_refused() == asked
-            });
-            std::thread::sleep(Duration::from_millis(20));
+            answered(asked);
         }
+        assert_eq!(
+            second.engine.queries_refused(),
+            asked as u64,
+            "each one refused"
+        );
         assert_eq!(
             second.engine.group_reply_drops(),
             before + 1,

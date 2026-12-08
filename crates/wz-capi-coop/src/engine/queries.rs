@@ -166,6 +166,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.keep_refused_final(to) && !records.count_answer_drop() {
                 self.answers_owed.count_unheld();
             }
+            #[cfg(test)]
+            self.takes.refusals_answered.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(not(wz_finals_kept))]
         records.owe_query_final(rid, qos);
