@@ -1087,7 +1087,7 @@ fn judge(
     runner: &Runner<'_>,
     table_text: &str,
     guard: f64,
-    mut told: Told<'_>,
+    told: Told<'_>,
     resolve: &(dyn Fn(&Path) -> String + Sync),
 ) -> Result<(Vec<Judged>, Vec<String>), String> {
     let (rows, mut found) = parse_table(table_text);
@@ -1247,7 +1247,8 @@ fn check(cx: &Context, guard: f64) -> Report {
     // and says why.
     let started = ledger::now();
     cx.tracer().outside(RECEIPTS).note();
-    let mut store = match Store::open(cx.root(), &gate_port(GATE), None) {
+    // This file judges every member's two runs: its source is in every key.
+    let mut store = match Store::open(cx.root(), &gate_port(GATE.name()), None) {
         Ok(store) => Some(store),
         Err(why) => {
             report.out(format!(
@@ -1385,9 +1386,6 @@ fn check(cx: &Context, guard: f64) -> Report {
 /// The lane this gate runs as (`scripts/lib/lanes.toml`): a member's receipt is its part
 /// `C0det:<member>`.
 const LANE: &str = "C0det";
-
-/// The gate this file ports, whose source judges every member's two runs.
-const GATE: &str = "python_selftest_determinism";
 
 /// What a member's verdict is filed under.
 #[derive(Clone, Debug, PartialEq, Eq)]
