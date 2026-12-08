@@ -111,4 +111,19 @@ RefinesPico == Spec
 \* No settle passed while a reliable BLOCK sample was owed to a known subscriber.
 DeliveredBySettle == ~short
 
+(***************************************************************************)
+(* Mutants. Each is a step that a configuration which must fail puts in    *)
+(* place of one of this module's (TLC's "<-"), declared there "against"    *)
+(* it; no step here reads one.                                             *)
+(***************************************************************************)
+\* For Settle: a settle that loses what is in flight on a link that holds, which only the link's
+\* loss does in PicoApiService.
+SettleLosing ==
+    /\ session = "open" /\ linked
+    /\ TimelyLink => owed = {}
+    /\ short' = (short \/ owed # {})
+    /\ known' = [s \in Subs |-> sub[s] = "declared"]
+    /\ pending' = [x \in Ways |-> <<>>]
+    /\ UNCHANGED <<owed, session, linked, late, pub, sub, puts, got, gap, queryV, livV>>
+
 =============================================================================

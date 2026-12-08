@@ -177,4 +177,21 @@ ApiSpec == ApiInit /\ [][ApiNext]_apiVars
 RefinesData == WzSpec
 RefinesLife == L!Spec
 
+(***************************************************************************)
+(* Mutants. Each is a step that a configuration which must fail puts in    *)
+(* place of one of this module's (TLC's "<-"), declared there "against"    *)
+(* it; no step here reads one.                                             *)
+(***************************************************************************)
+\* For CallSample: the life's guard taken off, so a sample's callback begins on a row whose end
+\* began.
+CallSampleAfterEnd(t, s, x, i) ==
+    /\ x[1] = s /\ L!Free(t) /\ Len(stack[t]) < MaxDepth
+    /\ stack' = [stack EXCEPT ![t] = Append(@, L!Frame("call", s))]
+    /\ UNCHANGED <<lsession, life, handle, drops, said, cause>>
+    /\ WzDeliver(x, i) /\ UNCHANGED untold
+
+\* For CallSample: the joint that does not pay, a delivery that leaves what it gave owed.
+CallSampleUnpaid(t, s, x, i) ==
+    /\ x[1] = s /\ L!CallBegin(t, s) /\ Data(Deliver(x, i)) /\ UNCHANGED untold
+
 =============================================================================

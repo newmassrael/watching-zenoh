@@ -20,20 +20,36 @@
 (* every step of NextEC is a step of AppTransport's Next or leaves its      *)
 (* variables as they were, and the modules of proof/ stand as they are.    *)
 (*                                                                         *)
-(* Part, a constant a configuration sets FALSE and must fail without:      *)
+(* Parts, constants a configuration sets FALSE and must fail without:     *)
 (*   EndByEvent: every reach tells the cause the table decided. Without   *)
 (*   it each reach picks its own, as a stream's did before 2026-12-02: a    *)
 (*   read that meets the end the peer's close, a write that meets it a      *)
 (*   failure with no number, a stated cause by both; the listener is told *)
 (*   whichever came first.                                                 *)
+(*   DecideOnce: the cause is decided in the step that ends a link that    *)
+(*   carried, and in no step after it. Without it a later step that ends  *)
+(*   the link again (the program's close of a link the peer closed)        *)
+(*   decides anew (DecidedOnce).                                           *)
+(*   DecideAtEnd: a step decides only when it ends the link. Without it a  *)
+(*   send answered on a link it leaves carrying decides a cause of a link *)
+(*   still up (DecidedOnEnd).                                              *)
+(*   EveryEndDecides: every step that ends a link decides. Without it an   *)
+(*   open the program refused ends its link with no cause                  *)
+(*   (EndDecidedWhileHeld).                                                *)
 (***************************************************************************)
 EXTENDS AppTransport
 
 CONSTANTS
     \* @type: Bool;
-    EndByEvent
+    EndByEvent,
+    \* @type: Bool;
+    DecideOnce,
+    \* @type: Bool;
+    DecideAtEnd,
+    \* @type: Bool;
+    EveryEndDecides
 
-ASSUME EndByEvent \in BOOLEAN
+ASSUME {EndByEvent, DecideOnce, DecideAtEnd, EveryEndDecides} \subseteq BOOLEAN
 
 \* The peer's close, a failure with no number, and the cause the program stated.
 Causes == {"peer", "failure", "stated"}
@@ -80,7 +96,8 @@ InitEC ==
 
 \* The step ends link l, which carried, for cause c: c is decided, once.
 Decide(l, c) ==
-    decided' = [decided EXCEPT ![l] = IF @ = NoCause /\ m[l] \in Carrying /\ m'[l] \notin Carrying
+    decided' = [decided EXCEPT ![l] = IF /\ DecideOnce => (@ = NoCause /\ m[l] \in Carrying)
+                                         /\ DecideAtEnd => m'[l] \notin Carrying
                                       THEN c ELSE @]
 
 \* What a send's answer ends its link for: a failed send, or a datagram cut short, as a failure
@@ -92,7 +109,7 @@ AnswerCause(t) ==
 Ending ==
     \/ \E l \in Links :
           \/ ProgramClosed(l) /\ \E c \in {"peer", "stated"} : Decide(l, c)
-          \/ OpenHeard(l) /\ Decide(l, "peer")
+          \/ OpenHeard(l) /\ IF EveryEndDecides THEN Decide(l, "peer") ELSE UNCHANGED decided
     \/ \E w \in Writers :
           \/ SendAnswered(w) /\ Decide(tk[w].l, AnswerCause(tk[w]))
           \/ CoopSendAnswered(w) /\ Decide(tk[w].l, AnswerCause(tk[w]))
@@ -167,4 +184,15 @@ DecidedOnEnd == \A l \in Links : decided[l] # NoCause => m[l] \notin Carrying
 
 \* Once decided, the cause is never decided again.
 DecidedOnce == [][\A l \in Links : decided[l] # NoCause => decided'[l] = decided[l]]_allVars
+
+(***************************************************************************)
+(* Mutants. Each is a step that a configuration which must fail puts in    *)
+(* place of one of this module's (TLC's "<-"), declared there "against"    *)
+(* it; no step here reads one.                                             *)
+(***************************************************************************)
+\* For Decide: the end recorded with a cause no reach of the session names.
+DecideUnnamed(l, c) ==
+    decided' = [decided EXCEPT ![l] = IF /\ DecideOnce => (@ = NoCause /\ m[l] \in Carrying)
+                                         /\ DecideAtEnd => m'[l] \notin Carrying
+                                      THEN "unnamed" ELSE @]
 ====
