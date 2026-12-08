@@ -869,7 +869,7 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
 /// which keeps none unless the image states some, so a build that keeps none checks that a cache
 /// takes the common row as before. Turned red by the arena lending no kept row
 /// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
-/// declaring a cache's queryable as an application's (`CoopEngine::declare_row` dropping the
+/// declaring a cache's queryable as an application's (`Session::declare_row` dropping the
 /// order's `history`), or by a share taken past the kept rows.
 #[cfg(feature = "queryable")]
 #[test]
@@ -1379,7 +1379,7 @@ fn a_key_expression_no_link_could_carry_is_not_declared() {
 /// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
 /// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
 /// declaration, made in both. Turned red by a client's refused declaration kept and reported made
-/// (its take-back not reached, under the lock or after a plan's write: `CoopEngine::planned_whole`),
+/// (its take-back not reached, under the lock or after a plan's write: `Session::planned_whole`),
 /// by a row not given back (the third refused as
 /// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
 /// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
@@ -1461,7 +1461,7 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
 /// Either way each replay counts as many declarations as the session holds, so a row taken back
 /// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
-/// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
+/// a refusal at a plan's write the hold is not told of (`Session::planned_whole`,
 /// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
 /// link's refusal, or by a key taken back with its place left in a replay's count
 /// (`Declarations::take_back_keyexpr`).

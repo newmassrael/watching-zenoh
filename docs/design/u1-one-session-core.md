@@ -1768,7 +1768,7 @@ open when it is not built, withdrawn when it was closed without being built.
 | P2 (`u456-advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
 | S1 (S1a to S1h) | done | S1a `a72bc0eb78`, S1b `7665989d86`, S1c `2a3314ef27`, S1d `1051427537`, S1h `1705d10579`, `a7074761a3`; S1e to S1g in 5.7 | 5.13; `open_links` and `ArenaPart::DirectFaces` stand as the names of what replaced the bodies | nothing; `replay` and `facts` of the engine's face record become columns with D3-8 (5.13) |
 | S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold`, `AwaitedGroup` and `read_awaited` stay, each for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`, `struct AwaitedGroup<`) | nothing |
-| S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk | S3b and the type deletion (`CoopEngine` with its `SessionApi` and `SessionDrive` impls, `Core`, `CoreLock`): D3-8's, which `d3-one-call-path.md` holds blocked on D3-2, D3-3, D3-5 and D3-6 |
+| S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c`; the port traits' bodies `25dc1e1020`; the lock folded into the engine (S3b) `1aeedd37ca`; 5.15's (3a) `74c8caf662`, (3b) `ea37e0f9cd`, `edda12d00a`, (3c) `14dbc86155`; (2) the engine's type named `Session` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk; no `Core` or `CoreLock`: the lock is the engine's and confines the session's state (`EngineState`, 5.15), and the engine is `wz_capi_coop::Session` (3.5) | the port traits' impls for the engine (`SessionApi`, `SessionDrive`), each method a forward to the engine's inherent one: D3-8's (D3-8b to D3-8g1), and `SessionDrive` after T7 (D3-8g2) |
 | S3t | withdrawn | | not built and not to be: `wz-runtime-tokio/src/face_pump.rs` @ `pub struct FacePump<R = FaceRouter> {` stands until the tokio engine goes (`tokio-engine-exit.md` T6, T7) | |
 | T1 | open | | `LocalTokenRegistry`, the observer's `local_tokens` and `held_tokens` stand (`wz-session-core/src/slot_observer.rs` @ `fn held_tokens(&self) -> &dyn crate::declare::local_token::HeldTokens;`) | waits on `tokio-engine-exit.md` T6 and T7, which delete their last writers; then the observer's two go (5.13) |
 | 3.8 (a), one reader | done | `5428ba6b90` | `crates/wz-capi-coop/src/engine/seat.rs` @ `pub(crate) struct ReaderSeat<T> {`; no `HandBack`, `held_elsewhere`, `try_read_slot`, `wait_on_faces`, `hand_back_held`, `hand_back_wait`. The steady pass's kept wait is named `KeptWaits` and its pass `pass_on_kept` on main (`engine/direct.rs` @ `struct KeptWaits {`, a field of the seat's `ReaderOwn`): the two names 3.8.1 lists as going name what it calls `KeptWait` and `wait_on_kept`, which are not in the tree | nothing |
@@ -2010,7 +2010,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `admin_declarations` | `engine/told.rs` | engine: config; session: app, faces | `Telling` |
 | `full_for_untold` | `engine/told.rs` | engine: config; session: faces | `Telling` |
 
-5. **Borrows apart.** `core.session.x` becomes `core.x`. The seven functions that take
+6. **Borrows apart.** `core.session.x` becomes `core.x`. The seven functions that take
    `&mut EngineHalf` beside `&mut SessionState` (`engine/direct.rs`: `dial_row`, `dial_endpoint`,
    `begin_look`, `step_look`, `take_dial_answer`, `begin_handshake`, `owe_placing`) take the state
    alone and read its engine part there. Of the 27 that take `&mut SessionState`, one whose caller
@@ -2028,7 +2028,10 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
   declared (`repr(C)`), the traits implemented for the state, `Core` deleted, `.session.` taken
   out of every path, and the half's methods that took the session moved onto the state (item 5).
 
-The rename of (2) follows af70's P1 and is not part of these steps.
+- **(2)** the engine's type `CoopEngine` named `Session` (3.5) once the port's order carried the
+  row's ask (P1) and the put's word was in (P2): a rename at 0 B, every name in `crates/`,
+  `scripts/` and `deploy/` (the link script's mangled names among them); the design notes keep the
+  name they were written with.
 
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 

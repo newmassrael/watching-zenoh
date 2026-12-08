@@ -295,7 +295,7 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
 /// by one lies under the namespace. The CONTROL is the same open with the dictionary and no
 /// namespace, and with the namespace and no dictionary: each ends as the open with neither does
 /// (opened, or refused its listener in a build without `listen`). Turned red by an open that
-/// admits the pair (`OpenKeyIds::holds_dictionary` in `CoopEngine::assemble`).
+/// admits the pair (`OpenKeyIds::holds_dictionary` in `Session::assemble`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {

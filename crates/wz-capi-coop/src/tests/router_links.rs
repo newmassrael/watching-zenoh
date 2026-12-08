@@ -20,7 +20,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid};
-use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The key the put between the clients is routed on.
 const KEY: &str = "demo/links/routed";
@@ -30,7 +30,7 @@ const KEY: &str = "demo/links/routed";
 const STALL: Duration = Duration::from_secs(20);
 
 /// A session over the links `L` of the host.
-type Over<L> = CoopEngine<L, host::Clock>;
+type Over<L> = Session<L, host::Clock>;
 
 /// A session whose read task is running, closed when it is let go of.
 struct Stepped<L: CoopLinks + 'static>(EngineHold<Over<L>>);
@@ -141,7 +141,7 @@ fn a_node_routes_between_two_faces_over<L: CoopLinks + 'static>(
 
 /// A node that listens on `tcp/` holds two clients and routes between them: the CONTROL of the
 /// links below, the stream listener every host build has. Turned red by a node whose router is
-/// handed no face of a listener's link (`CoopEngine::hold_in_router`).
+/// handed no face of a listener's link (`Session::hold_in_router`).
 #[test]
 fn a_node_on_tcp_holds_two_clients_and_routes_between_them() {
     let bound = a_node_routes_between_two_faces_over(super::open_with, "tcp/127.0.0.1:0", None);

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The open's handshake in the simulated world (`tests::sim`), read by the reads a program makes
-//! (`CoopEngine::open_read`): the open returns once the dial role's face came up or rests, or
+//! (`Session::open_read`): the open returns once the dial role's face came up or rests, or
 //! with why the session ended, and what the reads do meanwhile (a port's connection taken, a
 //! record handed) is what they do after the open. Each test judges what the open came to.
 
@@ -51,7 +51,7 @@ fn an_open_no_one_answers_ends_with_the_refusal_of_its_endpoint() {
         sim.spend_idle_waits();
         let config = sim.config();
         let policy = crate::engine::resolve_policy(&config);
-        let refused = crate::CoopEngine::<_, _>::open_with_policy(
+        let refused = crate::Session::<_, _>::open_with_policy(
             sim.links(),
             sim.clock(),
             sim.entropy(),

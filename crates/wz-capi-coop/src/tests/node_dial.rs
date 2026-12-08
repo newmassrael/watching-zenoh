@@ -3,7 +3,7 @@
 
 //! A link dialled for a node: the session's own endpoints where its walk looked them up as one's
 //! ([`crate::DialFrom::LookedUp`], `tests::walk_lookup`), and a face attached for one
-//! (`crate::CoopEngine::attach_face_for`, `listen`). Its link comes up only to the node it
+//! (`crate::Session::attach_face_for`, `listen`). Its link comes up only to the node it
 //! names, as upstream's dial of a node it scouted (`zenoh/src/net/runtime/orchestrator.rs` @
 //! `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`).
 

@@ -95,14 +95,14 @@ pub(in crate::engine) struct OpenHold<
     /// arena the place holds last.
     beside: core::mem::ManuallyDrop<LentBeside>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
-    claim: SharedClaim<CoopEngine<L, C, Abi>>,
+    claim: SharedClaim<Session<L, C, Abi>>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
     /// The engine's place, which the claim holds.
-    fn engine_at(&self) -> *mut CoopEngine<L, C, Abi> {
+    fn engine_at(&self) -> *mut Session<L, C, Abi> {
         self.claim.value().as_ptr()
     }
 
@@ -110,7 +110,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn state_at(&self) -> *mut EngineState<L, C, Abi> {
         // SAFETY: the claim's place is valid for writes of an engine, aligned for it, so the place
         // of its lock lies inside it and is not null.
-        unsafe { CoopEngine::state_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
+        unsafe { Session::state_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
     }
 
     /// The lookup of the dial walk, where the session looks its node up.
@@ -147,7 +147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, its parts the
     /// lend wrote there now the open's to finish, and what was lent beside it.
-    pub(in crate::engine) fn let_go(self) -> (SharedClaim<CoopEngine<L, C, Abi>>, LentBeside) {
+    pub(in crate::engine) fn let_go(self) -> (SharedClaim<Session<L, C, Abi>>, LentBeside) {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so each field is read out of it once, here.
         unsafe {

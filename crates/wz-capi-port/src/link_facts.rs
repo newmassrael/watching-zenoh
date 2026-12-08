@@ -86,6 +86,7 @@ mod tests {
             group: None,
             cause: LinkCause::UNSTATED,
             closed_whole: false,
+            said: wz_session_core::face::SaidAt::NONE,
         }
     }
 

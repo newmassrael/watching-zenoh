@@ -19,11 +19,11 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{config, open_with, router_port, until, CatchAll, Command, Engine, Router, ROUTER_ZID};
-use crate::{CoopConfig, CoopEngine, CoopLinks};
+use crate::{CoopConfig, CoopLinks, Session};
 
 /// Declare a subscriber on `key` that hears nothing, for the declaration it makes.
 fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     key: &str,
 ) -> EntityRow {
     engine

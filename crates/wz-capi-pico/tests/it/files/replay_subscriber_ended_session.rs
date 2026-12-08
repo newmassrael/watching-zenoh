@@ -109,7 +109,7 @@ unsafe extern "C" fn closed(_context: *mut c_void, _link: zext_link_t) {}
 /// the end, with no link up, and the step's answer after it, the session closed. The drop is the
 /// program's, on the drive thread; a watchdog ends the run should it wait for good. Turned red by
 /// an undeclare of the subscriber's declaration watch that reaches only a live session
-/// (`CoopEngine::undeclare_decl_watch` reading `live`), which leaves the watch's callback to the
+/// (`Session::undeclare_decl_watch` reading `live`), which leaves the watch's callback to the
 /// close the program has not made: the drop waits for it for good, and the watchdog aborts.
 #[test]
 fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {

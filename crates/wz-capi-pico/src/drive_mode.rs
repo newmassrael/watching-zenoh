@@ -649,7 +649,7 @@ mod world_tests {
     /// (`vendor/zenoh-pico/src/transport/transport.c` @
     /// `_z_transport_common_t *_z_transport_get_common(_z_transport_t *zt) {`). The CONTROL is
     /// the put while the listener is under way: no transport stands, so it is refused and counted.
-    /// Turned red by a write judged by the faces up alone (`CoopEngine::write_unlinked` reading
+    /// Turned red by a write judged by the faces up alone (`Session::write_unlinked` reading
     /// `faces_up` for `has_transport`), and by a write refused that is not counted.
     #[test]
     fn a_listener_with_no_face_takes_a_write_once_it_listens() {
@@ -799,11 +799,11 @@ mod world_tests {
     /// its bound and the puts past it refused (`puts_with_no_step`); every put taken is heard,
     /// none dropped unseen, and no other. A hundred puts each stepped until heard are all taken.
     /// Turned red by a put of a session its program drives that waits for room
-    /// (`CoopEngine::until_room` reading the reader alone, `CoopEngine::waits_for_no_room`), and
+    /// (`Session::until_room` reading the reader alone, `Session::waits_for_no_room`), and
     /// by a DROP put answered as sent that its link had no room for
-    /// (`CoopEngine::drops_for_room` left `true` there), in every form of the engine's locks:
+    /// (`Session::drops_for_room` left `true` there), in every form of the engine's locks:
     /// where the faces share the session's lock (`WZ_COOP_VALUE_LOCKS=off`), a face's leg
-    /// (`CoopEngine::put_leg`) reads its put droppable by `drops_for_room` too.
+    /// (`Session::put_leg`) reads its put droppable by `drops_for_room` too.
     #[test]
     fn an_application_driven_put_on_a_link_that_would_block_waits_for_nothing() {
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
@@ -890,7 +890,7 @@ mod world_tests {
     /// link holds (`APP_LINK_QUEUE_BYTES`), so what the program does not take of a put's frames
     /// is held up to a batch and owed in the link's slots past it: the chain is cut at the first
     /// fragment that finds no room, the put refused, and the put made again goes on with the chain
-    /// from that fragment (`CoopEngine::program_sender`), so the program takes its bytes once,
+    /// from that fragment (`Session::program_sender`), so the program takes its bytes once,
     /// with the frames' heads. The subscribing session reassembles no sample past its fragment
     /// bound (`PICO_FRAG_MAX_BYTES`), so the chain is judged by the bytes the program takes.
     /// CONTROL: a put of one byte is heard over the link; the first put of the chain is refused.

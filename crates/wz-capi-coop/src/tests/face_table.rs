@@ -181,7 +181,7 @@ fn a_get_is_asked_of_every_face_and_ends_with_the_last_final() {
 /// A get past the session's table of pending gets is refused before its walk of the faces: no
 /// face is asked, and its callback is told it was refused once and dropped once, in the call. The
 /// CONTROL is the first get, which takes the table's one row and asks both faces. Turned red by a
-/// leg written before the get's row is taken (`has_room_for_get` in `CoopEngine::ask_legs`): a
+/// leg written before the get's row is taken (`has_room_for_get` in `Session::ask_legs`): a
 /// stand-in sees a second request.
 #[test]
 fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {

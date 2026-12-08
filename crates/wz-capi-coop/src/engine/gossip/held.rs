@@ -4,7 +4,7 @@
 //! The session's gossip held in the rows the session's open reserved (`wz_gossip_rows`): the
 //! table over the node and face rows the session's plan lent ([`GossipRows`]), owing what it
 //! decides into a span of the same plan, which the session's turn reads and carries out once the
-//! session's lock is let go of (`CoopEngine::carry_gossip`).
+//! session's lock is let go of (`Session::carry_gossip`).
 //! Nothing of it is taken of the heap once the session is open
 //! (`docs/design/gossip-fixed-rows.md`, step 4): a list a face reads is walked where its frame
 //! lies, and what the table owes is written into the span from its rows.

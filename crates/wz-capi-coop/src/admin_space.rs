@@ -41,7 +41,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 use wz_session_core::WhatAmI;
 
-use crate::{ClockSource, CoopEngine, CoopLinks};
+use crate::{ClockSource, CoopLinks, Session};
 
 #[cfg(feature = "open-plan")]
 pub mod config;
@@ -125,7 +125,7 @@ impl AdminSpace {
     /// under what the open stated of the space.
     pub fn answer<L, C, Abi>(
         &self,
-        engine: &CoopEngine<L, C, Abi>,
+        engine: &Session<L, C, Abi>,
         query: &QueryRef<'_>,
         row: QueryRow,
     ) -> Result<(), ReplyError>
@@ -141,7 +141,7 @@ impl AdminSpace {
     /// this query rather than what the open stated.
     pub fn answer_stated<L, C, Abi>(
         &self,
-        engine: &CoopEngine<L, C, Abi>,
+        engine: &Session<L, C, Abi>,
         query: &QueryRef<'_>,
         row: QueryRow,
         stated: AdminStated<'_>,

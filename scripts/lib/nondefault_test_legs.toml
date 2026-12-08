@@ -1311,7 +1311,7 @@
 "wz-capi-coop:tests::direct_runtime:::65bc6508 group" = ""
 
 # A listening session read turn by turn by a driver of the program's executor (`driven-reader`,
-# `CoopEngine::arm_driven_reader`), whose module only that feature and `listen` compile
+# `Session::arm_driven_reader`), whose module only that feature and `listen` compile
 # (`tests::driven_host::`): the arm, the turn and the end and their refusals, a put heard through
 # the turns, and the closes that wait for the driver or, from a callback of a turn, for nothing;
 # with the read team (`read-team`), a driven read whose faces go to owners a driver turns, and
@@ -1632,17 +1632,24 @@
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
 
 # The closed key set a session asks its declarations of (`key-set-closed`,
-# `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
+# `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
 "wz-capi-coop:tests::key_set:::86cab9f8 key-set-closed" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
-# `CoopEngine::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
+# `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
 # its read refuses the turn.
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
 "wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
+
+# The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
+# world's redialled link (`tests::link_accessors::`) and two ends over loopback
+# (`tests::link_accessors_host::`, which the listening end needs `listen` for). One filter, both.
+"wz-capi-coop:tests::link_accessors:fe7ffef6" = "wz-capi-coop|hook|tests::link_accessors|"
+"wz-capi-coop:tests::link_accessors:fe7ffef6 link-accessors" = ""
+"wz-capi-coop:tests::link_accessors:fe7ffef6 listen" = ""
 
 # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
 # stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for).
@@ -1992,7 +1999,7 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
 
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
-# (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
+# (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over
 # the session's zid and one clock, a config that asks for none leaves a clock that stamps
 # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
 "wz-capi-coop:tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid:d6a3fc7b" = "wz-capi-coop|hook|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid|"
@@ -2769,6 +2776,15 @@
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 config-document" = ""
+
+# The link accessors pico leaves as stubs answering the link's facts (`link-accessors`): the
+# told rows' unit tests and a link value over the simulated world behind the ABI (`sim_world`),
+# which reaches its record while the link stands. The module's other tests ride along.
+"wz-capi-pico:connectivity:::c386e3e6" = "wz-capi-pico|hook|connectivity::|"
+"wz-capi-pico:connectivity:::c386e3e6 app-transport" = ""
+"wz-capi-pico:connectivity:::c386e3e6 config-drive" = ""
+"wz-capi-pico:connectivity:::c386e3e6 link-accessors" = ""
+"wz-capi-pico:connectivity:::c386e3e6 session-step" = ""
 
 # A listener's history over the simulated world behind the ABI (`sim_world`), whose sessions
 # open over the program's transport and are stepped from the test's thread.

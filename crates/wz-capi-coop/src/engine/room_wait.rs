@@ -2,10 +2,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The one wait of a send that may not be dropped for its links' room. Every form of such a send
-//! calls it: a put's faces each sent apart (`CoopEngine::legs_unheld`), a plan written after the
-//! session's lock (`CoopEngine::write_plan`), the dial role's one face
-//! (`CoopEngine::on_dial_unheld`), and faces sent under the session's lock, as their one send
-//! place or in the one-lock form (`CoopEngine::fan_out_unheld`). Each tries once, and what
+//! calls it: a put's faces each sent apart (`Session::legs_unheld`), a plan written after the
+//! session's lock (`Session::write_plan`), the dial role's one face
+//! (`Session::on_dial_unheld`), and faces sent under the session's lock, as their one send
+//! place or in the one-lock form (`Session::fan_out_unheld`). Each tries once, and what
 //! differs between them is only what it lets go of before it waits, which its pass holds and lets
 //! go of itself.
 
@@ -13,15 +13,15 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::tx_deadline::PushDeadline;
 
-/// The bit every name `CoopEngine::chain_sender` gives is marked by, which no plan's leg's name
+/// The bit every name `Session::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
 const NAMED_SENDER: u64 = 1 << 63;
 
-/// The one name of every send of a session its program drives (`CoopEngine::program_sender`):
+/// The one name of every send of a session its program drives (`Session::program_sender`):
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
-/// How long a send waits for its links' room with nothing held (`CoopEngine::until_room`): its
+/// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
 /// `wait_before_close`, within the lease (`blocking_wait_us`), and under
 /// `tx-no-progress-deadline` no longer than its window with nothing of it leaving: the window is
@@ -109,7 +109,7 @@ impl SendWait {
     }
 }
 
-/// A send's deadline as its wait for room spends it (`CoopEngine::until_room`): spent by the
+/// A send's deadline as its wait for room spends it (`Session::until_room`): spent by the
 /// session's clock up to `at_us`, extended by the fragments of the furthest chain kept for the
 /// send up to `counted` of them, and its window whole again after a pass in which something of
 /// the message left.
@@ -157,7 +157,7 @@ impl Spending {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Send by `pass` until its links had room or its wait is spent: each pass asks every link
     /// for room once, with no wait (`RoomAsk::Tries`), and puts the place of each face that had

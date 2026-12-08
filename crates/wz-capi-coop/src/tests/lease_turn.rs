@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The keep-alives of a session sent beside its read (`CoopEngine::lease_turn`): a turn with no
+//! The keep-alives of a session sent beside its read (`Session::lease_turn`): a turn with no
 //! read at all sends the KeepAlive of each tick the line was silent in, once, and a session whose
 //! config leaves its keep-alives to the read, or that is closed, refuses the turn. And the windows
-//! the session's senders pace for the thread that makes those turns (`CoopEngine::pace_batches`):
+//! the session's senders pace for the thread that makes those turns (`Session::pace_batches`):
 //! a burst made at one instant leaves in two datagrams, the first put and then the rest by the
 //! thread's turn, where the same session's burst before it paced them was a datagram a put.
 
@@ -199,7 +199,7 @@ fn paced_session(sim: &Sim) -> crate::EngineHold<SimEngine> {
 /// put at once, its link quiet, and the rest together by the one turn their wake owes, rung once.
 /// The same session's burst before it paced them is a datagram a put, and after it ended them
 /// is again. Every put reaches the stand-in. Turned red by a pace that reaches no face that is up
-/// (`CoopEngine::pace_batches`'s walk), a turn that writes no window, or an end that leaves the
+/// (`Session::pace_batches`'s walk), a turn that writes no window, or an end that leaves the
 /// window paced.
 #[test]
 fn a_burst_on_a_paced_session_leaves_in_two_datagrams() {

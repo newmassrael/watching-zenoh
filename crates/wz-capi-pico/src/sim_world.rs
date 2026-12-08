@@ -734,7 +734,7 @@ impl World {
 }
 
 /// Whether the session whose handle lies at `session` holds input its next step takes at once
-/// (`CoopEngine::holds_input`).
+/// (`Session::holds_input`).
 fn holds_input(session: usize) -> bool {
     // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
     let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };

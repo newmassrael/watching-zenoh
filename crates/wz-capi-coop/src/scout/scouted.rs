@@ -24,7 +24,7 @@ use wz_session_core::scouting_host::ScoutedHello;
 use wz_session_core::WhatAmI;
 
 use super::autoconnect::{AutoconnectSockets, Connecting};
-use crate::{CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopLinks, EngineHold, Session};
 
 /// How often an open in its start window looks whether what it waits for has been reached.
 const WINDOW_LOOK: Duration = Duration::from_millis(10);
@@ -101,7 +101,7 @@ pub fn start<S, K, L, C, Abi>(
     clock: K,
     plan: ScoutedPlan,
     policy: &SessionPolicy,
-    engine: &EngineHold<CoopEngine<L, C, Abi>>,
+    engine: &EngineHold<Session<L, C, Abi>>,
 ) -> Result<Scouted, NotStarted>
 where
     S: MulticastSocket + ReadableAmong + 'static,
@@ -109,7 +109,7 @@ where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
-    EngineHold<CoopEngine<L, C, Abi>>: Send,
+    EngineHold<Session<L, C, Abi>>: Send,
 {
     let connecting = match plan.scouting {
         Some(scouting) => connecting::<S, K, L, C, Abi>(
@@ -146,7 +146,7 @@ where
 /// (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
 /// endpoint `behind` is among those reached.
-fn started<L, C, Abi>(behind: &[usize], engine: &CoopEngine<L, C, Abi>) -> bool
+fn started<L, C, Abi>(behind: &[usize], engine: &Session<L, C, Abi>) -> bool
 where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
@@ -164,7 +164,7 @@ fn connecting<S, K, L, C, Abi>(
     role: WhatAmI,
     policy: &SessionPolicy,
     open_wait: Duration,
-    engine: &EngineHold<CoopEngine<L, C, Abi>>,
+    engine: &EngineHold<Session<L, C, Abi>>,
 ) -> std::io::Result<Option<Connecting>>
 where
     S: MulticastSocket + ReadableAmong + 'static,
@@ -172,7 +172,7 @@ where
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
-    EngineHold<CoopEngine<L, C, Abi>>: Send,
+    EngineHold<Session<L, C, Abi>>: Send,
 {
     if role == WhatAmI::Client || !scouting.scouts() {
         return Ok(None);
