@@ -232,14 +232,15 @@
 # touching the row; the `cfg(not(..))` twin it replaces runs in the default build.
 "wz-capi-c:--test=session_roles:3bd2a72b" = "wz-capi-c|hook|--test=session_roles|"
 "wz-capi-c:--test=session_roles:3bd2a72b router-node" = ""
-"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|admin_space|"
+"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:admin_space:abcec67a -default" = ""
 "wz-capi-c:admin_space:abcec67a os-host" = ""
 
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
-# nothing beside a queryable that does, and a build without the queryable refuses one.
-"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|admin_space|"
+# nothing beside a queryable that does, and a build without the queryable refuses one. The
+# filter is the tests' module, so a test added to it is claimed whatever it is called.
+"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:admin_space:d065ffef -default" = ""
 "wz-capi-c:admin_space:d065ffef os-host" = ""
 "wz-capi-c:admin_space:d065ffef peer" = ""
