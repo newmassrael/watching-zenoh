@@ -2702,7 +2702,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("  selftest "))
                 .count(),
-            38
+            39
         );
         assert!(report
             .stdout
