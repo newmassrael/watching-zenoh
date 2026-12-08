@@ -65,19 +65,17 @@ pub fn assigned(tree: &Tree, name: &str) -> Option<Id> {
     let mut found = None;
     for &node in tree.body() {
         match tree.kind(node) {
-            K::Assign { targets, value } => {
-                if targets.iter().any(|&t| tree.name_id(t) == Some(name)) {
-                    found = Some(*value);
-                }
+            K::Assign { targets, value }
+                if targets.iter().any(|&t| tree.name_id(t) == Some(name)) =>
+            {
+                found = Some(*value);
             }
             K::AnnAssign {
                 target,
                 value: Some(value),
                 ..
-            } => {
-                if tree.name_id(*target) == Some(name) {
-                    found = Some(*value);
-                }
+            } if tree.name_id(*target) == Some(name) => {
+                found = Some(*value);
             }
             _ => {}
         }
