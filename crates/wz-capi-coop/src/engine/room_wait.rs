@@ -11,6 +11,7 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
+use wz_session_core::tx_deadline::PushDeadline;
 
 /// The bit every name `CoopEngine::chain_sender` gives is marked by, which no plan's leg's name
 /// carries.
@@ -20,15 +21,18 @@ const NAMED_SENDER: u64 = 1 << 63;
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
-/// How long a send waits for its links' room with nothing held (`CoopEngine::until_room`), its
-/// message's own wait. A message that may not be dropped waits its `wait_before_close`, within
-/// the lease (`blocking_wait_us`). A droppable one waits its `wait_before_drop`, extended for
-/// each fragment that left of a chain a face's link keeps for it (`PushDeadline::drop_wait_us`),
-/// as upstream's queue extends a droppable message's deadline for each fragment it pushed
+/// How long a send waits for its links' room with nothing held (`CoopEngine::until_room`): its
+/// message's own deadline (`PushDeadline`), moved by each fragment that left of a chain a face's
+/// link keeps for it (`PushDeadline::fragments_out`). A message that may not be dropped waits its
+/// `wait_before_close`, within the lease (`blocking_wait_us`), and under
+/// `tx-no-progress-deadline` no longer than its window with no fragment of it leaving, the window
+/// whole again after each fragment that left, the whole wait not. A droppable one waits its
+/// `wait_before_drop`, extended for each such fragment, as upstream's queue extends a droppable
+/// message's deadline for each fragment it pushed
 /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
 /// upstream drops a droppable message only once that deadline passes, never at a link's first
-/// want of room. The wait is spent once over the faces it is made for, as a blocking send's is,
-/// so the face whose chain went furthest names the extension.
+/// want of room. The wait is spent once over the faces it is made for, so the face whose chain
+/// went furthest names the fragments that left.
 pub(super) struct SendWait {
     droppable: bool,
     /// The most fragments that left of a chain a face's link keeps for the send.
@@ -57,13 +61,58 @@ impl SendWait {
         }
     }
 
-    /// The whole wait, in microseconds, under the session's queue `conf` and lease `lease_ms`.
-    fn wait_us(&self, conf: &TxQueueConf, lease_ms: u64) -> u64 {
+    /// The message's deadline under the session's queue `conf` and lease `lease_ms`, before any
+    /// of its wait is spent or any fragment of it left: a blocking message's whole wait bounded by
+    /// the lease, its no-progress window as `conf` names it.
+    fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
         if self.droppable {
-            wz_session_core::tx_deadline::PushDeadline::drop_wait_us(conf, self.sent.get())
+            PushDeadline::new(true, conf)
         } else {
-            blocking_wait_us(conf.wait_before_close_us, lease_ms)
+            let within_lease = TxQueueConf {
+                wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms),
+                ..*conf
+            };
+            PushDeadline::new(false, &within_lease)
         }
+    }
+}
+
+/// A send's deadline as its wait for room spends it (`CoopEngine::until_room`): spent by the
+/// session's clock up to `at_us`, and moved by the fragments of the furthest chain kept for the
+/// send up to `counted` of them.
+struct Spending {
+    deadline: PushDeadline,
+    at_us: u64,
+    counted: usize,
+}
+
+impl Spending {
+    /// The message's deadline (`SendWait::deadline`) at `now_us`, nothing of it spent.
+    const fn new(deadline: PushDeadline, now_us: u64) -> Self {
+        Self {
+            deadline,
+            at_us: now_us,
+            counted: 0,
+        }
+    }
+
+    /// Spend the session's clock from the last reading to `now_us`.
+    fn spend_to(&mut self, now_us: u64) {
+        self.deadline.spend(now_us.saturating_sub(self.at_us));
+        self.at_us = now_us;
+    }
+
+    /// The furthest chain kept for the send has `sent` fragments out (`SendWait::kept`): those
+    /// past the ones counted move the deadline.
+    fn went_out(&mut self, sent: usize) {
+        self.deadline
+            .fragments_out(sent.saturating_sub(self.counted));
+        self.counted = self.counted.max(sent);
+    }
+
+    /// How long the send may still wait for room.
+    fn left_us(&self) -> u64 {
+        self.deadline.left_us()
     }
 }
 
@@ -77,9 +126,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that did not waits with nothing of the session or of any face held, on the session's clock,
     /// as a wait under a face's place or the session's lock would hold up the read that steps
     /// the link, which takes them to answer its peer, and two peers so held would wait on each
-    /// other. The wait is the message's own (`wait`), counted from the first pass that found no
-    /// room, and read again after each pass, as a chain kept for the send extends a droppable
-    /// one's; once it is spent the last pass asks again with the wait spent (`RoomAsk::Spent`),
+    /// other. The wait is the message's own deadline (`wait`), counted from the first pass that
+    /// found no room and moved after each pass by the fragments of a chain kept for the send that
+    /// left, which extend a droppable one's and give a blocking one's no-progress window back;
+    /// once it is spent the last pass asks again with the wait spent (`RoomAsk::Spent`),
     /// whose want of room is a blocking message's expiry, which the session's
     /// `tx-expiry-keeps-session` policy settles, and a droppable message's drop, its chain cut
     /// there. What the last pass came to.
@@ -109,7 +159,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
         #[cfg(not(wz_behind_waiters))]
         let mut again: Option<Again> = None;
-        let mut first_us: Option<u64> = None;
+        let mut deadline: Option<Spending> = None;
         #[cfg(all(test, feature = "listen"))]
         let mut _counted = None;
         loop {
@@ -154,9 +204,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             let now_us = core.0.now_us();
             let config = &core.0.engine.config;
-            let deadline = first_us
-                .get_or_insert(now_us)
-                .saturating_add(wait.wait_us(&config.tx_queue, config.lease_ms));
+            let spending = deadline.get_or_insert_with(|| {
+                Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
+            });
+            spending.spend_to(now_us);
+            spending.went_out(wait.sent.get());
             let owing = core
                 .0
                 .engine
@@ -164,7 +216,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .links
                 .owing_waits(&core.0.session.faces);
             drop(core);
-            let left_us = deadline.saturating_sub(now_us);
+            let left_us = spending.left_us();
             // Passed over on every face it waits on, the send waits a tick for the line to move: a
             // look at a link that has room would find it at once.
             #[cfg(wz_behind_waiters)]
@@ -185,7 +237,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .transport
                 .links
                 .write_owed_now(&core.0.session.faces);
-            spent = core.0.now_us() >= deadline;
+            spending.spend_to(core.0.now_us());
+            spent = spending.left_us() == 0;
             drop(core);
             // A send whose wait is spent is owed no room any more, and holds no send behind it.
             #[cfg(wz_behind_waiters)]
@@ -411,5 +464,90 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]
         let _ = waited;
         sleep_ms(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SendWait, Spending};
+    use wz_session_core::limits::SessionLimits;
+    use wz_session_core::policy::SessionPolicy;
+    use wz_session_core::session_init_params::TxQueueConf;
+
+    /// A queue whose blocking message waits 2000 us in all and a droppable one 100 us, extended
+    /// up to 1000 us over its fragments, with the no-progress window `no_progress_us`.
+    fn queue(no_progress_us: Option<u64>) -> TxQueueConf {
+        TxQueueConf {
+            wait_before_close_us: 2_000,
+            wait_before_drop_us: 100,
+            max_wait_before_drop_fragments_us: 1_000,
+            no_progress_us,
+            ..TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
+        }
+    }
+
+    /// A blocking send's wait with nothing held is bounded by its no-progress window where the
+    /// queue names one, the window whole again once a fragment of its kept chain left and not
+    /// before, and by its whole wait, which no fragment gives back. Red if the wait reads the
+    /// whole wait alone, if a reading with no new fragment restarts the window, or if a fragment
+    /// counted once is counted again.
+    #[test]
+    fn a_blocking_wait_ends_at_its_window_unless_a_fragment_left() {
+        let wait = SendWait::of(false);
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000), 10);
+        spending.went_out(wait.sent.get());
+        assert_eq!(spending.left_us(), 500, "the window, not the whole wait");
+        spending.spend_to(410);
+        spending.went_out(wait.sent.get());
+        assert_eq!(
+            spending.left_us(),
+            100,
+            "no fragment left: the window runs on"
+        );
+        wait.kept(Some(2));
+        spending.went_out(wait.sent.get());
+        assert_eq!(
+            spending.left_us(),
+            500,
+            "a fragment left: the window is whole again"
+        );
+        spending.spend_to(810);
+        spending.went_out(wait.sent.get());
+        assert_eq!(spending.left_us(), 100, "the same fragments, counted once");
+        for (sent, at) in [(3, 1_210), (4, 1_610), (5, 2_010)] {
+            wait.kept(Some(sent));
+            spending.went_out(wait.sent.get());
+            spending.spend_to(at);
+        }
+        assert_eq!(
+            spending.left_us(),
+            0,
+            "the whole wait is spent whatever left"
+        );
+    }
+
+    /// Without the window a blocking send waits its whole `wait_before_close`, never past the
+    /// lease; a droppable one its `wait_before_drop`, extended by the fragments that left. Red
+    /// if the lease no longer bounds the wait, or a droppable wait ignores its fragments.
+    #[test]
+    fn a_wait_without_the_window_is_the_whole_wait_or_the_drop_wait() {
+        let blocking = SendWait::of(false);
+        let whole = Spending::new(blocking.deadline(&queue(None), 60_000), 0);
+        assert_eq!(whole.left_us(), 2_000);
+        let leased = Spending::new(blocking.deadline(&queue(None), 1), 0);
+        assert_eq!(leased.left_us(), 1_000, "a lease of 1 ms bounds the wait");
+
+        let droppable = SendWait::of(true);
+        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000), 0);
+        drop.went_out(droppable.sent.get());
+        assert_eq!(drop.left_us(), 100, "the window bounds no droppable wait");
+        droppable.kept(Some(1));
+        droppable.kept(None);
+        drop.went_out(droppable.sent.get());
+        assert_eq!(
+            drop.left_us(),
+            300,
+            "100 extended by 200 for the fragment out"
+        );
     }
 }

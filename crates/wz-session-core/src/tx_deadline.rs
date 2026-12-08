@@ -252,14 +252,24 @@ impl PushDeadline {
     /// with nothing held bounds the message's wait by.
     pub fn drop_wait_us(conf: &TxQueueConf, sent: usize) -> u64 {
         let mut deadline = Self::new(true, conf);
-        // Past the cap no fragment extends it further, so the walk ends there.
-        for _ in 0..sent {
-            if deadline.extend_left_us == 0 {
+        deadline.fragments_out(sent);
+        deadline.left_us
+    }
+
+    /// `fragments` fragments of the message went out: [`Self::next_fragment`] for each, which a
+    /// sender that waits with nothing held counts after it comes back for its kept chain. Past a
+    /// droppable message's cap a fragment extends nothing, and a blocking message's window is
+    /// whole again after the first, so the walk ends there.
+    pub fn fragments_out(&mut self, fragments: usize) {
+        for _ in 0..fragments {
+            if self.droppable && self.extend_left_us == 0 {
                 break;
             }
-            deadline.next_fragment();
+            self.next_fragment();
+            if !self.droppable {
+                break;
+            }
         }
-        deadline.left_us
     }
 
     /// Whether this deadline belongs to a sender that may not wait (`Self::probe`, which a build
@@ -371,6 +381,13 @@ impl PushDeadline {
             Some(_) => self.left_us.min(self.window_left_us),
             None => self.left_us,
         }
+    }
+
+    /// How long the message may still wait for room: what is left of its total wait, and, under
+    /// the `tx-no-progress-deadline` policy, no more than what is left of its window. Zero once
+    /// either is spent.
+    pub fn left_us(&self) -> u64 {
+        self.wait_us()
     }
 
     /// The ask for room this deadline makes now.
@@ -506,6 +523,55 @@ mod tests {
             1_100,
             "a walk past the cap ends there"
         );
+    }
+
+    /// Fragments counted out together move a deadline as each fragment's own `next_fragment`
+    /// does: a blocking message's window is whole again, its total wait not given back, and none
+    /// counted moves nothing; a droppable message's wait grows as `drop_wait_us` walks it. Red
+    /// if a count of zero restarts the window, if the window does not restart, or if the walk
+    /// counts a blocking message's fragments against its total.
+    #[test]
+    fn fragments_counted_out_move_a_deadline_as_each_fragment_does() {
+        let mut block = PushDeadline::new(false, &blocking_conf(Some(400)));
+        assert_eq!(block.left_us(), 400, "the window bounds the first wait");
+        block.spend(300);
+        block.fragments_out(0);
+        assert_eq!(block.left_us(), 100, "no fragment out gives nothing back");
+        block.fragments_out(3);
+        assert_eq!(block.left_us(), 400, "the window is whole again");
+        block.spend(400);
+        block.fragments_out(5);
+        assert_eq!(
+            block.left_us(),
+            300,
+            "the total, 700 of it spent, bounds it"
+        );
+        block.spend(300);
+        block.fragments_out(1);
+        assert_eq!(block.left_us(), 0, "progress buys no total wait");
+
+        let mut alone = PushDeadline::new(false, &blocking_conf(None));
+        alone.spend(250);
+        alone.fragments_out(2);
+        assert_eq!(
+            alone.left_us(),
+            750,
+            "without the window a fragment moves nothing"
+        );
+
+        let conf = TxQueueConf {
+            wait_before_drop_us: 100,
+            max_wait_before_drop_fragments_us: 1_000,
+            ..TxQueueConf::of_snapshot(
+                &crate::policy::SessionPolicy::defaults(),
+                &crate::limits::SessionLimits::BUILD,
+            )
+        };
+        let mut drop = PushDeadline::new(true, &conf);
+        drop.fragments_out(2);
+        assert_eq!(drop.left_us(), 700, "100 + 200 + 400");
+        drop.fragments_out(9);
+        assert_eq!(drop.left_us(), 1_100, "the cap reached and held");
     }
 
     /// A covered deadline is the ordinary one of the same message apart from the mark, which
