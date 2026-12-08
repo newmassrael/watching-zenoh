@@ -735,11 +735,11 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     /// What the application asks for when it holds that a peer lost declarations the session made.
     /// A face whose first turn the replay is given up on is not counted: its link ends, and the
     /// read's next look at the face takes it as lost. `legs` is what the caller holds
-    /// of the faces, through which each is told. A build that writes plans begins each face's
-    /// replay under the lock and tells each its first turn from a plan of its own
-    /// (`Session::redeclare_faces`).
+    /// of the faces, through which each is told, and `now_ms` the time on the session's clock the
+    /// replays begin at. A build that writes plans begins each face's replay under the lock and
+    /// tells each its first turn from a plan of its own (`Session::redeclare_faces`).
     #[cfg(not(wz_plans))]
-    fn redeclare(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize;
+    fn redeclare(&mut self, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> usize;
 
     /// Tell the peer of the face at `at` everything the session holds again (`redeclare`),
     /// through `legs`: whether it was told, which a place with no face, or a face whose link is
@@ -1114,8 +1114,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[cfg(not(wz_plans))]
-    fn redeclare(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize {
-        let now_ms = self.engine.clock.now_us() / 1000;
+    fn redeclare(&mut self, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         let places = self.faces.places();
         (0..places)
             .filter(|&at| self.redeclare_on(at, now_ms, legs))

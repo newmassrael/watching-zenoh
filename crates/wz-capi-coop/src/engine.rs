@@ -21830,7 +21830,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(wz_one_lock, wz_behind_waiters))]
         self.behind_waiting_sends();
         #[cfg(not(wz_plans))]
-        let told = self.live_on_link(|core, tx| core.redeclare(&mut Legs::now(tx, None)));
+        let told = self.live_on_link(|core, tx| {
+            let now_ms = core.engine.clock.now_us() / 1000;
+            core.redeclare(now_ms, &mut Legs::now(tx, None))
+        });
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
 
