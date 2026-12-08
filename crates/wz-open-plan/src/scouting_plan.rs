@@ -230,14 +230,16 @@ mod tests {
     /// Each stated key replaces its default, and `"auto"` is no interface.
     #[test]
     fn a_stated_config_replaces_each_default() {
-        let mut node = ZenohNodeConfig::default();
-        node.scout_multicast_address = Some(String::from("224.0.0.231:7511"));
-        node.scout_multicast_interface = Some(String::from("lo"));
-        node.scout_multicast_ttl = Some(3);
-        node.scouting_delay_ms = Some(40);
-        node.scouting_timeout_ms = Some(70);
-        node.scout_multicast_autoconnect = Some(WhatAmIMatcher::empty().router());
-        node.scout_multicast_listen = Some(false);
+        let mut node = ZenohNodeConfig {
+            scout_multicast_address: Some(String::from("224.0.0.231:7511")),
+            scout_multicast_interface: Some(String::from("lo")),
+            scout_multicast_ttl: Some(3),
+            scouting_delay_ms: Some(40),
+            scouting_timeout_ms: Some(70),
+            scout_multicast_autoconnect: Some(WhatAmIMatcher::empty().router()),
+            scout_multicast_listen: Some(false),
+            ..ZenohNodeConfig::default()
+        };
         let plan = resolved(&node, Role::Peer);
         assert!(
             !plan.answers,
@@ -264,13 +266,15 @@ mod tests {
     /// that admits its own Hello.
     #[test]
     fn a_found_node_is_connected_to_as_the_autoconnect_keys_say() {
-        let mut node = ZenohNodeConfig::default();
-        node.scout_multicast_autoconnect = Some(WhatAmIMatcher::empty().router().peer());
-        node.scout_multicast_autoconnect_strategy = Some(AutoConnectStrategies::PerTarget {
-            to_router: Some(wz_routing_graph::AutoConnectStrategy::Always),
-            to_peer: Some(wz_routing_graph::AutoConnectStrategy::GreaterZid),
-            to_client: None,
-        });
+        let node = ZenohNodeConfig {
+            scout_multicast_autoconnect: Some(WhatAmIMatcher::empty().router().peer()),
+            scout_multicast_autoconnect_strategy: Some(AutoConnectStrategies::PerTarget {
+                to_router: Some(wz_routing_graph::AutoConnectStrategy::Always),
+                to_peer: Some(wz_routing_graph::AutoConnectStrategy::GreaterZid),
+                to_client: None,
+            }),
+            ..ZenohNodeConfig::default()
+        };
         let plan = resolved(&node, Role::Peer);
         let own = [0x50u8];
         assert!(plan.admits(&own, &[0x40], Role::Peer));
@@ -287,16 +291,20 @@ mod tests {
     /// resolves to, and it means the node looks for nobody, whatever its role.
     #[test]
     fn an_empty_autoconnect_scouts_for_nobody() {
-        let mut node = ZenohNodeConfig::default();
-        node.scout_multicast_autoconnect = Some(WhatAmIMatcher::empty());
+        let node = ZenohNodeConfig {
+            scout_multicast_autoconnect: Some(WhatAmIMatcher::empty()),
+            ..ZenohNodeConfig::default()
+        };
         assert!(!resolved(&node, Role::Client).scouts());
     }
 
     /// An IPv6 group is a plan like any other: the family is the group's, and the port follows it.
     #[test]
     fn an_ipv6_group_resolves_to_a_plan() {
-        let mut node = ZenohNodeConfig::default();
-        node.scout_multicast_address = Some(String::from("[ff05::231]:7511"));
+        let node = ZenohNodeConfig {
+            scout_multicast_address: Some(String::from("[ff05::231]:7511")),
+            ..ZenohNodeConfig::default()
+        };
         let plan = resolved(&node, Role::Peer);
         assert_eq!(
             (plan.group, plan.port),
@@ -309,11 +317,13 @@ mod tests {
     /// the roles are the ones it asks for. A group that is not a socket address is refused by name.
     #[test]
     fn a_scout_a_program_asks_for_reads_the_group_and_not_whether_scouting_is_on() {
-        let mut node = ZenohNodeConfig::default();
-        node.multicast_scouting = false;
-        node.scout_multicast_address = Some(String::from("224.0.0.231:7511"));
-        node.scout_multicast_interface = Some(String::from("auto"));
-        node.scout_multicast_ttl = Some(3);
+        let mut node = ZenohNodeConfig {
+            multicast_scouting: false,
+            scout_multicast_address: Some(String::from("224.0.0.231:7511")),
+            scout_multicast_interface: Some(String::from("auto")),
+            scout_multicast_ttl: Some(3),
+            ..ZenohNodeConfig::default()
+        };
         let plan = ScoutingPlan::for_scout(&node, 1 | 2).expect("a plan");
         assert_eq!(
             (plan.group, plan.port),
@@ -340,8 +350,10 @@ mod tests {
     /// refused by name and not replaced by another.
     #[test]
     fn scouting_off_is_no_plan_and_an_unusable_group_is_refused() {
-        let mut node = ZenohNodeConfig::default();
-        node.multicast_scouting = false;
+        let mut node = ZenohNodeConfig {
+            multicast_scouting: false,
+            ..ZenohNodeConfig::default()
+        };
         assert!(ScoutingPlan::resolve(&node, Role::Peer)
             .expect("resolves")
             .is_none());
