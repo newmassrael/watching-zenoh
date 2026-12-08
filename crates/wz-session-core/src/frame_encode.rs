@@ -1260,6 +1260,13 @@ impl FragmentPlan {
         self.sn
     }
 
+    /// The fragments yielded before the next one: of a plan sent back to the fragment that found
+    /// no room (`Self::back_to`), the fragments of its message that left.
+    pub fn yielded(&self) -> usize {
+        // Every span before the last is a whole chunk, so the bytes walked count them.
+        self.off.div_ceil(self.chunk.max(1))
+    }
+
     /// Go back to `span`, a span this plan yielded, so that it is the next one yielded again:
     /// what a chain kept where that fragment found no room goes on from, the plan's walk being
     /// the chain's whole state.

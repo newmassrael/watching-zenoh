@@ -6868,6 +6868,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.tx.conduits.keeps_chain_for(sender)
     }
 
+    /// How many fragments left of the chain a send place of this session keeps for `sender`
+    /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
+    /// wait for room is extended by, as upstream extends it for each fragment that went out
+    /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
+    #[cfg(feature = "alloc")]
+    pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        if sender == 0 {
+            return None;
+        }
+        self.tx.conduits.kept_chain_sent(sender)
+    }
+
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
     /// the network dispatch, so compiled where it is.
     #[cfg(all(

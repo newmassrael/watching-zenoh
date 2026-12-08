@@ -11417,6 +11417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn write_plan(&self, slot: &PlanSlot<'_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
         self.until_room(
             0,
+            &SendWait::of(false),
             |spent, again, no_room| self.write_legs(slot, own, PlanPass { spent, again }, no_room),
             |()| (),
         );
@@ -12361,133 +12362,123 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg(FaceTx { wire: None })
     }
 
-    /// A publish's leg where the dial role's face is the only face: `leg` under a hold of its
-    /// send place, unless the place holds no link. What the leg came to when it failed, else
-    /// `Ok(0)`, as a leg's own faces answer. A droppable publish that finds the place held and is
-    /// dropped there, before anything of the session is taken, is what `dropped` answers, handed
-    /// whether its caller is told.
-    // Inlined whole: a publish's path is the one a message takes each time.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
-    #[inline(always)]
-    pub(super) fn on_faces(
-        &self,
-        droppable: bool,
-        mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
-        dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
-    ) -> Result<usize, FanoutError> {
-        let face = self.direct.dial();
-        // A place another thread holds is held only where there are other threads.
-        if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-            // A blocking send waiting for the face's room with nothing held (`Self::until_room`)
-            // has the room it waits for not taken by a droppable send that happens to look first,
-            // as a face's leg is passed over where each face's place is held apart
-            // (`BehindWaiters`).
-            #[cfg(wz_behind_waiters)]
-            {
-                let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
-                if behind.drops(&self.rooms, self.held_drop, 0) {
-                    return dropped(behind.dropped().unwrap_or(false));
-                }
-            }
-            loop {
-                let lent = face.site.try_lend(|parts| {
-                    let mark = face.site.facts().write_mark();
-                    let sent = {
-                        // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as
-                        // `LinkTx`, a borrow of the lend that ends before it.
-                        let wire = unsafe { parts.parts_mut() }.tx().wire();
-                        leg(FaceTx { wire })
-                    };
-                    face.site.tell_written(mark, parts);
-                    sent
-                });
-                match lent {
-                    Lend::Lent(sent) => return sent.map(|_| 0),
-                    Lend::Empty => return Ok(0),
-                    Lend::Held => {}
-                }
-                // A look at the link lends nothing of the place, as `Self::try_leg` reads it: a
-                // place found held is a transmit lock found taken. The dial role's face is at the
-                // first place.
-                match self.behind_held_place(0) {
-                    Behind::TryAgain => core::hint::spin_loop(),
-                    Behind::WaitForSession => break,
-                    // Dropped before anything of the session was taken: the caller answers it, as
-                    // it answers a put dropped behind the session.
-                    Behind::Dropped { told, .. } => return dropped(told),
-                }
-            }
-        }
-        // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
-        let mut send = unsafe { face.site.hold_send() };
-        // Matched where it lies, as an operation's hold is (`Self::live_on_link`): the send is
-        // not moved out of its `Option` on a publish's path.
-        let Some(send) = send.as_mut() else {
-            return Ok(0);
-        };
-        let wire = send.tx().and_then(|tx| tx.wire());
-        leg(FaceTx { wire })?;
-        Ok(0)
-    }
-
-    /// A blocking publish's leg where the dial role's face is the only face, sent as every send
-    /// that may not be dropped is (`Self::until_room`): `leg` under a hold of the face's send
-    /// place, its link asked for room once with no wait (`RoomAsk::Tries`), the place let go of
-    /// before a wait for the room the link had none of, and the leg made again once the wait is
-    /// spent, the link then asked as one whose wait was spent (`RoomAsk::Spent`). A refusal for
-    /// want of room is no outcome of the leg's, which the next pass makes; a sender that waits for
-    /// no room (`Self::waits_for_no_room`) is refused the put (`FanoutError::NoRoom`). What the
-    /// last leg came to. A place that holds no link sends nothing, and a face whose place holds no
-    /// wire is handed `leg` as it is, which answers for itself.
+    /// A publish's leg where the dial role's face is the only face, sent as every send that waits
+    /// for room with nothing held is (`Self::until_room`), within the put's own wait
+    /// (`SendWait`), dropped once that wait is spent when `droppable`: `leg` under a hold of
+    /// the face's send place, its link asked for room once with no wait (`RoomAsk::Tries`), the
+    /// place let go of before a wait for the room the link had none of, and the leg made again
+    /// once the wait is spent, the link then asked as one whose wait was spent
+    /// (`RoomAsk::Spent`). `leg` is told whether its pass is the first. A refusal for want of
+    /// room is no outcome of the leg's, which the next pass makes; a sender that waits for no
+    /// room (`Self::waits_for_no_room`) is refused a put that may not be dropped
+    /// (`FanoutError::NoRoom`). What the last leg came to. A place that holds no link sends
+    /// nothing, and a face whose place holds no wire is handed `leg` as it is, which answers for
+    /// itself.
+    ///
+    /// A droppable put's first pass, where other threads send, is dropped as its queue profile
+    /// drops it behind another holder, before anything of the session is taken: on a face a wait
+    /// ahead of it stands on (`BehindWaiters`), or at a place another send holds
+    /// (`Self::behind_held_place`), a look at the link lending nothing of the place, as
+    /// `Self::try_leg` reads it, so a place found held is a transmit lock found taken; what
+    /// `dropped` answers, handed whether its caller is told. A pass after it is of a put that
+    /// waits, and takes the place as a blocking one does.
     #[cfg(wz_dial_alone)]
     pub(super) fn on_dial_unheld(
         &self,
-        mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
+        droppable: bool,
+        mut leg: impl FnMut(LinkTxOf<'_, C, L>, bool) -> Result<usize, FanoutError>,
+        dropped: impl FnOnce(bool) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let face = self.direct.dial();
         let sender = self.chain_sender();
+        let wait = SendWait::of(droppable);
+        let mut dropped = Some(dropped);
         self.until_room(
             0,
+            &wait,
             |spent, again, no_room| {
-                // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
-                let mut send = unsafe { face.site.hold_send() };
-                let Some(send) = send.as_mut() else {
-                    return Ok(0);
+                let first_pass = again.is_none();
+                let mut send = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                    // The face another send's wait for its room stands ahead of this one on is one
+                    // with no room (`Self::passes_over`), unless its link keeps this send's chain.
+                    let alone = tx.alone_wire();
+                    if self.passes_over(0, again, || {
+                        alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
+                    }) {
+                        no_room.insert(0);
+                        return Ok(0);
+                    }
+                    let Some(alone) = alone else {
+                        return leg(tx, first_pass);
+                    };
+                    // The way is named under the face's place, which every send on the link takes,
+                    // and named back before the place is let go of.
+                    let before = alone.actions.set_room_ask(if spent {
+                        wz_session_core::session_actions::RoomAsk::Spent
+                    } else {
+                        wz_session_core::session_actions::RoomAsk::Tries
+                    });
+                    let named = alone.actions.set_chain_sender(sender);
+                    // A refusal before this leg was another send's.
+                    let _ = alone.actions.take_room_refused();
+                    let sent = leg(tx, first_pass);
+                    let refused = alone.actions.take_room_refused();
+                    if refused {
+                        wait.kept(alone.actions.kept_chain_sent(sender));
+                    }
+                    alone.actions.set_chain_sender(named);
+                    alone.actions.set_room_ask(before);
+                    if refused {
+                        no_room.insert(0);
+                        return Ok(0);
+                    }
+                    sent
                 };
-                let tx = FaceTx {
-                    wire: send.tx().and_then(|tx| tx.wire()),
-                };
-                // The face another send's wait for its room stands ahead of this one on is one with
-                // no room (`Self::passes_over`), unless its link keeps this send's chain.
-                let alone = tx.alone_wire();
-                if self.passes_over(0, again, || {
-                    alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
-                }) {
-                    no_room.insert(0);
-                    return Ok(0);
+                // A place another thread holds is held only where there are other threads.
+                if droppable && first_pass && <CoopForm as ThreadForm>::OTHER_THREADS {
+                    #[cfg(wz_behind_waiters)]
+                    {
+                        let mut behind = BehindWaiters::new(true, self.wait_before_drop_us);
+                        if behind.drops(&self.rooms, self.held_drop, 0) {
+                            let told = behind.dropped().unwrap_or(false);
+                            return dropped.take().map_or(Ok(0), |dropped| dropped(told));
+                        }
+                    }
+                    loop {
+                        let lent = face.site.try_lend(|parts| {
+                            let mark = face.site.facts().write_mark();
+                            let sent = {
+                                // SAFETY: as in `Self::hold_dial`: `send` reaches the send part
+                                // only as `LinkTx`, a borrow of the lend that ends before it.
+                                let wire = unsafe { parts.parts_mut() }.tx().wire();
+                                send(FaceTx { wire })
+                            };
+                            face.site.tell_written(mark, parts);
+                            sent
+                        });
+                        match lent {
+                            Lend::Lent(sent) => return sent,
+                            Lend::Empty => return Ok(0),
+                            Lend::Held => {}
+                        }
+                        // The dial role's face is at the first place.
+                        match self.behind_held_place(0) {
+                            Behind::TryAgain => core::hint::spin_loop(),
+                            Behind::WaitForSession => break,
+                            Behind::Dropped { told, .. } => {
+                                return dropped.take().map_or(Ok(0), |dropped| dropped(told));
+                            }
+                        }
+                    }
                 }
-                let Some(alone) = alone else {
-                    return leg(tx);
-                };
-                // The way is named under the face's place, which every send on the link takes,
-                // and named back before the place is let go of.
-                let before = alone.actions.set_room_ask(if spent {
-                    wz_session_core::session_actions::RoomAsk::Spent
-                } else {
-                    wz_session_core::session_actions::RoomAsk::Tries
-                });
-                let named = alone.actions.set_chain_sender(sender);
-                // A refusal before this leg was another send's.
-                let _ = alone.actions.take_room_refused();
-                let sent = leg(tx);
-                let refused = alone.actions.take_room_refused();
-                alone.actions.set_chain_sender(named);
-                alone.actions.set_room_ask(before);
-                if refused {
-                    no_room.insert(0);
+                // SAFETY: as in `Self::hold_dial`: `send` reaches the send part only as `LinkTx`.
+                let mut held = unsafe { face.site.hold_send() };
+                let Some(held) = held.as_mut() else {
                     return Ok(0);
-                }
-                sent
+                };
+                send(FaceTx {
+                    wire: held.tx().and_then(|tx| tx.wire()),
+                })
             },
             |_| {
                 self.count_unsent_drop();
@@ -12917,7 +12908,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many legs a publish's walk of the faces hands out, and how many faces that are up
     /// those legs reach between them: where each face's leg is sent apart, the walk of the faces a
     /// take found up (`Self::mark_faces_up`, `Self::on_face_legs`); elsewhere the walk
-    /// `Self::on_faces` makes.
+    /// `Self::on_faces` makes, or, where the dial role's face is the only face, the pass
+    /// `Self::on_dial_unheld` makes.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn legs_of_a_publish(&self) -> (usize, usize) {
         // Counted in cells, which the leg's closure shares with the caller.
@@ -12951,8 +12943,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, Reach::every()));
             let _ = self.on_face_legs(false, take, None, &mut { leg });
         }
-        #[cfg(not(wz_face_places))]
+        #[cfg(all(not(wz_face_places), not(wz_dial_alone)))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
+        #[cfg(wz_dial_alone)]
+        let _ = self.on_dial_unheld(false, |tx: LinkTxOf<'_, C, L>, _| leg(tx), |_| Ok(0));
         (legs.get(), reached.get())
     }
 
