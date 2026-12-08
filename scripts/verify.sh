@@ -29,7 +29,7 @@
 # A unit whose filters match no test fails, as any unit that runs none does.
 #
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
-# deploy/coverage_floor.json (scripts/lib/coverage_floor_gate.py).
+# deploy/coverage_floor.json (scripts/wz-verify.sh coverage_floor_gate).
 #
 # Every lane builds with the nightly crates/wz-fuzz/rust-toolchain.toml pins: branch coverage, the
 # sanitizers, -Zbuild-std and the interpreter are a nightly's alone, and one pinned nightly serves
