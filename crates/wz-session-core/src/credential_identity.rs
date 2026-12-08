@@ -146,56 +146,157 @@ pub fn zid_is_bound(claimed_wire_zid: &[u8], credential_zid: &[u8; CREDENTIAL_ZI
 /// `.iter_common_name()`, over x509-parser's `AttributeTypeAndValue::as_str`, which reads those
 /// four string types alone).
 ///
-/// `cert_der` is the DER of one X.509 certificate (RFC 5280, section 4.1: `Certificate`, its
-/// `tbsCertificate`, then `version` where present, `serialNumber`, `signature`, `issuer`,
-/// `validity` and `subject`). Bytes that are no such structure name none: the channel that hands
-/// them over has parsed and verified the certificate already, which upstream's link parses a
-/// second time and refuses the link over, so the one case that would differ is a certificate the
-/// channel took and this reading does not, and it is read as a certificate with no name. No
-/// allocation: the name is borrowed from `cert_der`.
-pub fn end_common_name(cert_der: &[u8]) -> Option<&str> {
-    let (certificate, _) = der_take(DER_SEQUENCE, cert_der)?;
-    let (tbs, _) = der_take(DER_SEQUENCE, certificate)?;
-    let (first, _, rest) = der_element(tbs)?;
-    let rest = match first {
-        DER_VERSION => der_take(DER_INTEGER, rest)?.1,
-        DER_INTEGER => rest,
-        _ => return None,
+/// `cert_der` is the DER of one X.509 certificate, read field by field as RFC 5280, section 4.1
+/// lays it out and in the order x509-parser's `X509Certificate::from_der` walks it, which upstream
+/// parses the certificate with before it names the link and refuses the link over
+/// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `let (_, cert) = X509Certificate::from_der(item.as_ref())?;`): `Certificate`, its
+/// `tbsCertificate` (`version` where present, `serialNumber`, `signature`, `issuer`,
+/// `validity`, `subject`, `subjectPublicKeyInfo`, the two unique identifiers and the
+/// extensions where present, nothing after), `signatureAlgorithm` and `signatureValue`. Bytes
+/// that are no such structure are [`UnreadCertificate`]. A date is read by its type, not its
+/// digits, and an extension by its envelope, not its value: the channel that hands the
+/// certificate over has verified both. No allocation: the name is borrowed from `cert_der`.
+pub fn end_common_name(cert_der: &[u8]) -> Result<Option<&str>, UnreadCertificate> {
+    read_certificate(cert_der).ok_or(UnreadCertificate)
+}
+
+/// A certificate [`end_common_name`] cannot read as RFC 5280 lays one out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreadCertificate;
+
+/// [`end_common_name`], `None` for bytes that are no certificate.
+fn read_certificate(der: &[u8]) -> Option<Option<&str>> {
+    let (certificate, _) = der_take(DER_SEQUENCE, der)?;
+    let (tbs, rest) = der_take(DER_SEQUENCE, certificate)?;
+    let rest = der_algorithm(rest)?;
+    let rest = der_bit_string(rest)?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let rest = match der_element(tbs)? {
+        (DER_VERSION, version, rest) => {
+            let (_, after) = der_take(DER_INTEGER, version)?;
+            after.is_empty().then_some(rest)?
+        }
+        _ => tbs,
     };
-    let (_signature, rest) = der_take(DER_SEQUENCE, rest)?;
-    let (_issuer, rest) = der_take(DER_SEQUENCE, rest)?;
-    let (_validity, rest) = der_take(DER_SEQUENCE, rest)?;
-    let (mut names, _) = der_take(DER_SEQUENCE, rest)?;
+    let (_serial, rest) = der_take(DER_INTEGER, rest)?;
+    let rest = der_algorithm(rest)?;
+    let (issuer, rest) = der_take(DER_SEQUENCE, rest)?;
+    read_name(issuer)?;
+    let (validity, rest) = der_take(DER_SEQUENCE, rest)?;
+    let validity = der_time(validity)?;
+    if !der_time(validity)?.is_empty() {
+        return None;
+    }
+    let (subject, rest) = der_take(DER_SEQUENCE, rest)?;
+    let common_name = read_name(subject)?;
+    let (key, mut rest) = der_take(DER_SEQUENCE, rest)?;
+    if !der_bit_string(der_algorithm(key)?)?.is_empty() {
+        return None;
+    }
+    for optional in [DER_ISSUER_UID, DER_SUBJECT_UID] {
+        if let Some((_, after)) = der_take(optional, rest) {
+            rest = after;
+        }
+    }
+    if let Some((extensions, after)) = der_take(DER_EXTENSIONS, rest) {
+        let (mut each, outside) = der_take(DER_SEQUENCE, extensions)?;
+        if !outside.is_empty() {
+            return None;
+        }
+        while !each.is_empty() {
+            let (extension, after) = der_take(DER_SEQUENCE, each)?;
+            each = after;
+            let (_, inner) = der_take(DER_OID, extension)?;
+            let inner = der_take(DER_BOOLEAN, inner).map_or(inner, |(_, after)| after);
+            let (_, inner) = der_take(DER_OCTET_STRING, inner)?;
+            if !inner.is_empty() {
+                return None;
+            }
+        }
+        rest = after;
+    }
+    rest.is_empty().then_some(common_name)
+}
+
+/// The first `commonName` of the `Name` whose content is `names`, as [`end_common_name`] reads
+/// it (`Some(None)` when the name holds none, or one it does not read), every attribute of the
+/// name read for its shape; `None` when the content is no `Name`: a relative name of no
+/// attribute is none, as x509-parser reads one of one or more.
+fn read_name(mut names: &[u8]) -> Option<Option<&str>> {
+    let mut first: Option<Option<&str>> = None;
     while !names.is_empty() {
         let (mut set, after) = der_take(DER_SET, names)?;
         names = after;
+        if set.is_empty() {
+            return None;
+        }
         while !set.is_empty() {
             let (pair, after) = der_take(DER_SEQUENCE, set)?;
             set = after;
             let (kind, value) = der_take(DER_OID, pair)?;
-            if kind == OID_COMMON_NAME {
-                let (tag, text, _) = der_element(value)?;
-                return match tag {
+            let (tag, text, after) = der_element(value)?;
+            if !after.is_empty() {
+                return None;
+            }
+            if kind == OID_COMMON_NAME && first.is_none() {
+                first = Some(match tag {
                     DER_NUMERIC_STRING | DER_PRINTABLE_STRING | DER_UTF8_STRING
                     | DER_IA5_STRING => core::str::from_utf8(text).ok(),
                     _ => None,
-                };
+                });
             }
         }
     }
-    None
+    Some(first.flatten())
 }
 
+/// What follows the `AlgorithmIdentifier` at the start of `der`: a sequence whose first element
+/// is the algorithm's object identifier, its parameters whatever they are.
+fn der_algorithm(der: &[u8]) -> Option<&[u8]> {
+    let (algorithm, rest) = der_take(DER_SEQUENCE, der)?;
+    der_take(DER_OID, algorithm)?;
+    Some(rest)
+}
+
+/// What follows the `BIT STRING` at the start of `der`, one whose first byte counts the unused
+/// bits of its last, at most seven.
+fn der_bit_string(der: &[u8]) -> Option<&[u8]> {
+    let (bits, rest) = der_take(DER_BIT_STRING, der)?;
+    (*bits.first()? <= 7).then_some(rest)
+}
+
+/// What follows the `Time` at the start of `der`: a `UTCTime` or a `GeneralizedTime`.
+fn der_time(der: &[u8]) -> Option<&[u8]> {
+    match der_element(der)? {
+        (DER_UTC_TIME | DER_GENERALIZED_TIME, _, rest) => Some(rest),
+        _ => None,
+    }
+}
+
+const DER_BOOLEAN: u8 = 0x01;
 const DER_INTEGER: u8 = 0x02;
+const DER_BIT_STRING: u8 = 0x03;
+const DER_OCTET_STRING: u8 = 0x04;
 const DER_OID: u8 = 0x06;
 const DER_UTF8_STRING: u8 = 0x0c;
 const DER_NUMERIC_STRING: u8 = 0x12;
 const DER_PRINTABLE_STRING: u8 = 0x13;
 const DER_IA5_STRING: u8 = 0x16;
+const DER_UTC_TIME: u8 = 0x17;
+const DER_GENERALIZED_TIME: u8 = 0x18;
 const DER_SEQUENCE: u8 = 0x30;
 const DER_SET: u8 = 0x31;
 /// `[0] EXPLICIT Version` of a `tbsCertificate`.
 const DER_VERSION: u8 = 0xa0;
+/// `[1] IMPLICIT UniqueIdentifier`, the issuer's.
+const DER_ISSUER_UID: u8 = 0x81;
+/// `[2] IMPLICIT UniqueIdentifier`, the subject's.
+const DER_SUBJECT_UID: u8 = 0x82;
+/// `[3] EXPLICIT Extensions`.
+const DER_EXTENSIONS: u8 = 0xa3;
 /// The content of the object identifier 2.5.4.3, `id-at-commonName`.
 const OID_COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 
@@ -254,11 +355,10 @@ mod tests {
     /// One RDN of a subject: each attribute's OID content, value tag and value.
     type Rdn<'a> = &'a [(&'a [u8], u8, &'a [u8])];
 
-    /// The DER of a certificate whose subject holds `subject`'s attributes, one RDN for each
-    /// slice, its other fields stand-ins of the right shape.
-    fn certificate(versioned: bool, subject: &[Rdn<'_>]) -> alloc::vec::Vec<u8> {
+    /// The DER of a name holding `rdns`' attributes, one RDN for each slice.
+    fn name(rdns: &[Rdn<'_>]) -> alloc::vec::Vec<u8> {
         let mut names = alloc::vec::Vec::new();
-        for rdn in subject {
+        for rdn in rdns {
             let mut set = alloc::vec::Vec::new();
             for (oid, tag, value) in rdn.iter() {
                 let mut pair = tlv(DER_OID, oid);
@@ -267,29 +367,78 @@ mod tests {
             }
             names.extend(tlv(DER_SET, &set));
         }
-        let mut tbs = alloc::vec::Vec::new();
-        if versioned {
-            tbs.extend(tlv(DER_VERSION, &tlv(DER_INTEGER, &[2])));
+        tlv(DER_SEQUENCE, &names)
+    }
+
+    /// An `AlgorithmIdentifier` with no parameters.
+    fn algorithm() -> alloc::vec::Vec<u8> {
+        tlv(DER_SEQUENCE, &tlv(DER_OID, &[0x2a, 0x86, 0x48]))
+    }
+
+    /// The parts of a certificate's `tbsCertificate` and the certificate around them, each a
+    /// stand-in of the right shape a test changes to make the certificate another.
+    struct Parts {
+        version: bool,
+        issuer: alloc::vec::Vec<u8>,
+        validity: alloc::vec::Vec<u8>,
+        subject: alloc::vec::Vec<u8>,
+        after_key: alloc::vec::Vec<u8>,
+        signature: alloc::vec::Vec<u8>,
+    }
+
+    impl Parts {
+        /// A certificate whose subject holds `subject`'s attributes.
+        fn of(subject: &[Rdn<'_>]) -> Self {
+            let mut validity = tlv(DER_UTC_TIME, b"010101000000Z");
+            validity.extend(tlv(DER_GENERALIZED_TIME, b"40960101000000Z"));
+            Self {
+                version: true,
+                issuer: name(&[&[(ORG, DER_PRINTABLE_STRING, b"authority")]]),
+                validity: tlv(DER_SEQUENCE, &validity),
+                subject: name(subject),
+                after_key: alloc::vec::Vec::new(),
+                signature: tlv(DER_BIT_STRING, &[0u8; 9]),
+            }
         }
-        tbs.extend(tlv(DER_INTEGER, &[0x01, 0x23]));
-        tbs.extend(tlv(DER_SEQUENCE, &tlv(DER_OID, &[0x2a, 0x86, 0x48])));
-        tbs.extend(tlv(DER_SEQUENCE, &tlv(DER_SET, &[])));
-        tbs.extend(tlv(DER_SEQUENCE, &[0x17, 0x00, 0x17, 0x00]));
-        tbs.extend(tlv(DER_SEQUENCE, &names));
-        // A subject's public key long enough that the certificate's length takes the long form.
-        tbs.extend(tlv(DER_SEQUENCE, &[0u8; 200]));
-        let mut whole = tlv(DER_SEQUENCE, &tbs);
-        whole.extend(tlv(DER_SEQUENCE, &[0u8; 8]));
-        whole.extend(tlv(0x03, &[0u8; 8]));
-        tlv(DER_SEQUENCE, &whole)
+
+        fn der(&self) -> alloc::vec::Vec<u8> {
+            let mut tbs = alloc::vec::Vec::new();
+            if self.version {
+                tbs.extend(tlv(DER_VERSION, &tlv(DER_INTEGER, &[2])));
+            }
+            tbs.extend(tlv(DER_INTEGER, &[0x01, 0x23]));
+            tbs.extend(algorithm());
+            tbs.extend_from_slice(&self.issuer);
+            tbs.extend_from_slice(&self.validity);
+            tbs.extend_from_slice(&self.subject);
+            // A key long enough that the certificate's length takes the long form.
+            let mut key = algorithm();
+            key.extend(tlv(DER_BIT_STRING, &[0u8; 200]));
+            tbs.extend(tlv(DER_SEQUENCE, &key));
+            tbs.extend_from_slice(&self.after_key);
+            let mut whole = tlv(DER_SEQUENCE, &tbs);
+            whole.extend(algorithm());
+            whole.extend_from_slice(&self.signature);
+            tlv(DER_SEQUENCE, &whole)
+        }
+    }
+
+    /// The DER of a certificate whose subject holds `subject`'s attributes, with a version when
+    /// `versioned`.
+    fn certificate(versioned: bool, subject: &[Rdn<'_>]) -> alloc::vec::Vec<u8> {
+        Parts {
+            version: versioned,
+            ..Parts::of(subject)
+        }
+        .der()
     }
 
     const ORG: &[u8] = &[0x55, 0x04, 0x0a];
 
     /// The common name is the subject's first `commonName`, behind attributes of other types and
     /// in a later RDN, in each of the four string types upstream reads, with or without a
-    /// version. Turned red by a reader that takes the issuer's name, the first attribute whatever
-    /// its type, or the wrong field of the `tbsCertificate`.
+    /// version; the issuer's is not the subject's. Turned red by a reader that takes the issuer's
+    /// name, the first attribute whatever its type, or the wrong field of the `tbsCertificate`.
     #[test]
     fn the_end_common_name_is_the_subjects_first_common_name() {
         let cert = certificate(
@@ -299,7 +448,7 @@ mod tests {
                 &[(OID_COMMON_NAME, DER_UTF8_STRING, b"router.example")],
             ],
         );
-        assert_eq!(end_common_name(&cert), Some("router.example"));
+        assert_eq!(end_common_name(&cert), Ok(Some("router.example")));
         for tag in [
             DER_NUMERIC_STRING,
             DER_PRINTABLE_STRING,
@@ -307,7 +456,7 @@ mod tests {
             DER_IA5_STRING,
         ] {
             let cert = certificate(false, &[&[(OID_COMMON_NAME, tag, b"0123")]]);
-            assert_eq!(end_common_name(&cert), Some("0123"), "tag {tag:#x}");
+            assert_eq!(end_common_name(&cert), Ok(Some("0123")), "tag {tag:#x}");
         }
         let two = certificate(
             true,
@@ -317,21 +466,30 @@ mod tests {
                 (OID_COMMON_NAME, DER_PRINTABLE_STRING, b"second"),
             ]],
         );
-        assert_eq!(end_common_name(&two), Some("first"));
+        assert_eq!(end_common_name(&two), Ok(Some("first")));
+        let issued = Parts {
+            issuer: name(&[&[(OID_COMMON_NAME, DER_UTF8_STRING, b"authority")]]),
+            ..Parts::of(&[])
+        };
+        assert_eq!(
+            end_common_name(&issued.der()),
+            Ok(None),
+            "the issuer's name"
+        );
     }
 
-    /// A subject with no `commonName`, a first common name in a string type upstream does not
-    /// read (a `BMPString`, 0x1e) or of bytes that are no UTF-8, and bytes that are no
-    /// certificate name none; a later common name is not looked at once the first is unread.
-    /// Turned red by a reader that falls through to a later name, decodes another string type, or
-    /// reads past a truncated element.
+    /// A subject with no `commonName`, and a first common name in a string type upstream does not
+    /// read (a `BMPString`, 0x1e) or of bytes that are no UTF-8, name none of a certificate that
+    /// reads; a later common name is not looked at once the first is unread. Turned red by a
+    /// reader that falls through to a later name, decodes another string type, or refuses a
+    /// certificate for a name it does not read.
     #[test]
     fn a_certificate_whose_first_common_name_is_unread_names_none() {
         assert_eq!(
             end_common_name(&certificate(true, &[&[(ORG, DER_UTF8_STRING, b"acme")]])),
-            None
+            Ok(None)
         );
-        assert_eq!(end_common_name(&certificate(true, &[])), None);
+        assert_eq!(end_common_name(&certificate(true, &[])), Ok(None));
         let bmp = certificate(
             true,
             &[
@@ -339,26 +497,97 @@ mod tests {
                 &[(OID_COMMON_NAME, DER_UTF8_STRING, b"later")],
             ],
         );
-        assert_eq!(end_common_name(&bmp), None);
+        assert_eq!(end_common_name(&bmp), Ok(None));
         let invalid = certificate(
             true,
             &[&[(OID_COMMON_NAME, DER_UTF8_STRING, &[0xff, 0xfe])]],
         );
-        assert_eq!(end_common_name(&invalid), None);
-        let whole = certificate(true, &[&[(OID_COMMON_NAME, DER_UTF8_STRING, b"cut")]]);
+        assert_eq!(end_common_name(&invalid), Ok(None));
+    }
+
+    /// A certificate is read whole, each field of RFC 5280's layout in its place: one cut short,
+    /// one whose name has a relative name of no attribute, whose dates are not times, whose
+    /// `tbsCertificate` holds an element past its extensions, whose extension has no value, or
+    /// whose signature is no bit string, is unread, and so are no bytes and an indefinite length;
+    /// the same certificate with its unique identifiers and its extensions in their places reads.
+    /// Turned red by a reader that stops at the subject, which is what names a link and not what
+    /// upstream's parse refuses a link over.
+    #[test]
+    fn a_certificate_that_is_no_rfc_5280_certificate_is_unread() {
+        let named: &[Rdn<'_>] = &[&[(OID_COMMON_NAME, DER_UTF8_STRING, b"peer")]];
+        let mut extended = Parts::of(named);
+        extended.after_key = tlv(DER_ISSUER_UID, &[0x00, 0x01]);
+        extended
+            .after_key
+            .extend(tlv(DER_SUBJECT_UID, &[0x00, 0x02]));
+        let mut extension = tlv(DER_OID, &[0x55, 0x1d, 0x13]);
+        extension.extend(tlv(DER_BOOLEAN, &[0xff]));
+        extension.extend(tlv(DER_OCTET_STRING, &[0x30, 0x00]));
+        let extensions = tlv(DER_SEQUENCE, &tlv(DER_SEQUENCE, &extension));
+        extended.after_key.extend(tlv(DER_EXTENSIONS, &extensions));
         assert_eq!(
-            end_common_name(&whole),
-            Some("cut"),
-            "CONTROL: whole, it reads"
+            end_common_name(&extended.der()),
+            Ok(Some("peer")),
+            "CONTROL: every optional field in its place"
         );
+
+        let whole = Parts::of(named).der();
+        assert_eq!(end_common_name(&whole), Ok(Some("peer")), "CONTROL: whole");
         let cut = whole.get(..whole.len() - 40).expect("a shorter prefix");
-        assert_eq!(end_common_name(cut), None);
-        assert_eq!(end_common_name(&[]), None);
+        assert_eq!(end_common_name(cut), Err(UnreadCertificate), "cut short");
+        assert_eq!(end_common_name(&[]), Err(UnreadCertificate));
         assert_eq!(
             end_common_name(&[0x30, 0x80, 0x00, 0x00]),
-            None,
+            Err(UnreadCertificate),
             "indefinite length"
         );
+        let unread = [
+            (
+                "a relative name of no attribute",
+                Parts {
+                    issuer: tlv(DER_SEQUENCE, &tlv(DER_SET, &[])),
+                    ..Parts::of(named)
+                },
+            ),
+            (
+                "dates that are not times",
+                Parts {
+                    validity: tlv(DER_SEQUENCE, &[0x04, 0x00, 0x04, 0x00]),
+                    ..Parts::of(named)
+                },
+            ),
+            (
+                "an element past the extensions",
+                Parts {
+                    after_key: tlv(DER_INTEGER, &[0x01]),
+                    ..Parts::of(named)
+                },
+            ),
+            (
+                "an extension with no value",
+                Parts {
+                    after_key: tlv(
+                        DER_EXTENSIONS,
+                        &tlv(DER_SEQUENCE, &tlv(DER_SEQUENCE, &tlv(DER_OID, &[0x55]))),
+                    ),
+                    ..Parts::of(named)
+                },
+            ),
+            (
+                "a signature that is no bit string",
+                Parts {
+                    signature: tlv(DER_OCTET_STRING, &[0u8; 8]),
+                    ..Parts::of(named)
+                },
+            ),
+        ];
+        for (what, parts) in unread {
+            assert_eq!(
+                end_common_name(&parts.der()),
+                Err(UnreadCertificate),
+                "{what}"
+            );
+        }
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub type TlsListener<L, A = AcceptBudget> = tls::TlsListener<L, MbedPolicy, A>;
 impl ChannelError for TlsError {
     const TRANSPORT: Self = TlsError::Transport;
     const OUT_OF_MEMORY: Self = TlsError::OutOfMemory;
+    // Mbed TLS's own code for a certificate it cannot parse.
+    const UNREAD_CERTIFICATE: Self = TlsError::Code(crate::ffi::X509_INVALID_FORMAT);
 
     /// An arena with no room is worth a later try as a full table is; a policy that cannot make a
     /// session is permanent; anything else is the other end not taking the link.

@@ -86,6 +86,17 @@ use wz_session_core::runtime_cell::FlagCell;
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
+/// Whether a link over a stream names its peer by the certificate it presented
+/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build whose links
+/// read their NICs (`link-interfaces`) over a secure channel. Where it does, a stream whose
+/// peer's end certificate cannot be read as one is refused at its handshake's end, before a link
+/// is made of it, as upstream's links refuse it; a build that names no peer reads no certificate.
+pub const NAMES_PEERS_BY_CERTIFICATE: bool = cfg!(all(
+    feature = "link-interfaces",
+    feature = "secure-stream",
+    feature = "alloc"
+));
+
 /// A wall clock: the seconds and nanoseconds since the Unix epoch, `None` when it reads no time.
 /// What a stream that closes at a date reads the date against ([`StreamSocket::expiry_left_ms`]):
 /// the clock its certificates' dates were verified on, which is not the session's, a monotonic
@@ -331,8 +342,9 @@ pub trait StreamSocket: Sized {
     /// Hand `read` the common name of the certificate the peer presented, for a stream that is a
     /// secure channel whose peer presented one naming one
     /// (`wz_session_core::credential_identity::end_common_name`): asked once, when the link over
-    /// the stream is made, for the subject the link reports. The provided form, a plain
-    /// connection's, names none.
+    /// the stream is made, for the subject the link reports. A stream whose peer's certificate
+    /// does not read was refused before (`NAMES_PEERS_BY_CERTIFICATE`). The provided form, a
+    /// plain connection's, names none.
     fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
         let _ = read;
     }

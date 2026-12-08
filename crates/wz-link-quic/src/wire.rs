@@ -21,6 +21,7 @@ use quinn_proto::{
 use rustls::pki_types::CertificateDer;
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_runtime_coop::session_drive::WaitOn;
+use wz_runtime_coop::stream_link::NAMES_PEERS_BY_CERTIFICATE;
 use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
 };
@@ -160,15 +161,28 @@ impl Conn {
     /// peer that presented no chain, or whose end certificate names none
     /// (`wz_session_core::credential_identity::end_common_name`).
     fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        self.with_peer_end(|end| {
+            if let Some(Ok(Some(name))) = end.map(end_common_name) {
+                read(name);
+            }
+        });
+    }
+
+    /// What `read` makes of the DER of the end certificate the peer presented, the first of the
+    /// chain the handshake hands over (`quinn_proto::crypto::Session::peer_identity`): `None` for
+    /// a peer that presented none.
+    fn with_peer_end<T>(&self, read: impl FnOnce(Option<&[u8]>) -> T) -> T {
         let chain = self
             .conn
             .crypto_session()
             .peer_identity()
             .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok());
-        let end = chain.as_deref().and_then(|chain| chain.first());
-        if let Some(name) = end.and_then(|end| end_common_name(end.as_ref())) {
-            read(name);
-        }
+        read(
+            chain
+                .as_deref()
+                .and_then(|chain| chain.first())
+                .map(AsRef::as_ref),
+        )
     }
 
     /// When the chain the peer presented expires, as the handshake hands it
@@ -196,6 +210,21 @@ impl Conn {
     /// `match get_cert_chain_expiration(&quic_conn)? {`).
     fn opened(&mut self, now: Instant, expiry_clock: Option<WallClock>) {
         self.state = State::Open;
+        // A connection whose link names its peer by its certificate reads that certificate whole,
+        // and one it cannot read is closed before a link is made of it, as upstream's QUIC link
+        // reads it before it makes the link (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @
+        // `let auth_id = get_cert_common_name(&quic_conn)?;`); upstream's reading unwraps the
+        // parse (`io/zenoh-link-commons/src/quic/utils.rs` @
+        // `X509Certificate::from_der(item.as_ref()).unwrap();`), and this end refuses the link as
+        // upstream's TLS link does rather than stop.
+        if NAMES_PEERS_BY_CERTIFICATE
+            && !self.with_peer_end(|end| end.is_none_or(|end| end_common_name(end).is_ok()))
+        {
+            self.conn
+                .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
+            self.state = State::Ended(QuicError::Failed);
+            return;
+        }
         if let Some(wall) = expiry_clock {
             match self.peer_chain_expiry() {
                 Ok(at) => self.expiry = at.map(|at| (at, wall)),

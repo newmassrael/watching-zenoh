@@ -73,6 +73,10 @@ pub trait ChannelError: Copy + Debug {
     const TRANSPORT: Self;
     /// The channel's memory ran out: what a listener records for a connection it had no room for.
     const OUT_OF_MEMORY: Self;
+    /// The end certificate the peer presented cannot be read as a certificate
+    /// (`wz_session_core::credential_identity::UnreadCertificate`): a stream whose link reads its
+    /// peer's name is refused at its handshake's end over it ([`TlsStream`]'s opening).
+    const UNREAD_CERTIFICATE: Self;
 
     /// The failure as a stack's dial states it: memory with no room is worth a later try as a full
     /// table is, a policy that cannot make a session is permanent, anything else is the other end
@@ -447,6 +451,25 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
         if self.expiry_clock.is_some() {
             self.expires_at_unix = self.channel.peer_chain_expiry()?;
         }
+        // A stream whose link names its peer by its certificate reads that certificate whole, and
+        // one it cannot read is refused here, before the link is made, as upstream's dial fails
+        // and its accept skips the connection (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+        // `let auth_identifier = get_server_cert_common_name(tls_conn)?;` and
+        // `tracing::warn!("Error getting client cert common name: {e}");`).
+        #[cfg(all(
+            feature = "link-interfaces",
+            feature = "secure-stream",
+            feature = "alloc"
+        ))]
+        {
+            let mut read = true;
+            self.channel.lend_peer_end(&mut |der| {
+                read = wz_session_core::credential_identity::end_common_name(der).is_ok();
+            });
+            if !read {
+                return Err(C::Error::UNREAD_CERTIFICATE);
+            }
+        }
         self.opening = Opening::Open;
         Ok(())
     }
@@ -486,7 +509,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
             return;
         }
         self.channel.lend_peer_end(&mut |der| {
-            if let Some(name) = wz_session_core::credential_identity::end_common_name(der) {
+            if let Ok(Some(name)) = wz_session_core::credential_identity::end_common_name(der) {
                 read(name);
             }
         });
@@ -1208,6 +1231,7 @@ mod tests {
     impl ChannelError for Fault {
         const TRANSPORT: Self = Fault;
         const OUT_OF_MEMORY: Self = Fault;
+        const UNREAD_CERTIFICATE: Self = Fault;
 
         fn link_open(self) -> LinkOpenError {
             LinkOpenError::Refused
@@ -1665,10 +1689,21 @@ mod tests {
     }
 
     /// The DER of a certificate whose subject's one attribute is the common name `peer`, its other
-    /// fields empty stand-ins of the right shape (RFC 5280, section 4.1).
-    const NAMED_PEER: [u8; 30] = [
-        0x30, 0x1c, 0x30, 0x1a, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00, 0x30, 0x0f,
-        0x31, 0x0d, 0x30, 0x0b, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x04, b'p', b'e', b'e', b'r',
+    /// fields stand-ins of the right shape (RFC 5280, section 4.1).
+    const NAMED_PEER: [u8; 61] = [
+        0x30, 0x3b, 0x30, 0x2f, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x86, 0x48, 0x30,
+        0x00, 0x30, 0x04, 0x17, 0x00, 0x17, 0x00, 0x30, 0x0f, 0x31, 0x0d, 0x30, 0x0b, 0x06, 0x03,
+        0x55, 0x04, 0x03, 0x0c, 0x04, 0x70, 0x65, 0x65, 0x72, 0x30, 0x0a, 0x30, 0x05, 0x06, 0x03,
+        0x2a, 0x86, 0x48, 0x03, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x86, 0x48, 0x03, 0x01,
+        0x00,
+    ];
+
+    /// [`NAMED_PEER`] with a subject of no attribute.
+    const UNNAMED_PEER: [u8; 46] = [
+        0x30, 0x2c, 0x30, 0x20, 0x02, 0x01, 0x01, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x86, 0x48, 0x30,
+        0x00, 0x30, 0x04, 0x17, 0x00, 0x17, 0x00, 0x30, 0x00, 0x30, 0x0a, 0x30, 0x05, 0x06, 0x03,
+        0x2a, 0x86, 0x48, 0x03, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x86, 0x48, 0x03, 0x01,
+        0x00,
     ];
 
     /// A channel whose handshake is done at its first step, whose peer presented `.0` as its end
@@ -1795,15 +1830,44 @@ mod tests {
             "a peer with no certificate"
         );
 
-        let unnamed: &[u8] = &[
-            0x30, 0x0a, 0x30, 0x08, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00,
-        ];
-        let mut nameless = TlsStream::handshaking(Connected, Certified(Some(unnamed)), false);
+        let mut nameless = TlsStream::handshaking(Connected, Certified(Some(&UNNAMED_PEER)), false);
         assert_eq!(nameless.connected(), Ok(true));
         assert_eq!(
             names_of(&nameless, "peer"),
             (0, 0),
             "a certificate that names none"
+        );
+    }
+
+    /// A stream whose link names its peer by its certificate is refused at its handshake's end,
+    /// before a link is made of it, when the certificate its peer presented is no certificate the
+    /// reading takes (a `Certificate` with an empty `tbsCertificate`), and names nothing; one
+    /// that reads opens (CONTROL), and so does one whose peer presented none. Turned red by an
+    /// opening that does not read the certificate (`TlsStream::learn_peer`), or one that refuses
+    /// a peer that presented none.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "secure-stream",
+        feature = "alloc"
+    ))]
+    #[test]
+    fn a_stream_whose_peers_certificate_does_not_read_is_refused_at_its_handshakes_end() {
+        const UNREAD_PEER: [u8; 4] = [0x30, 0x02, 0x30, 0x00];
+        let mut read = TlsStream::handshaking(Connected, Certified(Some(&NAMED_PEER)), false);
+        assert_eq!(
+            read.connected(),
+            Ok(true),
+            "CONTROL: a certificate that reads"
+        );
+        let mut bare = TlsStream::handshaking(Connected, Certified(None), false);
+        assert_eq!(bare.connected(), Ok(true), "a peer that presented none");
+
+        let mut unread = TlsStream::handshaking(Connected, Certified(Some(&UNREAD_PEER)), false);
+        assert_eq!(unread.connected(), Err(TlsStreamError::Tls(Fault)));
+        assert_eq!(
+            names_of(&unread, "peer"),
+            (0, 0),
+            "a refused stream names nothing"
         );
     }
 }

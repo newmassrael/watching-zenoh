@@ -26,6 +26,9 @@ pub const SERVER: c_int = 1;
 /// PSA's "insufficient memory", which Mbed TLS also returns for a failed allocation
 /// (`MBEDTLS_ERR_SSL_ALLOC_FAILED` is defined as it).
 pub const PSA_ERROR_INSUFFICIENT_MEMORY: c_int = -141;
+/// `MBEDTLS_ERR_X509_INVALID_FORMAT` (`mbedtls/x509.h`): a certificate's format is not one
+/// Mbed TLS parses.
+pub const X509_INVALID_FORMAT: c_int = -0x2180;
 
 /// `struct wz_tls_identity`, only ever behind a pointer.
 #[repr(C)]
