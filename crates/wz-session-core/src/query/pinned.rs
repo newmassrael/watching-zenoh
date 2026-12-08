@@ -435,7 +435,6 @@ mod tests {
         let mut declare = |key: &str| {
             tables
                 .declare_queryable(key, Locality::Any, false, KeyForm::default(), Told(0))
-                .ok()
                 .expect("the tables have room for two queryables")
                 .id
         };
