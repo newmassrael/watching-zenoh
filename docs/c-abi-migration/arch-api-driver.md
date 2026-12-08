@@ -1,6 +1,7 @@
 # The API twin's driver, read by body (AD-1), and the steps it gives
 
-Status: a reading and a design, 2026-12-09. The reading is one run of
+Status: a reading and a design, 2026-12-09, corrected the same day by the reading by line
+(AD-1b, section 3), which withdrew AD-2 and AD-5. The first reading is one run of
 `size_ledger_gate.py --explain --bodies` on `pico-api-coop-nostd` at `f5d1102e86` (main of
 2026-12-08), against zenoh-pico `6a881c21dad1` as the same build. Nothing here was built or measured
 beyond that run. It is step AD-1 of `size-steps.md` 7.1, which names the driver area of this case as
@@ -31,20 +32,23 @@ By job, each wz module placed with the zenoh-pico files that do the same work:
 
 What the table says:
 
-- **The bodies are copies of one type stack.** The largest bodies of D1 to D3 are methods of
+- **The bodies are not copies.** The largest bodies of D1 to D3 are methods of
   `TransportState<Face<PosixClock, IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<..>,
-  OnLent<OneFace>, NoLink, OneOf<..>>>>` and `Session<IpLinks<..>>`: the socket and face code is
-  instantiated over the engine's whole link stack, and every `Option`, slice and `Result` step of
-  core it calls is inlined into each copy. That is where the 19,996 B of inlined language runtime sit.
+  OnLent<OneFace>, NoLink, OneOf<..>>>>` and `Session<IpLinks<..>>`, and the image holds that link
+  stack once: every one of the 922 names of `IpLinks` in the run is the same instance (AD-1b). The
+  driver bytes of the bodies grouped by the function they are, with their type arguments taken off,
+  hold under 1,000 B in more than one body. The 19,996 B of inlined language runtime are each body's
+  own, not a copy's.
 - **One body holds a tenth of the excess.** `TransportState::open_group` is 6,935 B in this area
   (7,482 whole): the group's open, the interface walk, the bind and the join of each interface, in
   one generic body. zenoh-pico's `_z_listen_udp_multicast` is 1,454 and `_z_open_udp_multicast` 575.
 - **The lock is in line at every site.** `wz_host_sync` lines are in 175 bodies and `in_place`'s in
   136; the lock functions themselves are 584 B (`Mutex::lock` 295, `RawLock::lock_contended` 196).
   What costs is the acquire and the release inlined at each door, not the lock.
-- **The tasks are not the excess.** zenoh-pico's executor (6,770) is the same job as wz's face
-  supervision, and wz's is twice it because `LinkSupervisor` and `TablePlace` are generic over the
-  link stack, not because they do more.
+- **The tasks are what the faces do.** zenoh-pico's executor (6,770) is the same job as wz's face
+  supervision. `LinkSupervisor` and `TablePlace` are compiled once, so wz's is nearly three times
+  it for what the supervision does (the dial and its retry, the admission, the idle wait, the link's
+  end), which no step here moves.
 
 ## 2. Steps
 
@@ -54,23 +58,28 @@ none of these bodies).
 
 | step | change | job | expected |
 |---|---|---|---:|
-| AD-2 | one socket driver table: unicast udp, tcp, the group and the scout reach their sockets through one `&'static` entry set a link kind (open, read, write, close, wait), and `IpLinks` holds a kind and a socket, so no socket body is compiled per link stack (the S6 form of `base-driver.md`, applied to the four kinds) | D2, D3 | -8,000 to -12,000 |
-| AD-3 | the group's open as rows: the interfaces a config names, read once into a fixed table by `interfaces`, then one non-generic `open_group(rows, &dyn GroupSocket)` binds and joins each; `ScoutMembers::open` is the same body over the scout's rows | D3 | -4,000 to -6,000 |
+| AD-2 | withdrawn by AD-1b: one socket driver table removes the bodies compiled for a second link stack, and this image compiles one | D2, D3 | 0 |
+| AD-3 | the group's open: its parts, each read out of line once (section 3), are the plan of its keys (`LinkPlan::resolve` 3,129), the joined socket (`joined_on` 1,252), the join with its port and buffer (`host_group::join` 1,832), the transport with the kernel's filter of its own datagrams (`with_rx` 876, the filter 626) and `open_group`'s own 1,111, against zenoh-pico's 2,029 (`_z_listen_udp_multicast` 1,454, `_z_open_udp_multicast` 575). Each part is the code of a locator key zenoh-pico has not (`#iface=` of either family, `#join=`, `#ttl=`, `#bind=`, `#dscp=`), so the step is a design of the plan's code, not of its form | D3 | none before that design |
 | AD-4 | one lock a session at the façade (`c-abi-architecture.md` 4): a door takes the session's lock through the out-of-line `lock_called` once a call, and the values beneath it hold no lock of their own where `face-send-places` (C26) is off | D4 | -4,000 to -6,000 |
-| AD-5 | the face supervisor over rows: `LinkSupervisor` and `TablePlace` read a face's link through the AD-2 entry set and are compiled once, not once per link stack; the life of a face stays the transport's (SS-11, 6b-6) | D1 | -6,000 to -9,000 |
-| AD-6 | `reported_at`: the panic report written through the library's one text writer, its location a static | D6 | -500 to -800 |
+| AD-5 | withdrawn by AD-1b: `LinkSupervisor` and `TablePlace` are compiled once already | D1 | 0 |
+| AD-6 | `reported_at`: the report's writers (`text`, `number`, `put`) one body each, out of line (landed 2026-12-09: the area 70,775 to 70,491, `reported_at` 1,055 to 771 with its writers) | D6 | -284, read |
 
-Sum: -22,500 to -33,800 against +44,691, the area at 37,000 to 48,300 (1.42 to 1.85). What is left
-is D1's and D2's form beyond the estimates, D5 (the receive walk counted here, which the ledger's
-rules may place in transport by the D9 principle), and the inlined language runtime that does not fall
-with the copies, which only a reading by line tells.
+Sum: AD-4 and AD-6 against +44,691, read where landed. The driver's excess is not copies: it is
+what each body does (D1, D3) and the lock in line at each site (D4), which only a design of each
+job's code moves.
 
-## 3. Reading to make before AD-2 lands
+## 3. The reading by line (AD-1b)
 
-- AD-1b: the language runtime inlined into the driver, by body and line:
+- Read 2026-12-09 at `8d88e20ffd`, the area unchanged (70,775):
   `size_ledger_gate.py --explain --lines 'TransportState.*open_group|LinkSupervisor|StreamFlow|IpLinks'
-  pico-api-coop-nostd`. It says which of the 19,996 B are copies AD-2 and AD-5 remove and which are
-  one body's own.
+  pico-api-coop-nostd`. One instance of the link stack in the image, so none of the 19,996 B is a
+  copy AD-2 or AD-5 would remove. The largest lines: `RawLock`'s release in line at the sites the
+  run read (1,470 B, `wz-host-sync/src/lib.rs` at the `RawMutex::unlock` forward), and
+  `open_group`'s return of the two halves (1,299 B on one line, `transport/state.rs`).
+- The group's open read out of line: the run of the same case with `LinkPlan::resolve`,
+  `joined_on`, `sent_from`, `host_group::join`, `with_rx`, `split_receive`, `destinations_of`,
+  `GroupRx::of_heap` and `JoinedPorts::port_of` each kept out of line (not landed: +447 B for the
+  calls), which gives AD-3's parts above.
 - The same reading of the group's sessions-area bodies (`GroupStep::read_one` 7,246,
   `Session::group_look` 5,372, `Session::step_group` 3,095): the multicast plane is +47,156 over
   zenoh-pico's 14,296 across the areas, the largest feature excess after the driver, and its own
