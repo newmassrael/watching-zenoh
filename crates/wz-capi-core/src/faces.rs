@@ -3706,6 +3706,9 @@ impl SharedSession {
             .with_local_delivery_drain(local_delivery)
             .with_reply_keys(reply_keys)
             .with_local_stage_wake(Arc::clone(&local_wake));
+        // What any face's link declares is registered in the one half, whose spans the node opens
+        // once; a face over it opens none.
+        half.open_routing_spans(&local.zid());
         // R3065 -- a node opened over a client storage reads what its OWN peers send through it,
         // the plane included (a local get answered by a peer's queryable is read here).
         install_shm_reader(&local, &shm_clients);
