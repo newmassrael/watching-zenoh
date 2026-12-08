@@ -15,8 +15,8 @@
 //! Read over the hook's code lines, a backslash-continued command as one line, and a comment or a
 //! message that only names a command as nothing: a required check missing is a finding; a switch of
 //! a local sweep (`WZ_PREPUSH_...`) is a finding, the shape this gate exists for; a run of a
-//! deferred check is a stale deferral; `guarded_count_gate.py` runs only with `--count-only` or
-//! `--cached-only`, and a row that judges keeps its exit status (`|| true` makes it a report). Each
+//! deferred check is a stale deferral; and a row that judges keeps its exit status (`|| true` makes
+//! it a report). Each
 //! deferred row's lane is registered, run by a hosted workflow and reaches code that carries the
 //! row's token, and a check that left the pre-commit hook is gone from it.
 //!
@@ -200,15 +200,6 @@ const DEFERRED: &[Deferred] = &[
         runs: "doclink_dependents",
     },
     Deferred {
-        needle: "scripts/lib/guarded_count_gate.py",
-        why: "it predicts, from a per-clone cache, the verdicts of count guards that are lines \
-              of the lanes owning them, and every lane runs on hosted CI \
-              (\x60unwired_lane_lint.py\x60), so no lane of its own is owed (owner decision \
-              2026-12-05: local verification within minutes)",
-        lane: None,
-        runs: "",
-    },
-    Deferred {
         needle: "scripts/audit-crossimpl-proof.sh",
         why: HOSTED,
         lane: Some("A4"),
@@ -237,12 +228,6 @@ const DEFERRED: &[Deferred] = &[
         why: SELDOM,
         lane: Some("C0f"),
         runs: "layer_c0f_lane_demo_feature_restore",
-    },
-    Deferred {
-        needle: "scripts/lib/count_guard_lint.py",
-        why: SELDOM,
-        lane: Some("C0"),
-        runs: "count_guard_lint.py",
     },
     Deferred {
         needle: "scripts/wz-verify.sh build_evidence_lint",
@@ -293,15 +278,6 @@ static RUN_LAYER: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][\w:.-]*)", pyre::M));
 /// A lane a hosted workflow runs (`unwired_lane_lint.py` reads the same spelling).
 static WIRED: LazyLock<Re> = LazyLock::new(|| Re::new(r"--layer ([A-Za-z0-9]+)", pyre::NONE));
-
-/// A default-region use of this module is allowed only with one of its companions.
-const FORBIDDEN_UNLESS: &[(&str, &[&str], &str)] = &[(
-    "scripts/lib/guarded_count_gate.py",
-    &["--count-only", "--cached-only"],
-    "the full run builds one cargo target per count guard the push reaches; one cold guard \
-     (wz-runtime-zephyr, 1 of 435) measured 473s through the build machine, against the hook's \
-     whole ordinary cost of about two minutes",
-)];
 
 type Line = (usize, String);
 
@@ -385,18 +361,6 @@ fn grade(src: &str) -> Vec<String> {
                  Either the deferral is stale or the call does not belong here.",
                 d.needle, d.why
             ));
-        }
-    }
-    for (needle, companions, why) in FORBIDDEN_UNLESS {
-        for (no, text) in &lines {
-            if text.contains(needle) && !companions.iter().any(|c| text.contains(c)) {
-                let spelled: Vec<String> =
-                    companions.iter().map(|c| format!("\x60{c}\x60")).collect();
-                findings.push(format!(
-                    "line {no}: \x60{needle}\x60 runs on an ordinary push without {}: {why}",
-                    spelled.join(" or ")
-                ));
-            }
         }
     }
     for req in REQUIRED.iter().filter(|r| r.judges) {
@@ -654,47 +618,11 @@ fn rows() -> Vec<Row> {
             "",
         ),
         (
-            "the count gate run in full on an ordinary push",
+            "a hint that only NAMES a deferred check is not a run of it",
             fixture_hook(
                 &with(
                     &every,
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b",
-                ),
-                None,
-            ),
-            1,
-            "without \x60--count-only\x60",
-        ),
-        (
-            "the count gate in its build-free spelling is deferred all the same",
-            fixture_hook(
-                &with(
-                    &every,
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b --cached-only",
-                ),
-                None,
-            ),
-            1,
-            "records it as deferred",
-        ),
-        (
-            "the count gate spelled without a build-free flag but with --range only",
-            fixture_hook(
-                &with(
-                    &every,
-                    "python3 scripts/lib/guarded_count_gate.py --range a..b",
-                ),
-                None,
-            ),
-            1,
-            "without \x60--count-only\x60 or \x60--cached-only\x60",
-        ),
-        (
-            "a hint that only NAMES the count gate without a flag is not a run of it",
-            fixture_hook(
-                &with(
-                    &every,
-                    "echo \"measure now: python3 scripts/lib/guarded_count_gate.py --range a..b\"",
+                    "echo \"measure now: bash scripts/run-ci.sh --layer U\"",
                 ),
                 None,
             ),
@@ -708,16 +636,13 @@ fn rows() -> Vec<Row> {
             "not in the hook at all",
         ),
         (
-            "an echo piped into the count gate is code, and is read as code",
+            "an echo piped into a deferred check is code, and is read as code",
             fixture_hook(
-                &with(
-                    &every,
-                    "echo x | python3 scripts/lib/guarded_count_gate.py --range a..b",
-                ),
+                &with(&every, "echo x | bash scripts/run-ci.sh --layer U"),
                 None,
             ),
             1,
-            "without \x60--count-only\x60 or \x60--cached-only\x60",
+            "records it as deferred",
         ),
         (
             "a judging row with its exit status discarded, the old report shape",
@@ -900,10 +825,8 @@ fn selftest() -> Report {
     report.out(
         "hook-default-region: selftest passed -- a hook holding every row is green (also with a \
          command wrapped by a backslash); a row only behind the switch of a local sweep, absent, \
-         or only in a comment is red, and so is a switch of a local sweep on any code line; the \
-         count gate without --count-only/--cached-only, a judging row with its exit status \
-         discarded, and a deferred check in the hook, the count gate's build-free spelling among \
-         them, are red; an echo naming a command neither satisfies nor trips a row; a check left \
+         or only in a comment is red, and so is a switch of a local sweep on any code line; a \
+         judging row with its exit status discarded and a deferred check in the hook are red; an echo naming a command neither satisfies nor trips a row; a check left \
          to a hosted lane that is unregistered, unwired or does not run it, or still run by the \
          pre-commit hook it left, is red",
     );
@@ -1036,18 +959,15 @@ mod tests {
     }
 
     #[test]
-    fn hook_default_region_holds_the_count_gate_to_its_build_free_modes() {
-        holds("the count gate run in full on an ordinary push");
-        holds("the count gate in its build-free spelling is deferred all the same");
-        holds("the count gate spelled without a build-free flag but with --range only");
+    fn hook_default_region_holds_a_judging_row_to_its_exit_status() {
         holds("a judging row with its exit status discarded, the old report shape");
     }
 
     #[test]
     fn hook_default_region_reads_an_echo_as_a_message_unless_it_chains() {
-        holds("a hint that only NAMES the count gate without a flag is not a run of it");
+        holds("a hint that only NAMES a deferred check is not a run of it");
         holds("an echo naming a required check does not stand in for running it");
-        holds("an echo piped into the count gate is code, and is read as code");
+        holds("an echo piped into a deferred check is code, and is read as code");
     }
 
     #[test]
@@ -1057,7 +977,7 @@ mod tests {
 
     #[test]
     fn hook_default_region_selftest_passes_and_prints_its_table() {
-        assert_eq!(rows().len(), 15);
+        assert_eq!(rows().len(), 12);
         assert_eq!(selftest().code, 0);
         let report = check(&fixture_hook(&every_required(), None), Vec::new());
         assert_eq!(report.code, 0);

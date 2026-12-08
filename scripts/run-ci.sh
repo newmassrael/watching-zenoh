@@ -4408,30 +4408,6 @@ layer_c0_test_discipline() {
     # Item 861 -- its BINDGEN_FREE arm drives the same code over fixtures first.
     _runci_leg apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py --selftest
     _runci_leg apt_package_census --after apt_package_census.selftest -- python3 scripts/lib/apt_package_census.py
-    # R311y569 — the COUNT-GUARD-to-binary gate. `run-ci.sh` carries a bare
-    # `| grep -qE '^test result: ok\. N passed'` shape, and NOTHING tied N to
-    # the binary it guards: rename a test, delete one, or add one, and the guard
-    # is simply wrong until some lane happens to run. The debt ledger ranked it
-    # #5 on the frontier and noted the check is DERIVABLE, which is the whole
-    # reason it belongs in a static lane — both sides are readable without
-    # building anything, so this costs milliseconds rather than a test run.
-    #
-    # It reports what it CANNOT analyse (a substring filter, a feature-dependent
-    # test set) rather than passing over it, and FAILS when its in-scope set is
-    # empty — a version that quietly analysed nothing would exit 0 forever and
-    # read as coverage. Enforcement MEASURED by renaming a guarded test fn.
-    #
-    # R2137 (unregistered open-debt item 126) — the `_runci_guarded_test`
-    # spelling is in the population too, and it is the larger half: 235 sites to
-    # the bare shape's 51. It was excluded on the reasoning that the helper fails
-    # LEGIBLY, which is true and beside the point — legible or not, the failure
-    # arrives on the next hosted run of that lane, and the number is written by
-    # hand at the one moment nothing local reads it. The class leaked three times
-    # on 2026-08-26 alone (R2112, R2124, `2020dd71`) with the reason already
-    # written into a comment beside one of them, which is what settles it: a memo
-    # is not a mechanism. The floor is PER SPELLING, so a parser that stopped
-    # recognising the helper cannot hide behind the bare guards' coverage.
-    _runci_leg count_guard_lint -- python3 scripts/lib/count_guard_lint.py
     # The other half of what the guard is for: a `cargo test <filter>` that
     # asserts no count at all exits 0 having selected nothing, and the lane's
     # summed decline reading cannot see one zero-selecting leg beside legs that
@@ -4439,17 +4415,6 @@ layer_c0_test_discipline() {
     # with its reason; the rows only shrink. Read off this file, no build.
     _runci_leg unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --selftest
     _runci_leg unguarded_test_filter_lint --after unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --check
-    # R2167 (no register item) — the SELFTEST of the gate that covers what the
-    # line above declares out of scope. `count_guard_lint` skips 189 of 291
-    # guards because a `#[cfg]`-gated count is not derivable without a build,
-    # and `guarded_count_gate.py` RUNS those, in `pre-push`, scoped to the
-    # guards a push actually reaches. Its dynamic half has no place on hosted
-    # CI — the lanes themselves are that answer — but its SELECTION LOGIC does:
-    # every arm below is a case an obvious implementation gets wrong, including
-    # R2166's own (the filter matches the enclosing MODULE, never the added
-    # function's name) and R2158's (a count moved by REMOVING a `#[cfg]`, with
-    # no `#[test]` line in the diff at all).
-    _runci_leg guarded_count_gate.selftest -- python3 scripts/lib/guarded_count_gate.py --selftest >/dev/null
     # R2138 (unregistered open-debt item 224) — the CONFIG-KEY-to-FIXTURE gate.
     # `HONOURED_CONFIG_KEYS` lives in `wz-runtime-tokio`; the drop-in leg of
     # `wz_reads_a_stock_zenohd_config.rs` carries a hand-written JSON5 config and
@@ -5151,37 +5116,6 @@ layer_c0_test_discipline() {
     # a live tree cannot produce on demand.
     _runci_leg oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --selftest
     _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --check
-    # R2327 (unregistered open-debt item 11) — several guarded calls run the
-    # SAME cargo-test filter under DIFFERENT feature unions, and nothing
-    # required their asserted counts to be consistent with each other. R311y772
-    # bumped three of the four `--lib multicast_glue` sites and left `C1AX`
-    # behind; R311y775 wrote a PROSE prescription; R311y782 repeated the
-    # identical miss one round later and R311y783 caught it on hosted CI. A
-    # prose prescription failing on its very next outing is this workspace's
-    # standing argument for a gate.
-    #
-    # The item asked for a SAME-DELTA lint. That is refuted and this does
-    # something else: a test added under one feature legitimately moves only
-    # the sites carrying it, so same-delta reds the ordinary case. What is
-    # derivable is the feature LATTICE — enabling a feature compiles tests IN,
-    # never out, so a strict superset cannot assert FEWER (47 pairs), and calls
-    # selecting identical cases must agree (3 pairs). Both purely static.
-    #
-    # Near-disjoint from `count_guard_lint.py`, and measured rather than
-    # assumed: that lint declares 194 of 305 guards out of scope because
-    # `#[cfg]` makes their sets feature-dependent, and 45 of these 47 pairs
-    # have BOTH sites in that out-of-scope set (53 of 56 sites). It reaches the
-    # hole precisely because it derives no count — it relates the hand-written
-    # numbers to each other.
-    #
-    # Enforcement MEASURED both ways on the LIVE tree: setting `C1AX` back to
-    # its pre-R311y772 22 while `C1q` holds 23 reds this and names both sites,
-    # and restoring 26 returns OK; moving one of the two `C1ce`/`C1cc`
-    # symbol-census guards off 1 reds the AGREE axis. The selftest drives
-    # R311y772's real numbers, the shell-tail and continuation hazards, and both
-    # population-zero refusals.
-    _runci_leg guarded_count_lattice_gate.selftest -- python3 scripts/lib/guarded_count_lattice_gate.py --selftest
-    _runci_leg guarded_count_lattice_gate --after guarded_count_lattice_gate.selftest -- python3 scripts/lib/guarded_count_lattice_gate.py --check
     # R2328 (unregistered open-debt item 12) — a member EXCLUDED from Layer C1's
     # `cargo test --workspace` runs nowhere unless some other lane names it with
     # `-p`, and nothing required that. The exclusion is what makes the hole

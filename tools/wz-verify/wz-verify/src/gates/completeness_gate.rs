@@ -106,7 +106,7 @@ static SWITCH: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static FN_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*", pyre::NONE));
-/// `guarded_count_shell.FN_OPEN_RE`.
+/// `runci_sandbox.FN_OPEN_RE`.
 static FN_OPEN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) \{", pyre::NONE));
 /// `runci_plan.DISPATCH`.
@@ -288,7 +288,7 @@ pub fn read_suite(
         let (guard, line) = whole_file_guard(runci, stem)?;
         if guard != decl.tests() as i64 {
             return Err(format!(
-                "{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares {}; `count_guard_lint.py` names which side moved",
+                "{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares {}",
                 decl.tests()
             ));
         }
@@ -638,7 +638,7 @@ pub const CONTRACTS: [Contract; 4] = [
     },
 ];
 
-/// `guarded_count_shell.functions`: `(name, first, last)`, 1-based and inclusive, of every
+/// `runci_sandbox.functions`: `(name, first, last)`, 1-based and inclusive, of every
 /// column-0 `name() {` ... column-0 `}` block.
 pub fn functions(text: &str) -> Vec<(String, usize, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();

@@ -117,13 +117,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
         "(`[workspace]` in its manifest) outside `crates/`, the shape of the rows above, so this "
         "workspace's metadata cannot adjudicate its features"
     ),
-    ("scripts/lib/guarded_count_gate.py", "zenoh-config"): (
-        "a FIXTURE string naming an invented package (`demo-crate`), which is "
-        "that gate's own test input rather than a command anyone runs"
-    ),
-    ("scripts/lib/guarded_count_gate.py", "x"): (
-        "the same fixture, second invented package (`other-crate`)"
-    ),
     ("scripts/lib/lane_digest.py", "x"): (
         "a FIXTURE string in that script's `--selftest` that its cargo-call reader parses, naming "
         "an invented package (`a`) and feature, its own test input rather than a command anyone runs"

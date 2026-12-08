@@ -90,9 +90,9 @@ REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: 
                   "# (scripts/lib/test_sets.py, close).")
 SEP = " :: "
 GROWN = "test-sets grown"
-# The gates the record retires; a file of one of these names under scripts/lib is refused.
-RETIRED = ("count_guard_lint.py", "guarded_count_gate.py", "guarded_count_lattice_gate.py",
-           "guarded_count_shell.py")
+# The modules of the gates the record retires; a script of one of these names under scripts/lib
+# is refused.
+RETIRED = ("count_guard_lint", "guarded_count_gate", "guarded_count_lattice_gate", "guarded_count_shell")
 # The texts a count guard is written in.
 GUARDED_FILES = ("scripts/*.sh", "scripts/lib/*.sh", "scripts/lib/*.py", ".github/workflows/*.yml",
                  ".githooks/*")
@@ -457,8 +457,8 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
             rel = path.relative_to(root).as_posix()
             findings += guard_findings(rel, path.read_text(encoding="utf-8", errors="replace"))
     for name in RETIRED:
-        if (root / "scripts" / "lib" / name).exists():
-            findings.append(f"scripts/lib/{name}: a count gate the record retired is back")
+        if (root / "scripts" / "lib" / f"{name}.py").exists():
+            findings.append(f"scripts/lib/{name}.py: a count gate the record retired is back")
     records = root / "deploy" / "test-sets"
     for directory in (records, records / "pending"):
         for path in sorted(directory.glob("*.txt")) if directory.is_dir() else []:
@@ -682,7 +682,7 @@ def selftest() -> int:
         (root / "scripts" / "lib").mkdir(parents=True)
         (root / "scripts" / "run-ci.sh").write_text(f"{count} C1e cargo test -p a -- x\n")
         expect("a tree with no count guard passes", check(root) == [], check(root))
-        (root / "scripts" / "lib" / RETIRED[1]).write_text("")
+        (root / "scripts" / "lib" / f"{RETIRED[1]}.py").write_text("")
         (root / "deploy" / "test-sets").mkdir(parents=True)
         (root / "deploy" / "test-sets" / "removed.toml").write_text(
             row_table.render(row_table.Table(REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|t|a", ""),))))

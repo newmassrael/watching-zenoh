@@ -283,7 +283,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `config_key_fixture_gate` | yes | yes |  | JSON (via) |  | .rs text, cargo (via) | wired |
 | `cookie_carrier_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `coop_critical_section_gate` | yes |  | yes | JSON (via) |  | .rs text, cargo (via) | wired |
-| `count_guard_lint` | yes | yes |  |  |  | .rs text, cargo (via) | not |
 | `coverage_floor_gate` |  |  | via verify_plan | JSON |  | .rs text, cargo (via) | wired |
 | `crossimpl_audit` |  | yes |  | JSON |  | .rs text (via), cargo (via) | not |
 | `crossimpl_corpus` |  |  |  |  |  | .rs text | wired |
@@ -330,8 +329,6 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `genuine_axis_witness_gate` |  |  |  |  |  | .rs text | wired |
 | `git_tree` |  |  |  | MD |  | git | not |
 | `grading_pin_ratchet` |  |  |  | JSON | yes |  | wired |
-| `guarded_count_gate` | yes | yes | yes | TOML, JSON |  | .rs text, git, cargo | not |
-| `guarded_count_lattice_gate` |  | yes |  |  |  | cargo | not |
 | `home_path_range_gate` |  |  |  |  | yes | git | wired |
 | `hook_default_region_gate` |  | yes |  |  |  |  | wired |
 | `hook_gate_boundary_gate` |  |  |  |  | yes |  | wired |

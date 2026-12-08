@@ -71,8 +71,8 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-import guarded_count_shell  # noqa: E402
 import runci_plan  # noqa: E402
+import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RATCHET = "deploy/completeness_ratchet.json"
@@ -224,7 +224,7 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
         guard, line = whole_file_guard(runci, stem)
         if guard != decl.tests():
             raise Fatal(f"{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares "
-                        f"{decl.tests()}; `count_guard_lint.py` names which side moved")
+                        f"{decl.tests()}")
         lanes |= set(lanes_of_line(line))
         stray = sorted(set(decl.runs) & private)
         if stray:
@@ -384,7 +384,7 @@ def lane_resolver(runci: str):
     """A function from a line number of `runci` to the ids of the lanes that reach it: the
     lanes whose dispatched function is the line's enclosing function or calls it, directly or
     through other functions. A line outside every function, or a comment, reaches none."""
-    fns = guarded_count_shell.functions(runci)
+    fns = runci_sandbox.functions(runci)
     lines = runci.split("\n")
     names = {name for name, _, _ in fns}
     calls: dict[str, set[str]] = {}
@@ -408,7 +408,7 @@ def lane_resolver(runci: str):
     def lanes_of_line(lineno: int) -> list[str]:
         if lines[lineno - 1].lstrip().startswith("#"):
             return []
-        fn = guarded_count_shell.enclosing(fns, lineno)
+        fn = runci_sandbox.enclosing(fns, lineno)
         return sorted(reach.get(fn, set())) if fn else []
 
     return lanes_of_line

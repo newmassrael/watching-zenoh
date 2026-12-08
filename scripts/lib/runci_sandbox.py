@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R2167 (no register item) — what a count guard's command IS, once the shell has
-assembled it. Answers for open-debt item 787, which lives in the agent-memory
-register and has no store id for `gate_provenance_lint.py` to resolve; the gate
-it serves cites R2167 the same way.
+"""R2167 (no register item) — what a lane's commands ARE, once the shell has assembled
+them.
 
-`guarded_count_gate.py` runs the count guards a push can move. A guard whose
-command the shell assembles (`--features "$ML_DEPLOY_FEATURES"`, `--exact
-"$leg"` inside a `for`, `env WZ_ZENOHD_BIN="$zenohd"`) was DEFERRED: 51 of 435
-at the time of writing, and "only the hosted lane measures these" is exactly
-the hole the gate exists to close. The first answer to it (R2650) was to
-substitute the variables that are assigned ONE literal. That is a reader of the
-shell's text, and it stops at the first loop or the first concatenation.
-
-This module asks the shell itself. It builds a copy of `run-ci.sh` that keeps
-only the function definitions (same line numbers, every other line blank), runs
-the lane function that holds a guard in a bash whose external commands are all
-absent, and records what `_runci_guarded_test` (and a bare `cargo`) was CALLED
-WITH. Bash expands the variables, runs the loops and joins the strings; this
-file only reads the result back.
+A command in `scripts/run-ci.sh` is often assembled by the shell (`--features "$feats"`,
+`--exact "$leg"` inside a `for`, `env WZ_ZENOHD_BIN="$zenohd"`), so a reader of the script's
+text cannot say what it runs, and substituting the variables assigned one literal stops at the
+first loop or concatenation. This module asks the shell itself. It builds a copy of `run-ci.sh`
+that keeps only the function definitions (same line numbers, every other line blank), runs a
+lane function in a bash whose external commands are all absent, and records what
+`_runci_guarded_test` (and a bare `cargo`) was CALLED WITH. Bash expands the variables, runs
+the loops and joins the strings; this file only reads the result back. Its reader is
+`test_sets.py --bootstrap`, which lists the tests of each command a layer guards without
+running the layer.
 
 ## What makes that safe to believe
 
@@ -223,7 +217,7 @@ def record_lane(text, fns, lane, bash="/bin/bash"):
     """Every call the lane function `lane` makes to the helper or to cargo, as
     bash expanded them. `None` when the sandbox itself could not start."""
     src = functions_only_source(text, fns, {lane})
-    with tempfile.TemporaryDirectory(prefix="wz-guard-shell-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="wz-runci-sandbox-") as tmp:
         funcs = Path(tmp) / "funcs.sh"
         rec = Path(tmp) / "rec.bin"
         harness = Path(tmp) / "harness.sh"
