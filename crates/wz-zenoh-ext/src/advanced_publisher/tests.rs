@@ -88,8 +88,10 @@ fn a_cache_of_no_sample_is_refused_before_the_host_is_handed_anything() {
 
 #[test]
 fn the_token_and_its_metadata_reach_the_host() {
-    let mut asked = Asked::default();
-    asked.liveliness = true;
+    let asked = Asked {
+        liveliness: true,
+        ..Asked::default()
+    };
     let meta = KeyExpr::try_from("meta/one").expect("a key");
     let options = asked.host_options(Some(&meta)).expect("nothing is refused");
     assert!(options.publisher_detection);
