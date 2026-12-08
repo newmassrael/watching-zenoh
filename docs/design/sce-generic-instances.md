@@ -164,11 +164,18 @@ The bytes are held to the golden vectors `serde_codec.rs`'s tests already hold.
 2. The two documents of section 5 and wz's eight instances: `emit_instance` in
    `wz-codegen-build`, the xtask's eight runs into `out/wz-session-core/`, and `impl_num!`
    calling them for the ten fixed-width number types.
-3. `wz-sce-instances`: the carried documents, `SCE_PIN_TOKEN`, the out-of-tree locator, the
+3. The format's parts that no application type changes: the LEB128 `VarInt` (`serde_leb128_length`
+   and `serde_leb128_byte` write it a byte at a time, `serde_leb128_value` reads it back as its
+   value and the count of bytes it took) and `bool` (`serde_bool_byte`, `serde_bool_value`). A
+   sequence, a text, a map, a set and a tuple are a `VarInt` count and their elements' own
+   writes, so they reach the documents through these.
+4. `wz-sce-instances`: the carried documents, `SCE_PIN_TOKEN`, the out-of-tree locator, the
    refusal of section 4.5, and an application fixture in the workspace that instantiates a record
-   of its own.
-4. The other parts of the format as generic documents (`bool`, the LEB128 `VarInt`, a sequence,
-   a text, a map and a set, a tuple), each replacing its hand-written body.
+   of its own. Held until SCE answers two gaps requested on 2026-12-08, since without them no
+   generic document can write an application's record: a record class that walks a record's
+   fields, and on Rust the call of an algorithm that returns a byte string from another body
+   (`SCE_FORGE.md` §4.12, "A text an algorithm returns"). Built before them, the helper would fix
+   a contract no caller has.
 5. Section 3's storage: the AP form and its quota now; the MCU form when SCE ADR 0206 lands at
    the pin.
 6. S6 row 115 over the same units, written into `ZBytes`.
