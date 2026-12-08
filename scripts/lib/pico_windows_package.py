@@ -31,13 +31,13 @@ width of Windows: x64 and x86.
 (`wz-capi-pico-lib`, which names the features of the ABI crate `wz-capi-pico`) built from a
 registered profile (`configs/profiles/<ID>.conf`, resolved strictly by the pinned Kconfig
 interpreter, as `wz_config.py --resolve-features pico` resolves it) for each width `--arch` names,
-both when it names none: the DLL in a debug and a release build, each with its import library, the
+both when it names none: the DLL of the release build and its import library, the
 headers a program compiles against, the examples, a configuration sample, the
 usage notes, the manual (`manual.html`, with a product's chapters from each `--manual-extra`
 directory) and release notes, the licence of the library and the notices of everything it links,
 and `manifest.json`, the size and SHA-256 of every other file. For each width it writes
 `OUT/<name>/`, `OUT/<name>.zip` and `OUT/<name>.zip.sha256`, the width in `<name>` and the Rust
-target in the manifest's `target`. The symbols of each build's DLL (its PDB) are not in the package:
+target in the manifest's `target`. The symbols of the DLL (its PDB) are not in the package:
 they are kept apart, in `OUT/symbols/<name>.symbols.zip` with its `.sha256` line and a manifest of
 their own naming the package and its commit, which a crash dump is read against (owner, 2026-12-01).
 The builds write in cargo's target directory of the building workspace (`CARGO_TARGET_DIR` when it
@@ -47,7 +47,7 @@ it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` 
 
 `--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
 each registered profile for each width `--arch` names in each form `--form` names (both when
-it names none): `cargo check` of each library of the form, for the debug and the release build, with
+it names none): `cargo check` of each library of the form, in the build a package ships, with
 the profile's features and environment, the library's profile and configuration, and every warning
 of the library's own crates an error (`type_check_commands`). A width is checked where the
 toolchain has its standard library (`rust-toolchain.toml` `targets`), so a Windows compile error
@@ -58,8 +58,8 @@ exit 1 when any failed.
 in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
 so a Windows compile error of a release package is found on the change that makes it.
 
-`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in its
-debug and its release build, composed as `--build` composes the link (`dll_check_commands`), and
+`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in the
+build a package ships, composed as `--build` composes the link (`dll_check_commands`), and
 holds the DLL and its import library to what `--build` refuses a package's for
 (`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
 internal name, and a name of the core in its strings. The native libraries a Linux host cannot
@@ -131,8 +131,11 @@ program links every library of its package; the split package's name says `split
 
 The C library has no `std` form (docs/win-budget/std-heap.md, S1): the DLL is the cooperative
 engine over the system's own calls (`os-host`), built with the `capi-nostd` profile and
-configuration and, for the debug build, the dev profile with `panic = "abort"`, as a release ships
-it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A profile that turns on the
+configuration, as a release ships it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A
+package carries that build alone and no debug build (owner, 2026-12-08): the DLL links no C runtime
+of Visual Studio's, so a program built in Visual Studio's Debug configuration links and runs it as
+a Release one does (`PROGRAM_CONFIGURATIONS`, which `--test` compiles every program in), and a
+debugger reads its symbols from the symbols kept apart. A profile that turns on the
 library with `std` (`host-std`) is refused by name. Every package's name and its manifest's `stdlib` say `nostd`; a
 manifest that states another is refused. The split form's additional library is built by the same
 profile and configuration, without `std` as the core is, and a release carries the one library
@@ -209,13 +212,14 @@ one file name and a DLL carries no ABI stamp. `--test` is the regression test of
 extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
 the library writes into each type a program allocates to what the package's headers give it), every
 example and `crates/wz-capi-pico/tests/c/package_check.c` against the package's own `include/` and
-import library with MSVC's `cl` of the package's width (its manifest's `target`), for the debug and
-the release build, and runs each with the package's `bin/` on the path; a run passes when it exits 0
+import library with MSVC's `cl` of the package's width (its manifest's `target`), in each
+configuration of Visual Studio a program is built in (`PROGRAM_CONFIGURATIONS`: Release and Debug),
+and runs each with the package's `bin/` on the path; a run passes when it exits 0
 and prints every line its source states it prints (`expect-line:`, `expected_lines`, as
 `scripts/pico-c-program.sh` reads them). A package of the single-threaded arm ships the one example of
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
-process, which a session of one thread that dials cannot answer. It holds every DLL of each build
+process, which a session of one thread that dials cannot answer. It holds every DLL of the package
 to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
@@ -228,8 +232,8 @@ its families of the package's threading arm judged against their rows of
 rows of the one library, its two DLLs in one count.
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
-(`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
-instrumented: what it reads is the programs' own code, their accesses to their own memory, to what
+(`/fsanitize=address`, `program_args`), in each configuration, against the DLL as it ships, which
+is not instrumented: what it reads is the programs' own code, their accesses to their own memory, to what
 they lend the library and to what the library hands them. Each run finds the sanitizer's runtime
 DLL of the toolset on its path (`sanitizer_runtime`); a report ends the program with a non-zero
 exit, so a run passes as a run of `--test` does. It holds nothing else of the package, which is
@@ -269,15 +273,16 @@ on a finding.
   `--test` still compile C with MSVC's `cl`.
 * What the compiler's own code asks of the C runtime is that runtime's (`wz-msvc-runtime`), so a
   call of a function it has no label of fails the DLL's link, and only on a Windows host.
-  `--runtime-needs ARCHIVE` asks it on Linux of the static library of the same library's debug
-  build, which holds every object of that build: each function of the C math library its objects
+  `--runtime-needs ARCHIVE` asks it on Linux of the static library of the build a package ships,
+  whose Rust code the profile's fat LTO makes one object, the code the DLL's link reads, beside the
+  objects of the C it links: each function of the C math library its objects
   call (`archive_needs`, `math_library_names`; the compiler calls `fmod` for a float's `%`) must
   have a label in `MSVC_RUNTIME_LABELS` for each width, by the name that width's compiler calls
   (`runtime_findings`), or it fails, naming the object. A Linux link resolves such a call from
   `libm` without a word, and its `--gc-sections` drops a reference whose code no export reaches,
-  so neither the Linux library nor its symbol table shows it; the Windows debug link refuses every
-  name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the debug build it
-  makes as the Windows package makes its own.
+  so neither the Linux library nor its symbol table shows it; the Windows link refuses every
+  name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the build of the
+  package's profile and configuration it makes for the host.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
@@ -399,14 +404,14 @@ ENGINE_FEATURE = wz_config.BASE_ENGINE_FEATURE
 # The feature of the host's library with `std` (`host-std`), which links `std` and so builds no
 # library of a package.
 STD_FEATURE = "host-std"
-# How a library without `std` is built (crates/Cargo.toml, crates/.cargo/capi-nostd.toml): the
-# release build with the `capi-nostd` profile (abort, fat LTO) and its configuration, and the debug
-# build with the dev profile told to abort, since nothing without `std` unwinds.
+# How a library without `std` is built (crates/Cargo.toml, crates/.cargo/capi-nostd.toml), each build a
+# package ships by the directory it ships in: the release build alone, with the `capi-nostd` profile
+# (abort, since nothing without `std` unwinds, and fat LTO) and its configuration. No debug build
+# ships (owner, 2026-12-08): the DLL links no C runtime of Visual Studio's, so a program of either
+# configuration links the release one (`PROGRAM_CONFIGURATIONS`), and a debugger reads its symbols.
 NOSTD_PROFILE = "capi-nostd"
 NOSTD_CONFIG = ".cargo/capi-nostd.toml"
-NOSTD_BUILDS = (("release", ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
-                ("debug", ["--config", NOSTD_CONFIG]))
-NOSTD_DEBUG_ENV = {"CARGO_PROFILE_DEV_PANIC": "abort"}
+NOSTD_BUILDS = (("release", ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),)
 # Windows' limit on a path, MAX_PATH less its terminating NUL: MSBuild's FileTracker cannot create
 # a log past it (FTK1011), and a CMake build under the Visual Studio generator tracks every compile
 # and link of its checks with such logs. Paths are counted in characters, as Windows counts them.
@@ -679,19 +684,22 @@ FORMAT = "pico-windows-package"
 # manifest states the ABI crate's version and no crate whose graph `--test` reads.
 # 8: the format took the neutral name a consumer's package ships under and `core` replaced `wz`; a
 # version-7 manifest names the core in both.
-FORMAT_VERSION = 8
+# 9: the debug build left the package (owner, 2026-12-08); a version-8 package ships a debug DLL and
+# its import library.
+FORMAT_VERSION = 9
 # The symbols kept apart from a package, in a directory of the output of their own, so the
 # package's zip and its sums are the only zips beside it.
 SYMBOLS_DIR = "symbols"
 SYMBOLS_FORMAT = "pico-windows-symbols"
 # 2: the format took the neutral name a consumer's package ships under; version 1 named the core.
-SYMBOLS_FORMAT_VERSION = 2
+# 3: the debug build's symbols left with that build; a version-2 archive keeps them.
+SYMBOLS_FORMAT_VERSION = 3
 MANIFEST = "manifest.json"
 STATEMENT = "build-statement.json"
 
-# Full debug information in both builds (`NOSTD_BUILDS`): the symbols are in the PDB, kept apart,
-# not in it.
-DEBUG_INFO_ENV = {"CARGO_PROFILE_DEV_DEBUG": "full", "CARGO_PROFILE_CAPI_NOSTD_DEBUG": "full"}
+# Full debug information in the build a package ships (`NOSTD_BUILDS`): the symbols are in the PDB,
+# kept apart, not in it.
+DEBUG_INFO_ENV = {"CARGO_PROFILE_CAPI_NOSTD_DEBUG": "full"}
 # Given to the link of the DLL alone (`cargo rustc`), so no dependency is rebuilt for them.
 LINK_ARGS = ["-C", "link-arg=/Brepro", "-C", "link-arg=/PDBALTPATH:%_PDB%"]
 # The variables a build reads its limits and policies from; the profile states them, nobody else.
@@ -710,6 +718,11 @@ SANITIZER_NAMES = {"address": "AddressSanitizer"}
 # The AddressSanitizer runtime of each width, a DLL of the toolset since Visual Studio 17.7, which a
 # program compiled with it loads whichever C runtime it links.
 ASAN_RUNTIME = {"x64": "clang_rt.asan_dynamic-x86_64.dll", "x86": "clang_rt.asan_dynamic-i386.dll"}
+# The configurations of Visual Studio `--test` compiles each program of the package in, by the
+# switches of `cl` each is (`program_args`), both linked against the one build a package ships: a
+# Release program, with the C runtime's DLL, and a Debug one, with its debug DLL and no optimisation,
+# which loads the same library since that library links no C runtime of Visual Studio's.
+PROGRAM_CONFIGURATIONS = (("release", "/MD /O2"), ("debug", "/MDd /Od"))
 # The example a package of the single-threaded arm ships in place of the others, which pair two
 # sessions in one process: a session of that arm that dials waits in `z_open` for an answer the other
 # session of the same thread could never give, so it is one program run as two processes, in the
@@ -720,7 +733,7 @@ PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
 # The program that counts what the library allocates after a session opens, run as two processes
 # in its roles against the release build of a package (`no_heap_reading`), whose library is what
-# ships; the debug build carries the same code and is not read.
+# ships.
 NO_HEAP_PROGRAM = CRATES / CRATE / "tests" / "c" / "pico_no_heap_after_open.c"
 NO_HEAP_ROLES = ("listen", "dial")
 NO_HEAP_BUILD = "release"
@@ -1396,8 +1409,7 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
     under. The libraries are named as `licensing` names them, under the licence it gives."""
     textless = [row for row in linked if not row["texts"]]
     one = len(libraries) == 1
-    named = " and ".join(f"`release/bin/{dll_file(lib, major)}` and `debug/bin/{dll_file(lib, major)}`"
-                         for lib in libraries)
+    named = " and ".join(f"`{shipped_dll(where, lib, major)}`" for lib in libraries for where, _ in NOSTD_BUILDS)
     graphs = " and ".join(f"`{crate}`" for crate in crates)
     out = [
         "# Third-party notices",
@@ -1616,17 +1628,19 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     manifest lists it (`verify_findings`), then its build statement the one its manifest names
     (`package_statement`), then one threading arm in that statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
-    library of either arm has one file name, and the core's names in what it ships
-    (`package_core_name_findings`)."""
+    library of either arm has one file name, the core's names in what it ships
+    (`package_core_name_findings`), and a library of a build no package ships
+    (`unshipped_library_findings`)."""
     findings = verify_findings(directory)
     if findings:
         return findings
     try:
         manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
-        library = manifest_libraries(manifest)[0]
+        libraries = manifest_libraries(manifest)
         major = manifest_major(manifest)
     except Refusal as err:
         return [str(err)]
+    library = libraries[0]
     statement_path = directory / STATEMENT
     header_path = directory / "include" / "zenoh-pico" / "config.h"
     dlls = {shipped_dll(where, library, major): directory / shipped_dll(where, library, major)
@@ -1645,7 +1659,23 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
     return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
-            + package_core_name_findings(directory, manifest))
+            + package_core_name_findings(directory, manifest)
+            + unshipped_library_findings([path.relative_to(directory).as_posix()
+                                          for path in directory.rglob("*") if path.is_file()],
+                                         libraries, major))
+
+
+def unshipped_library_findings(files: list[str], libraries: tuple[str, ...] | list[str],
+                               major: int | None) -> list[str]:
+    """The DLLs and import libraries among a package's `files` (paths in it) that are no file of
+    the builds a package ships (`NOSTD_BUILDS`): each library of `libraries` ships its DLL
+    (`shipped_dll` of `major`) and its import library in each of them, and nothing else does.
+    A package that carries a debug build's library, or a library under another name, is the
+    package of no build this script makes."""
+    shipped = {rel for where, _ in NOSTD_BUILDS for library in libraries
+               for rel in (shipped_dll(where, library, major), f"{where}/lib/{library}.lib")}
+    return [f"{rel}: a library of no build a package ships ({', '.join(where for where, _ in NOSTD_BUILDS)})"
+            for rel in sorted(files) if rel.lower().endswith((".dll", ".lib")) and rel not in shipped]
 
 
 def zip_time(epoch: int) -> tuple[int, int, int, int, int, int]:
@@ -2202,7 +2232,7 @@ def runtime_labels(source: str) -> dict[str, frozenset[str]]:
 def archive_needs(listing: str) -> dict[str, str]:
     """What the objects of a static library ask of something else, from `nm -A -P -g`'s `listing`
     of it: each name a member leaves undefined (`U`) that no member defines, with the first member
-    that names it. Every object is read, none dropped: a debug link of the DLL loads an object for
+    that names it. Every object is read, none dropped: a link of the DLL loads an object for
     any one function of it, and the linker refuses every name the objects it loaded leave unresolved,
     whether or not the code that names it is kept. The toolchain's builtins (`BUILTINS_MEMBER`) are
     left out on both sides, since they are the target's own. A listing that names no other member is
@@ -3249,7 +3279,7 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
-    list and its environment `env`, the debug build's own beside it), with `cargo check` in the
+    list and its environment `env`), with `cargo check` in the
     place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
     `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
     the features of the list it declares (`ext_declared`) and its own environment (`ext_env`,
@@ -3267,10 +3297,9 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_env: dict[
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
         for crate, args, crate_env in crates:
-            build_env = {**crate_env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(crate_env)
             checks.append((f"{crate} {where}", capi_library_build.cargo_command(
                 CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
-                target_dir=target_root / TYPE_CHECK_DIR), build_env))
+                target_dir=target_root / TYPE_CHECK_DIR), dict(crate_env)))
     return checks
 
 
@@ -3338,7 +3367,7 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
     `NOSTD_BUILDS`, composed as `build` composes that library's link
     (`capi_library_build.cargo_command`: the profile, the configuration and the ship rule's
     `ship_config`, the profile's feature list and its environment `env` with the debug
-    information of `DEBUG_INFO_ENV`, the debug build's own beside it, `LINK_ARGS`), in a target
+    information of `DEBUG_INFO_ENV`, `LINK_ARGS`), in a target
     directory of its own, with the native libraries of `UNBUILT_LINKS` stood in for
     (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`. Each link is (which build, the command, its
     environment over the caller's)."""
@@ -3347,7 +3376,7 @@ def dll_check_commands(features: list[str], env: dict[str, str], target: str, ta
     out = []
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
-        build_env = {**env, **DEBUG_INFO_ENV, **(NOSTD_DEBUG_ENV if where == "debug" else {})}
+        build_env = {**env, **DEBUG_INFO_ENV}
         out.append((where, capi_library_build.cargo_command(
             CRATES / "Cargo.toml", LIB_CRATE, target, list(configs), library_args(features), profile=profile,
             tool="rustc", target_dir=target_root / DLL_CHECK_DIR, message_format="json-render-diagnostics",
@@ -3524,9 +3553,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # library shares it when both are built in one workspace, so the crates both link compile once.
     split_dir = pathlib.Path(metadata["target_directory"]) / SPLIT_DIR
     ext_dir = pathlib.Path(ext_metadata["target_directory"]) / SPLIT_DIR
-    # The library is built with other profiles over every crate it links (abort, and in the debug
-    # build a dev profile told so), so it has a target directory of its own, and the workspace's
-    # own builds keep theirs.
+    # The library is built with another profile over every crate it links (abort, fat LTO), so it
+    # has a target directory of its own, and the workspace's own builds keep theirs.
     nostd_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
 
     def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
@@ -3570,20 +3598,17 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal(budget)
 
     for where, profile_args in NOSTD_BUILDS:
-        build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else env
         # The library's one build command (`capi_library_build.cargo_command`), by `cargo rustc` for
-        # the link arguments of the DLL alone: the profile the build names (the dev profile for the
-        # debug build), the configuration by its path in this checkout, so a pinning repository's
-        # build reads it too, and the ship rule.
+        # the link arguments of the DLL alone: the profile the build names, the configuration by its
+        # path in this checkout, so a pinning repository's build reads it too, and the ship rule.
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
         configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config]
         if form == "single":
-            def single(extra: tuple[str, ...], configs=tuple(configs), profile=profile,
-                       build_env=build_env) -> str:
+            def single(extra: tuple[str, ...], configs=tuple(configs), profile=profile) -> str:
                 return run(capi_library_build.cargo_command(
                     naming.manifest, naming.crate, target, list(configs), lib_args, profile=profile,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
-                    rustc_args=tuple(LINK_ARGS) + extra), workspace, build_env)
+                    rustc_args=tuple(LINK_ARGS) + extra), workspace, env)
             # Linked once as cargo names it, and again under the name it ships as (`named_link`).
             linked = named_link(single(()), single, naming.library, naming.library, abi,
                                 nostd_dir / "named-link" / where)
@@ -3594,12 +3619,12 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         report = run(capi_library_build.cargo_command(
             naming.manifest, naming.crate, target, configs, lib_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
-            workspace, build_env)
+            workspace, env)
         packaged(reported_link(report, naming.library, f"{where} build"), naming.library, where)
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), by the name
         # its build is given (`CORE_NAME_ENV`), so its link needs no import library of the core. It
         # takes the core's flags, so the crates both link are compiled once.
-        ext_env = {**{key: value for key, value in build_env.items() if key not in plan["env"]},
+        ext_env = {**{key: value for key, value in env.items() if key not in plan["env"]},
                    **plan["ext_env"], CORE_NAME_ENV: naming.library}
 
         def ext_link(extra: tuple[str, ...], configs=tuple(configs), profile=profile, ext_env=ext_env) -> str:
@@ -4236,13 +4261,14 @@ def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: s
 
 
 def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: pathlib.Path,
-                 libraries: tuple[str, ...], sanitizer: str | None = None) -> str:
+                 libraries: tuple[str, ...], sanitizer: str | None = None, switches: str = "") -> str:
     """The arguments of `cl` that compile `src` against the package's headers and link it against the
-    import library of every library of its form into `exe`; with `sanitizer`, compiled with it and
+    import library of every library of its form into `exe`, after the `switches` of the
+    configuration it is built in (`PROGRAM_CONFIGURATIONS`); with `sanitizer`, compiled with it and
     with the debug information its reports name lines by, and linked without incremental linking,
     which the sanitizer does not take (`SANITIZERS`)."""
     imports = " ".join(f'"{package / where / "lib" / (library + ".lib")}"' for library in libraries)
-    args = f'/I"{package / "include"}" "{src}" {imports} /Fe:"{exe}"'
+    args = f'{switches + " " if switches else ""}/I"{package / "include"}" "{src}" {imports} /Fe:"{exe}"'
     if sanitizer is None:
         return args
     compile_pdb = exe.parent / f"{exe.stem}-cl.pdb"
@@ -4250,12 +4276,12 @@ def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: path
 
 
 def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
-                    work: pathlib.Path, libraries: tuple[str, ...],
-                    sanitizer: str | None = None) -> pathlib.Path | None:
+                    work: pathlib.Path, libraries: tuple[str, ...], sanitizer: str | None = None,
+                    switches: str = "") -> pathlib.Path | None:
     """The program compiled and linked as `program_args` says, as a program of that package is."""
     exe = work / f"{where}-{src.stem}.exe"
     built = run_cl(vs, vcvars, work, f"{where}-{src.stem}",
-                   program_args(package, where, src, exe, libraries, sanitizer))
+                   program_args(package, where, src, exe, libraries, sanitizer, switches))
     return exe if built and exe.is_file() else None
 
 
@@ -4382,30 +4408,33 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
                  libraries: tuple[str, ...], header: str, statement: dict, programs: list[pathlib.Path],
                  sanitizer: str | None = None, runtime: pathlib.Path | None = None) -> int:
     """How many of the package's programs, the examples and the check program, failed to compile,
-    link or pass their run against each build's DLL; compiled with `sanitizer` when one is named,
-    each run then finding the sanitizer's runtime in `runtime`."""
+    link or pass their run against each build's DLL, each compiled in every configuration of
+    `PROGRAM_CONFIGURATIONS`; compiled with `sanitizer` when one is named, each run then finding
+    the sanitizer's runtime in `runtime`."""
     failed = 0
     under = f" under {SANITIZER_NAMES[sanitizer]}" if sanitizer else ""
     for where, _ in NOSTD_BUILDS:
-        work = tmp / (f"work-{where}-{sanitizer}" if sanitizer else f"work-{where}")
-        work.mkdir()
         path = [str(package / where / "bin"), *([str(runtime)] if runtime else []), os.environ.get("PATH", "")]
         env = {**os.environ, "PATH": os.pathsep.join(path)}
-        runs = [(src, stated_files(src)) for src in programs]
-        # The check program as a program of this package includes wz's header by its name here.
-        check = work / CHECK_PROGRAM.name
-        copy_named(CHECK_PROGRAM, check, header)
-        runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
-        for src, args in runs:
-            exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer)
-            if exe is None:
-                verdict = "did not compile or link: FAIL"
-            elif src.name in PAIRED_EXAMPLES:
-                verdict = run_pair_verdict(src, exe, PAIRED_EXAMPLES[src.name], env)
-            else:
-                verdict = run_verdict(src, exe, args, env)
-            failed += not verdict.startswith("PASS")
-            say(f"pico-package-test on Windows {arch}: {where} {src.name}{under}: {verdict}")
+        for configuration, switches in PROGRAM_CONFIGURATIONS:
+            work = tmp / "-".join(["work", where, configuration, *([sanitizer] if sanitizer else [])])
+            work.mkdir()
+            runs = [(src, stated_files(src)) for src in programs]
+            # The check program as a program of this package includes wz's header by its name here.
+            check = work / CHECK_PROGRAM.name
+            copy_named(CHECK_PROGRAM, check, header)
+            runs.append((check, [statement["digest"], str(package / CATALOG_SAMPLE)]))
+            for src, args in runs:
+                exe = compile_program(vs, vcvars, package, where, src, work, libraries, sanitizer, switches)
+                if exe is None:
+                    verdict = "did not compile or link: FAIL"
+                elif src.name in PAIRED_EXAMPLES:
+                    verdict = run_pair_verdict(src, exe, PAIRED_EXAMPLES[src.name], env)
+                else:
+                    verdict = run_verdict(src, exe, args, env)
+                failed += not verdict.startswith("PASS")
+                say(f"pico-package-test on Windows {arch}: {where} DLL, {configuration} program "
+                    f"{src.name}{under}: {verdict}")
     return failed
 
 
@@ -4705,6 +4734,19 @@ def selftest() -> int:
            "without incremental linking",
            sanitized.startswith("/fsanitize=address /Zi /Fd:") and sanitized.endswith("/link /INCREMENTAL:NO")
            and '"C:/p/release/lib/lib_a.lib"' in sanitized.replace("\\", "/"))
+    configured = {name: program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                                     pathlib.Path(f"C:/w/{name}-a.exe"), ("lib_a",), switches=switches)
+                  for name, switches in PROGRAM_CONFIGURATIONS}
+    expect("a program is compiled in Visual Studio's Release and Debug configurations, the C runtime's DLL "
+           "and its debug DLL, each against the import library of the one build a package ships",
+           [name for name, _ in PROGRAM_CONFIGURATIONS] == ["release", "debug"]
+           and configured["release"].startswith('/MD /O2 /I"') and configured["debug"].startswith('/MDd /Od /I"')
+           and all('"C:/p/release/lib/lib_a.lib"' in args.replace("\\", "/") for args in configured.values()))
+    sanitized_debug = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
+                                   pathlib.Path("C:/w/debug-a.exe"), ("lib_a",), "address", "/MDd /Od")
+    expect("a sanitized program keeps its configuration's switches after the sanitizer's",
+           sanitized_debug.startswith("/fsanitize=address /Zi /Fd:") and ' /MDd /Od /I"' in sanitized_debug
+           and sanitized_debug.endswith("/link /INCREMENTAL:NO"))
     expect("each width names the AddressSanitizer runtime DLL of its own architecture",
            set(ASAN_RUNTIME) == set(ARCHES) and ASAN_RUNTIME["x86"].endswith("-i386.dll")
            and ASAN_RUNTIME["x64"].endswith("-x86_64.dll"))
@@ -4940,15 +4982,16 @@ def selftest() -> int:
                and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and not any(staged.rglob("*.pdb"))
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
-        copy_library(reported_link(local, LIBRARY, "debug build"), LIBRARY, "debug", staged, kept, 1)
+        staged, kept = pathlib.Path(tmp) / "stage-major", pathlib.Path(tmp) / "kept-major"
+        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept, 1)
         expect("the one library's DLL ships under its ABI major, its import library and its symbols "
                "under the library's name",
-               (staged / "debug" / "bin" / f"{LIBRARY}-1.dll").read_bytes() == b".dll"
-               and not (staged / "debug" / "bin" / f"{LIBRARY}.dll").exists()
-               and (staged / "debug" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
-               and (kept / "debug" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
+               (staged / "release" / "bin" / f"{LIBRARY}-1.dll").read_bytes() == b".dll"
+               and not (staged / "release" / "bin" / f"{LIBRARY}.dll").exists()
+               and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
+               and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
-           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 8)
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 9)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     template = "// h\n#define ZENOH_PICO \"@ZENOH_PICO@\"\n#define ZENOH_PICO_MAJOR @ZENOH_PICO_MAJOR@\n" \
         "#define ZENOH_PICO_MINOR @ZENOH_PICO_MINOR@\n#define ZENOH_PICO_PATCH @ZENOH_PICO_PATCH@\n" \
@@ -5418,7 +5461,6 @@ def selftest() -> int:
            [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
     checked = {what: (cmd, env) for what, cmd, env in single}
     release_cmd, release_env = checked[f"{LIB_CRATE} release"]
-    debug_cmd, debug_env = checked[f"{LIB_CRATE} debug"]
     expect("the release check is the library's build command with check in the place of the link",
            release_cmd == capi_library_build.cargo_command(
                CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
@@ -5426,10 +5468,7 @@ def selftest() -> int:
                 *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
                library_args(["os-host", "door"]),
                profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
-    expect("the debug check names no profile, the dev one, and aborts as the debug build does",
-           "--profile" not in debug_cmd and debug_cmd[1] == "check"
-           and debug_env == {"WZ_LIMIT_X": "3", **NOSTD_DEBUG_ENV})
-    expect("the release check carries the profile's environment and nothing of the debug build's",
+    expect("the release check carries the profile's environment alone",
            release_env == {"WZ_LIMIT_X": "3"})
     expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
            all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
@@ -5448,8 +5487,7 @@ def selftest() -> int:
     expect("each library of the split form is checked in its own environment, the additional "
            "library's that of the session core it links",
            split_envs[f"{EXT_CRATE} release"] == {"WZ_LIMIT_Y": "4"}
-           and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"}
-           and split_envs[f"{EXT_CRATE} debug"] == {"WZ_LIMIT_Y": "4", **NOSTD_DEBUG_ENV})
+           and split_envs[f"{LIB_CRATE} release"] == {"WZ_POLICY_A": "on"})
     # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
     # form or the x64 width leaves them.
     expect("the release checks are every release profile, for x64, in the form a release ships",
@@ -5629,14 +5667,11 @@ def selftest() -> int:
            [case for case, _, _ in SIZE_CASES] == ["pico-client-coop-nostd-windows"]
            and SIZE_CASES[0][1] == "os-host,link-udp"
            and SIZE_CASES[0][2] == ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG])
-    expect("a package's release DLL is built by the profile that does not unwind, its debug DLL by the dev "
-           "profile told to abort, both with the configuration of the library without `std`",
-           dict(NOSTD_BUILDS)["release"] == ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]
-           and dict(NOSTD_BUILDS)["debug"] == ["--config", NOSTD_CONFIG]
-           and NOSTD_DEBUG_ENV == {"CARGO_PROFILE_DEV_PANIC": "abort"})
-    expect("a build's debug information is asked of the profile it is built with",
-           all(f"CARGO_PROFILE_{profile.upper().replace('-', '_')}_DEBUG" in DEBUG_INFO_ENV
-               for profile in ("dev", NOSTD_PROFILE)))
+    expect("a package ships the release build alone, built by the profile that does not unwind with the "
+           "configuration of the library without `std`, and no debug build",
+           NOSTD_BUILDS == (("release", ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),))
+    expect("the debug information is asked of the profile the shipped build is built with, and of no other",
+           DEBUG_INFO_ENV == {f"CARGO_PROFILE_{NOSTD_PROFILE.upper().replace('-', '_')}_DEBUG": "full"})
     expect("the C library is its crate's, each feature named through the crate's dependency on the ABI crate",
            library_args(["os-host", "link-udp"])
            == ["--no-default-features", "--features", "abi/os-host,abi/link-udp"]
@@ -5780,11 +5815,8 @@ def selftest() -> int:
                library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
                target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
                rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)))
-    expect("the DLL check's links carry the profile's environment and the package's debug information, the "
-           "debug build's own beside it",
-           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV}
-           and linked_cmd["debug"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV, **NOSTD_DEBUG_ENV}
-           and "--profile" not in linked_cmd["debug"][0])
+    expect("the DLL check's link carries the profile's environment and the package's debug information",
+           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV})
     expect("the DLL check links every release profile for x64",
            release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
@@ -6002,8 +6034,8 @@ def selftest() -> int:
     def arm_statement(on: bool) -> dict:
         return built_statement(["unstable-api", *([THREAD_SWITCH] if on else [])])
 
-    multi_dlls = {"release/bin/l.dll": pe_exported("zp_start_read_task"), "debug/bin/l.dll": pe_exported("zp_start_read_task")}
-    single_dlls = {"release/bin/l.dll": pe_exported("zp_spin_once"), "debug/bin/l.dll": pe_exported("zp_spin_once")}
+    multi_dlls = {"release/bin/l.dll": pe_exported("zp_start_read_task")}
+    single_dlls = {"release/bin/l.dll": pe_exported("zp_spin_once")}
     expect("a package of either arm whose statement, config.h and exports agree has no finding",
            thread_arm_findings(arm_statement(True), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls) == []
            and thread_arm_findings(arm_statement(False), "#define Z_FEATURE_MULTI_THREAD 0\n", single_dlls) == [])
@@ -6755,8 +6787,7 @@ def selftest() -> int:
                           "notice": "COPYRIGHT-library.html"},
                          {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing, major=1)
     expect("the one library's notices name its DLL as it ships, with the ABI major",
-           "The library of this package (`release/bin/wz_capi_pico-1.dll` and `debug/bin/wz_capi_pico-1.dll`)"
-           in one)
+           "The library of this package (`release/bin/wz_capi_pico-1.dll`) is" in one)
     expect("the split package's notices name both libraries and both graphs",
            "The libraries of this package (`release/bin/wz_capi_pico.dll`" in two
            and "`release/bin/zext_pico.dll`" in two
@@ -6823,6 +6854,19 @@ def selftest() -> int:
                == [f"no {rel}, from which its threading arm is read"
                    for rel in (STATEMENT, "include/zenoh-pico/config.h",
                                *(shipped_dll(where, LIBRARY, 1) for where, _ in NOSTD_BUILDS))])
+        shipped_files = ["release/bin/l-1.dll", "release/lib/l.lib", "include/zext.h", "manifest.json"]
+        expect("a package of the one build a package ships carries no library of another",
+               unshipped_library_findings(shipped_files, ("l",), 1) == []
+               and unshipped_library_findings(["release/bin/l.dll", "release/bin/x.dll", "release/lib/l.lib",
+                                               "release/lib/x.lib"], ("l", "x"), None) == [])
+        unshipped = unshipped_library_findings(
+            shipped_files + ["debug/bin/l-1.dll", "debug/lib/l.lib", "release/bin/l.dll", "release/bin/other.DLL"],
+            ("l",), 1)
+        expect(f"a debug build's DLL and import library, a DLL under another name than the major's and "
+               f"another library are each a finding ({unshipped})",
+               [finding.split(":")[0] for finding in unshipped]
+               == ["debug/bin/l-1.dll", "debug/lib/l.lib", "release/bin/l.dll", "release/bin/other.DLL"]
+               and all("no build a package ships (release)" in finding for finding in unshipped))
 
         def release_in_major(directory: pathlib.Path, at: str, tag: str) -> tuple[list[str], str]:
             return release_findings(directory, at, tag, released=(1,))
@@ -7055,7 +7099,7 @@ def selftest() -> int:
     # to a margin below the limit, and it refuses one character past the limit and no sooner.
     nostd_dirs = [profile_dir(args) for _, args in NOSTD_BUILDS]
     expect(f"a build names the profile directories cargo writes it in ({nostd_dirs})",
-           nostd_dirs == [NOSTD_PROFILE, "debug"] and profile_dir(["--profile", "dev"]) == "debug"
+           nostd_dirs == [NOSTD_PROFILE] and profile_dir(["--profile", "dev"]) == "debug"
            and profile_dir(["--profile", "release"]) == "release")
     x64 = ARCHES["x64"][0]
     pinned_default = HOSTED_CHECKOUT + r"\examples\pinned-library\target" + "\\" + NOSTD_DIR

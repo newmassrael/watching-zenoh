@@ -10,7 +10,7 @@ are built from the same sources and the same profile, and a program is written t
   `zext_interface_*`), and `zext_pico.dll` holds the doors of the additional features
   (`zext_e2e_*`, `zext_stream_supervisor_*`, the instance keys, the replay cache, the message
   catalog and payloads, and `zext_additional_interface`). The additional library needs the core
-  and reaches it only through its C API: `release\lib\` and `debug\lib\` hold both import libraries,
+  and reaches it only through its C API: `release\lib\` holds both import libraries,
   and a program links both, the core's first:
 
   ```

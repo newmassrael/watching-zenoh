@@ -1451,7 +1451,8 @@ jobs:
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
   # runner runs as Windows runs any).
-  # Each is the DLL in a debug and a release build with its import library and symbols, zenoh-pico's
+  # Each is the DLL of the release build with its import library (no debug build ships, owner
+  # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
@@ -1463,9 +1464,9 @@ jobs:
   # (crates/wz-capi-pico/csrc/pico_layout_pins.c) are compiled against its headers, and every
   # example and a check program are compiled against the package's own headers and import library
   # with MSVC's cl of the package's width (`vcvarsall.bat x64` or `x86`, chosen by the manifest's
-  # target) and run, for both builds. The upload follows only a passing test, so a package this
+  # target) and run, in Visual Studio's Release and Debug configurations alike. The upload follows only a passing test, so a package this
   # job publishes is one that passed it, and precedes the size readings of the rows `nostd`, so the
-  # package a release ships is uploaded with the symbols of both builds (the PDB beside each DLL)
+  # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
   # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
@@ -1490,7 +1491,7 @@ jobs:
   # verdict rather than observing a form the release already judges. The one step that is not a gate
   # is the programs under AddressSanitizer, observed until its first runs are read.
   #
-  # No Rust cache: the package is built with full debug information in both profiles, which no
+  # No Rust cache: the package is built with full debug information in its profile, which no
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
@@ -1628,7 +1629,7 @@ jobs:
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # check program, each in Visual Studio's Release and Debug configurations. A gate, as `package-windows` is: a red row fails the run. It was
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
   # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
