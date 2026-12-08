@@ -2355,7 +2355,10 @@ pub enum HandshakeEnd {
 /// that row. A build without `listen` opens no port, so it holds none of them.
 #[cfg(feature = "listen")]
 struct Listening<T> {
-    listener: T,
+    /// The port's listener; none once its open was refused, as its stack has nothing more to give
+    /// it: a port listened on again then takes the room the refused one held (a row of the
+    /// program's table of links), and not room beside it the open never reserved.
+    listener: Option<T>,
     endpoint: Option<usize>,
     /// What the port gave the last read's wait to wait on, when the port is asked for a
     /// connection only once a wait found it ready (`LinkListener::asked_when_ready`); `None` for
@@ -3450,7 +3453,7 @@ impl<
             return Err(LinkOpenError::Exhausted);
         };
         if let PortRow::Held(again) = slot {
-            again.listener = listener;
+            again.listener = Some(listener);
             again.endpoint = endpoint;
             again.on = None;
             again.ready = false;
@@ -3471,7 +3474,7 @@ impl<
         #[cfg(not(feature = "listen-in-background"))]
         let pace = None;
         *slot = PortRow::Held(Listening {
-            listener,
+            listener: Some(listener),
             endpoint,
             on: None,
             ready: false,
@@ -3495,8 +3498,11 @@ impl<
         self.links.wake_on_progress(&waker);
         #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
         {
-            for listening in self.held_ports() {
-                listening.listener.wake_on_progress(&waker);
+            for listener in self
+                .held_ports()
+                .filter_map(|listening| listening.listener.as_ref())
+            {
+                listener.wake_on_progress(&waker);
             }
             self.port_waker = Some(waker);
         }
@@ -3508,7 +3514,10 @@ impl<
     fn port_listens(listening: &Listening<L::Listener>) -> bool {
         match listening.state {
             PortState::Listening => true,
-            PortState::UnderWay => listening.listener.opening() == PortOpen::Listening,
+            PortState::UnderWay => listening
+                .listener
+                .as_ref()
+                .is_some_and(|listener| listener.opening() == PortOpen::Listening),
             PortState::Refused | PortState::Again(_) => false,
         }
     }
@@ -3548,6 +3557,7 @@ impl<
             self.keep_apart(row, pace, at_us);
             return;
         };
+        listening.listener = None;
         listening.state = PortState::Again(at_us);
         listening.pace = Some(pace);
         listening.on = None;
@@ -3628,7 +3638,8 @@ impl<
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {
         self.held_ports()
             .filter(|listening| Self::port_listens(listening))
-            .map(|listening| listening.listener.local())
+            .filter_map(|listening| listening.listener.as_ref())
+            .map(|listener| listener.local())
     }
 
     /// Hold the ports while `held`, or let them go: a held port has no connection taken off it
@@ -3664,15 +3675,20 @@ impl<
         let PortRow::Held(listening) = &mut *slot else {
             return Some(Accepted::Idle);
         };
+        // A refused port holds no listener, and is asked for nothing.
+        let Some(listener) = listening.listener.as_ref() else {
+            return Some(Accepted::Idle);
+        };
         match listening.state {
             PortState::Listening => {}
-            PortState::UnderWay => match listening.listener.opening() {
+            PortState::UnderWay => match listener.opening() {
                 PortOpen::Listening => {
                     listening.state = PortState::Listening;
                     listening.pace = None;
                 }
                 PortOpen::UnderWay => return Some(Accepted::Idle),
                 PortOpen::Refused(why) => {
+                    listening.listener = None;
                     listening.state = PortState::Refused;
                     listening.on = None;
                     listening.sleep(false);
@@ -3690,14 +3706,14 @@ impl<
         if (listening.on.is_some() && !listening.ready) || listening.asleep() {
             return Some(Accepted::Idle);
         }
-        let accepted = listening.listener.accept();
+        let accepted = listener.accept();
         // An accept that set work of the port's own under way (a handshake) leaves no wait the
         // port named to find it: it is asked at every step from this one on, not once a wait
         // gathered anew reads it, which a read on its kept set would not gather. A port whose
         // accept starts no work is not asked again (`LinkListener::accept_may_start_work`).
-        if listening.listener.accept_may_start_work()
+        if listener.accept_may_start_work()
             && listening.on.is_some()
-            && !listening.listener.asked_when_ready()
+            && !listener.asked_when_ready()
         {
             listening.on = None;
             self.moves = self.moves.wrapping_add(1);
@@ -11452,14 +11468,27 @@ mod tests {
     /// The CONTROL is the port's place: one port the whole time. Turned red by a port listened on
     /// again pushed beside the refused one, a pace let go of before the port listens, a port due
     /// before its time, one asked for a connection while it waits, and one that has the session
-    /// stepped at once while it waits (`ports_to_ask` answering for it).
+    /// stepped at once while it waits (`ports_to_ask` answering for it). The refused port lets go
+    /// of its listener at once, so the one the stack gives again takes the room it held: each
+    /// listener holds a clone of `open`, beside the test's and the network's. Turned red by a
+    /// refused listener kept until the port is listened on again.
     #[cfg(feature = "listen")]
     #[test]
     fn a_port_listened_on_again_is_due_at_its_time_and_takes_the_refused_ones_place() {
         let open = Rc::new(Cell::new(PortOpen::UnderWay));
         let (mut faces, asked) = late_port(&open);
+        assert_eq!(
+            Rc::strong_count(&open),
+            3,
+            "CONTROL: the port holds its listener"
+        );
         open.set(PortOpen::Refused(LinkOpenError::Refused));
         assert!(matches!(faces.accept_at(0), Some(Accepted::Refused(0, _))));
+        assert_eq!(
+            Rc::strong_count(&open),
+            2,
+            "the refused port let go of its listener"
+        );
         assert_eq!(faces.links.port_pace(0), None, "refused for the first time");
         let pace = RetryPace::from(
             wz_session_core::link_life::OpenRetry::Endless,
@@ -11491,6 +11520,11 @@ mod tests {
         assert!(
             faces.accept_at(1).is_none(),
             "CONTROL: one port the whole time"
+        );
+        assert_eq!(
+            Rc::strong_count(&open),
+            3,
+            "the port holds the listener it was given again"
         );
         assert_eq!(faces.links.port_due_again(u64::MAX), None);
         assert_eq!(faces.links.port_pace(0), Some(pace), "kept while under way");

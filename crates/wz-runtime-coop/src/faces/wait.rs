@@ -351,11 +351,11 @@ impl<
         let mut asleep = false;
         #[cfg(feature = "listen")]
         for listening in self.ports.iter_mut().filter_map(PortRow::held_mut) {
-            // A port refused gives nothing to wait on: its time to be listened on again is the
-            // session's due.
-            if matches!(listening.state, PortState::Refused | PortState::Again(_)) {
+            // A port refused holds no listener and gives nothing to wait on: its time to be
+            // listened on again is the session's due.
+            let Some(listener) = listening.listener.as_ref() else {
                 continue;
-            }
+            };
             // A held port that listens gives no wait either; one whose open is under way is
             // still waited on, as its open takes no connection.
             if self.ports_held && matches!(listening.state, PortState::Listening) {
@@ -364,17 +364,22 @@ impl<
             // A port whose stack has a timer of its own is asked when it falls due, whatever its
             // input.
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
-            if let Some(left_ms) = listening.listener.step_due_ms() {
+            if let Some(left_ms) = listener.step_due_ms() {
                 let left_us = left_ms.saturating_mul(1_000);
                 dial_left_us = Some(dial_left_us.map_or(left_us, |held| held.min(left_us)));
             }
-            let on = listening.listener.input_wait();
+            let on = listener.input_wait();
+            // A port whose own work waits for room on what it names is waited on for that too.
+            #[cfg(feature = "secure-stream")]
+            let room = listener.waits_for_room();
+            #[cfg(not(feature = "secure-stream"))]
+            let room = false;
             let was = listening.on;
             // A port that names no wait is asked how it stands only where it may sleep.
             #[cfg(any(feature = "quic", feature = "serial"))]
             let woke = {
                 let was_asleep = listening.asleep();
-                let asked = (on.is_some() || wakes_ports) && listening.listener.asked_when_ready();
+                let asked = (on.is_some() || wakes_ports) && listener.asked_when_ready();
                 listening.on = on.filter(|_| asked);
                 listening.sleep(on.is_none() && asked && wakes_ports);
                 was_asleep && !listening.asleep()
@@ -382,17 +387,12 @@ impl<
             // A build with no port that sleeps asks a port only where it names a wait.
             #[cfg(not(any(feature = "quic", feature = "serial")))]
             let woke = {
-                listening.on = on.filter(|_| listening.listener.asked_when_ready());
+                listening.on = on.filter(|_| listener.asked_when_ready());
                 false
             };
             if (listening.on.is_none() && was.is_some()) || woke {
                 self.moves = self.moves.wrapping_add(1);
             }
-            // A port whose own work waits for room on what it names is waited on for that too.
-            #[cfg(feature = "secure-stream")]
-            let room = listening.listener.waits_for_room();
-            #[cfg(not(feature = "secure-stream"))]
-            let room = false;
             match on {
                 Some(on) => {
                     let wait = if room {
