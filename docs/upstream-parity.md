@@ -1097,7 +1097,12 @@ What the rows cost, stated: a close over several links is shorter than upstream'
 one of them waits, and a close of a link whose peer reads slowly but steadily lasts until the peer
 has read everything, where upstream's may give up on a batch. A QUIC peer of a wz node reads the
 end of each stream before it learns the connection is gone, where a peer of zenoh's learns of the
-close at once.
+close at once. What stays the same as upstream: a QUIC link whose peer acknowledges
+nothing for the whole of its close's wait is let go of with what it holds unacknowledged, and while
+that fills the congestion window the connection's close is held behind it, so that peer learns the
+link is gone only at its idle timeout. Upstream's close is the same quinn close made at once, and
+meets the same hold whenever its window is full as it closes (`poll_transmit` reads alike in
+quinn-proto 0.11.14 through 0.11.19); quinn offers no close that goes out ahead of the window.
 
 ## 8. Limits of an original, measured on wz
 
