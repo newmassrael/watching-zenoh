@@ -1906,15 +1906,14 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
-/// A recovered reply whose parts each lie in one slice is handed on where it lies, taking no room
-/// of the ring, and one whose parts lie walked across its answerer's memory is copied whole into a
-/// record of the ring first and handed on from there: a full ring that refuses new samples admits
-/// the one-slice reply that fills its hole, and refuses a walked one it has no room to copy.
-/// Turned red by a one-slice reply copied into the ring (refused while it is full), or a walked
-/// one read as its first slice alone.
+/// A recovered reply that fills the hole a full ring waits on is handed on where it lies, its
+/// parts walked across its answerer's memory and read whole, taking no room of the ring; what the
+/// ring held goes on after it, and a walked reply in order after them goes on where it lies too.
+/// Turned red by a reply in order copied into the ring first (refused while it is full), or a
+/// walked one read as its first slice alone.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
+fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     use wz_session_core::byte_run::{RunRef, RunWalk};
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
@@ -1978,19 +1977,13 @@ fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
     let _ = state.handle_recovered_reply(&walked_one, NOW);
     assert_eq!(
         sns(),
-        [0],
-        "a walked reply the full ring cannot copy is refused"
-    );
-
-    let flat_one = ReplyRef {
-        source_info: Some(&one),
-        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &b"\x01one"[..])
-    };
-    let _ = state.handle_recovered_reply(&flat_one, NOW);
-    assert_eq!(
-        sns(),
         [0, 1, 2, 3],
-        "the one-slice reply needs no room of the ring"
+        "the walked reply needs no room of the full ring"
+    );
+    assert_eq!(
+        seen.lock().unwrap()[1],
+        (1, b"\x01one".to_vec()),
+        "read whole across its slices"
     );
 
     let four = SourceInfo::new(&[0x02], 7, 4);
@@ -2004,7 +1997,7 @@ fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
     assert_eq!(
         seen.lock().unwrap().last(),
         Some(&(4, b"\x04four".to_vec())),
-        "a walked reply with room is copied whole"
+        "a walked reply in order goes on whole"
     );
     assert!(misses.lock().unwrap().is_empty());
     // SAFETY: as the test above's.
