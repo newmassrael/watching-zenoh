@@ -159,7 +159,7 @@ yet are built by step T0, before any engine code moves.
 | 7 | the WebSocket, serial, unixpipe and raw Ethernet links | the runtime's pipelines | drivers of the cooperative runtime (`wz-runtime-coop/Cargo.toml:271`, `:263`, `:277`, `:285`) that pico already selects (`wz-capi-pico/Cargo.toml:1421`, `:1428`, `:1379`) | `wz-capi-c` forwards `transport_ws`, `transport_serial`, `transport_unixpipe` to the tokio engine only (`Cargo.toml:291`, `:305`, `:306`) |
 | 8 | the application link and the switchboard | `transport-link-app` (`wz-runtime-tokio/Cargo.toml:1078`), `switchboard` (`:1760`) | `app-transport` (`wz-capi-coop/Cargo.toml:578`), `switchboard` (`wz-runtime-coop/Cargo.toml:391`) | `wz-ap-demo`'s switchboard runs on the tokio one (`src/runner.rs`); its app machine `wz-ap-demo-app` names the session core alone |
 
-### 1.4 What retires with the engine (5)
+### 1.4 What retires with the engine (6)
 
 - `rx-busy-poll` (`wz-capi-core/Cargo.toml:603`), read from `WZ_CAPI_RX_BUSY_POLL_US` at
   `src/drive.rs:5247`. Named by `wz-capi-c` (`Cargo.toml:451`) and by pico's opt-in
@@ -171,6 +171,11 @@ yet are built by step T0, before any engine code moves.
   (`docs/parallel-faces-design.md:56`).
 - `wz-session-core`'s `fixed-by-engine-tokio`, the policies that engine runs one way. It is named by
   pico's `engine-tokio` (`wz-capi-pico/Cargo.toml:179`).
+- `wz-session-core`'s `scout_static`, the static-locator synthesis under `scouting-static`, which only
+  the tokio engine's static open reads. The cooperative engine walks the open plan's endpoints by
+  its dial set (`wz-capi-coop/src/open_plan.rs` @ `fn dial_set(role: WhatAmI) -> DialSet {`), a
+  walk upstream gates by no switch, so the atom's evidence moves there and `wz-runtime-coop`'s
+  re-export of the module goes with it.
 
 The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:142-144`, and P3
 at `:241-256`).
@@ -189,7 +194,7 @@ ratchet counts them (A6); the tables above do not.
 
 ### 1.6 Counts
 
-- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 5 knobs that retire (1.4).
+- 21 capabilities with no cooperative form (1.2), 8 with a part of one (1.3), 6 knobs that retire (1.4).
 - Features that reach the tokio crates:
   - `wz-capi-pico`: 7 of 122 (`engine-tokio`, `gossip`, `serial-drive-own-thread`, `rx-busy-poll`,
     `transport-link-quic`, `transport-link-tls`, `pinning-lock`), and 111 more that forward to it

@@ -36,11 +36,11 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::free_port;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, rest_plugin, wait_for_substring, zenoh_core_example_binary,
     zenohd_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::free_port;
 
 // The node is a deploy crate, which the barrier gate does not read as a producer: the lines it
 // prints are declared here, each for the needle the tests wait for. The line of a cell, whose
