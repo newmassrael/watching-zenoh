@@ -107,7 +107,8 @@ pub trait FaceSession {
     /// Tell an established peer the link ends, and leave its drain to whoever ends it: its Close
     /// goes behind everything the link holds, and no data frame opens on the link after it
     /// (`SessionLinkActions::tell_link_end`). The link writes them in its close's turns
-    /// ([`FaceWire::close_turn`]), and waits for nothing here.
+    /// ([`FaceWire::close_turn`]), and waits for nothing here. A link told already is told
+    /// nothing again, so each turn of its close may tell it.
     fn tell_end(&self);
 
     /// The reason this end staged for the link's Close, once it staged one
@@ -395,8 +396,9 @@ pub trait FaceWire: FaceSession {
     /// it ends ([`Self::tell_close`]): the batches the session's conduits keep are offered to the
     /// link, which writes what it owes as far as its stack takes it now and ends its stream's
     /// sending half once all is written or its stack has taken none of it for its close's wait
-    /// (`SessionDatagramLink::close_turn`). A link not established was told nothing, and its
-    /// close has nothing to write.
+    /// (`SessionDatagramLink::close_turn`). A link the tell did not reach (its place was held
+    /// then) is told by its first turn, so no turn writes a link's end without its Close before
+    /// it. A link not established was told nothing, and its close has nothing to write.
     fn close_turn(&self, now_us: u64) -> CloseTurn;
 }
 
@@ -630,12 +632,15 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
         self.session.offer_kept();
     }
 
-    // The kept batches are offered first: they stand ahead of the Close the session handed over
-    // behind them, so a link that took all it held before them has not written its Close.
+    // Told first, which a link told already ignores: a link whose place another thread held at the
+    // tell would otherwise be drained and ended with no Close. The kept batches are offered next:
+    // they stand ahead of the Close the session handed over behind them, so a link that took all
+    // it held before them has not written its Close.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         if !self.session.established() {
             return CloseTurn::Ended;
         }
+        self.session.tell_end();
         self.session.offer_kept();
         self.link.fact_close_turn(now_us)
     }
@@ -1870,16 +1875,18 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.act(|wire| wire.tell_close());
     }
 
-    /// Taken through a lend of the place: a link another thread holds now was told nothing here
-    /// (`Self::tell_close`), and its holder closes it whole as it lets go, so this close has
-    /// nothing of it to drain.
+    /// Taken through a lend of the place, which waits for nothing: a link another thread holds
+    /// now is [`CloseTurn::Held`], for a later turn to reach, or for its holder to close whole
+    /// as it lets go. A place that holds no link has nothing to drain.
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         let mut turn = TurnOn {
             now_us,
             turn: CloseTurn::Ended,
         };
-        let _ = self.lend_wire(&mut turn);
-        turn.turn
+        match self.lend_wire(&mut turn) {
+            Lend::Held => CloseTurn::Held,
+            Lend::Lent(()) | Lend::Empty => turn.turn,
+        }
     }
 
     // Read through a lend of the place: a link another thread holds now is that holder's to step,
@@ -4857,7 +4864,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// the first link's due, so each link is held to its own close's wait and the whole drain to
     /// its slowest link's. The wait is for room alone: what a peer still sends is read by nothing
     /// any more, and would end every wait at once. A link whose stack names no wait for its room
-    /// bounds the wait at a look, a sleep where no link names one.
+    /// bounds the wait at a look, a sleep where no link names one, as does a link whose place
+    /// another thread holds, looked at again while any other link owes; a drain left with held
+    /// links alone ends, since a holder may be waiting for the session this end holds, and each
+    /// such link is closed whole by its holder as it lets go (`FaceSite::close_or_next`). A
+    /// link whose stack runs timers of its own (QUIC's) bounds the wait by the next of them,
+    /// which its next turn runs.
     fn drain_closes<P: FacePlaces<F, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
         let CloseDrain {
             waits,
@@ -4869,16 +4881,26 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             let mut on = OwingWaits::new_static();
             let mut first_due = None::<u64>;
             let mut look = false;
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            let mut step_ms = None::<u64>;
             for wire in faces
                 .placed()
                 .filter_map(|(_, place)| place.face.link().wire())
             {
-                if let CloseTurn::Owes { due_us } = wire.close_turn(now) {
-                    first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
-                    match wire.room_wait() {
-                        Some(room) if on.push(LinkWait::room(room)).is_ok() => {}
-                        _ => look = true,
+                match wire.close_turn(now) {
+                    CloseTurn::Owes { due_us } => {
+                        first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
+                        match wire.room_wait() {
+                            Some(room) if on.push(LinkWait::room(room)).is_ok() => {}
+                            _ => look = true,
+                        }
+                        #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+                        if let Some(ms) = wire.step_due_ms() {
+                            step_ms = Some(step_ms.map_or(ms, |first: u64| first.min(ms)));
+                        }
                     }
+                    CloseTurn::Held => look = true,
+                    CloseTurn::Ended => {}
                 }
             }
             let Some(due) = first_due else {
@@ -4887,6 +4909,10 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // Rounded up, so a wait does not end short of the due and turn once more for nothing.
             let left_ms =
                 u32::try_from(due.saturating_sub(now).div_ceil(1_000)).unwrap_or(u32::MAX);
+            #[cfg(all(feature = "quic", not(feature = "session-slot")))]
+            let left_ms = step_ms.map_or(left_ms, |ms| {
+                left_ms.min(u32::try_from(ms).unwrap_or(u32::MAX))
+            });
             let bound = if look {
                 left_ms.min(u32::try_from(DIAL_LOOK_MS).unwrap_or(u32::MAX))
             } else {
@@ -4949,6 +4975,8 @@ mod tests {
         #[cfg(all(feature = "listen", feature = "transport-multilink"))]
         joins: bool,
         ended: Rc<Cell<u32>>,
+        /// How often the link was told it ends.
+        told: Rc<Cell<u32>>,
         closed: Option<CloseReason>,
         #[cfg(any(feature = "listen", feature = "group"))]
         seen: Rc<Cell<Option<bool>>>,
@@ -4980,8 +5008,9 @@ mod tests {
             self.ended.set(self.ended.get() + 1);
         }
 
-        // Its end is counted where it waits for the link, `Self::end`.
-        fn tell_end(&self) {}
+        fn tell_end(&self) {
+            self.told.set(self.told.get() + 1);
+        }
 
         fn close_reason(&self) -> Option<CloseReason> {
             self.closed
@@ -6176,11 +6205,63 @@ mod tests {
             #[cfg(all(feature = "listen", feature = "transport-multilink"))]
             joins: false,
             ended: Rc::new(Cell::new(0)),
+            told: Rc::new(Cell::new(0)),
             closed: None,
             #[cfg(any(feature = "listen", feature = "group"))]
             seen: Rc::new(Cell::new(None)),
             #[cfg(feature = "resource-snapshot")]
             messages: Rc::new(Cell::new(0)),
+        }
+    }
+
+    /// A link whose close's turn notes how often its session had been told it ends when the
+    /// turn reached it.
+    struct Turned {
+        told: Rc<Cell<u32>>,
+        told_at_turn: Rc<Cell<Option<u32>>>,
+    }
+
+    impl SessionDatagramLink for Turned {
+        fn service(&self) {}
+
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
+        }
+
+        fn close_turn(&self, _now_us: u64) -> CloseTurn {
+            self.told_at_turn.set(Some(self.told.get()));
+            CloseTurn::Ended
+        }
+    }
+
+    /// A turn of a link's close tells the link first, so a link whose tell missed it (another
+    /// thread held its place then) writes its Close before the turn ends its stream; the turn of a
+    /// link not established tells nothing and reaches nothing. The CONTROL is the link before its
+    /// turn, told nothing. Turned red by a turn that drains a link it has not told (`Wire`'s
+    /// `FaceWire::close_turn`), which ends the stream with no Close.
+    #[test]
+    fn a_close_turn_tells_its_link_before_it_reaches_it() {
+        for established in [true, false] {
+            let session = session(established, None);
+            let told = Rc::clone(&session.told);
+            let told_at_turn = Rc::new(Cell::new(None));
+            let link = Turned {
+                told: Rc::clone(&told),
+                told_at_turn: Rc::clone(&told_at_turn),
+            };
+            let wire = wire_over(session, Rc::new(HeldEnd::default()), link);
+            assert_eq!(told.get(), 0, "CONTROL: told nothing yet");
+            assert_eq!(wire.close_turn(0), CloseTurn::Ended);
+            if established {
+                assert_eq!(
+                    told_at_turn.get(),
+                    Some(1),
+                    "told before the turn reached it"
+                );
+            } else {
+                assert_eq!(told.get(), 0, "a link not established is told nothing");
+                assert_eq!(told_at_turn.get(), None, "and its turn reaches nothing");
+            }
         }
     }
 
@@ -7136,6 +7217,8 @@ mod tests {
         ended: Cell<u32>,
         aborted: Cell<u32>,
         ended_at_us: Cell<Option<u64>>,
+        /// How many turns found the link's place held.
+        held_turns: Cell<u32>,
     }
 
     /// A link that owes its stack bytes at its close, which its stack takes a part of at every
@@ -7143,6 +7226,8 @@ mod tests {
     struct DrainWire {
         done_at_us: u64,
         room: Option<WaitOn>,
+        /// Until when, on the end's clock, another thread holds the link's place.
+        held_until_us: u64,
         seen: Rc<DrainSeen>,
     }
 
@@ -7152,7 +7237,16 @@ mod tests {
             Self {
                 done_at_us,
                 room,
+                held_until_us: 0,
                 seen: Rc::default(),
+            }
+        }
+
+        /// The link, its place held by another thread until `until_us` on the end's clock.
+        fn held_until(self, until_us: u64) -> Self {
+            Self {
+                held_until_us: until_us,
+                ..self
             }
         }
 
@@ -7226,6 +7320,10 @@ mod tests {
         fn write_owed_now(&self) {}
 
         fn close_turn(&self, now_us: u64) -> CloseTurn {
+            if now_us < self.held_until_us {
+                self.seen.held_turns.set(self.seen.held_turns.get() + 1);
+                return CloseTurn::Held;
+            }
             assert_eq!(
                 self.seen.told.get(),
                 1,
@@ -7419,6 +7517,94 @@ mod tests {
             ticks.waits.load(Ordering::SeqCst),
             0,
             "no wait on the stack"
+        );
+    }
+
+    /// A link whose place another thread holds as the drain begins is looked at again while
+    /// another link still owes, and drained beside it once the place comes free: the link held
+    /// until 20 ms and done at 30 ms ends at 30 ms, inside the 50 ms the slower link takes. Turned
+    /// red by a drain that passes a held link over for good (it would end only at its holder's
+    /// close) or waits for it in turn (`LinkSupervisor::drain_closes`).
+    #[test]
+    fn a_link_whose_place_comes_free_joins_the_drain_while_another_owes() {
+        let slow = DrainWire::new(50_000, Some(WaitOn::Socket(3)));
+        let held = DrainWire::new(30_000, Some(WaitOn::Socket(4))).held_until(20_000);
+        let (slow_seen, held_seen) = (slow.seen(), held.seen());
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(slow),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace> =
+            Supervised::new(Net, dial, 2, 2).expect("the heap holds two waits");
+        faces
+            .place_face(
+                1,
+                DrainFace {
+                    id: 101,
+                    link: Link::Placed(held),
+                    life: idle_life(),
+                },
+            )
+            .unwrap_or_else(|_| panic!("the second place is free"));
+        let ticks = RoomTicks::default();
+        let clock = alloc::sync::Arc::clone(&ticks.clock_us);
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || clock.load(Ordering::SeqCst),
+            sleep_ms: &mut |_| panic!("the slower link names its room"),
+        });
+        assert_eq!(
+            held_seen.held_turns.get(),
+            20,
+            "a look each millisecond it was held"
+        );
+        assert_eq!(
+            held_seen.ended_at_us.get(),
+            Some(30_000),
+            "drained once its place came free"
+        );
+        assert_eq!(slow_seen.ended_at_us.get(), Some(50_000));
+        assert_eq!(
+            clock.load(Ordering::SeqCst),
+            50_000,
+            "the slower link's time"
+        );
+    }
+
+    /// A drain left with links whose places other threads hold, and none it reaches that owes,
+    /// ends at once: a holder may wait for the session the end holds, and closes its link whole as
+    /// it lets go. Turned red by a drain that waits on a held place (the test's clock never moves,
+    /// so it never ends) or sleeps for it.
+    #[test]
+    fn a_drain_left_with_held_links_alone_ends_at_once() {
+        let held = DrainWire::new(3_000, Some(WaitOn::Socket(3))).held_until(u64::MAX);
+        let seen = held.seen();
+        let dial = DrainFace {
+            id: 100,
+            link: Link::Placed(held),
+            life: idle_life(),
+        };
+        let mut faces: Supervised<Net, DrainFace> =
+            Supervised::new(Net, dial, 1, 2).expect("the heap holds two waits");
+        let ticks = RoomTicks::default();
+        let clock = alloc::sync::Arc::clone(&ticks.clock_us);
+        faces.end_faces_draining(CloseDrain {
+            waits: &ticks,
+            now_us: &mut || clock.load(Ordering::SeqCst),
+            sleep_ms: &mut |_| panic!("nothing reached owes"),
+        });
+        assert_eq!(
+            seen.held_turns.get(),
+            1,
+            "one turn, which found the place held"
+        );
+        assert_eq!(ticks.waits.load(Ordering::SeqCst), 0, "no wait");
+        assert_eq!(seen.ended_at_us.get(), None, "not drained here");
+        assert_eq!(
+            seen.ended.get(),
+            1,
+            "its close left to the end that follows"
         );
     }
 
