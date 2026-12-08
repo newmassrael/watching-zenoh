@@ -13,12 +13,14 @@
 //! which takes over the hold the key's declaration took. So no door declares a key, hands a hold
 //! or gives one back, and no hold of the declaration is taken twice.
 
+use wz_session_core::callbacks::AbiCallbacks;
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
-use wz_session_core::session_tables::KeyexprRef;
+use wz_session_core::row_callback::{EntityCallback, ListenerKind};
+use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
@@ -81,19 +83,163 @@ pub struct HeldDeclaration {
     pub prefix_len: usize,
 }
 
-/// The kind of entity a declaration makes, as data every engine reads the row it keeps by, with
-/// the facts only that kind states: what a door states of the entity past its key
-/// ([`DeclareRequest::order`]) and what an engine records ([`crate::SessionApi::declare_entity_on_wire`]).
+/// The callbacks an order of an engine's callback set holds, a kind's only where the port states
+/// that kind (`queryable`, `liveliness`): elsewhere the kind's type is
+/// [`core::convert::Infallible`], so an order of it cannot be made and every arm that reads it is
+/// left out of the build.
+pub trait OrderCallbacks {
+    /// A queryable's.
+    type Queryable;
+    /// A liveliness subscriber's.
+    type Liveliness;
+    /// What stands for a liveliness token, which calls nothing.
+    type Token;
+}
+
+impl<A: EngineCallbacks> OrderCallbacks for A {
+    #[cfg(feature = "queryable")]
+    type Queryable = <A as AbiCallbacks>::Queryable;
+    #[cfg(not(feature = "queryable"))]
+    type Queryable = core::convert::Infallible;
+    #[cfg(feature = "liveliness")]
+    type Liveliness = <A as AbiCallbacks>::Liveliness;
+    #[cfg(not(feature = "liveliness"))]
+    type Liveliness = core::convert::Infallible;
+    #[cfg(feature = "liveliness")]
+    type Token = ();
+    #[cfg(not(feature = "liveliness"))]
+    type Token = core::convert::Infallible;
+}
+
+/// The callback an order hands the entity's row, of the callback set `A`.
+pub type OrderCallback<A> = EntityCallback<
+    <A as AbiCallbacks>::Sample,
+    <A as OrderCallbacks>::Liveliness,
+    <A as OrderCallbacks>::Token,
+    <A as OrderCallbacks>::Queryable,
+>;
+
+/// The entity a declaration makes, as the row the engine keeps of it: its kind and the facts only
+/// that kind states (what a door states of the entity past its key, [`DeclareRequest::order`]),
+/// and its callback, which goes with its row, or with the refusal. The door that declares the
+/// entity knows its kind and makes the order of it (`Self::subscriber` and its kin), so an
+/// engine reads the kind as data ([`Self::ask`]) and moves the order into its row whole
+/// ([`Self::into_ask`]); an engine that keeps a body per kind takes it apart by kind
+/// ([`Self::into_kind`]).
 ///
-/// A kind beside the subscriber is a variant only in a build with its capability (`queryable`,
-/// `liveliness`), so an order no engine of the build serves cannot be made. A crate that matches
-/// an order keeps an arm for the kinds it does not serve, which another crate of the same build may
-/// have turned on.
+/// A kind beside the subscriber is made only in a build with its capability (`queryable`,
+/// `liveliness`), so an order no engine of the build serves cannot be made. An engine refuses a
+/// kind it does not serve, which another crate of the same build may have turned on.
 ///
 /// Its callbacks are of the callback set `A` of the engine the order is handed to
 /// ([`SessionApi::Callbacks`]): the port's own unless the engine names another.
+pub struct EntityOrder<A: EngineCallbacks = PortCallbacks>(ListenerAsk<OrderCallback<A>>);
+
+impl<A: EngineCallbacks> EntityOrder<A> {
+    /// A subscriber receiving the publications `allowed_origin` admits, handing them to `sink`.
+    pub const fn subscriber(allowed_origin: Locality, sink: A::Sample) -> Self {
+        Self(ListenerAsk::subscriber(allowed_origin, sink))
+    }
+
+    /// A queryable answering the queries `allowed_origin` admits, handing them to `sink`: whether
+    /// its declaration says it answers `complete`ly, and whether it answers for a history cache
+    /// (an advanced publisher's cache, a replay publisher's), which an engine that keeps rows for
+    /// caches (`MAX_HISTORY_QUERYABLES`) counts there and one that keeps none counts as any
+    /// queryable.
+    #[cfg(feature = "queryable")]
+    pub const fn queryable(
+        allowed_origin: Locality,
+        complete: bool,
+        history: bool,
+        sink: A::Queryable,
+    ) -> Self {
+        Self(ListenerAsk::queryable(
+            allowed_origin,
+            complete,
+            history,
+            sink,
+        ))
+    }
+
+    /// The order of a queryable, marked a history cache's; an order of another kind as it was.
+    #[cfg(feature = "queryable")]
+    pub fn history_cache(self) -> Self {
+        Self(self.0.history_cache())
+    }
+
+    /// A liveliness token.
+    #[cfg(feature = "liveliness")]
+    pub const fn token() -> Self {
+        Self(ListenerAsk::token(()))
+    }
+
+    /// A liveliness subscriber handing the tokens' changes to `sink`, the tokens already alive
+    /// first with `history`.
+    #[cfg(feature = "liveliness")]
+    pub const fn liveliness_subscriber(history: bool, sink: A::Liveliness) -> Self {
+        Self(ListenerAsk::liveliness_subscriber(history, sink))
+    }
+
+    /// The order as the row reads it: its kind and its facts.
+    pub const fn ask(&self) -> &ListenerAsk<OrderCallback<A>> {
+        &self.0
+    }
+
+    /// The order as the row keeps it, its callback to be made into the row's.
+    pub fn into_ask(self) -> ListenerAsk<OrderCallback<A>> {
+        self.0
+    }
+
+    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
+    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
+    /// query's selector.
+    pub fn gated_kind(&self) -> Option<EntityKind> {
+        match self.0.kind() {
+            ListenerKind::Samples => Some(EntityKind::Subscriber),
+            ListenerKind::Queries => Some(EntityKind::Queryable),
+            ListenerKind::Token => Some(EntityKind::LivelinessToken),
+            _ => None,
+        }
+    }
+
+    /// The order taken apart by its kind, for an engine that keeps a body per kind.
+    pub fn into_kind(self) -> OrderKind<A> {
+        let ask = self.0;
+        let allowed_origin = ask.origin();
+        #[cfg(feature = "queryable")]
+        let complete = ask.complete();
+        #[cfg(any(feature = "queryable", feature = "liveliness"))]
+        let history = ask.history();
+        match ask.into_callback() {
+            EntityCallback::Samples(sink) => OrderKind::Subscriber {
+                allowed_origin,
+                sink,
+            },
+            #[cfg(feature = "queryable")]
+            EntityCallback::Queries(sink) => OrderKind::Queryable {
+                complete,
+                history,
+                allowed_origin,
+                sink,
+            },
+            #[cfg(not(feature = "queryable"))]
+            EntityCallback::Queries(never) => match never {},
+            #[cfg(feature = "liveliness")]
+            EntityCallback::Token(()) => OrderKind::Token,
+            #[cfg(feature = "liveliness")]
+            EntityCallback::Tokens(sink) => OrderKind::LivelinessSubscriber { history, sink },
+            #[cfg(not(feature = "liveliness"))]
+            EntityCallback::Token(never) | EntityCallback::Tokens(never) => match never {},
+        }
+    }
+}
+
+/// An order taken apart by its kind ([`EntityOrder::into_kind`]): each kind with the facts only
+/// it states. A kind beside the subscriber is a variant only in a build with its capability
+/// (`queryable`, `liveliness`). A crate that matches it keeps an arm for the kinds it does not
+/// serve, which another crate of the same build may have turned on.
 #[non_exhaustive]
-pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
+pub enum OrderKind<A: EngineCallbacks = PortCallbacks> {
     /// A subscriber.
     Subscriber {
         /// Whose publications it receives.
@@ -106,9 +252,7 @@ pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
     Queryable {
         /// Whether its declaration says it answers completely.
         complete: bool,
-        /// Whether it answers for a history cache (an advanced publisher's cache, a replay
-        /// publisher's), which an engine that keeps rows for caches (`MAX_HISTORY_QUERYABLES`)
-        /// counts there and one that keeps none counts as any queryable.
+        /// Whether it answers for a history cache ([`EntityOrder::queryable`]).
         history: bool,
         /// Whose queries it answers.
         allowed_origin: Locality,
@@ -134,28 +278,11 @@ pub enum EntityOrder<A: EngineCallbacks = PortCallbacks> {
 impl<A: EngineCallbacks> EntityOrder<A> {
     /// The subscriber the order states: whose publications it receives, and its callback.
     pub fn into_subscriber(self) -> (Locality, A::Sample) {
-        let Self::Subscriber {
+        let OrderKind::Subscriber {
             allowed_origin,
             sink,
-        } = self;
+        } = self.into_kind();
         (allowed_origin, sink)
-    }
-}
-
-impl<A: EngineCallbacks> EntityOrder<A> {
-    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
-    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
-    /// query's selector.
-    pub fn gated_kind(&self) -> Option<EntityKind> {
-        match self {
-            Self::Subscriber { .. } => Some(EntityKind::Subscriber),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { .. } => Some(EntityKind::Queryable),
-            #[cfg(feature = "liveliness")]
-            Self::Token => Some(EntityKind::LivelinessToken),
-            #[cfg(feature = "liveliness")]
-            Self::LivelinessSubscriber { .. } => None,
-        }
     }
 }
 
@@ -745,10 +872,7 @@ mod tests {
         }
         // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
         let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
-        let order: EntityOrder = EntityOrder::Subscriber {
-            allowed_origin: Locality::Remote,
-            sink,
-        };
+        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
         let (origin, sink) = order.into_subscriber();
         assert_eq!(origin, Locality::Remote);
         assert_eq!(
@@ -758,6 +882,57 @@ mod tests {
         );
         drop(sink);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
+    }
+
+    /// An order states its kind as the session's key gate reads it, and is taken apart by that kind
+    /// with its facts and its callback, which is let go of once. Turned red by an order that states
+    /// another kind, or loses its origin or its callback on the way.
+    #[test]
+    fn an_order_states_its_kind_and_is_taken_apart_by_it() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::row_callback::ListenerKind;
+        use wz_session_core::sink::SampleRef;
+
+        use super::{EntityOrder, OrderKind};
+        use crate::SubscriberSink;
+
+        static DROPPED: AtomicUsize = AtomicUsize::new(0);
+        unsafe fn ignore(_context: *mut core::ffi::c_void, _sample: &SampleRef<'_>) {}
+        unsafe fn count_drop(_context: *mut core::ffi::c_void) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+        // SAFETY: `ignore` reads nothing and `count_drop` only counts, from any thread.
+        let sink = unsafe { SubscriberSink::raw(ignore, core::ptr::null_mut(), Some(count_drop)) };
+        let order: EntityOrder = EntityOrder::subscriber(Locality::Remote, sink);
+        assert!(matches!(order.gated_kind(), Some(EntityKind::Subscriber)));
+        assert_eq!(order.ask().kind(), ListenerKind::Samples);
+        match order.into_kind() {
+            OrderKind::Subscriber {
+                allowed_origin,
+                sink,
+            } => {
+                assert_eq!(allowed_origin, Locality::Remote);
+                assert_eq!(
+                    DROPPED.load(Ordering::SeqCst),
+                    0,
+                    "the callback is handed on"
+                );
+                drop(sink);
+            }
+            #[allow(unreachable_patterns)]
+            _ => panic!("a subscriber's order taken apart as another kind"),
+        }
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 1, "and let go of once");
+        #[cfg(feature = "liveliness")]
+        {
+            let token: EntityOrder = EntityOrder::token();
+            assert!(matches!(
+                token.gated_kind(),
+                Some(EntityKind::LivelinessToken)
+            ));
+            assert!(matches!(token.into_kind(), OrderKind::Token));
+        }
     }
 
     /// zenoh-pico's `_z_keyexpr_non_wild_prefix_len`, case by case: up to the `/` before the
@@ -847,7 +1022,7 @@ mod tests {
     #[test]
     fn a_tokens_key_is_admitted_in_the_tokens_role() {
         assert_eq!(
-            <super::EntityOrder>::Token.gated_kind(),
+            <super::EntityOrder>::token().gated_kind(),
             Some(EntityKind::LivelinessToken)
         );
     }

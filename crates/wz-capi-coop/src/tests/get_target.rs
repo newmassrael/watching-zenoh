@@ -23,15 +23,15 @@ fn answering(session: &HandedSession, key: &'static str) {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                complete: false,
-                history: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(session.holder(), move |_query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(session.holder(), move |_query, out| {
                     out.send(AnswerParts::keyed(key, b"answer"))
                         .expect("a reply on a key under the query's");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
 }

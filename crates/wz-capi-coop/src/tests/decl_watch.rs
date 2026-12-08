@@ -219,12 +219,12 @@ mod watched {
                 "demo/w/push",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample".to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let early = Log::new();
@@ -745,15 +745,12 @@ mod watched {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let order = Arc::clone(&order);
-                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                            order.lock().unwrap().push("sample");
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let order = Arc::clone(&order);
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        order.lock().unwrap().push("sample");
+                    })
+                }),
             )
             .expect("declared");
         router.send(Command::DeclareSubscriber(3, "demo/w/order"));

@@ -4121,7 +4121,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     let asks: [EntityAsk<'_, Calls>; 4] = [
         EntityAsk::subscriber(Locality::Any, 1),
         EntityAsk::queryable(Locality::Any, false, false, 2),
-        EntityAsk::Token,
+        EntityAsk::token(),
         EntityAsk::liveliness_subscriber(false, 3),
     ];
     for ask in asks {
@@ -4138,7 +4138,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
 
     tables.entity_ids_from(None);
     let refused = tables
-        .declare_entity("k", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("k", KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::IdsExhausted);
     assert_eq!(space.counts().used, used, "no block kept without an id");
@@ -9926,7 +9926,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     let asks = [
         EntityAsk::subscriber(Locality::Any, 1),
         EntityAsk::queryable(Locality::Any, true, false, 2),
-        EntityAsk::Token,
+        EntityAsk::token(),
         EntityAsk::liveliness_subscriber(false, 3),
     ];
     let declared: Vec<DeclaredEntity> = asks
@@ -9968,7 +9968,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert!(matches!(refused.callback, TakenRow::Queryable(5)));
     let refused = fixed
-        .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
+        .declare_entity(&long, KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert!(matches!(refused.callback, TakenRow::Token));
@@ -10024,7 +10024,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .interest()
         .is_none());
     let token = tables
-        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
     assert_eq!(token.id, 3);
 
@@ -10035,7 +10035,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .unwrap_err();
     assert!(matches!(refused.callback, TakenRow::WriteFilter));
     let token = fixed
-        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
     assert_eq!(token.id, 1, "given back");
 }
@@ -10511,7 +10511,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     let rows = small_rows();
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     let refused = tables
-        .declare_entity("t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("t", KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Token));
@@ -10839,7 +10839,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
     {
         use crate::declare::local_token::HeldTokens;
         let token = tables
-            .declare_entity_on("t", KeyForm::default(), EntityAsk::Token, only(1))
+            .declare_entity_on("t", KeyForm::default(), EntityAsk::token(), only(1))
             .unwrap();
         let tokens = |tables: &Tables, face| {
             let mut ids = Vec::new();
@@ -11634,4 +11634,76 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
         Some(true),
         "and opens when that answer does"
     );
+}
+
+/// An ask states its kind and the facts only that kind states, made where the kind is known; its
+/// callback is made into the row's by its kind's maker, the facts as they were, and a maker that
+/// refuses hands the ask back whole. Turned red by a constructor that states another kind or loses
+/// a fact, a cache mark on another kind, or a refusal that loses the callback.
+#[test]
+fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
+    type Ask = ListenerAsk<EntityCallback<u8, u16, (), u32>>;
+    let queryable = Ask::queryable(Locality::Remote, true, false, 7);
+    assert_eq!(queryable.kind(), ListenerKind::Queries);
+    assert_eq!(
+        (
+            queryable.origin(),
+            queryable.complete(),
+            queryable.history()
+        ),
+        (Locality::Remote, true, false)
+    );
+    let cache = queryable.history_cache();
+    assert!(cache.history(), "a queryable is marked a history cache's");
+    let subscriber = Ask::subscriber(Locality::SessionLocal, 3).history_cache();
+    assert_eq!(
+        (subscriber.kind(), subscriber.origin(), subscriber.history()),
+        (ListenerKind::Samples, Locality::SessionLocal, false),
+        "another kind is no cache's"
+    );
+    let tokens = Ask::liveliness_subscriber(true, 5);
+    assert_eq!(
+        (tokens.kind(), tokens.origin(), tokens.history()),
+        (ListenerKind::Tokens, Locality::Any, true)
+    );
+    let token = Ask::token(());
+    assert_eq!(
+        (token.kind(), token.origin()),
+        (ListenerKind::Token, Locality::Any)
+    );
+
+    let Ok(made) = cache.try_make(
+        'w',
+        |w, s| -> Result<u8, (char, u8)> { Err((w, s)) },
+        |w, l| -> Result<u16, (char, u16)> { Err((w, l)) },
+        |w, t| -> Result<(), (char, ())> { Err((w, t)) },
+        |_w, q| -> Result<u64, (char, u32)> { Ok(u64::from(q) + 1) },
+    ) else {
+        panic!("the queryable's maker makes it");
+    };
+    assert_eq!(
+        (made.kind(), made.complete(), made.history()),
+        (ListenerKind::Queries, true, true),
+        "the facts as they were"
+    );
+    assert!(matches!(made.into_callback(), EntityCallback::Queries(8)));
+
+    let Err((with, refused)) = subscriber.try_make(
+        'w',
+        |w, s| -> Result<u8, (char, u8)> { Err((w, s)) },
+        |_w, l| -> Result<u16, (char, u16)> { Ok(l) },
+        |_w, t| -> Result<(), (char, ())> { Ok(t) },
+        |_w, q| -> Result<u32, (char, u32)> { Ok(q) },
+    ) else {
+        panic!("the subscriber's maker refuses it");
+    };
+    assert_eq!(with, 'w', "what the maker was handed comes back");
+    assert_eq!(
+        (refused.kind(), refused.origin()),
+        (ListenerKind::Samples, Locality::SessionLocal)
+    );
+    assert!(matches!(
+        refused.into_callback(),
+        EntityCallback::Samples(3)
+    ));
 }

@@ -37,15 +37,15 @@ fn declare<L: CoopLinks + 'static>(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |query, row, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                QueryableSink::shared(move |query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     answer(&engine, query, row);
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
 }
@@ -119,14 +119,14 @@ fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
                     keyexpr,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Remote,
-                        sink: QueryableSink::shared(move |_query, _row, queryable| {
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        QueryableSink::shared(move |_query, _row, queryable| {
                             calls.lock().unwrap().push((name, queryable));
                         }),
-                    },
+                    ),
                 )
                 .expect("the engine has queryables in this build")
                 .id;

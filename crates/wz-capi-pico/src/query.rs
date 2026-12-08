@@ -1505,12 +1505,12 @@ unsafe fn queryable_order(
     };
     // SAFETY: the caller's: null or a queryable's options.
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
-    wz_capi_port::EntityOrder::Queryable {
-        complete,
-        history: false,
+    wz_capi_port::EntityOrder::queryable(
         allowed_origin,
-        sink: queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
-    }
+        complete,
+        false,
+        queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
+    )
 }
 
 /// What a queryable's options ask for: whether it answers completely, and whose queries it
@@ -1606,12 +1606,12 @@ impl PlainQueryable {
             keyexpr,
             existing,
             None,
-            wz_capi_port::EntityOrder::Queryable {
+            wz_capi_port::EntityOrder::queryable(
+                crate::locality::default_locality!("local-queryable"),
                 complete,
                 history,
-                allowed_origin: crate::locality::default_locality!("local-queryable"),
                 sink,
-            },
+            ),
             links,
         )?
         .id;
@@ -1722,11 +1722,7 @@ unsafe fn history_queryable_order(
     then: Option<wz_capi_port::LetGo>,
 ) -> crate::session::Order {
     // SAFETY: the caller's, which are `queryable_order`'s.
-    let mut order = unsafe { queryable_order(callback, options, engine, then) };
-    if let wz_capi_port::EntityOrder::Queryable { history, .. } = &mut order {
-        *history = true;
-    }
-    order
+    unsafe { queryable_order(callback, options, engine, then) }.history_cache()
 }
 
 /// The row of the door a history cache's queryable is declared by.
