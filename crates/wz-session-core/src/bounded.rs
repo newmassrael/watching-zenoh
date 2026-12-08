@@ -2737,6 +2737,15 @@ impl LayoutRefused {
             Self::PastRoom => "a description's writes fit their room",
         }
     }
+
+    /// What `folded` was refused for, empty where it was not: the message of the constant
+    /// assertion a `const` that folds a description fails the build with.
+    pub const fn of<T>(folded: &Result<T, Self>) -> &'static str {
+        match folded {
+            Ok(_) => "",
+            Err(refused) => refused.reason(),
+        }
+    }
 }
 
 /// The bytes the walk of `lines` at each line's bound takes ([`write_laid_out`]): what a build
@@ -2848,6 +2857,13 @@ pub struct LaidLines<const L: usize> {
 }
 
 impl<const L: usize> LaidLines<L> {
+    /// No writes: what a `const` whose fold the build refused holds while its assertion fails the
+    /// build.
+    pub const EMPTY: Self = Self {
+        lines: [LaidLine::EMPTY; L],
+        len: 0,
+    };
+
     /// The writes `lines` fold to. Refused where the fold refuses, and at more than `L` lines;
     /// the `const` of a build turns a refusal into a failed build.
     pub const fn of(lines: &[SeqPlace]) -> Result<Self, LayoutRefused> {
@@ -6723,6 +6739,19 @@ mod tests {
             fold_laid_out(&SPANNED_SET, &mut more),
             Err(LayoutRefused::PastRoom)
         );
+    }
+
+    /// A refused fold names its reason to the assertion that fails the build, a fold that was not
+    /// refused names none, and the writes a refused `const` holds meanwhile are none. Turned red by
+    /// a message of a fold that was not refused, or writes held for a refused one.
+    #[test]
+    fn a_refused_fold_names_its_reason_and_holds_no_writes() {
+        assert_eq!(
+            LayoutRefused::of(&LaidLines::<2>::of(&SPANNED_SET)),
+            LayoutRefused::PastRoom.reason()
+        );
+        assert_eq!(LayoutRefused::of(&laid_out_bytes(&SPANNED_SET)), "");
+        assert!(LaidLines::<4>::EMPTY.as_slice().is_empty());
     }
 
     /// A region's set holds no table's own sequence, so a description with one is no region's:

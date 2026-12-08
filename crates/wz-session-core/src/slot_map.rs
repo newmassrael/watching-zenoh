@@ -1256,7 +1256,7 @@ pub const HEAP_TABLES_REFUSED: bool = cfg!(feature = "heap-tables-refused");
 
 /// The rows' column of a table of the growable policy in a build that refuses one
 /// (`heap-tables-refused`, which the final build of a C library on the cooperative engine names):
-/// a type no value has. Its one way to be made is a constant whose evaluation fails, so a build
+/// a column of no room. Its one way to be made is a constant whose assertion fails, so a build
 /// that makes such a table is refused by the compiler, not by a call at run time:
 ///
 /// ```compile_fail
@@ -1275,15 +1275,19 @@ pub const HEAP_TABLES_REFUSED: bool = cfg!(feature = "heap-tables-refused");
 /// assert!(table.is_empty());
 /// ```
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
-pub struct HeapRowsRefused<T>(core::convert::Infallible, PhantomData<fn() -> T>);
+pub struct HeapRowsRefused<T>(PhantomData<fn() -> T>);
 
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
 impl<T> HeapRowsRefused<T> {
     /// The column of a table this build refuses: its evaluation fails where a table is made.
-    const MADE: Self = panic!(
-        "a table of the growable policy (`bounded::Heap`) is refused by this build \
-         (`wz-session-core/heap-tables-refused`)"
-    );
+    const MADE: Self = {
+        assert!(
+            !HEAP_TABLES_REFUSED,
+            "a table of the growable policy (`bounded::Heap`) is refused by this build \
+             (`wz-session-core/heap-tables-refused`)"
+        );
+        Self(PhantomData)
+    };
 }
 
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
@@ -1293,23 +1297,23 @@ impl<T> RowColumn<T> for HeapRowsRefused<T> {
     }
 
     fn has_room(&self) -> bool {
-        match self.0 {}
+        false
     }
 
     fn room_for_one(&mut self) -> bool {
-        match self.0 {}
+        false
     }
 
-    fn push(&mut self, _: T) -> Result<(), CapacityFull<T>> {
-        match self.0 {}
+    fn push(&mut self, value: T) -> Result<(), CapacityFull<T>> {
+        Err(CapacityFull(value))
     }
 
     fn rows_at(&self) -> RowsAt {
-        match self.0 {}
+        RowsAt::flat(NonNull::dangling())
     }
 
     fn rows_at_mut(&mut self) -> RowsAt {
-        match self.0 {}
+        RowsAt::flat(NonNull::dangling())
     }
 }
 
