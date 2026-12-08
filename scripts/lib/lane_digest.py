@@ -2077,7 +2077,8 @@ class _CommandLine:
             if isinstance(p, ast.Compare) or isinstance(p, ast.FormattedValue):
                 return True
             if isinstance(p, ast.UnaryOp):
-                return isinstance(p.op, ast.Not)
+                # `not` is the one that takes a list; any other raises.
+                return True
             if isinstance(p, (ast.If, ast.While, ast.IfExp)):
                 return p.test is e
             if isinstance(p, ast.Attribute):
