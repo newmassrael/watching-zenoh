@@ -9018,10 +9018,10 @@ layer_c1ay_cargo_test_router_hat() {
     # 358 -> 374: the router and its tests are `wz-router-core`'s (`router`), run with the router
     # features this engine's set turns on; printed by this command on a build host. Before the move
     # the engine's command printed 380, 22 more than this guard held; the six it no longer selects
-    # are the engine's adapter's (`C1AY router_forward engine 6`).
+    # are the engine's adapter's (`C1AY router_forward engine 8`).
     # +1 on every router_forward guard below (the frozen scenes aside), counted from the source: the
     # ungated test that a held message its session refuses releases the face it gated.
-    _runci_guarded_test "C1AY router_forward 375" 375 \
+    _runci_guarded_test "C1AY router_forward 395" 395 \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # The c2 integration: 315 -> 329. MEASURED on pc2 on this exact command.
     # 2026-11-18 -- 329 -> 335, printed on pc2 (the six of the first guard's note).
@@ -9033,17 +9033,16 @@ layer_c1ay_cargo_test_router_hat() {
     # 366 -> 363: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 363 -> 379: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward qos 380" 380 \
+    _runci_guarded_test "C1AY router_forward qos 400" 400 \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,transport-qos --lib router_forward --quiet || return 1
     # The router's counts (`counter`): four UNGATED witnesses of the atomic count (it rises by one,
     # by n and to a peak; many threads lose none; a peak taken from many threads is the greatest
     # offered) and of the gauge (added to and subtracted from many threads, it returns to where it
-    # started). The leg builds `routing-router-hat`: `routing-peer` alone is no longer a
-    # configuration of the runtime crate that stands by itself, since the peer node is the
-    # region-hat forwarder (item 751 step 7).
+    # started). The type lives in the session core, below the router and the route memo that
+    # count with it, so the leg is that crate's, in no form a feature of it names.
     # PRINTED by its own command: 4.
     _runci_guarded_test "C1AY counter 4" 4 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat --lib counter:: --quiet || return 1
+        cargo test -p wz-session-core --lib counter:: --quiet || return 1
     # The router's uncongested data path in heap allocations and bytes a forward
     # (docs/router-task-per-face.md, Step 6): the same number on every host and in
     # debug and release, so it is a per-commit gate where a wall clock is not. A change that
@@ -9080,7 +9079,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 390 -> 387: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 387 -> 403: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward mcast-faces 404" 404 \
+    _runci_guarded_test "C1AY router_forward mcast-faces 424" 424 \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,router-multicast-faces,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2346 — 140 -> 141, and ONLY this arm moves: the added test is
     # `#[cfg(feature = "access-acl")]`, so the five sibling resolutions that do
@@ -9116,7 +9115,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 368 -> 365: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 365 -> 381: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward 382" 382 \
+    _runci_guarded_test "C1AY router_forward 402" 402 \
         cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2348 — a NEW arm, and it exists because without it this round's central
     # tests would have been compiled out while the lane stayed green. The router
@@ -9147,7 +9146,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 371 -> 368: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 368 -> 384: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward hotreload 385" 385 \
+    _runci_guarded_test "C1AY router_forward hotreload 405" 405 \
         cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interceptor-hotreload,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R311y464 — 171 -> 173: y463 added token_current_future_interest_replies_with_a
     # _client_token and token_current_future_interest_matches_a_wildcard_target, both
@@ -9179,7 +9178,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 423 -> 420: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 420 -> 436: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward 437" 437 \
+    _runci_guarded_test "C1AY router_forward 459" 459 \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2415 — 146 -> 140. NOT this round's tests: `d7cd078f` re-gated the mcast
     # egress plane from `transport-multicast` onto `router-multicast-faces`, so six
@@ -9200,7 +9199,7 @@ layer_c1ay_cargo_test_router_hat() {
     # What stayed with the engine when the router moved: its adapter's tests (`router_engine`) and
     # the two fan-out tests over its write queue (`fanout_io_tests`, `transport-batching`, a
     # default). Printed by this command on a build host.
-    _runci_guarded_test "C1AY router_forward engine 6" 6 \
+    _runci_guarded_test "C1AY router_forward engine 8" 8 \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib router_forward --quiet || return 1
     # R2636 — 143 -> 144, and ONLY this arm of the seven moves. The added test
     # renders the router's `sessions[]` table and is `#[cfg(feature =
@@ -9226,7 +9225,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 366 -> 363: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 363 -> 379: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward linkstate 380" 380 \
+    _runci_guarded_test "C1AY router_forward linkstate 402" 402 \
         cargo test -p wz-router-core --features router,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # Item 751 step 7c — the peer node's FROZEN scenes (`router_forward/peer_scenes/*.txt`,
     # `peer_differential_tests::frozen`). A transcript names the lines of every plane the
@@ -9258,7 +9257,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 375 -> 372: the router's three tests over this engine's real write queue are in `writer_queue::router_egress_tests`, which this filter does not select.
     # 372 -> 388: moved with the router as the first arm's count, printed by this command on a
     # build host.
-    _runci_guarded_test "C1AY router_forward interest broker 389" 389 \
+    _runci_guarded_test "C1AY router_forward interest broker 409" 409 \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interest-pending-gc,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     _runci_guarded_test "C1AY peer scenes frozen 2" 2 \
         cargo test -p wz-router-core --features router,adminspace-introspection-handlers,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward::peer_differential_tests::frozen --quiet || return 1
