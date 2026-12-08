@@ -399,8 +399,14 @@ impl SinkRelease {
 /// The session is handed as a [`TokioQueryHolder`] rather than a `TokioSession` because a
 /// group face's session is a multicast one, and a query that came over the group escapes on
 /// the group (open-debt item 913).
+///
+/// The factory is handed the id the session declared the queryable under with each holder, so
+/// every callback it mints names the queryable by the one id its declaration carries.
 pub type QueryableSink = Arc<
-    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
+    dyn Fn(
+            &TokioQueryHolder,
+            QblId,
+        ) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
         + Send
         + Sync,
 >;
@@ -8950,7 +8956,7 @@ impl SharedSession {
         // plane's session, and a query a face delivers is answered on that face's link and held
         // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
         let row = match guard.local_face.as_ref().map(|plane| {
-            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
+            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()), id);
             plane.session.register_queryable_row(
                 keyexpr.as_str(),
                 options().with_links(RowLinks::of(links)),
@@ -9809,7 +9815,7 @@ mod matching_aggregate_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
             },
         )
         .expect("a session with ids left declares");
@@ -10003,7 +10009,7 @@ mod matching_aggregate_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
                 },
             )
             .is_err(),
@@ -14301,7 +14307,7 @@ mod sink_release_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
                 },
             )
             .expect("an open session declares")
@@ -14431,7 +14437,7 @@ mod sink_release_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _| {
+                sink: wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
                         wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
@@ -15223,7 +15229,7 @@ mod send_deferral_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_, _| {}),
+                sink: QueryableSink::shared(|_, _, _queryable| {}),
             },
             2 => EntityOrder::Token,
             _ => EntityOrder::LivelinessSubscriber {
@@ -15757,7 +15763,7 @@ mod plane_half_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
             },
         )
         .expect("the id space has room")

@@ -559,7 +559,7 @@ impl CoopSession {
         type Held = wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>;
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
@@ -874,7 +874,6 @@ impl CoopSession {
             notifier,
             keeps,
             zid,
-            eid,
             #[cfg(feature = "unstable")]
             timestamps,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -902,7 +901,6 @@ impl CoopSession {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]

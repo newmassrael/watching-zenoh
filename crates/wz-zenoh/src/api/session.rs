@@ -229,8 +229,6 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) keeps: Arc<dyn Send + Sync>,
     /// The id of the session, which the replies say they come from.
     pub(crate) zid: ZenohId,
-    /// The entity id of the queryable, which the replies say they come from.
-    pub(crate) eid: Id,
     /// What records on the timestamp stack of a query it receives and of the replies it sends.
     #[cfg(feature = "unstable")]
     pub(crate) timestamps: Arc<TimestampSource>,
@@ -1245,13 +1243,14 @@ impl Engine {
                 // held weakly, as the queryable lives in it.
                 let engine = state.shared.as_engine();
                 let answering = Arc::downgrade(&engine);
-                let sink = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-                    if let Some(engine) = answering.upgrade() {
-                        let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
-                            handler(view, out);
-                        });
-                    }
-                });
+                let sink =
+                    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, _queryable| {
+                        if let Some(engine) = answering.upgrade() {
+                            let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
+                                handler(view, out);
+                            });
+                        }
+                    });
                 let _ = engine.declare_entity_on_wire(
                     key,
                     port_glue::wire_key_of(0, None),
@@ -1544,7 +1543,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1552,6 +1550,7 @@ impl Engine {
                     ..
                 } = queryable;
                 RouterEngine::refuse_links(links)?;
+                let eid = router.entity_id()?;
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
@@ -1567,7 +1566,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1575,7 +1573,7 @@ impl Engine {
                 );
                 // The node hands each query to the one sink with the row of its call, which the
                 // sink keeps the query by.
-                let handler = router.node.query_handler(sink);
+                let handler = router.node.query_handler(sink, eid);
                 let id = router.node.forwarder().host_queryable_from(
                     key,
                     complete,
@@ -1599,7 +1597,6 @@ impl Engine {
                     notifier,
                     keeps,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1632,7 +1629,6 @@ impl Engine {
                                 callback,
                                 notifier,
                                 zid,
-                                eid,
                                 #[cfg(feature = "unstable")]
                                 timestamps,
                                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -3410,9 +3406,9 @@ pub(crate) struct SessionInner {
     subscriptions: std::sync::Mutex<Vec<Id>>,
     /// The publishers declared on the session and not undeclared, which a close lets go of.
     publishers: std::sync::Mutex<Vec<Id>>,
-    /// The queryables declared on the session and not undeclared, the entity id of each beside the
-    /// engine's id for it, which a close lets go of.
-    queryables: std::sync::Mutex<Vec<(Id, Id)>>,
+    /// The queryables declared on the session and not undeclared, by the one id the engine
+    /// declared each under, which a close lets go of.
+    queryables: std::sync::Mutex<Vec<Id>>,
     /// The queriers declared on the session and not undeclared, which a close lets go of, each
     /// with the queries it has asked that may still be under way.
     queriers: std::sync::Mutex<Vec<QuerierEntry>>,
@@ -3872,7 +3868,7 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<(Id, Id)>> {
+    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
         self.queryables
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3881,8 +3877,8 @@ impl SessionInner {
     /// Undeclare every queryable that is left: those of a session that has closed.
     fn release_queryables(&self) {
         let left = std::mem::take(&mut *self.queryables());
-        for (_, engine_id) in left {
-            self.engine.undeclare_queryable(engine_id);
+        for id in left {
+            self.engine.undeclare_queryable(id);
         }
     }
 
@@ -3999,11 +3995,11 @@ impl SessionInner {
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
-        let eid = self
-            .engine
-            .next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a queryable"))?;
-        let engine_id = self.engine.declare_queryable(QueryableDeclaration {
+        // The engine numbers the queryable, and that one id is what the wire declares, what the
+        // API names it by and what its replies say they come from, as upstream's session takes
+        // one `runtime.next_id()` for all three (`zenoh/src/api/session.rs` @
+        // `let qable_state = Arc::new(QueryableState {`).
+        let id = self.engine.declare_queryable(QueryableDeclaration {
             key: key_expr.as_str(),
             scope: wire.scope,
             suffix,
@@ -4016,19 +4012,18 @@ impl SessionInner {
             // records it, whoever else holds the key.
             keeps: Arc::new(key_expr.clone().into_owned()),
             zid: self.zid,
-            eid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.clone(),
         })?;
-        self.queryables().push((eid, engine_id));
+        self.queryables().push(id);
         // A close that ran between the check and the record has not seen this queryable.
         if self.is_closed() {
             self.release_queryables();
             return Err(SessionClosedError.into());
         }
-        Ok(eid)
+        Ok(id)
     }
 
     /// Undeclare every subscription that is left: those of a session that has closed.
@@ -4931,14 +4926,14 @@ impl WeakSession {
         if self.0.is_closed() {
             return Ok(());
         }
-        let engine_id = {
+        let held = {
             let mut queryables = self.0.queryables();
-            let position = queryables.iter().position(|(id, _)| *id == qid);
-            position.map(|at| queryables.remove(at).1)
+            let position = queryables.iter().position(|id| *id == qid);
+            position.map(|at| queryables.remove(at))
         };
-        match engine_id {
-            Some(engine_id) => {
-                self.0.engine.undeclare_queryable(engine_id);
+        match held {
+            Some(id) => {
+                self.0.engine.undeclare_queryable(id);
                 Ok(())
             }
             None => Err(zerror!("Unable to find queryable").into()),

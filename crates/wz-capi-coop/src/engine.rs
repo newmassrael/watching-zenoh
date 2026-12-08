@@ -8149,6 +8149,11 @@ pub(crate) trait RowShown {
     /// The row is retired where it lies, under the session's lock, and leaves its slot after.
     #[inline]
     fn retired(&self) {}
+
+    /// The tables numbered the row's entity `id`, before the row is written
+    /// (`RowCallback::numbered`): kept by what shows a queryable's callback its id.
+    #[inline]
+    fn numbered(&mut self, _id: wz_session_core::wire_id::EntityId) {}
 }
 
 impl RowShown for () {}
@@ -8187,6 +8192,11 @@ impl<S, A: RowShown, K> RowCallback for LatchedRow<S, A, K> {
     #[inline]
     fn running(&self) -> bool {
         RowLatch::running(&self.latch)
+    }
+
+    #[inline]
+    fn numbered(&mut self, id: wz_session_core::wire_id::EntityId) {
+        self.shown.numbered(id);
     }
 }
 

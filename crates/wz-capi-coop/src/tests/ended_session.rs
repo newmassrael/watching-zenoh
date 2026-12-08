@@ -150,7 +150,9 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
+                move |_query: &QueryRef<'_>,
+                      _row: wz_capi_port::QueryRow,
+                      _queryable: wz_capi_port::QblId| {
                     let _held = &guard;
                 },
             ),
@@ -402,10 +404,12 @@ fn keeping(
             history: false,
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
-                let engine = reach.upgrade().expect("the session answering its query");
-                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
-            }),
+            sink: QueryableSink::shared(
+                move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                    let engine = reach.upgrade().expect("the session answering its query");
+                    *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+                },
+            ),
         },
     );
     kept

@@ -4233,8 +4233,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     fn write_listener(
         self,
         id: EntityId,
-        callback: SubscriberCallback<F>,
+        mut callback: SubscriberCallback<F>,
     ) -> Declared<kind::Subscriber> {
+        callback.numbered(id);
         let Self {
             place,
             facts,

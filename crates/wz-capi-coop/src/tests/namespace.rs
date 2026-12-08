@@ -187,7 +187,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |query, row| {
+                    sink: QueryableSink::shared(move |query, row, _queryable| {
                         let key = query.keyexpr;
                         into.lock().unwrap().push(key.to_owned());
                         let engine = session.upgrade().expect("the session answering its query");

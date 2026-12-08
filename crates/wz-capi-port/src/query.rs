@@ -31,7 +31,9 @@ pub use wz_session_core::query_sink::{QueryRow, CALL_ROWS};
 
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the
 /// queryable's row and called through a shared borrow with the query and its row, by which the
-/// callback answers it and keeps it ([`QueryRow`]). Called from any thread and at any depth, as
+/// callback answers it and keeps it ([`QueryRow`]), and the id the queryable was declared under,
+/// which a Rust program's replies name; a C program's closure is called as its ABI calls it, with
+/// no id. Called from any thread and at any depth, as
 /// a subscriber's callback is ([`crate::SubscriberSink`]), and let go of once, after its last
 /// call: its drop is the program's.
 pub enum QueryableSink {
@@ -46,7 +48,7 @@ pub enum QueryableSink {
 }
 
 /// A Rust program's queryable callback, as [`QueryableSink::Shared`] shares it.
-pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, QueryRow) + Send + Sync;
+pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, QueryRow, QblId) + Send + Sync;
 
 /// The function a C program's queryable closure is called through ([`QueryableSink::Raw`]).
 pub type RawQueryFn =
@@ -165,13 +167,15 @@ impl QueryableSink {
         }))
     }
 
-    /// A Rust program's closure, shared.
-    pub fn shared(call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static) -> Self {
+    /// A Rust program's closure, shared: called with the query, its row and the id of the
+    /// queryable it is handed to.
+    pub fn shared(call: impl Fn(&QueryRef<'_>, QueryRow, QblId) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
-    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by.
-    pub fn call(&self, query: &QueryRef<'_>, row: QueryRow) {
+    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by, and
+    /// `queryable`, the id the queryable was declared under.
+    pub fn call(&self, query: &QueryRef<'_>, row: QueryRow, queryable: QblId) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },
@@ -179,15 +183,15 @@ impl QueryableSink {
             Self::C(c) => unsafe {
                 (c.plain.marshal)(c.plain.call, c.plain.context, &c.session, query, row)
             },
-            Self::Shared(call) => call(query, row),
+            Self::Shared(call) => call(query, row, queryable),
         }
     }
 }
 
 impl wz_session_core::callbacks::QueryableCallback for QueryableSink {
     #[inline]
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
-        self.call(query, row);
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow, queryable: QblId) {
+        self.call(query, row, queryable);
     }
 }
 
@@ -782,9 +786,9 @@ mod tests {
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the sink, and its counters may be touched from anywhere.
         let sink = unsafe { QueryableSink::raw(count_call, context, Some(count_drop)) };
-        sink.call(&QUERY, row(1));
-        sink.call(&QUERY, row(2));
-        sink.call(&QUERY, row(4));
+        sink.call(&QUERY, row(1), 7);
+        sink.call(&QUERY, row(2), 7);
+        sink.call(&QUERY, row(4), 7);
         assert_eq!(counts.calls.load(Ordering::SeqCst), 3);
         assert_eq!(counts.generations.load(Ordering::SeqCst), 7);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "held, not dropped");
@@ -840,8 +844,8 @@ mod tests {
                 None,
             )
         };
-        sink.call(&QUERY, row(1));
-        sink.call(&QUERY, row(2));
+        sink.call(&QUERY, row(1), 7);
+        sink.call(&QUERY, row(2), 7);
         assert_eq!(counts.calls.load(Ordering::SeqCst), 2);
         assert_eq!(counts.generations.load(Ordering::SeqCst), 3);
         assert_eq!(
@@ -1087,21 +1091,26 @@ mod tests {
         );
     }
 
-    /// A Rust program's closure is called with the query and the row it is handed.
+    /// A Rust program's closure is called with the query, the row it is handed and the id of the
+    /// queryable it is handed to. Turned red by a call that drops the id or hands another.
     #[test]
-    fn a_shared_row_sink_reads_the_row_it_is_handed() {
+    fn a_shared_row_sink_reads_the_row_and_the_queryable_it_is_handed() {
         let generations = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&generations);
-        let sink = QueryableSink::shared(move |query, row| {
+        let ids = Arc::new(AtomicUsize::new(0));
+        let ids_seen = Arc::clone(&ids);
+        let sink = QueryableSink::shared(move |query, row, queryable| {
             assert_eq!(query.rid, row.rid);
             seen.fetch_add(
                 usize::try_from(row.generation).unwrap_or(usize::MAX),
                 Ordering::SeqCst,
             );
+            ids_seen.fetch_add(queryable as usize, Ordering::SeqCst);
         });
-        sink.call(&QUERY, row(1));
-        sink.call(&QUERY, row(2));
+        sink.call(&QUERY, row(1), 7);
+        sink.call(&QUERY, row(2), 9);
         assert_eq!(generations.load(Ordering::SeqCst), 3);
+        assert_eq!(ids.load(Ordering::SeqCst), 16, "each call's queryable");
     }
 
     /// The shared forms of a queryable's and a get's callbacks let their closure go with the
@@ -1113,7 +1122,7 @@ mod tests {
     fn every_form_of_a_callback_lets_its_parts_go_once_with_the_sink() {
         let held = Arc::new(());
         let kept = Arc::clone(&held);
-        let queryable = QueryableSink::shared(move |_query, _row| {
+        let queryable = QueryableSink::shared(move |_query, _row, _queryable| {
             let _ = &kept;
         });
         let kept = Arc::clone(&held);

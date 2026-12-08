@@ -3752,8 +3752,8 @@ mod tests {
             generation: 1,
             rid: 7,
         };
-        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
-        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(ROW_CONTEXT.load(Ordering::SeqCst), 0x5a);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
@@ -3813,7 +3813,7 @@ mod tests {
         drop(marshal);
         let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
         let sink = queryable_sink(closure, no_session(), None);
-        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row);
+        wz_session_core::callbacks::QueryableCallback::ask(&sink, &view.record(), row, 0);
         assert_eq!(
             CLONED.load(Ordering::SeqCst),
             Z_ERR_SESSION_CLOSED,

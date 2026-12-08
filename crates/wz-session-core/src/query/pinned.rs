@@ -380,6 +380,91 @@ mod tests {
         type Published<Row> = crate::session_tables::Unpublished;
     }
 
+    /// A queryable's callback that keeps the id its tables numbered its row by.
+    struct Told(crate::wire_id::EntityId);
+
+    impl crate::row_callback::RowCallback for Told {
+        type Call = core::convert::Infallible;
+        const READS_ROW_IN_PLACE: bool = false;
+        fn begin(&self) -> Option<core::convert::Infallible> {
+            None
+        }
+        unsafe fn end(call: core::convert::Infallible) -> bool {
+            match call {}
+        }
+        fn retire(&self) -> bool {
+            true
+        }
+        fn numbered(&mut self, id: crate::wire_id::EntityId) {
+            self.0 = id;
+        }
+    }
+
+    /// Tables of queryables told their ids and no other kind with a callback.
+    enum ToldRows {}
+
+    impl crate::session_tables::RowCallbacks for ToldRows {
+        type Subscriber = ();
+        type Queryable = Told;
+        type LivelinessSubscriber = ();
+        type Matching = ();
+        type Reply = ();
+        type QueryablePresence = crate::session_tables::Present;
+        type LivelinessPresence = crate::session_tables::Absent;
+        type FilterPresence = crate::session_tables::Absent;
+        type GetPresence = crate::session_tables::Absent;
+        type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
+    }
+
+    /// The callback of each queryable a query's pin takes holds the id its declaration returned,
+    /// told before its row was written: the one id a call hands the program, as upstream's
+    /// dispatch hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
+    /// The queryable reached is the second declared, so an id counted from zero or from the first
+    /// is not it. Turned red by a row written with no word to its callback (`write_listener` in
+    /// `session_tables`).
+    #[test]
+    fn a_pinned_queryables_callback_holds_the_id_its_declaration_returned() {
+        use crate::bounded::{BoundedVec, Static};
+        use crate::locality::Locality;
+        use crate::session_tables::{KeyForm, PinReach, SessionTables};
+        let (request, peer, _) = fixture();
+        let mut own = HashMap::new();
+        own.insert(7, String::from("q/a"));
+        let mut tables = SessionTables::<ToldRows>::new();
+        let mut declare = |key: &str| {
+            tables
+                .declare_queryable(key, Locality::Any, false, KeyForm::default(), Told(0))
+                .ok()
+                .expect("the tables have room for two queryables")
+                .id
+        };
+        let passed = declare("q/b");
+        let reached = declare("q/a");
+        assert_ne!(passed, reached);
+        let mut room = QueryRoom::default();
+        let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+        let mut query = QueryPeer::default()
+            .pin_request(
+                &request,
+                MappingSpaces::with_own(&peer, &own),
+                &mut room,
+                &mut finals.of_link(1, 0),
+            )
+            .expect("an M=0 alias resolves in our space");
+        let mut told = BoundedVec::<u32, 2, Static>::new_static();
+        assert!(
+            tables.pin(PinReach::Query(&mut query), &mut told, |callback| {
+                callback.queries().map(|row| row.0)
+            })
+        );
+        assert_eq!(
+            told.iter().copied().collect::<alloc::vec::Vec<_>>(),
+            [reached],
+            "the reached queryable's callback holds its declared id"
+        );
+    }
+
     /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:
     /// with room for two calls of the three rows on its key it pins the first two and leaves the
     /// walk at the third, which the next pin begins with, a row declared since at a later place

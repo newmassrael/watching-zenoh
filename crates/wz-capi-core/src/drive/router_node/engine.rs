@@ -1079,12 +1079,14 @@ impl RouterState {
     }
 
     /// The handler the forwarder calls for each query of a queryable whose callback is `sink`:
-    /// the query is handed to it with the row of the call, and its replies by that row go into the
-    /// responder the forwarder lends the handler; a keep by it is held in the node's slab, through
-    /// the node held weakly, as the node holds the handler.
+    /// the query is handed to it with the row of the call and `queryable`, the id the program
+    /// names the queryable by, and its replies by that row go into the responder the forwarder
+    /// lends the handler; a keep by it is held in the node's slab, through the node held weakly, as
+    /// the node holds the handler.
     fn answering_handler(
         &self,
         sink: QueryableSink,
+        queryable: EntityId,
     ) -> impl FnMut(
         &wz_session_core::query_sink::QueryRef<'_>,
         &mut dyn wz_session_core::query_sink::ReplyOut,
@@ -1096,21 +1098,21 @@ impl RouterState {
               out: &mut dyn wz_session_core::query_sink::ReplyOut| {
             let keep = |view: &wz_session_core::query_sink::QueryRef<'_>| holder.keep_query(view);
             wz_capi_port::answering::answering(engine, query, out, &keep, |row| {
-                sink.call(query, row);
+                sink.call(query, row, queryable);
             });
         }
     }
 
     /// `Self::answering_handler`, for a host that marks no delivery of its own around the
     /// callbacks the node calls for it.
-    pub fn query_handler(&self, sink: QueryableSink) -> QueryHandler {
-        Box::new(self.answering_handler(sink))
+    pub fn query_handler(&self, sink: QueryableSink, queryable: EntityId) -> QueryHandler {
+        Box::new(self.answering_handler(sink, queryable))
     }
 
     /// [`Self::answering_handler`], each call run as one of the node's deliveries, as every
     /// callback the node calls for a program of the port is.
-    fn port_query_handler(&self, sink: QueryableSink) -> QueryHandler {
-        let mut handler = self.answering_handler(sink);
+    fn port_query_handler(&self, sink: QueryableSink, queryable: EntityId) -> QueryHandler {
+        let mut handler = self.answering_handler(sink, queryable);
         let deliveries = self.engine.deliveries;
         Box::new(
             move |query: &wz_session_core::query_sink::QueryRef<'_>,
@@ -1293,7 +1295,7 @@ impl RouterState {
             keyexpr,
             complete,
             allowed_origin,
-            self.port_query_handler(sink),
+            self.port_query_handler(sink, id),
         );
         // Named whole, as the node names every key: the text its record keeps, a buffer of its own
         // that stays where it is when the map moves the entry.
