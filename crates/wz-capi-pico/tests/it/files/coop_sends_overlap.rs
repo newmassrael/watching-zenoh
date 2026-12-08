@@ -8,7 +8,7 @@
 //! few bytes and now and then a batch's or more. On the listener every put fans out to every
 //! dialler's face while a get holds every face and a query's reply holds the face it came by; on a
 //! dialler the puts and the gets share its one face. With `shared-key-ids`, as the host library is built, a publisher's
-//! first put at a send epoch asks every face how it names the key under the take that decides the
+//! first put with no plan asks every face how it names the key under the take that decides the
 //! put, which holds no face's place and so may find one another thread holds. A panic of any
 //! thread ends the process across the C boundary. The run must show, besides finishing:
 //!

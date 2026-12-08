@@ -1006,16 +1006,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.config.whatami != WhatAmI::Client && self.policy.interest_answer()
     }
 
-    /// Whether the session tells its faces' peers itself what it declares, puts and asks: not once
-    /// the engine's router is made (`CoopEngine::route_faces`), which speaks for the session on
-    /// every face as its local face, so a face's peer is told one node's declarations under one
-    /// numbering. A build without the router always speaks for itself.
-    #[cfg(feature = "router")]
-    #[inline(always)]
-    pub(super) fn speaks_on_faces(&self) -> bool {
-        self.router_tick_us == u64::MAX
-    }
-
     /// How many declarations `session` holds, which is how many a replay owes.
     fn sequence_len(&self, session: &SessionState<FaceRec<C, L, Abi>, Abi>) -> usize {
         held_before(super::tables(&session.app), None)

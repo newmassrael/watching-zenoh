@@ -245,11 +245,60 @@ same bodies would be written twice. The tell's one form edits none of P1's or P2
 `engine/direct.rs`'s plan send, which neither names. T2-4 (`e2d-face-site-steps.md` 8.8) edits
 `wz-runtime-coop/src/faces.rs` alone and waits on none of these.
 
-Order, as read: T2-4, which nothing blocks; the change kept in one form, the plan's, sent by one
-body that reads the plan (`Told::delta` deleted, `Delta`'s send kept where no plan is built),
-which is the part of P6 the code still holds. It is not the CP-B1 row as written, so it waits on
-the coordinator's word. Last, L3 E1's rest, after P2 and P1 or inside P1, by the coordinator's
-word.
+Order, as the coordinator ruled on 2026-12-08: one lane holds the overlapping bodies, so P2, P1
+and L3 E1's rest go in that order in it (the write filter a kind of the relation, the key's holds
+counted once, `local_declares` by kind); then the change kept in one form, the plan's, sent by
+one body that reads the plan (`Told::delta` deleted, `Delta`'s send kept where no plan is built),
+in place of the CP-B1 row as written; T2-4 last. By bytes, the largest first.
+
+
+### 4d. P2 read to the line, and its build (2026-12-08)
+
+Read on the client's line reading at `d271cf3f1d` and on the api x64 PDB of section 4b. Where
+each part of a put's answer is decided today:
+
+| fact | where it is read | holder |
+|---|---|---|
+| the filter holds the put back | under the first leg's take (`decide_put`, `holds_back_in`), and with nothing taken for a put dropped behind a holder (`dropped_held_back`) | `FilterVerdicts`, published by every hold as it lets go (`Core::publish_verdicts`) |
+| a plain put is not plain here (addressed to a node, a bare put of a row with no way, a session-local subscriber that wants it) | under the first leg's take, per put | none: read off the row and the subscribers each time |
+| a bare put is sent from its plan | under the take, by the send epoch (`Core::send_epoch`: the links' generation, the peers' writes and the local subscribers' epoch, summed per put) against the row's epoch | the row (`WriteFilterRow::planned`) |
+
+Bodies: client `put_legs::{closure#0}` 3,260 (the leg with `decide_put` inlined), `put_on_links`
+1,251, `publish_verdicts` 1,072, `decide_alone` 1,021 (the take of its own, `decide_put` inlined
+again), `keep_plan` 255; api `put_on_faces` 7,912, `decide_put` 1,536, `publish_verdicts` 917,
+`put_on_links` 348, `decide_alone` 333.
+
+The build, one fact one holder:
+
+1. **The word is the put's way.** The published word of a filter's row (`FilterVerdicts`) keeps,
+   beside `HOLDS_BACK`, what makes a plain put not plain: `NODE` (the row is addressed to one
+   node), `NO_WAY` (the row keeps no plain way), `WANTED_HERE` (a subscriber of the session
+   matches the row's key under the `local_subscriber` policy, `Core::wanted_here`) and the way's
+   own destination (`WAY_LOCAL`) for a bare put; `FilterVerdicts::way` reads them for what the
+   put brings. The one walk that publishes the verdicts writes them whenever what they are read
+   off moved (`VerdictInputs`, which now holds the router's speaking for the session: the router's
+   case is written into the word). Keeping a filter's node moves them, as keeping its way did.
+2. **The put is answered before its legs.** `put_on_links` reads the word once, with nothing
+   taken (`CoopEngine::way_of`): held back or not plain is answered there, and no leg asks again.
+   A row the word names no more, and a closed session, are left to the take, which answers as
+   before. `decide_put` keeps the key, the plan and the facts the legs send; its `published` and
+   `first` parameters and its three first-leg checks go, with `dropped_held_back` and the dropped
+   legs' check. `Asked` stays as what the legs answer (the key a put went on, or its drop), and its
+   first leg alone plans the way.
+3. **A plan stands until what it stands on moves.** The walk forgets every row's plan when a hold
+   moved the links' generation, the peers' writes or the session's subscribers' epoch
+   (`PlanInputs`, compared once a hold as it lets go), so a plan is a flag of the row and the put
+   compares no epoch: `Core::send_epoch` and the row's epoch go. It holds because a put decides at
+   the start of its take, where the session is as the last hold left it, and keeps its plan under
+   that take (`CoopEngine::keep_plan`).
+
+Estimate: client -800 to -1,500 (the second inlined decision and the per-put epoch and checks,
+less the walk's new bits), api -500 to -1,200; read on the lane's landing. Tests: the word read
+back for each thing a put brings (`session_tables/tests.rs`, a row addressed to a node among
+them); a plan forgotten and planned again (the row's test); `tests/plain_put.rs`'s counts read
+again (a put held back takes the session no time, a bare put of a row with no way none, a plan
+stands across puts); a put a subscriber of the session wants answered `NotPlain` with nothing
+taken (`tests/local.rs`).
 
 
 ## 5. Order, and the first step

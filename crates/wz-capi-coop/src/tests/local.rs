@@ -292,7 +292,8 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 /// A write filter and a matching listener that count the session's own subscribers match
 /// once one is declared and no more once it is retracted, with no peer subscribing at all; the
 /// ones that do not count them match nothing, and a plain put that a subscriber of the session
-/// wants gives way to the general publish.
+/// wants gives way to the general publish, as its filter's word says with nothing taken. Turned
+/// red by a word that does not keep the session's own subscribers' want (`Core::wanted_here`).
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -365,10 +366,16 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
         engine.write_filter_active(blind_filter),
         "CONTROL: a filter that does not count it still suppresses"
     );
+    let takes = engine.takes.core.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         engine.put_plain_filtered(counting_filter, b"v", &params),
         FilteredPut::NotPlain,
         "a put the session's own subscriber wants is the general publish's"
+    );
+    assert_eq!(
+        engine.takes.core.load(std::sync::atomic::Ordering::SeqCst),
+        takes,
+        "its filter's word answers it, nothing taken"
     );
 
     engine.undeclare_entity(id);
