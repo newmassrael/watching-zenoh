@@ -556,15 +556,17 @@ Each commit names the debt it works toward; the repaying round closes the three 
    - **source paths.** Platform run 47740171324 (main bcdccde0ca), `package-windows` x64 single
      (job 146418678746) and x86 single (job 146418678830): `release/bin`, `release/lib`,
      `debug/bin`, `debug/lib` and `include` each "holds no path of a build and no internal name:
-     PASS". Platform run 47994178989 (main 88c2ab6ef5) builds and tests the x64 single package
-     green again (job 147233381186, step 4).
+     PASS". Platform run 47994178989 (main 88c2ab6ef5) reads the same five lines PASS for x64
+     single (job 147233381186, step 4) and for the pinning repository's package (job
+     147233381297).
    - **library name.** `package-windows-pinned-library` (the package of `pinned_pico`, built from
-     the fixture's crate) green on Platform runs 47725216179, 47735287512 and 47740171324: the
-     manifest, imports and exports, the DLL name both import libraries record, the layout pins,
-     every example and the no-heap ratchet, each under the fixture's names. Its two later reds were
-     not of the name: run 47779114505 failed the no-heap ratchet (`nostd-mt-subscriber`, an
-     allocation after open), run 47816658022 refused a core name in `examples/config_file.json5`,
-     which the package of wz's own name refused alike.
+     the fixture's crate) green on Platform runs 47725216179, 47735287512, 47740171324 and
+     47994178989 (main 88c2ab6ef5, job 147233381297): the manifest, imports and exports, the DLL
+     name both import libraries record, the layout pins, every example and the no-heap ratchet,
+     each under the fixture's names. Its two reds between the last two were not of the name: run
+     47779114505 failed the no-heap ratchet (`nostd-mt-subscriber`, an allocation after open),
+     run 47816658022 refused a core name in `examples/config_file.json5`, which the package of
+     wz's own name refused alike.
    - **pinning repository.** Layer C1pl green on nightly run 47775651872 (main e9e0533bc8, job
      146482178273): the fixture against wz's own library, PASS from the path pin and from the git
      source.
