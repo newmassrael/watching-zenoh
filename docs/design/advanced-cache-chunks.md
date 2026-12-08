@@ -78,11 +78,19 @@ pbuf pool.
   records.
   - Each reply's schema, payload and attachment are a chain's bytes, not one slice. So the reply
     path takes a gathered run of bytes (section 4).
-- **The subscriber's hold-back** lays a table of the same chunks over its own storage
-  (`ADVANCED_SUBSCRIBER_PENDING_BYTES`, or the span its host lends it) and keeps each source's
-  held samples as a chain of records in it (section 4, `advanced_subscriber/held.rs`). The
-  storage is the subscriber's alone: its share is reserved, and no room is shared with another
-  subscriber or a cache.
+- **The subscriber's hold-back** is a share of chunks (`ChunkShare`, `chunks.rs`) and keeps
+  each source's held samples as a chain of records in it (section 4,
+  `advanced_subscriber/held.rs`). Where the host lends a span, the share is that span's
+  whole table. Otherwise the declaration reserves `HOLD_BACK_CHUNKS`
+  (`ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole chunks) of the session's table whole, and
+  the undeclare releases them. A table with too few free is refused by name
+  (`HostError::HoldBackSpent`). A build with no table and no heap refuses the declaration.
+  - The share's chunks leave the parent's free list, and the parent counts them held. Only
+    the share hands them out, and only `ChunkTable::release` takes them back, so no cache and
+    no other subscriber reaches them. This is held by the type, not an assertion: a share is
+    neither `Clone` nor `Copy`.
+  - The session's plan counts the shares: the table is `ADVANCED_CACHE_BYTES` and
+    `HOLD_BACK_BYTES` for each of `MAX_ADVANCED_SUBSCRIBERS` (`SESSION_TABLE_BYTES`).
 
 ## 3. The block table's API (fixed by the heap lane, branch size-chunks-1207 at `a5b5e5987a`)
 
