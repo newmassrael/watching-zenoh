@@ -1397,6 +1397,15 @@ impl DeclKind {
         }
     }
 
+    /// Every plane whose declarations the tables of this build keep.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    const ALL: [DeclKind; 2 + cfg!(feature = "routing-token-tables") as usize] = [
+        DeclKind::Subscriber,
+        DeclKind::Queryable,
+        #[cfg(feature = "routing-token-tables")]
+        DeclKind::Token,
+    ];
+
     /// The plane as the admin space names it (`zext/limits/<plane>`).
     #[cfg(feature = "adminspace-router-linkstate")]
     fn admin_plane(self) -> wz_admin::adminspace::AdminTablePlane {
@@ -4565,7 +4574,12 @@ where
 pub struct RouterTableLimitsView<F: FaceIo, L: RouterEngine> {
     tables: Arc<TablesCell<F, L>>,
     refusals: Arc<TableRefusals>,
-    limits: wz_session_core::limits::SessionLimits,
+    /// Each declaration plane with the bound the node's limits state for its rows: all the view
+    /// reads of the limits, which are fixed once the router is built, so a handler that holds the
+    /// view does not carry the whole snapshot of them.
+    declarations: [(DeclKind, wz_session_core::limit_binding::Quota); DeclKind::ALL.len()],
+    /// The bound the node's limits state for its future interests.
+    interests: wz_session_core::limit_binding::Quota,
 }
 
 #[cfg(feature = "adminspace-router-linkstate")]
@@ -4578,17 +4592,12 @@ where
     pub fn planes(&self) -> Vec<wz_admin::adminspace::AdminTableLimit> {
         use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
         let tables = self.tables.read();
-        let declarations = [
-            DeclKind::Subscriber,
-            DeclKind::Queryable,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token,
-        ];
-        let mut planes: Vec<AdminTableLimit> = declarations
-            .into_iter()
-            .map(|plane| AdminTableLimit {
+        let mut planes: Vec<AdminTableLimit> = self
+            .declarations
+            .iter()
+            .map(|&(plane, limit)| AdminTableLimit {
                 plane: plane.admin_plane(),
-                limit: plane.limit_in(&self.limits).most(),
+                limit: limit.most(),
                 rows: tables.declarations_held(plane),
                 ids: Some(tables.mesh_ids.held(plane)),
                 refused: self.refusals.declarations.of(plane).get(),
@@ -4596,7 +4605,7 @@ where
             .collect();
         planes.push(AdminTableLimit {
             plane: AdminTablePlane::Interest,
-            limit: self.limits.router_max_interests().most(),
+            limit: self.interests.most(),
             rows: tables.future_interests_held(),
             ids: None,
             refused: self.refusals.interests.get(),
@@ -15891,7 +15900,8 @@ where
         RouterTableLimitsView {
             tables: Arc::clone(&self.fwd.tables),
             refusals: Arc::clone(&self.fwd.refusals),
-            limits: self.fwd.limits,
+            declarations: DeclKind::ALL.map(|plane| (plane, plane.limit_in(&self.fwd.limits))),
+            interests: self.fwd.limits.router_max_interests(),
         }
     }
 
