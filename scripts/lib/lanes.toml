@@ -104,6 +104,16 @@ reason = "it compiles with the Arm GNU Toolchain release SCE pins and runs vecto
 decl = ["sources/*/*.scxml", "deploy/codec_node.yaml", "deploy/c11/*.tsv"]
 
 [[lane]]
+id = "FM"
+fn = "layer_fm_formal_models"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "it runs the TLC release SCE pins, and Apalache's standard module, on the machine's java, which the key does not hold"
+# TLC reads the modules and configurations the manifests name, and SCE's standard modules.
+decl = ["docs/formal/**", "vendor/sce/docs/formal/*.tla", "vendor/sce/sce-build/src/formal/toolchain.json"]
+
+[[lane]]
 id = "C0"
 fn = "layer_c0_test_discipline"
 class = "E"

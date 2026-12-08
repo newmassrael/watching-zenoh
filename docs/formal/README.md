@@ -1,6 +1,6 @@
 # Formal models of wz: the promises are written here, and SCE's judge checks them once wz pins it
 
-Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since, and those of `WzApiService` and `WzApi` (section 8), which have not been run; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
+Status, 2026-12-08: every configuration the manifests declare is run with the TLC release SCE pins (1.7.4) by `scripts/lib/formal_models_gate.py`, Layer FM, once a night (nightly.yml, `formal-models`), and fails by its name where TLC's answer is not the one declared (section 6a); the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -34,7 +34,7 @@ promises those levels will be held to.
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
 | `WzApiService.tla` | 1, promise | wz's API promise: every clause of `PicoApiService` and DELIVERED, a reliable BLOCK sample reaching every subscriber known at its put before the next settle (`DeliveredBySettle`), which zenoh-pico does not keep; `RefinesPico` checks it is a promise of the preset's too |
 | `WzApi.tla` | 1, composition | One session of wz's C API whole: `EntityLifecycleService` (the life, at the grain of a call's begin and return on threads) and `WzApiService` (the data) joined at the calls they share; `RefinesData` and `RefinesLife` check every behaviour is one of each |
-| `WzApiService*.cfg`, `WzApi*.cfg` | bounded exploration | The samples run of `PicoApiService` under the settle, and its run without `TimelyLink`; two threads over a publisher and a subscriber, a get and a queryable, a token and two liveliness subscribers |
+| `WzApiService*.cfg`, `WzApi*.cfg` | bounded exploration | The samples run of `PicoApiService` under the settle, and its run without `TimelyLink`; two threads over a publisher and a subscriber, a get and a queryable, a token and a liveliness subscriber |
 | `api-trace/` | 5, a run of the code | `TraceWzApi.tla`, the trace validation of a run of the pico C ABI the `api-trace` door recorded against `WzApi`, its checker `scripts/lib/api_trace_check.py`, and the traces its selftest judges; its README says what is recorded, how a run is projected on each session, and what a trace cannot say |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01 |
@@ -532,6 +532,27 @@ in the same integration.
 5. **Not in this step:** `formal isolation` (a gate of the push's ranges) and `formal proofs`; wz has
    no proofs manifest.
 
+## 6a. Until the judge: every run, by Layer FM
+
+Until wz pins the judge, nothing ran these configurations after a change of a module: the runs
+were made by hand, and section 7's changes and section 8's models had not been run at all. Layer
+FM runs every configuration of every manifest here with the TLC release the judge pins
+(`scripts/lib/formal_models_gate.py`, its tools from `scripts/lib/formal_tools.py`, which
+`api_trace_check.py` takes too), once a night in the hosted job `formal-models` of
+`.github/workflows/nightly.yml`, and on any machine with java (`bash scripts/run-ci.sh --layer
+FM`). A run is held to its declaration by TLC's exit status and its own sentence: `holds` is exit
+0 and no error found, a violated invariant exit 12 naming it, a violated property exit 13 (a
+temporal property) or exit 12 naming it (its safety part). Any other answer, and a configuration
+or module that is missing, fails by the configuration's name.
+
+What only the judge checks is named by the gate and left to it: the state count a holding run
+records, the possibilities of a model and the runs that violate one, the runs of an incomplete
+mutant, Apalache's inductive and symbolic runs, and whether every module and configuration is
+declared. When wz pins a revision whose `sce-codegen formal models` runs these manifests,
+section 6's step 3 makes Layer FM call the judge in place of the gate, and the gate is deleted in
+that commit: debt `formal-models-gate-in-sce`, its condition the one asked of SCE on 2026-12-08
+(with `api-trace-checker-in-sce` of `api-trace/README.md`, section 6).
+
 ## 7. What the judge at 3fbffb5110d refuses of these manifests today
 
 Read by hand against `declared` in `sce-build/src/formal/models.rs` at that revision, not run.
@@ -584,8 +605,8 @@ by both, an undeclaration and a close begin in the life and end the data's entit
 return, a callback begins in the life as the data hands it a sample, a query, a reply or a
 liveliness telling, and a get's Final or timeout is both. It is the mapping of the API promise's
 samples and queries onto the life promise that section 7 said was not written. Its runs check
-`RefinesData` and `RefinesLife`; they have not been run, and the first record writes their state
-counts.
+`RefinesData` and `RefinesLife`, run by Layer FM (section 6a); the judge's first record writes
+their state counts.
 
 **The run of the code** (level 5): `api-trace/README.md`. The trace of the first defect is the
 control: `api-trace/traces/refuse_close_returns_inside_query.jsonl` is refused at the close's

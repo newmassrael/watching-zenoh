@@ -299,6 +299,9 @@ JOB_ARMED_COMMANDS: dict[str, list[str]] = {"C1cc": ["valgrind"], "C1p32": ["cc"
 #         only as cargo's subcommand (`cargo-mutants mutants --version`), so every machine read
 #         as lacking it (2026-12-03). `[tools.cargo-mutants]` in bx.toml asks it that way, at the
 #         pin, for a run naming the lane (`needed_by`), and provisions it
+#   FM:   "no java: give --java, JAVA or JAVA_HOME, or put java on PATH" (`formal_tools.py`), a
+#         FAIL where the lane is armed (`WZ_FORMAL_REQUIRE`); the TLC jar is fetched by the lane
+#         itself (`formal_tools.py --install`), and is no program
 #   Vcov, Vtsan, Vasan, Vmiri: "verify.sh: no rustup on PATH (the lanes need its pinned nightly)"
 #         (`scripts/verify.sh`, which installs the nightly crates/wz-fuzz pins through it); Vtsan and
 #         Vasan build their C programs with `cc` and the pico headers they compile against with
@@ -318,6 +321,7 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "C1st": ["bwrap", "strace"],
     "E": ["clang"],
     "C1ob": ["ar", "as", "bwrap", "c++", "cc", "ld"],
+    "FM": ["java"],
     "Vcov": ["rustup"],
     "Vtsan": ["cc", "cmake", "rustup"],
     "Vasan": ["cc", "cmake", "rustup"],

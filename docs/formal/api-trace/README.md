@@ -92,6 +92,5 @@ refused (the event is printed), 2 no verdict.
 | Id | What is owed | Paid when |
 |---|---|---|
 | `api-trace-checker-in-sce` | the checker is wz's, not SCE's one judge: `sce-codegen formal traces` reads the runs of a document against `AppendixD` and the runs of a door's and a link's tables against `HostHandle` and `LinkChannel`, and no hand-written model | a traces manifest of SCE names a module, its configuration and the map of a run's events to its actions, and judges altered runs at their step; the module and the traces move under it and this checker is deleted |
-| `api-trace-model-runs` | the configurations of `WzApiService` and `WzApi` have not been run | the first record of section 6 of `../README.md` writes their state counts and each answers as `../models.json` declares |
 | `api-trace-reply-content` | a reply's content is not read (section 4) | a query's replies are held to the digests sent for it |
 | `api-trace-two-processes` | the sessions of another process are an open world's environment | the traces of two processes on one host merge by one clock and are read as one closed world |

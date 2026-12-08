@@ -64,6 +64,8 @@
 #          and what a selftest may reach is read from its code there
 #          (python_selftest_layer_gate); two runs of one that differ wait for the night
 #          (python-determinism).
+#   FM     no push runs TLC; every configuration of docs/formal is run at night
+#          (formal-models), until wz pins SCE's judge (docs/formal/README.md, section 6a).
 #
 #
 # scripts/lib/lanes_gate.py (CADENCE) holds every job of this workflow to a nightly lane and every
@@ -1726,6 +1728,53 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+  # Layer FM -- every configuration the manifests of docs/formal declare, run with the TLC release
+  # SCE pins and held to its declared answer (scripts/lib/formal_models_gate.py,
+  # docs/formal/README.md, section 6a), until wz pins SCE's judge. TLC is fetched by the lane and
+  # admitted by the SHA-256 vendor/sce/sce-build/src/formal/toolchain.json names (WZ_FORMAL_INSTALL),
+  # with the module of the Apalache release it pins; the runner's java runs it, and the lane is
+  # armed (WZ_FORMAL_REQUIRE): a tool missing is a FAIL, never a SKIP.
+  #
+  # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the 127 runs TLC judges take about
+  # 22 minutes (docs/formal/app-transport 490 s, docs/formal/conn-events 556 s, the rest under 300
+  # s), which a four-core runner takes several times over. Each shard runs the runs whose position
+  # is congruent to it, so the heavy manifests are dealt across the three. PREDICTION, for the first
+  # run to judge: each shard under 40 of its 60 minutes; the margin step prints each.
+  #
+  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_FM_SHARDS-1]
+  # (`scripts/lib/shard_matrix_binding.py`).
+  formal-models:
+    name: formal models, every configuration run (Layer FM, shard ${{ matrix.shard }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      WZ_FM_SHARDS: "3"
+      WZ_FM_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        # vendor/sce holds the toolchain the tools are pinned by and the standard modules a
+        # generated model extends.
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Layer FM — every configuration of docs/formal, as declared
+        env:
+          WZ_FORMAL_INSTALL: "1"
+          WZ_FORMAL_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer FM
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
 
   # The superseded generations of this workflow's saved classes, deleted as soon as the savers
   # finish. The why, the least-privilege argument and the rule are written once, on the

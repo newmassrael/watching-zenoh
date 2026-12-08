@@ -5069,6 +5069,40 @@ layer_c0det_python_selftest_determinism() {
     _runci_legs_close
 }
 
+# ─── Layer FM — every configuration of docs/formal answers as declared ──────
+#
+# The models of docs/formal are wz's promises (docs/formal/README.md); each manifest declares
+# every configuration and what TLC must answer of it. Each is run with the TLC release SCE pins
+# (`scripts/lib/formal_models_gate.py`), the tools taken from `scripts/lib/formal_tools.py`;
+# a run whose answer is not the declared one fails by its configuration's name. What SCE's judge
+# alone checks (the states a run records, possibility, Apalache's runs) waits for the judge, and
+# this lane calls `sce-codegen formal models` in its place once wz pins a revision that runs
+# these manifests (docs/formal/README.md, section 6).
+#
+# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 fetches the
+# pinned tools and WZ_FORMAL_REQUIRE=1 makes their absence a FAIL. Elsewhere a machine without
+# java or the pinned TLC SKIPs the lane, saying how to provision it. `WZ_FM_SHARDS=N` with
+# `WZ_FM_SHARD=K` runs the share K of N of the runs, as each hosted job of the matrix does.
+layer_fm_formal_models() {
+    local rc
+    python3 scripts/lib/formal_models_gate.py --selftest || return 1
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        python3 scripts/lib/formal_tools.py --install || return 1
+    fi
+    python3 scripts/lib/formal_models_gate.py --check --shard "${WZ_FM_SHARD:-0}/${WZ_FM_SHARDS:-1}"
+    rc=$?
+    case $rc in
+        0) return 0 ;;
+        2) if [[ "${WZ_FORMAL_REQUIRE:-0}" == "1" ]]; then
+               echo "  FM FAIL: the pinned TLA+ tools are not on this machine" >&2
+               return 1
+           fi
+           echo "Layer FM SKIP (no java or no pinned TLA+ tools; python3 scripts/lib/formal_tools.py --install)"
+           return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
 #
 # R311y726 (N14) — the behavioural half of the `VerdictReason` discipline, and
@@ -31118,6 +31152,7 @@ run_layer A5 layer_a5_apfull_membership || overall=1
 run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
+run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1

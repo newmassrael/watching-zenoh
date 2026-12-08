@@ -24,9 +24,10 @@ whose recorder lost events (a full ring: a trace with a gap judges nothing), a t
 model covers, or TLC failing. The last line of the output is one JSON object:
 {"trace": PATH, "accepted": BOOL, "events": N, "reason": TEXT}.
 
-Tools: --java, else JAVA, else JAVA_HOME/bin/java, else java on PATH; --tla2tools, else
-TLA2TOOLS_JAR, else the TLC release SCE's judge pins (`vendor/sce/sce-build/src/formal/
-toolchain.json`), kept as ~/.cache/sce-formal/tla2tools-<version>.jar.
+Tools: `formal_tools.py`, the one supply path of the TLA+ tools: --java, else JAVA, else
+JAVA_HOME/bin/java, else java on PATH; --tla2tools, else TLA2TOOLS_JAR, else the TLC release
+SCE's judge pins (`vendor/sce/sce-build/src/formal/toolchain.json`), kept as
+~/.cache/sce-formal/tla2tools-<version>.jar (`formal_tools.py --install`).
 
 `--selftest` checks the keyexpr intersection and the projection on literals, then every trace of
 `docs/formal/api-trace/traces.json`: each trace gives its declared verdict, a refused one at the
@@ -45,11 +46,13 @@ import sys
 import tempfile
 import threading
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import formal_tools  # noqa: E402  (a sibling: the pinned TLA+ tools)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 FORMAL = os.path.join(REPO, "docs", "formal")
 TRACE_DIR = os.path.join(FORMAL, "api-trace")
-TOOLCHAIN = os.path.join(REPO, "vendor", "sce", "sce-build", "src", "formal", "toolchain.json")
 
 # z_result_t codes a call's return answers, by the name the model gives them
 # (crates/wz-capi-pico/src/result.rs: Z_OK, Z_ERR_SESSION_CLOSED, Z_ERR_ENTITY_UNKNOWN).
@@ -439,39 +442,6 @@ def write_run(dirpath, records, c):
 # The tools
 
 
-def find_java(option):
-    for cand in (option, os.environ.get("JAVA")):
-        if cand:
-            return cand
-    home = os.environ.get("JAVA_HOME")
-    if home:
-        exe = os.path.join(home, "bin", "java.exe" if os.name == "nt" else "java")
-        if os.path.exists(exe):
-            return exe
-    found = shutil.which("java")
-    if not found:
-        raise Refusal("no java: give --java, JAVA or JAVA_HOME, or put java on PATH")
-    return found
-
-
-def pinned_tlc():
-    try:
-        with open(TOOLCHAIN, "r", encoding="utf-8") as f:
-            return json.load(f)["tlc"]["version"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def find_jar(option):
-    version = pinned_tlc()
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "sce-formal")
-    for cand in (option, os.environ.get("TLA2TOOLS_JAR"),
-                 os.path.join(cache, "tla2tools-%s.jar" % version) if version else None):
-        if cand and os.path.isfile(cand):
-            return cand
-    raise Refusal("no tla2tools.jar of TLC %s: give --tla2tools or TLA2TOOLS_JAR" % version)
-
-
 REACHED = re.compile(r'<<"TraceReached", (\d+)>>')
 ACCEPTED_LINE = "Invariant TraceAccepted is violated"
 FINISHED_LINE = "Model checking completed. No error has been found."
@@ -552,8 +522,11 @@ def check_events(header, events, args):
     """(accepted, reason) for a parsed trace."""
     if not events:
         raise Refusal("the trace has no events")
-    java = find_java(args.java)
-    jar = find_jar(args.tla2tools)
+    try:
+        java = formal_tools.find_java(args.java)
+        jar = formal_tools.find_tlc_jar(args.tla2tools)
+    except formal_tools.Missing as e:
+        raise Refusal(str(e))
     table = entities(header, events)
     sessions = sorted({e["ss"] for e in events if e["ev"] == "open"})
     if not sessions:
