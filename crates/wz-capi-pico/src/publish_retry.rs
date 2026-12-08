@@ -554,7 +554,7 @@ mod tests {
         /// (`wz_capi_coop::CARRIES_ADMISSION_RETRY`); an engine that does not answers
         /// `ZEXT_ERR_UNSUPPORTED` once the link is up, and sends nothing. Turned red by a retry
         /// that does not reach the engine (`session_write`'s `opts.admission_retry`), or an
-        /// engine that refuses what it carries out (`CoopEngine::refuses_retry`).
+        /// engine that refuses what it carries out (`Session::refuses_retry`).
         #[test]
         fn a_retried_put_reaches_the_peer_where_the_engine_carries_it_out() {
             let locator = listen_locator();

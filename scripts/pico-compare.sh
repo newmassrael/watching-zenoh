@@ -1932,7 +1932,7 @@ opprofile_calls() {
 opprofile_thread_turn() {
     case "$1" in
         P) echo "${PICO_CMP_OPPROF_THREAD_TURN_P:-_zp_unicast_read_task_fn}" ;;
-        *) echo "${PICO_CMP_OPPROF_THREAD_TURN_W:-*CoopEngine*>::face_turn}" ;;
+        *) echo "${PICO_CMP_OPPROF_THREAD_TURN_W:-*engine::Session<*>::face_turn}" ;;
     esac
 }
 

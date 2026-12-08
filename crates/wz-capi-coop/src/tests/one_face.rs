@@ -298,7 +298,7 @@ fn the_dial_role_stands_by_for_a_held_node_and_dials_again_when_it_is_lost() {
 /// at both ends, and the returning node's own dial role stands by for a node another face holds.
 /// Its open returns at that, as at a link up. The redial is due as the open begins, so the world's
 /// turns within the open make it. Turned red by an open that reads its dial role standing by as no
-/// reason to return (`LinkPhase::Held` left out of `CoopEngine::look`'s `settled`): the open reads
+/// reason to return (`LinkPhase::Held` left out of `Session::look`'s `settled`): the open reads
 /// on, and the world it waits on never moves.
 #[test]
 fn a_node_that_comes_back_opens_while_the_node_it_dials_redials_it() {

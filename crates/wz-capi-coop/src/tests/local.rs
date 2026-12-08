@@ -259,7 +259,7 @@ fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() 
 /// its end, a listener on another key is told nothing, and the subscriber is handed nothing by
 /// the verdicts' walk. The CONTROL is every log before the subscriber. Turned red by the hand-out
 /// ending a matching listener's call untold on a verdict's walk (`Walk::Verdict` in
-/// `CoopEngine::call_pinned`), a pin that stops after the first listener, or one that tells a
+/// `Session::call_pinned`), a pin that stops after the first listener, or one that tells a
 /// listener twice.
 #[cfg(feature = "key-matching-listener")]
 #[test]

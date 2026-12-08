@@ -28,7 +28,7 @@ use super::group_stack::{
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
-use crate::{CoopConfig, CoopEngine, OpenError};
+use crate::{CoopConfig, OpenError, Session};
 
 /// Wait, for at most five seconds, until `done`: each session is stepped by its read task.
 fn eventually(what: &str, mut done: impl FnMut() -> bool) {
@@ -176,10 +176,10 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// group.
 /// A group whose session ended is joined again at its row's due: once the turn of the group's row
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
-/// every face's (`CoopEngine::timers_due_us`). CONTROL: the end was read, and the group waits to be
+/// every face's (`Session::timers_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the group's join alone
 /// (`GroupFace::rejoin_at_us`, read only by `Timing::dues`), the row due at no time
-/// (`CoopEngine::group_look` leaving the row's due unwritten).
+/// (`Session::group_look` leaving the row's due unwritten).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
@@ -749,7 +749,7 @@ fn a_group_is_joined_again_from_the_plan_its_open_read() {
 /// A put on an empty key is refused on the groups as a face's leg refuses it, whatever face
 /// the session has up: here none. The CONTROL is the put on a key, which the group takes. Turned
 /// red by a put on the groups that sends a key the session's tables name nothing by
-/// (`CoopEngine::put_on_faces` without its refusal of an empty key).
+/// (`Session::put_on_faces` without its refusal of an empty key).
 #[test]
 fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
     let network = Arc::new(Network::default());
@@ -772,7 +772,7 @@ fn a_put_on_an_empty_key_is_refused_on_the_groups_leg() {
 /// A put of a member that dials nothing, whose dial role's face rests from the open, tries no
 /// face's send place: the face holds no link that is up, and the put goes to the group by the
 /// groups alone. Turned red by a walk of the faces that tries a face at rest
-/// (`CoopEngine::on_face_legs` without its look at the row's `FaceMarks::rests`).
+/// (`Session::on_face_legs` without its look at the row's `FaceMarks::rests`).
 #[cfg(wz_face_places)]
 #[test]
 fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
@@ -791,8 +791,8 @@ fn a_members_put_tries_no_send_place_of_a_face_at_rest() {
 /// A member's put reaches its group through the group row's send place: the group's leg holds
 /// that place, once for the one group, before it takes the session and sends. Turned red by a
 /// leg that sends on the group with the row's place not held
-/// (`CoopEngine::put_on_group_rows`, `CoopEngine::put_on_group_rows_held`), or a join whose
-/// send part never reaches the row's place (`CoopEngine::group_look`).
+/// (`Session::put_on_group_rows`, `Session::put_on_group_rows_held`), or a join whose
+/// send part never reaches the row's place (`Session::group_look`).
 #[test]
 fn a_put_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -812,8 +812,8 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
 /// send place tried where each face's leg is sent apart, and one datagram of the member's on the
 /// group. The first put, the CONTROL, takes the group's first JOIN
 /// out ahead of it. Turned red by a put that takes the session again after its decision, by a
-/// group's leg written beside a face's leg (`CoopEngine::put_on_faces`), or by a face's place tried
-/// on a session that holds no link (`CoopEngine::on_face_legs`).
+/// group's leg written beside a face's leg (`Session::put_on_faces`), or by a face's place tried
+/// on a session that holds no link (`Session::on_face_legs`).
 #[test]
 fn a_put_on_a_group_session_is_one_write() {
     use wz_session_core::wire_const::T_MID_JOIN;
@@ -869,7 +869,7 @@ fn a_put_on_a_group_session_is_one_write() {
 /// answered `Sent` by the one take that decides it, with no `NotPlain` left to the general
 /// publish, and carried by one datagram of the member's. The first put, the CONTROL, takes the
 /// group's first JOIN out ahead of it. Turned red by a plain put a session that holds a group
-/// answers `NotPlain` (`CoopEngine::decide_put`), or by one written on the group and again by a
+/// answers `NotPlain` (`Session::decide_put`), or by one written on the group and again by a
 /// second leg.
 #[test]
 fn a_plain_put_on_a_group_session_is_one_write() {
@@ -934,7 +934,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
 /// held once for the one group before the session is taken, and the group's window counted.
 /// Turned red by a step written through the join's stage with the row's place not held
-/// (`CoopEngine::batch_group_rows`).
+/// (`Session::batch_group_rows`).
 #[test]
 fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
     let network = Arc::new(Network::default());
@@ -959,7 +959,7 @@ fn a_batch_step_on_a_group_holds_the_group_rows_send_place() {
 /// read waits for that place before it takes the session, so a beacon that falls due while
 /// another thread holds the place leaves only once that thread lets go of it. Turned red by a
 /// step whose own sends reach the group's stage with the row's place not held
-/// (`CoopEngine::step_group`, `group::SendsHost`).
+/// (`Session::step_group`, `group::SendsHost`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
@@ -993,8 +993,8 @@ fn a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 /// A close leaves its group through the group row's send place: the session's stop, whose own
 /// sends end with its Close, waits for whatever holds that place, before the session's lock is
 /// taken, and the Close leaves once that holder lets go of it. Turned red by a leave whose stop's
-/// sends reach the group with the row's place not held (`CoopEngine::leave_group_rows`,
-/// `CoopEngine::leave_group_row`).
+/// sends reach the group with the row's place not held (`Session::leave_group_rows`,
+/// `Session::leave_group_row`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_close_leaves_the_group_through_its_rows_send_place() {
@@ -1043,7 +1043,7 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 /// on the wire while the place is held, exactly one after it, and none owed behind it. CONTROL: the
 /// open's JOIN alone has left before the ask. No read task runs, so nothing but the call sends.
 /// Turned red by a call that asks the group's session under the session's lock
-/// (`CoopEngine::send_join_on_groups` walking the table of groups), by one that sends with the
+/// (`Session::send_join_on_groups` walking the table of groups), by one that sends with the
 /// row's place not held, or by a JOIN both sent at once and owed (`GroupTx::join_or_owe`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
@@ -1173,7 +1173,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
 /// row's send place, which the read takes before the session as it reads the end: while another
 /// thread holds the place, the read waits there and no join again is made. Turned red by an end
 /// read, and a join again placed in the row, with the row's place not held
-/// (`CoopEngine::group_look`, `GroupFace::changes_send_half`).
+/// (`Session::group_look`, `GroupFace::changes_send_half`).
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_place() {
@@ -1213,7 +1213,7 @@ fn a_lost_groups_link_goes_and_the_group_is_joined_again_under_its_rows_send_pla
 /// place alone, the one reach of the group's transmit state, so the stack, asked as it sends each
 /// datagram of the put whether the session's lock could be taken, finds it free every time. The
 /// CONTROL is that the put reached the stack at all. Turned red by a group's leg that sends under
-/// the session's lock (`CoopEngine::group_leg_held`). The one-lock form's twin is
+/// the session's lock (`Session::group_leg_held`). The one-lock form's twin is
 /// `a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form`.
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
@@ -1260,7 +1260,7 @@ fn a_put_on_a_group_is_written_under_the_sessions_lock_in_the_one_lock_form() {
 
 /// An operation reaches each group through the group row's send place: a member that declares a
 /// subscriber tells its group through that place. Turned red by a plan's leg to a group's row
-/// that is not written (`CoopEngine::write_group_leg`), or a group's arm that reaches the group's
+/// that is not written (`Session::write_group_leg`), or a group's arm that reaches the group's
 /// transmit state through its join and not through its row (`Legs::tell_group`).
 #[test]
 fn an_operation_tells_the_group_through_the_group_rows_send_place() {
@@ -1351,7 +1351,7 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// none of them, and two members learn each other through their reads, the marks standing after
 /// them. Turned red by an open that marks no row (`PumpRows::hold_group` not called after the
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
-/// `direct::make_face_row` left out of `CoopEngine::open_links`) or another row than the group's
+/// `direct::make_face_row` left out of `Session::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
 /// read would find no row to step and the members would never meet.
 #[test]
@@ -1381,7 +1381,7 @@ fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
 /// The open builds each group's join in the group's row: once the open returns, before any read
 /// task, the row's read slot holds the group's session, and the first datagram the member sent on
 /// the group is its JOIN. Turned red by an open whose join leaves the row's column empty
-/// (`CoopEngine::open_groups` joining apart from `LinkRx::group_column`), or by a frame on the
+/// (`Session::open_groups` joining apart from `LinkRx::group_column`), or by a frame on the
 /// group before the JOIN.
 #[test]
 fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
@@ -1896,7 +1896,7 @@ mod asked {
     /// returns, and the member is asked nothing. The CONTROL is a get of no token asked after it,
     /// which the member answers. Turned red by an issue that asks the group after the cancel (the
     /// member counts a query), or that reads the ended row as a want of room (`LegHeld::Ended` in
-    /// `CoopEngine::ask_legs`'s groups; the call answers `TableFull`).
+    /// `Session::ask_legs`'s groups; the call answers `TableFull`).
     #[cfg(all(feature = "std", feature = "local-queryable"))]
     #[test]
     fn a_get_cancelled_between_its_links_and_its_groups_asks_no_group() {
@@ -1986,7 +1986,7 @@ mod asked {
     /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
-    /// (`CoopEngine::ask_legs`).
+    /// (`Session::ask_legs`).
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
         use std::sync::atomic::Ordering::Relaxed;
@@ -2015,13 +2015,13 @@ mod asked {
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is kept in its query's row, and the walk after
-    /// the query's record (`CoopEngine::send_answers_owed`) waits for the place to send it, so it is
+    /// the query's record (`Session::send_answers_owed`) waits for the place to send it, so it is
     /// neither sent nor dropped while the place is held, and leaves once that thread lets go of
     /// it: the get ends with it, long before its deadline would end it. The other member's
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
     /// place before the query. Turned red by
     /// a Final sent past the held place, or one dropped or left in its row once the place is free
-    /// (`RecordActions::keeps_finals` of a group, `CoopEngine::send_unsent_final`), or by a step
+    /// (`RecordActions::keeps_finals` of a group, `Session::send_unsent_final`), or by a step
     /// that waits for the place once a member's JOIN re-armed its due (`GroupPump::owes_sends`).
     #[cfg(all(feature = "threads", feature = "std", wz_finals_kept))]
     #[test]
@@ -3432,7 +3432,7 @@ mod cut {
     /// Request refused while it waits finds the row's one place taken: its Final is dropped and
     /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`GroupTx::count_reply_drop` left out of `CoopEngine::keep_refused_final`),
+    /// not counted (`GroupTx::count_reply_drop` left out of `Session::keep_refused_final`),
     /// or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
     #[test]
@@ -3565,7 +3565,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`CoopEngine::group_sent`).
+    /// (`Session::group_sent`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -3656,7 +3656,7 @@ mod cut {
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
     /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
     /// waits. Turned red by a call that leaves the JOIN to a step of the group's session
-    /// (`CoopEngine::join_group_rows` asking the session's cells, or `GroupTx::join_or_owe` with
+    /// (`Session::join_group_rows` asking the session's cells, or `GroupTx::join_or_owe` with
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
@@ -3955,7 +3955,7 @@ mod woken {
         clock: C,
         idle_wait_ms: u32,
     ) -> (
-        EngineHold<CoopEngine<AppLinks, C>>,
+        EngineHold<Session<AppLinks, C>>,
         Arc<Alone>,
         Arc<AppTransport>,
     ) {
@@ -3968,7 +3968,7 @@ mod woken {
             Box::new(Table(Mutex::new(AppLinkTable::new()))),
             Box::new(AlonePort(Arc::clone(&stack))),
         ));
-        let engine = CoopEngine::open(
+        let engine = Session::open(
             app_links(SessionTransport::new(
                 Arc::clone(&transport),
                 &config.limits,
@@ -4070,7 +4070,7 @@ mod woken {
     /// the group's input to that wait again first, once, and the reads after it name nothing, as no
     /// read waited in the receive since. CONTROL: the reads before any read waited in a receive
     /// name nothing. Turned red by a wait over the links made with the input left out of it
-    /// (`CoopEngine::pump_wait` without its `rest_groups_on_their_input`), which on Winsock waits
+    /// (`Session::pump_wait` without its `rest_groups_on_their_input`), which on Winsock waits
     /// on an event no datagram sets, or by one that names it again at every wait.
     #[test]
     fn a_wait_over_the_links_after_one_in_a_groups_receive_names_the_groups_input_once() {
@@ -4095,7 +4095,7 @@ mod woken {
     /// it a turn of its own, off the session's due word with no take of the session's lock, at any
     /// reading of the clock; a closed session owes the read its end, asked with no take either.
     /// Turned red by an ask that takes the session's lock where the word is read with nothing held
-    /// (`CoopEngine::read_owed` through `CoopEngine::live`), one take a datagram, which a put of
+    /// (`Session::read_owed` through `Session::live`), one take a datagram, which a put of
     /// another thread then waits behind; in the one-lock form too, whose word is the target's
     /// atomic word.
     #[test]
@@ -4132,7 +4132,7 @@ mod woken {
     /// datagram is written before the put returns, with one take of the session and no key named
     /// in the session's tables. CONTROL: a filter whose row keeps no plain way is still answered
     /// `NotPlain`, nothing sent, for the general publish to send. Turned red by a put on the groups that
-    /// answers `NotPlain` for the general publish to send the put again (`CoopEngine::put_on_faces`
+    /// answers `NotPlain` for the general publish to send the put again (`Session::put_on_faces`
     /// without its put on the groups of a session whose faces rest), which takes the session twice, or by one that names the key in the session's tables.
     #[test]
     fn a_bare_put_through_its_filter_reaches_the_group_the_plain_way() {
@@ -4332,8 +4332,8 @@ mod woken {
     /// at the stop; in the one-lock form, whose group row's place the session's lock keeps, the
     /// start and the stop each take it once more. CONTROL: the datagram. Turned red by an ask that
     /// takes the session for a transport its groups hold for its life
-    /// (`CoopEngine::has_transport` through `live`), or a step that takes it to read faces none
-    /// of which is up (`CoopEngine::batch_all`).
+    /// (`Session::has_transport` through `live`), or a step that takes it to read faces none
+    /// of which is up (`Session::batch_all`).
     #[test]
     fn a_batch_window_around_a_put_on_the_group_takes_the_session_for_the_put_alone() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -4789,7 +4789,7 @@ mod in_place {
     /// as one receive of a link's is read: a step of a group moves no face's link, and the read
     /// looks at the faces' lives once, which moves a link only where one is due or brought
     /// something. Turned red by a read that leaves the datagrams after the first to the next read
-    /// (a bound of one handed to the group's step in `CoopEngine::group_step`), or by one that
+    /// (a bound of one handed to the group's step in `Session::group_step`), or by one that
     /// moves the links once a datagram.
     #[test]
     fn a_burst_of_a_members_datagrams_moves_the_links_once() {
@@ -4841,7 +4841,7 @@ mod in_place {
     /// stepped at that reading, with none of its own; elsewhere the group's step makes the read's
     /// one reading. Each frame handed in is delivered by the read after it. CONTROL: the member's
     /// first put. Turned red by a read that looks at the resting face for the bookkeeping, or by a
-    /// walk that hands the group no reading where the pass made one (`CoopEngine::group_step`),
+    /// walk that hands the group no reading where the pass made one (`Session::group_step`),
     /// which reads the clock again for the group.
     #[test]
     fn a_read_steps_the_groups_row_in_its_walk_at_the_reading_of_the_look_before_it() {
@@ -4900,7 +4900,7 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// A group's row is turned by the one turn of a group's row (`CoopEngine::group_row_turn`)
+    /// A group's row is turned by the one turn of a group's row (`Session::group_row_turn`)
     /// where the read's walk of the rows reaches it, whether groups lie beside links or the
     /// session's transport is its group: each read of a member that dials nothing turns the
     /// group's row once and no face's, the dial role's resting and the session's bookkeeping being its own entry's, the
@@ -5093,7 +5093,7 @@ mod in_place {
     /// A JOIN asked of a session no read is under way on leaves inside the call, through the group's
     /// row's send place, with no read: no face and no group's row is turned for it. CONTROL: the
     /// open's first turn of the row sent the first JOIN. Turned red by a call that leaves the JOIN
-    /// to a read (`CoopEngine::join_group_rows` asking the session's next step), or that reads to
+    /// to a read (`Session::join_group_rows` asking the session's next step), or that reads to
     /// send it.
     #[test]
     fn a_join_asked_with_no_read_under_way_leaves_inside_the_call_by_the_rows_place() {
@@ -5132,7 +5132,7 @@ mod in_place {
     /// again, builds the new join's session in the row and steps it, whose first step sends its
     /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
     /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (`Groups::upkeep_group` out of `CoopEngine::group_look`):
+    /// pass over the groups after the walk (`Groups::upkeep_group` out of `Session::group_look`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
     #[test]
@@ -6615,7 +6615,7 @@ mod member_interest {
         /// walk after the socket takes datagrams again, once. CONTROL: the Final is kept while the
         /// socket refuses. Turned red by a group's Final the records answer at once
         /// (`RecordActions::keeps_finals` of a group), by one no walk sends again
-        /// (`CoopEngine::send_unsent_final`), or by one sent twice.
+        /// (`Session::send_unsent_final`), or by one sent twice.
         #[cfg(wz_finals_kept)]
         #[test]
         fn a_final_the_socket_refuses_stays_in_its_row_and_leaves_on_a_later_walk() {

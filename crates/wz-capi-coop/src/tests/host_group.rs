@@ -36,7 +36,7 @@ use wz_session_core::WhatAmI;
 use super::one_thread::OwnThread;
 use super::{client_config, config_zid};
 use crate::host_group::HostGroups;
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// The host's links, joining groups on the host's sockets, counted as the engine counts the links
 /// it opens over and held as its form holds them (`host_links` hands them so), and waited for by
@@ -47,7 +47,7 @@ type Links =
 /// [`Links`] as the engine reads them: one closed type, the group's driver its added kind.
 type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
 
-type Engine = CoopEngine<ClosedLinks, host::Clock>;
+type Engine = Session<ClosedLinks, host::Clock>;
 
 /// The group a session joins over the host's sockets is the host's own transport, held by value:
 /// the links name it as their group (`SessionLinks::Group`), and so do the links closed over the
@@ -632,7 +632,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
 /// own batch, are each heard, and cost the face a few turns between them, not one a batch. The
 /// CONTROL is the face found quiet beside the group, which a look refused while any group was
 /// joined. Turned red by a look that refuses a face for a joined group
-/// (`CoopEngine::face_pass`), or a wait that leaves the group's input out
+/// (`Session::face_pass`), or a wait that leaves the group's input out
 /// (`LinkSupervisor::idle_wait`), whose datagrams would then wait for the face's deadline.
 #[cfg(all(
     feature = "threads",
@@ -758,8 +758,8 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
 /// brings. Kept with the seat (the test's word, as a row whose session ended is), its owner gives
 /// it back at its next turn and the seat turns it; let go, the seat gives it again. CONTROL: a
 /// session with one reader gives no row, and turns its group's row itself. Turned red by a group's
-/// row the seat turns where it lies (`CoopEngine::lead_group_row`), an owner that keeps a row
-/// that may not go to it (the group arm of `CoopEngine::own_pass`), or a seat that turns a row
+/// row the seat turns where it lies (`Session::lead_group_row`), an owner that keeps a row
+/// that may not go to it (the group arm of `Session::own_pass`), or a seat that turns a row
 /// an owner holds.
 #[cfg(all(wz_owners, target_os = "linux"))]
 #[test]

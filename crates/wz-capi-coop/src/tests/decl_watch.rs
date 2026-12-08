@@ -472,8 +472,8 @@ mod watched {
     /// of at once, as on a session that goes on: the ended session keeps what it holds until the
     /// program's close, but not a watch the program undeclared, whose owner waits for its sink to be
     /// let go of. The CONTROL is the sink the ended session still holds before the undeclare.
-    /// Turned red by an undeclare that reaches only a live session (`CoopEngine::live` in place of
-    /// `CoopEngine::unreleased`), which leaves the sink to the close.
+    /// Turned red by an undeclare that reaches only a live session (`Session::live` in place of
+    /// `Session::unreleased`), which leaves the sink to the close.
     #[test]
     fn a_watch_undeclared_after_a_step_ended_the_session_is_let_go_of_at_once() {
         let router = Router::start(CatchAll::None);
