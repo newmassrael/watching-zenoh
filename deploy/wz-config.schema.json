@@ -1545,6 +1545,44 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "LINK_INTERFACES": {
+              "description": "The network interfaces one link names as the ones its local address sits on, read from the stack once when the link is made (link-interfaces).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "LINK_INTERFACE_NAME_BYTES": {
+              "description": "The longest network interface name, in bytes, a link keeps among the interfaces it names (link-interfaces).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
             "MAX_FACES": {
               "description": "The faces a session that listens holds besides the one it dials: the links it accepts, those still in their handshake among them, and those it attaches.",
               "oneOf": [

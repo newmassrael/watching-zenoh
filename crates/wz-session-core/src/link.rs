@@ -37,6 +37,9 @@ use core::ops::Deref;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 use wz_runtime_core::TimeSource;
 
+mod interface_names;
+pub use interface_names::{InterfaceBounds, InterfaceNames};
+
 /// R311y453 — which LINK PROTOCOL a transport speaks, as a RULE sees it: the wz
 /// mirror of zenoh's `InterceptorLink` (`zenoh-config/src/lib.rs:317-327`), and
 /// the vocabulary of the §5.16 `link_protocols` subject axis.

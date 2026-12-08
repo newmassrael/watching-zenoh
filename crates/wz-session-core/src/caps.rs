@@ -652,6 +652,15 @@ pub const MAX_SCOUT_INTERFACES: usize = generated::MAX_SCOUT_INTERFACES;
 /// (e.g. one AP for a fixed AP<->MCU pair), so few configured locators.
 pub const MAX_STATIC_CONNECT: usize = generated::MAX_STATIC_CONNECT;
 
+/// The network interfaces one link's subject names (`link::InterfaceNames`): the rows of a
+/// fixed image's table of them in each link. A link whose stack names more reports interfaces it
+/// could not tell.
+pub const LINK_INTERFACES: usize = generated::LINK_INTERFACES;
+
+/// The longest interface name, in bytes, a link's subject keeps: the text of each row of
+/// [`LINK_INTERFACES`]. A longer name leaves the link's interfaces untold, never cut short.
+pub const LINK_INTERFACE_NAME_BYTES: usize = generated::LINK_INTERFACE_NAME_BYTES;
+
 /// Maximum number of nodes a fixed-memory image holds a session with BY THEIR ZID, beside the
 /// [`MAX_STATIC_CONNECT`] locators it is told to connect to: the peers a lifecycle `open` names
 /// (decision D6 of `docs/session-lifecycle-intent.md`), whose locators the node holds as hints
