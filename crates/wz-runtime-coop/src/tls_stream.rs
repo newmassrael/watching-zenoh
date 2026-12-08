@@ -145,6 +145,16 @@ pub trait SealedChannel {
         Ok(None)
     }
 
+    /// Lend `read` the DER of the end certificate the peer presented, the first of its chain,
+    /// once the handshake is done; nothing for a peer that presented none. Upstream zenoh reads
+    /// the name a link reports off that certificate (`io/zenoh-links/zenoh-link-tls/src/unicast.rs`
+    /// @ `fn get_server_cert_common_name(`), which [`TlsStream`] does through
+    /// [`StreamSocket::peer_common_name`]. The provided form is a channel that keeps no
+    /// certificate.
+    fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        let _ = read;
+    }
+
     /// The negotiated cipher suite, once the handshake is done.
     fn suite(&self) -> Option<&'static str>;
 }
@@ -468,6 +478,18 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     // The channel is on the NICs of the connection under it.
     fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.socket.interfaces_of(address, each)
+    }
+
+    // The peer is named once the handshake has made it known, by its end certificate.
+    fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        if self.opening != Opening::Open {
+            return;
+        }
+        self.channel.lend_peer_end(&mut |der| {
+            if let Some(name) = wz_session_core::credential_identity::end_common_name(der) {
+                read(name);
+            }
+        });
     }
 
     // A write's bytes are taken once the records they were sealed into have reached the stream
@@ -1640,5 +1662,134 @@ mod tests {
         );
         assert_eq!(listener.dropped(), 1);
         assert_eq!(listener.last_drop(), Some(Fault));
+    }
+
+    /// The DER of a certificate whose subject's one attribute is the common name `peer`, its other
+    /// fields empty stand-ins of the right shape (RFC 5280, section 4.1).
+    const NAMED_PEER: [u8; 30] = [
+        0x30, 0x1c, 0x30, 0x1a, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00, 0x30, 0x0f,
+        0x31, 0x0d, 0x30, 0x0b, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x04, b'p', b'e', b'e', b'r',
+    ];
+
+    /// A channel whose handshake is done at its first step, whose peer presented `.0` as its end
+    /// certificate, if anything.
+    struct Certified(Option<&'static [u8]>);
+
+    impl SealedChannel for Certified {
+        type Error = Fault;
+        const PUMP_BYTES: usize = 64;
+
+        fn handshake(&self) -> Result<Step<()>, Fault> {
+            Ok(Step::Done(()))
+        }
+
+        fn seal(&self, _bytes: &[u8], _taken: &mut usize) -> Result<bool, Fault> {
+            Ok(false)
+        }
+
+        fn open(&self, _buf: &mut [u8]) -> Result<Step<usize>, Fault> {
+            Ok(Step::Wait(Want::Read))
+        }
+
+        fn holds_unread(&self) -> bool {
+            false
+        }
+
+        fn close_notify(&self) {}
+
+        fn peek_out(&self, _into: &mut [u8]) -> Result<usize, Fault> {
+            Ok(0)
+        }
+
+        fn consume_out(&self, _n: usize) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn in_room(&self) -> Result<usize, Fault> {
+            Ok(0)
+        }
+
+        fn push_in(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn end_in(&self) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        fn peer_zid(&self) -> Result<Zid, Fault> {
+            Err(Fault)
+        }
+
+        fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+            if let Some(der) = self.0 {
+                read(der);
+            }
+        }
+
+        fn suite(&self) -> Option<&'static str> {
+            None
+        }
+    }
+
+    /// A connected stream below that takes every write and has nothing to read.
+    struct Below;
+
+    impl StreamSocket for Below {
+        type Error = Fault;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000),
+                peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+            Ok(None)
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// The common names a stream names for its peer.
+    fn names_of(stream: &TlsStream<Below, Certified>) -> std::vec::Vec<std::string::String> {
+        let mut names = std::vec::Vec::new();
+        stream.peer_common_name(&mut |name| names.push(std::string::String::from(name)));
+        names
+    }
+
+    /// A stream names its peer by the common name of the end certificate its channel lends, once
+    /// its handshake is done and not before; a peer that presented no certificate, or one whose
+    /// subject names none, is named by nothing. Turned red by a `peer_common_name` left at the
+    /// provided form, one that names the peer before the handshake made it known, or one that
+    /// reads the certificate as other than `end_common_name` does.
+    #[test]
+    fn a_stream_names_its_peer_by_its_end_certificate_once_the_handshake_is_done() {
+        let mut named = TlsStream::handshaking(Below, Certified(Some(&NAMED_PEER)), false);
+        assert!(names_of(&named).is_empty(), "no name before the handshake");
+        assert_eq!(named.connected(), Ok(true));
+        assert_eq!(names_of(&named), ["peer"]);
+
+        let mut bare = TlsStream::handshaking(Below, Certified(None), false);
+        assert_eq!(bare.connected(), Ok(true));
+        assert!(names_of(&bare).is_empty(), "a peer with no certificate");
+
+        let unnamed: &[u8] = &[
+            0x30, 0x0a, 0x30, 0x08, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00,
+        ];
+        let mut nameless = TlsStream::handshaking(Below, Certified(Some(unnamed)), false);
+        assert_eq!(nameless.connected(), Ok(true));
+        assert!(
+            names_of(&nameless).is_empty(),
+            "a certificate that names none"
+        );
     }
 }
