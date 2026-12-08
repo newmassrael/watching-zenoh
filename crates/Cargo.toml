@@ -78,6 +78,9 @@ members = [
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
     "wz-capi-coop",
+    # The session's control plane, written once over values: built against the session core alone, so
+    # it names no link stack, clock source or ABI (docs/design/control-plane-one-body.md).
+    "wz-session-control",
     # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
     # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's
     # readiness, for a program that runs tokio and wants no read thread of the library's.

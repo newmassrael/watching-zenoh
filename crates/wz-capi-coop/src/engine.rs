@@ -5676,7 +5676,7 @@ fn retraction_of<K: KeyBacking>(
         id,
         names: facts.and_then(Retracting::names),
         #[cfg(feature = "group")]
-        groups: facts.map(group::Gone::of),
+        groups: facts.map(group::gone_of),
         #[cfg(feature = "interest-answer")]
         key: facts.map(Retracting::key),
     })
@@ -5897,16 +5897,6 @@ fn plane_of(plane: FilterPlane) -> Plane {
     match plane {
         FilterPlane::Subscribers => Plane::Subscribers,
         FilterPlane::Queryables { complete_required } => Plane::Queryables { complete_required },
-    }
-}
-
-/// The port's plane of the tables' `plane`: what a group is asked again by for a write filter
-/// (`Groups::ask_filters_of`), whose row keeps the tables' plane.
-#[cfg(feature = "group")]
-fn filter_plane_of(plane: Plane) -> FilterPlane {
-    match plane {
-        Plane::Subscribers => FilterPlane::Subscribers,
-        Plane::Queryables { complete_required } => FilterPlane::Queryables { complete_required },
     }
 }
 
@@ -10572,7 +10562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                 let wire = group::wire_key_of(tables.filter_wire_of(row));
                 let ask = group::FilterAsk {
                     id: u64::from(id),
-                    plane: filter_plane_of(row.plane()),
+                    plane: row.plane(),
                     keyexpr: row.key(),
                     names: wire.names_in(row.key()),
                 };
@@ -18709,7 +18699,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let ask = filter_ask.map(|(plane, wire)| group::FilterAsk {
                     id: u64::from(declared.id),
-                    plane,
+                    plane: plane_of(plane),
                     keyexpr,
                     names: wire.names_in(keyexpr),
                 });

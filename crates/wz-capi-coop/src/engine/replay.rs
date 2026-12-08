@@ -82,17 +82,20 @@ use wz_session_core::row_callback::ListenerKind;
 #[cfg(feature = "group")]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
+use wz_session_control::Change;
+#[cfg(wz_plans)]
+use wz_session_control::Texts;
+#[cfg(wz_plans)]
+use wz_session_core::named_key::KeyShape;
 #[cfg(wz_initial_final)]
 use wz_session_core::response_sink::DeclareReplySink;
 use wz_session_core::session_actions::DeclaredKind;
-#[cfg(feature = "liveliness")]
-use wz_session_core::session_tables::WireForm;
-use wz_session_core::session_tables::{DeclaredRow, DeclaredTable, FilterInterest};
+use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 use wz_session_core::slot_map::Handle;
-use wz_session_core::wire_id::{EntityId, ExprId};
+use wz_session_core::wire_id::EntityId;
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
-#[cfg(wz_plans)]
-use wz_session_core::{named_key::KeyShape, session_tables::InterestKind};
 
 #[cfg(wz_plans)]
 use super::plan::{Plan, Span};
@@ -1338,76 +1341,12 @@ impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
     }
 }
 
-/// A change of the session's declarations as a link is told it, one value for every kind and for
-/// either way: a declaration, read off its row while the tables hold it and borrowed from them,
-/// or a retraction, read before its row went and borrowing nothing of the tables, or the end of a
-/// transfer. One send for all of them (its `SendTo`), so a change fanned out to the faces and a
-/// turn of a transfer build each kind's message there alone.
-#[derive(Clone, Copy)]
-pub(super) enum Delta<'t> {
-    /// A key expression declared as this mapping id.
-    Keyexpr(ExprId, &'t str),
-    /// A write filter's Interest, where no group is asked.
-    #[cfg(not(feature = "group"))]
-    Interest(FilterInterest<'t>),
-    /// A write filter's asks: its Interest, of the links where it holds one (`links`), and its
-    /// ask of the groups' members' declarations where its declaration asks the groups (`groups`).
-    #[cfg(feature = "group")]
-    Filter {
-        links: Option<FilterInterest<'t>>,
-        groups: Option<super::group::FilterAsk<'t>>,
-    },
-    /// A subscriber, a queryable or a token, its kind as data; a queryable answers for the whole
-    /// of its key when `complete`. A group is told it as its kind names it there
-    /// (`DeclaredKind::on_group`), where it takes traffic of `origin`.
-    Entity {
-        kind: DeclaredKind,
-        id: EntityId,
-        key: NamedKey<'t>,
-        complete: bool,
-        #[cfg(feature = "group")]
-        origin: Locality,
-    },
-    /// A liveliness subscriber's Interest, with the tokens alive now when `history`.
-    #[cfg(feature = "liveliness")]
-    Ask {
-        id: EntityId,
-        key: &'t str,
-        form: WireForm<'t>,
-        history: bool,
-    },
-    /// An entity whose key the tables name no more: refused.
-    Unnamed,
-    /// The declarations answering the Interest of this id are all told: its `DeclareFinal`, the
-    /// end of a transfer.
-    #[cfg(wz_initial_final)]
-    Final(u64),
-    /// The key expression declaration of this mapping id is retracted.
-    KeyexprGone(ExprId),
-    /// The Interest of this id ends: on the links where they were asked it (`links`), and on the
-    /// groups where it asked them for what `groups` names.
-    InterestEnds {
-        id: u64,
-        #[cfg(feature = "group")]
-        links: bool,
-        #[cfg(feature = "group")]
-        groups: Option<super::group::Asked>,
-    },
-    /// A subscriber, a queryable or a token is retracted, its kind as data, with the declaration
-    /// and the rest of the key its retraction names, for an entity whose declaration asked to be
-    /// retracted by its key; and what a group is told it by (`groups`), read off the facts its row
-    /// handed as it went, `None` for an entity no group is told of; and its key whole (`key`),
-    /// which a face whose peer is told only what its kept Interests ask is asked by.
-    EntityGone {
-        kind: DeclaredKind,
-        id: EntityId,
-        names: Option<(ExprId, &'t str)>,
-        #[cfg(feature = "group")]
-        groups: Option<super::group::Gone<'t>>,
-        #[cfg(feature = "interest-answer")]
-        key: Option<&'t str>,
-    },
-}
+/// A change of the session's declarations as a link is told it, its texts borrowed from the
+/// tables ([`Change`]): a declaration, read off its row while the tables hold it, or a retraction,
+/// read before its row went and borrowing nothing of the tables, or the end of a transfer. One send
+/// for all of them (its `SendTo`), so a change fanned out to the faces and a turn of a transfer
+/// build each kind's message there alone.
+pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 
 /// The one send of a change, the fan-out's and the transfer's alike, reached through the send's
 /// table (`send_through`), so its body is made once for each link's actions.
@@ -1419,10 +1358,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
         match *self {
             Self::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
             #[cfg(not(feature = "group"))]
-            Self::Interest(interest) => super::send_interest(interest, actions),
+            Self::Interest(interest) => super::send_interest(interest.into(), actions),
             #[cfg(feature = "group")]
             Self::Filter { links, .. } => {
-                links.is_none_or(|interest| super::send_interest(interest, actions))
+                links.is_none_or(|interest| super::send_interest(interest.into(), actions))
             }
             Self::Entity {
                 kind,
@@ -1439,13 +1378,16 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
                 key,
                 form,
                 history,
-            } => super::liveliness::ask(actions, id, key, form, history),
+            } => super::liveliness::ask(actions, id, key, form.into(), history),
             Self::Unnamed => false,
             #[cfg(wz_initial_final)]
             Self::Final(id) => {
                 actions.send_declare_final_reply(id);
                 true
             }
+            // A build that owes no face the Final makes none.
+            #[cfg(not(wz_initial_final))]
+            Self::Final(_) => false,
             Self::KeyexprGone(id) => {
                 actions.send_undeclare_kexpr(id);
                 true
@@ -1460,36 +1402,6 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
                 actions.send_undeclare_entity(kind, u64::from(id), names);
                 true
             }
-        }
-    }
-}
-
-#[cfg(feature = "group")]
-impl Delta<'_> {
-    /// Whether the links are told anything of it: a write filter's ask made of the groups alone,
-    /// and the end of one, tell them nothing, and move their replays all the same.
-    fn tells_links(&self) -> bool {
-        match *self {
-            Self::Filter { links, .. } => links.is_some(),
-            Self::InterestEnds { links, .. } => links,
-            _ => true,
-        }
-    }
-
-    /// Whether a group is told anything of it (`super::group::tell_group`): an ask, its end and an
-    /// entity's retraction where the declaration made the groups a part of them, and every other
-    /// declaration and retraction; an entity the tables name no more and the end of a transfer
-    /// are the links' alone.
-    #[cfg(wz_plans)]
-    fn tells_groups(&self) -> bool {
-        match *self {
-            Self::Filter { groups, .. } => groups.is_some(),
-            Self::InterestEnds { groups, .. } => groups.is_some(),
-            Self::EntityGone { groups, .. } => groups.is_some(),
-            Self::Unnamed => false,
-            #[cfg(wz_initial_final)]
-            Self::Final(_) => false,
-            _ => true,
         }
     }
 }
@@ -1547,7 +1459,7 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
                     return Some(Delta::Ask {
                         id: row.id(),
                         key: row.key().as_str(),
-                        form: tables.wire_of(row.key()),
+                        form: tables.wire_of(row.key()).into(),
                         history: row.history(),
                     });
                 }
@@ -1569,10 +1481,12 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
             let row = tables.write_filter(Handle::from_bits(bits)?)?;
             let links = row.interest();
             #[cfg(feature = "group")]
-            return (links.is_some() || ask.is_some())
-                .then_some(Delta::Filter { links, groups: ask });
+            return (links.is_some() || ask.is_some()).then_some(Delta::Filter {
+                links: links.map(Into::into),
+                groups: ask,
+            });
             #[cfg(not(feature = "group"))]
-            return Some(Delta::Interest(links?));
+            return Some(Delta::Interest(links?.into()));
         }
     };
     #[cfg(not(feature = "group"))]
@@ -2655,128 +2569,74 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     }
 }
 
-/// One message of a plan ([`super::plan::Entry`]): a change as [`Delta`] tells it, or the
-/// operation's own message, with its texts copied into the plan, so it borrows nothing of the
-/// session's state.
+/// A change as a plan keeps it ([`Change`]): its texts copied into the plan's text, an entity's
+/// key with the shape the tables named it by, so the copy is named on the wire as the tables
+/// named the key.
+#[cfg(wz_plans)]
+pub(super) type Kept = Change<Span, (Span, KeyShape)>;
+
+/// One message of a plan ([`super::plan::Entry`]): a change with its texts copied into the plan,
+/// so it borrows nothing of the session's state, or the operation's own message.
 #[cfg(wz_plans)]
 #[derive(Clone, Copy)]
 pub(super) enum Told {
-    /// A key expression declared as this mapping id.
-    Keyexpr { id: ExprId, key: Span },
-    /// A write filter's Interest, and its ask of the groups where its declaration asks them.
-    Interest {
-        id: EntityId,
-        kind: InterestKind,
-        key: Span,
-        mapping_id: ExprId,
-        aggregate: bool,
-        suffix: Option<Span>,
-        #[cfg(feature = "group")]
-        groups: Option<KeptAsk>,
-    },
-    /// A write filter's ask of the groups' members' declarations, where it holds no Interest of
-    /// the links.
-    #[cfg(feature = "group")]
-    GroupAsk(KeptAsk),
-    /// A subscriber, a queryable or a token, its key named by the shape the tables named it by.
-    Entity {
-        kind: DeclaredKind,
-        id: EntityId,
-        key: Span,
-        shape: KeyShape,
-        complete: bool,
-        #[cfg(feature = "group")]
-        origin: Locality,
-    },
-    /// A liveliness subscriber's Interest.
-    #[cfg(feature = "liveliness")]
-    Ask {
-        id: EntityId,
-        key: Span,
-        mapping: ExprId,
-        suffix: Span,
-        history: bool,
-    },
-    /// A retraction.
-    Gone(Gone),
-    /// The `DeclareFinal` of the Interest of this id, the end of a transfer.
-    #[cfg(wz_initial_final)]
-    Final(u64),
+    /// A change, as a link and a group are told it.
+    Change(Kept),
     /// The operation's own message, which its caller hands the plan's write and which borrows
     /// nothing of the session's state (a reply's parts, a keep-alive): written as the caller made
     /// it, its link's forms resolved at the write.
     Own,
 }
 
-/// A retraction of a plan ([`Told::Gone`]), as [`Delta`] tells it to a link and to a group.
+/// A change's texts copied into a plan: `None` where the plan has no room for one.
 #[cfg(wz_plans)]
-#[derive(Clone, Copy)]
-pub(super) enum Gone {
-    Keyexpr(ExprId),
-    Interest {
-        id: u64,
-        #[cfg(feature = "group")]
-        links: bool,
-        #[cfg(feature = "group")]
-        groups: Option<super::group::Asked>,
-    },
-    Entity {
-        kind: DeclaredKind,
-        id: EntityId,
-        names: Option<(ExprId, Span)>,
-        #[cfg(feature = "group")]
-        groups: Option<KeptGone>,
-    },
-}
+struct Copying<'p>(&'p mut Plan);
 
-/// A write filter's ask of the groups ([`super::group::FilterAsk`]) as a plan keeps it, its texts
-/// copied into the plan.
-#[cfg(all(wz_plans, feature = "group"))]
-#[derive(Clone, Copy)]
-pub(super) struct KeptAsk {
-    id: u64,
-    plane: wz_capi_port::FilterPlane,
-    key: Span,
-    names: (ExprId, Option<Span>),
-}
+#[cfg(wz_plans)]
+impl<'t> Texts<&'t str, NamedKey<'t>> for Copying<'_> {
+    type Out = Span;
+    type OutKey = (Span, KeyShape);
 
-#[cfg(all(wz_plans, feature = "group"))]
-impl KeptAsk {
-    /// The ask, its texts read off `plan`, which copied them.
-    fn of<'p>(&self, plan: &'p Plan) -> super::group::FilterAsk<'p> {
-        let (mapping, rest) = self.names;
-        super::group::FilterAsk {
-            id: self.id,
-            plane: self.plane,
-            keyexpr: plan.text(self.key),
-            names: (mapping, rest.map(|rest| plan.text(rest))),
+    fn text(&mut self, text: &'t str) -> Option<Span> {
+        self.0.copy(text)
+    }
+
+    fn rest(&mut self, kept: Span, whole: &'t str, rest: &'t str) -> Option<Span> {
+        if whole.ends_with(rest) {
+            kept.tail(rest.len())
+        } else {
+            self.0.copy(rest)
         }
+    }
+
+    fn key(&mut self, key: NamedKey<'t>) -> Option<(Span, KeyShape)> {
+        Some((self.0.copy(key.text())?, key.shape()))
     }
 }
 
-/// What a group is told of an entity retracted ([`super::group::Gone`]) as a plan keeps it, its
-/// texts copied into the plan.
-#[cfg(all(wz_plans, feature = "group"))]
-#[derive(Clone, Copy)]
-pub(super) struct KeptGone {
-    origin: Locality,
-    key: Span,
-    mapping: ExprId,
-    suffix: Span,
-}
+/// A change's texts read back off the plan that copied them.
+#[cfg(wz_plans)]
+struct Reading<'p>(&'p Plan);
 
-#[cfg(all(wz_plans, feature = "group"))]
-impl KeptGone {
-    /// What the group is told, its texts read off `plan`, which copied them.
-    fn of<'p>(&self, plan: &'p Plan) -> super::group::Gone<'p> {
-        super::group::Gone {
-            origin: self.origin,
-            key: plan.text(self.key),
-            wire: wz_session_core::session_tables::WireForm {
-                mapping: self.mapping,
-                suffix: plan.text(self.suffix),
-            },
-        }
+#[cfg(wz_plans)]
+impl<'p> Texts<Span, (Span, KeyShape)> for Reading<'p> {
+    type Out = &'p str;
+    type OutKey = NamedKey<'p>;
+
+    fn text(&mut self, text: Span) -> Option<&'p str> {
+        let plan = self.0;
+        Some(plan.text(text))
+    }
+
+    fn rest(&mut self, _: &'p str, _: Span, rest: Span) -> Option<&'p str> {
+        let plan = self.0;
+        Some(plan.text(rest))
+    }
+
+    /// `None` for a copy the key's shape names no key by.
+    fn key(&mut self, (key, shape): (Span, KeyShape)) -> Option<NamedKey<'p>> {
+        let plan = self.0;
+        shape.name(plan.text(key))
     }
 }
 
@@ -2786,306 +2646,31 @@ impl KeptGone {
 /// groups alike (`Legs::tell_group`).
 #[cfg(wz_plans)]
 fn told_of(plan: &mut Plan, delta: &Delta<'_>) -> Option<Told> {
-    Some(match *delta {
-        Delta::Keyexpr(id, key) => Told::Keyexpr {
-            id,
-            key: plan.copy(key)?,
-        },
-        #[cfg(not(feature = "group"))]
-        Delta::Interest(interest) => interest_of(plan, interest)?,
-        #[cfg(feature = "group")]
-        Delta::Filter {
-            links: Some(interest),
-            groups,
-        } => interest_of(plan, interest, groups)?,
-        #[cfg(feature = "group")]
-        Delta::Filter {
-            links: None,
-            groups,
-        } => Told::GroupAsk(kept_ask(plan, None, groups?)?),
-        Delta::Entity {
-            kind,
-            id,
-            key,
-            complete,
-            #[cfg(feature = "group")]
-            origin,
-        } => Told::Entity {
-            kind,
-            id,
-            key: plan.copy(key.text())?,
-            shape: key.shape(),
-            complete,
-            #[cfg(feature = "group")]
-            origin,
-        },
-        #[cfg(feature = "liveliness")]
-        Delta::Ask {
-            id,
-            key,
-            form,
-            history,
-        } => {
-            let copied = plan.copy(key)?;
-            Told::Ask {
-                id,
-                key: copied,
-                mapping: form.mapping,
-                suffix: rest_of(plan, copied, key, form.suffix)?,
-                history,
-            }
-        }
-        Delta::Unnamed => return None,
-        #[cfg(wz_initial_final)]
-        Delta::Final(id) => Told::Final(id),
-        Delta::KeyexprGone(id) => Told::Gone(Gone::Keyexpr(id)),
-        Delta::InterestEnds {
-            id,
-            #[cfg(feature = "group")]
-            links,
-            #[cfg(feature = "group")]
-            groups,
-        } => Told::Gone(Gone::Interest {
-            id,
-            #[cfg(feature = "group")]
-            links,
-            #[cfg(feature = "group")]
-            groups,
-        }),
-        Delta::EntityGone {
-            kind,
-            id,
-            names,
-            #[cfg(feature = "group")]
-            groups,
-            ..
-        } => {
-            // The key a group is told is copied first: the rest a link's retraction names is its
-            // tail, which takes no copy of its own.
-            #[cfg(feature = "group")]
-            let (groups, beside) = match groups {
-                Some(gone) => {
-                    let kept = kept_gone(plan, gone)?;
-                    (Some(kept), Some((kept.key, gone.key)))
-                }
-                None => (None, None),
-            };
-            #[cfg(not(feature = "group"))]
-            let beside = None;
-            Told::Gone(Gone::Entity {
-                kind,
-                id,
-                names: match names {
-                    Some((mapping, rest)) => Some((mapping, copy_beside(plan, beside, rest)?)),
-                    None => None,
-                },
-                #[cfg(feature = "group")]
-                groups,
-            })
-        }
-    })
-}
-
-/// A write filter's ask of the groups `ask` as a plan keeps it, its key found in the copy `beside`
-/// names where that holds it ([`copy_beside`]).
-#[cfg(all(wz_plans, feature = "group"))]
-fn kept_ask(
-    plan: &mut Plan,
-    beside: Option<(Span, &str)>,
-    ask: super::group::FilterAsk<'_>,
-) -> Option<KeptAsk> {
-    let key = copy_beside(plan, beside, ask.keyexpr)?;
-    let (mapping, rest) = ask.names;
-    let rest = match rest {
-        Some(rest) => Some(rest_of(plan, key, ask.keyexpr, rest)?),
-        None => None,
-    };
-    Some(KeptAsk {
-        id: ask.id,
-        plane: ask.plane,
-        key,
-        names: (mapping, rest),
-    })
-}
-
-/// What a group is told of an entity retracted, `gone`, as a plan keeps it.
-#[cfg(all(wz_plans, feature = "group"))]
-fn kept_gone(plan: &mut Plan, gone: super::group::Gone<'_>) -> Option<KeptGone> {
-    let key = plan.copy(gone.key)?;
-    Some(KeptGone {
-        origin: gone.origin,
-        key,
-        mapping: gone.wire.mapping,
-        suffix: rest_of(plan, key, gone.key, gone.wire.suffix)?,
-    })
-}
-
-/// A write filter's Interest `interest` as a plan keeps it, its texts copied into `plan`, with its
-/// ask of the groups, `ask`, where its declaration makes one.
-#[cfg(wz_plans)]
-fn interest_of(
-    plan: &mut Plan,
-    interest: FilterInterest<'_>,
-    #[cfg(feature = "group")] ask: GroupAsk<'_>,
-) -> Option<Told> {
-    let key = plan.copy(interest.key)?;
-    let suffix = match interest.suffix {
-        Some(suffix) => Some(rest_of(plan, key, interest.key, suffix)?),
-        None => None,
-    };
-    Some(Told::Interest {
-        id: interest.id,
-        kind: interest.kind,
-        key,
-        mapping_id: interest.mapping_id,
-        aggregate: interest.aggregate,
-        suffix,
-        #[cfg(feature = "group")]
-        groups: match ask {
-            Some(ask) => Some(kept_ask(plan, Some((key, interest.key)), ask)?),
-            None => None,
-        },
-    })
-}
-
-/// Where `rest` lies in `plan`, which copied `whole` at `span`: the tail of that copy where
-/// `whole` ends with it, else a copy of its own.
-#[cfg(wz_plans)]
-fn rest_of(plan: &mut Plan, span: Span, whole: &str, rest: &str) -> Option<Span> {
-    if whole.ends_with(rest) {
-        span.tail(rest.len())
-    } else {
-        plan.copy(rest)
-    }
-}
-
-/// Where `text` lies in `plan`: in the copy `beside` names of the text beside it, where that
-/// text ends with it ([`rest_of`]), else in a copy of its own.
-#[cfg(wz_plans)]
-fn copy_beside(plan: &mut Plan, beside: Option<(Span, &str)>, text: &str) -> Option<Span> {
-    match beside {
-        Some((span, whole)) => rest_of(plan, span, whole, text),
-        None => plan.copy(text),
-    }
+    delta.in_form(&mut Copying(plan)).map(Told::Change)
 }
 
 #[cfg(wz_plans)]
 impl Told {
     /// The change it tells a link and a group, read off `plan`, which copied it: `None` for the
-    /// operation's own message.
+    /// operation's own message, and [`Change::Unnamed`] for a key its copy names no more.
     pub(super) fn delta<'p>(&self, plan: &'p Plan) -> Option<Delta<'p>> {
-        Some(match *self {
-            Self::Keyexpr { id, key } => Delta::Keyexpr(id, plan.text(key)),
-            Self::Interest {
-                id,
-                kind,
-                key,
-                mapping_id,
-                aggregate,
-                suffix,
-                #[cfg(feature = "group")]
-                groups,
-            } => {
-                let interest = FilterInterest {
-                    id,
-                    kind,
-                    key: plan.text(key),
-                    mapping_id,
-                    aggregate,
-                    suffix: suffix.map(|suffix| plan.text(suffix)),
-                };
-                #[cfg(feature = "group")]
-                {
-                    Delta::Filter {
-                        links: Some(interest),
-                        groups: groups.map(|ask| ask.of(plan)),
-                    }
-                }
-                #[cfg(not(feature = "group"))]
-                {
-                    Delta::Interest(interest)
-                }
-            }
-            #[cfg(feature = "group")]
-            Self::GroupAsk(ask) => Delta::Filter {
-                links: None,
-                groups: Some(ask.of(plan)),
-            },
-            Self::Entity {
-                kind,
-                id,
-                key,
-                shape,
-                complete,
-                #[cfg(feature = "group")]
-                origin,
-            } => match shape.name(plan.text(key)) {
-                Some(key) => Delta::Entity {
-                    kind,
-                    id,
-                    key,
-                    complete,
-                    #[cfg(feature = "group")]
-                    origin,
-                },
-                None => Delta::Unnamed,
-            },
-            #[cfg(feature = "liveliness")]
-            Self::Ask {
-                id,
-                key,
-                mapping,
-                suffix,
-                history,
-            } => Delta::Ask {
-                id,
-                key: plan.text(key),
-                form: WireForm {
-                    mapping,
-                    suffix: plan.text(suffix),
-                },
-                history,
-            },
-            Self::Gone(Gone::Keyexpr(id)) => Delta::KeyexprGone(id),
-            Self::Gone(Gone::Interest {
-                id,
-                #[cfg(feature = "group")]
-                links,
-                #[cfg(feature = "group")]
-                groups,
-            }) => Delta::InterestEnds {
-                id,
-                #[cfg(feature = "group")]
-                links,
-                #[cfg(feature = "group")]
-                groups,
-            },
-            Self::Gone(Gone::Entity {
-                kind,
-                id,
-                names,
-                #[cfg(feature = "group")]
-                groups,
-            }) => Delta::EntityGone {
-                kind,
-                id,
-                names: names.map(|(mapping, rest)| (mapping, plan.text(rest))),
-                #[cfg(feature = "group")]
-                groups: groups.map(|gone| gone.of(plan)),
-                // The faces a plan writes to were asked as it was made.
-                #[cfg(feature = "interest-answer")]
-                key: None,
-            },
-            #[cfg(wz_initial_final)]
-            Self::Final(id) => Delta::Final(id),
-            Self::Own => return None,
-        })
+        match self {
+            Self::Change(change) => Some(
+                change
+                    .in_form(&mut Reading(plan))
+                    .unwrap_or(Change::Unnamed),
+            ),
+            Self::Own => None,
+        }
     }
 
     /// Whether it is a declaration, which a refusal at its write leaves to the face's replay:
     /// a retraction is told as it is made or not at all, and the Final is owed again by its replay.
     pub(super) fn is_declaration(&self) -> bool {
-        !matches!(self, Self::Gone(_) | Self::Own) && !self.is_final()
+        match self {
+            Self::Change(change) => !change.is_retraction() && !matches!(change, Change::Final(_)),
+            Self::Own => false,
+        }
     }
 
     /// Its kind as the bits a plan keeps of an entry at index 0 (`Plan::push`): the operation's
@@ -3094,23 +2679,15 @@ impl Told {
     pub(super) fn kind_bits(&self) -> u64 {
         match self {
             Self::Own => super::plan::KIND_OWN,
-            Self::Gone(_) => 0,
-            #[cfg(wz_initial_final)]
-            Self::Final(_) => super::plan::KIND_REPLAYED | super::plan::KIND_FINAL,
-            _ => super::plan::KIND_REPLAYED,
+            Self::Change(change) if change.is_retraction() => 0,
+            Self::Change(Change::Final(_)) => super::plan::KIND_REPLAYED | super::plan::KIND_FINAL,
+            Self::Change(_) => super::plan::KIND_REPLAYED,
         }
     }
 
     /// Whether it is the Final of a transfer.
     pub(super) fn is_final(&self) -> bool {
-        #[cfg(wz_initial_final)]
-        {
-            matches!(self, Self::Final(_))
-        }
-        #[cfg(not(wz_initial_final))]
-        {
-            false
-        }
+        matches!(self, Self::Change(Change::Final(_)))
     }
 
     /// Write it to the link whose actions are `actions`, its texts read off `plan`, the
@@ -3301,11 +2878,8 @@ mod tests {
                 }) => {
                     assert_eq!(group.key, "demo/g/x", "the key whole");
                     assert_eq!(
-                        group.wire,
-                        wz_session_core::session_tables::WireForm {
-                            mapping: declared.id,
-                            suffix: "/x"
-                        },
+                        (group.wire.mapping, group.wire.suffix),
+                        (declared.id, "/x"),
                         "the form the peers were told it by"
                     );
                     assert_eq!(group.origin, Locality::Remote, "the traffic it took");
@@ -3322,7 +2896,7 @@ mod tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_change_made_of_the_groups_alone_tells_the_links_nothing() {
-        use wz_capi_port::FilterPlane;
+        use wz_session_core::session_tables::Plane;
 
         let ends = |links| Delta::InterestEnds {
             id: 4,
@@ -3341,7 +2915,7 @@ mod tests {
             links: None,
             groups: Some(super::super::group::FilterAsk {
                 id: 4,
-                plane: FilterPlane::Subscribers,
+                plane: Plane::Subscribers,
                 keyexpr: "demo/f",
                 names: (0, Some("demo/f")),
             }),
@@ -3362,8 +2936,8 @@ mod tests {
     fn a_plans_entry_tells_the_groups_what_the_change_told_them() {
         use super::super::group::{Asked, FilterAsk, Gone as GroupGone};
         use super::super::plan::{OnFull, PlanRoom};
-        use wz_capi_port::FilterPlane;
-        use wz_session_core::session_tables::WireForm;
+        use wz_session_control::Wire;
+        use wz_session_core::session_tables::{FilterInterest, InterestKind, Plane};
 
         let mut place = alloc::boxed::Box::<PlanRoom>::new_uninit();
         // SAFETY: the box's place is aligned for a room, holds none and does not move.
@@ -3376,7 +2950,7 @@ mod tests {
         let plan = slot.plan_mut();
         let ask = FilterAsk {
             id: 9,
-            plane: FilterPlane::Subscribers,
+            plane: Plane::Subscribers,
             keyexpr: "demo/f/x",
             names: (3, Some("/x")),
         };
@@ -3391,7 +2965,7 @@ mod tests {
         let filter = told_of(
             plan,
             &Delta::Filter {
-                links: Some(interest),
+                links: Some(interest.into()),
                 groups: Some(ask),
             },
         )
@@ -3416,7 +2990,7 @@ mod tests {
         let gone = GroupGone {
             origin: Locality::Remote,
             key: "demo/f/x",
-            wire: WireForm {
+            wire: Wire {
                 mapping: 3,
                 suffix: "/x",
             },
@@ -3442,7 +3016,7 @@ mod tests {
         let groups = groups.expect("the ask of the groups is kept beside it");
         assert_eq!(
             (groups.id, groups.plane, groups.keyexpr, groups.names),
-            (9, FilterPlane::Subscribers, "demo/f/x", (3, Some("/x"))),
+            (9, Plane::Subscribers, "demo/f/x", (3, Some("/x"))),
             "the groups are asked what the declaration asked them"
         );
         let (links, groups) = asked_back(alone);
@@ -3470,8 +3044,13 @@ mod tests {
                     "the key the links' retraction names"
                 );
                 assert_eq!(
-                    (group.origin, group.key, group.wire),
-                    (gone.origin, gone.key, gone.wire),
+                    (
+                        group.origin,
+                        group.key,
+                        group.wire.mapping,
+                        group.wire.suffix
+                    ),
+                    (gone.origin, gone.key, gone.wire.mapping, gone.wire.suffix),
                     "what the group is told the entity by"
                 );
             }

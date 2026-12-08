@@ -14040,8 +14040,9 @@ mod given_up_for_room {
     use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 
     use super::super::plan::{Draft, FaceLegs, LegsOf, OnFull, PlanRoom};
-    use super::super::replay::{Gone, Told};
+    use super::super::replay::Told;
     use super::{entries_from, refused_for_room};
+    use wz_session_control::Change;
 
     struct NoFaces;
 
@@ -14085,21 +14086,21 @@ mod given_up_for_room {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
             assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Keyexpr {
-                    id: 1,
-                    key: plan.copy("a/b")?,
-                })),
+                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
+                    1,
+                    plan.copy("a/b")?
+                )))),
                 Some(1)
             );
             assert_eq!(
-                draft.entry(None, |_| Some(Told::Gone(Gone::Keyexpr(7)))),
+                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
                 Some(2)
             );
             assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Keyexpr {
-                    id: 2,
-                    key: plan.copy("c/d")?,
-                })),
+                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
+                    2,
+                    plan.copy("c/d")?
+                )))),
                 Some(3)
             );
             draft.fails_whole(row(2));
@@ -14148,21 +14149,21 @@ mod given_up_for_room {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
             assert_eq!(
-                draft.entry(Some(row(1)), |plan| Some(Told::Keyexpr {
-                    id: 1,
-                    key: plan.copy("a/b")?,
-                })),
+                draft.entry(Some(row(1)), |plan| Some(Told::Change(Change::Keyexpr(
+                    1,
+                    plan.copy("a/b")?
+                )))),
                 Some(1)
             );
             assert_eq!(
-                draft.entry(None, |_| Some(Told::Gone(Gone::Keyexpr(7)))),
+                draft.entry(None, |_| Some(Told::Change(Change::KeyexprGone(7)))),
                 Some(2)
             );
             assert_eq!(
-                draft.entry(Some(row(2)), |plan| Some(Told::Keyexpr {
-                    id: 2,
-                    key: plan.copy("c/d")?,
-                })),
+                draft.entry(Some(row(2)), |plan| Some(Told::Change(Change::Keyexpr(
+                    2,
+                    plan.copy("c/d")?
+                )))),
                 Some(3)
             );
         }
@@ -14201,7 +14202,10 @@ mod given_up_for_room {
         {
             let mut draft = Draft::new(&mut slot, &NoFaces);
             assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
-            assert_eq!(draft.entry(None, |_| Some(Told::Final(5))), Some(1));
+            assert_eq!(
+                draft.entry(None, |_| Some(Told::Change(Change::Final(5)))),
+                Some(1)
+            );
         }
         let plan = slot.plan();
         assert!(!plan.holds_final(0b01), "CONTROL: the own message");

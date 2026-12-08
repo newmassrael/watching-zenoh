@@ -3612,6 +3612,7 @@ dependencies = [
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
+ "wz-session-control",
  "wz-session-core",
  "wz-session-mcu",
  "wz-shm-host",
@@ -3884,6 +3885,13 @@ dependencies = [
  "wz-tls-pem",
  "x509-parser",
  "zeroize",
+]
+
+[[package]]
+name = "wz-session-control"
+version = "0.1.0"
+dependencies = [
+ "wz-session-core",
 ]
 
 [[package]]

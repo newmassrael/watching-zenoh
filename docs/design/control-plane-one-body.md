@@ -136,9 +136,11 @@ operation).
 ### 3.5 Where it lives
 
 A crate of its own, `wz-session-control`, made in CP-1 so that the graph holds the boundary from
-the first step. Its dependencies are the session core and the codecs alone, and nothing that names
-a link stack, a clock source or an ABI's callbacks: none of the cooperative runtime's link stacks,
-the C ABI's port or the pico ABI. The engine's crate takes the plane from it and holds the shells.
+the first step. `wz-session-control` depends on `wz-session-core` and on nothing that names a
+link stack, a clock source or an ABI's callbacks: `wz-session-control` does not depend on
+`wz-runtime-coop`, `wz-session-control` does not depend on `wz-capi-port`, and
+`wz-session-control` does not depend on `wz-capi-pico`. `wz-capi-coop` depends on
+`wz-session-control` and holds the shells.
 The crate does not make the code smaller (section 1); it makes "the plane names no `L`, `C` or
 `Abi`" a fact the build checks, because the plane cannot name a type of a crate it is not built
 against. Each step moves into the crate what names none of the three; what still names one (the
