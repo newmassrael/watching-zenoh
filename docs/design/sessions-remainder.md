@@ -184,7 +184,7 @@ for the three are above what their bodies hold:
 | | bodies read | client | peer | api x64 | what is left to take |
 |---|---|---:|---:|---:|---|
 | P4 | `resolve_parts` (one copy in every image), `settle_parts`, `resolve_parts_lent`, `_apart`, `admit_key`, `declare_keyexpr_on`/`_where`, `keyexpr_row_by_id`, `keyexpr_row_at`, `acquire_keyexpr` | 2,927 | 3,318 | 4,692 | -300 to -800 api, -200 to -500 client: the resolver's three bodies one, the own table's id search once. `read_declare` (4,042 B in the api) is the Declare's decode, not a holder's walk, and is not P4's |
-| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8): not takeable before them |
+| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8); read against the code in 4c |
 | P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`e2-one-read-turn.md` 5) |
 
 So the client's sum of section 4 falls by 4,600 to 6,300 B, and P6 is the one large share of
@@ -225,6 +225,32 @@ estimates over the bodies named in section 2.
 
 P8's later steps (the walks of `face_table` and `row_pool` as one body) and P4, P6, P7 stay
 this lane's, in the order of section 5.
+
+### 4c. K4, L3 E1 and CP-B1 read against the code (2026-12-08)
+
+The prerequisites of P6, read on main at `cc88cb55ae`, with the bodies of the api x64 library of
+section 4b (`88c2ab6ef5`, its PDB).
+
+| step | state on main | what is left, with its bodies | files it edits | est. B, api / client |
+|---|---|---|---|---|
+| U1 K4 | done: K4a to K4e (`7df5cd5d51`, `a9b798cf36`, `56f25258b2`, `f62ab4d566`, `b8940155a2`), `link_driver` gone (`u1-one-session-core.md` 5.14) | nothing | | 0 |
+| L3 E1 | E1a (one declaration of every kind of the one table, `l3-parity.md` 11) and E1k (`57119d9ba5`, the key step and the entity under one take) landed | the write filter a kind of the one relation (its `WriteFilters` table, `put_filter`, the replay's `DeclaredTable::Interests` lap), the key's holds counted once, `local_declares` by kind. Bodies: `CoopEngine::declare_row` 7,687, `CoopEngine::declare_entity` 3,292, `SessionTables::undeclare_row` 2,173, `admit_listener` 1,252, `undeclare_row_as` 1,372, `undeclare_slot` 255 (16,031; client 7,984 B of lines) | `session_tables.rs` (`EntityAsk`, `declare_entity_on`, `WriteFilterRow` and its table), `wz-capi-coop/src/engine.rs` (`declare_row`, `undeclare_row_as`, the put's reads of the filter row), `engine/replay.rs` (the filter's lap) | -3,000 to -6,000 / -1,000 to -2,500 |
+| CP-B1 as written | its premise is gone: the tell is no longer one copy per send sink. U3's one link body leaves one instance of each body in the api (`Delta`'s `send_to` 1,838, `fan_out` 366, `Legs::tell` 715, `Legs::own` 471) | a `&mut dyn SendTo` deletes none of them | | about 0 |
+| P6's bytes now | | the plan path copies each change twice: `told_of` 3,295 (a `Delta` read under the lock into the plan's `Told`) and `Told::delta` 2,381 (the `Told` read back into a `Delta` for the send, `engine/direct.rs` and `replay.rs`); then `declared_value` 994, `kept_ask` 444, `Scan::at` 351, the sends; `LinkTexts::copied` 1,579 is the faces' texts, not the tell's | `engine/replay.rs`, `engine/plan.rs`, `engine/direct.rs` (the plan's send) | the one form of a change: -2,000 to -3,500 / 0 (the client builds no plan) |
+
+Overlap with the U lane. L3 E1's rest edits the bodies P1 and P2 edit. P1 rewrites `EntityAsk`,
+`declare_entity_on` and `CoopEngine::declare_row`'s per-kind match. P2 adds the put's word to the
+write filter's row, the publisher row that E1 folds into the one relation. Written beside them, the
+same bodies would be written twice. The tell's one form edits none of P1's or P2's files but
+`engine/direct.rs`'s plan send, which neither names. T2-4 (`e2d-face-site-steps.md` 8.8) edits
+`wz-runtime-coop/src/faces.rs` alone and waits on none of these.
+
+Order, as read: T2-4, which nothing blocks; the change kept in one form, the plan's, sent by one
+body that reads the plan (`Told::delta` deleted, `Delta`'s send kept where no plan is built),
+which is the part of P6 the code still holds. It is not the CP-B1 row as written, so it waits on
+the coordinator's word. Last, L3 E1's rest, after P2 and P1 or inside P1, by the coordinator's
+word.
+
 
 ## 5. Order, and the first step
 
