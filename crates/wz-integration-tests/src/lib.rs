@@ -3951,6 +3951,7 @@ pub mod common {
     /// from this lib target), so the caller owns the `tempfile::tempfile()` call
     /// and passes the File in; the helper owns the dup-for-child + Command shape
     /// + ChildGuard wrapping, which is the duplicated bulk.
+    ///
     /// The acceptor stands on `run`'s engine, `demo` being a binary of it.
     pub fn spawn_listen_acceptor(
         run: &DemoRun,
