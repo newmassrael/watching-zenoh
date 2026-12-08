@@ -294,19 +294,32 @@ the same library with each door, their PDBs, code by procedure): e2e-receiver 78
 e2e-sender 80,136, message-catalog 120,594. Each carries a reader of the end-to-end profile
 document at run time: `wz_app_schema::e2e_profile` 22,046 B (message-catalog 32,354), the JSON5
 tree parser and lexer 7,189, `json_doc`'s pointer reads 4,805, `text_out`'s refusal texts 3,323;
-34,040 B of the receiver's code and 43,756 of the catalog's. The catalog carries the profile twice,
-`Profile::from_tree` (10,397) beside the field readers the other two doors use (`read_crc`,
-`read_expect`, `read_counter`, ...). Each door's constructor is one body that holds the rest:
-`zext_e2e_receiver_new` 17,324, `zext_e2e_sender_new` 15,144, `zext_message_catalog_new` 16,486,
-against `zext_e2e_receiver_judge` 5,178, `e2e_frame::logical_value` 6,199 and `resolve` 5,987 of
-the work a frame does. In the release the three share one reader, so its growth counts it once; a
-door's row counts it whole. What could come back, as estimates for the e2e lane, none read:
+34,040 B of the receiver's code and 43,756 of the catalog's, which reads a second document beside
+it, the segment profile (`SegmentProfile::from_tree` and its readers, 4,582). Each door's
+constructor is one body in a library of that door alone (`zext_e2e_receiver_new` 17,324,
+`zext_e2e_sender_new` 15,144, `zext_message_catalog_new` 16,486), the profile's reader
+(`Profile::from_tree`, 10,397 where it is out of line) inlined into its one caller. In the release,
+which carries the three, the reader is already one body (`Profile::from_tree` 10,397,
+`zext_e2e_receiver_new` 2,285, `zext_e2e_sender_new` 1,564 in its PDB), so the release counts it
+once and each door's row counts it whole. Moving the reader out of line in a door's own library
+moves its bytes from the constructor to `from_tree` and returns nothing, and the catalog holds
+one reader of each document, not two of one. What could come back, as estimates, none read:
 
-| step | deletes | est. B per door |
+| step | deletes | est. B |
 |---|---|---:|
-| the catalog reads its profiles by the one field reader | `Profile::from_tree` | -8,000 to -10,000 (catalog) |
-| the constructors call the profile's reader out of line, one body each | the reader inlined into each `_new` | -8,000 to -12,000 |
-| the profile handed as the build's compiled form, read by no JSON5 reader in the library | the run-time reader | -30,000 to -40,000; changes the doors' contract, so the owner's |
+| the profile handed in its compiled form, read by no JSON5 reader (`e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the release only where it does not keep the JSON door, the owner's |
+| the frame's own bodies read by line (`logical_value` 6,199, `resolve` 5,987, `zext_e2e_receiver_judge` 5,178, `StreamSender::with_profile` 5,583) | not known before the reading | not estimated |
+
+What grew between the two runs is the e2e commits of 2026-12-07 named above and the refusals said
+in pieces with no `core::fmt` (`d787465750`, `1c961a1750`, `67f3681d3a`, `9428048876`), which
+add `text_out`'s writers (2,784 B in each door) to take `core::fmt` out: class (a). The run of
+2026-12-07 kept no libraries, so no body of that growth is read against its owner.
+
+The transfer doors' rows grew by the library under them: transfer-receiver 825,537 -> 855,461
+(+29,924), of which the base library +12,556 (the IOCP driver), e2e-receiver's door +15,596 and its
+own +1,772 (24,452 -> 26,224 over e2e-receiver's library); transfer-sender 837,137 -> 867,373
+(+30,236): base +12,556, e2e-sender +14,904, its own +2,776 (32,108 -> 34,884). Its own share is the
+transfer refusals said in pieces (`1c961a1750`, `transfer_sender.rs`). No (b) is read in either.
 
 Two ratchet rows of behaviours over the like-for-like library also read over: transfer-receiver
 1.9913 over 1.9697 and transfer-sender 2.0190 over 1.9974 (set 2026-12-07 at 19.52), the same
