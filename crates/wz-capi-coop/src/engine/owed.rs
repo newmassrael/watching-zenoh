@@ -301,6 +301,12 @@ impl OwedAnswers {
         })
     }
 
+    /// Count an answer owed outside the store, a Final left in its query's row, sent past its
+    /// wait for room, as one of the store's is ([`Self::expired`]).
+    pub(super) fn count_expired(&self) {
+        self.with(|held| held.expired = held.expired.saturating_add(1));
+    }
+
     /// How many replies were refused to their callbacks for want of a place.
     #[cfg(test)]
     pub(super) fn unheld(&self) -> u64 {
@@ -313,7 +319,8 @@ impl OwedAnswers {
         self.held.lock().unqueued
     }
 
-    /// How many answers were sent past their wait, left to the session's expiry policy.
+    /// How many answers were sent past their wait, left to the session's expiry policy: the
+    /// store's and those counted from outside it (`Self::count_expired`).
     #[cfg(test)]
     pub(super) fn expired(&self) -> u64 {
         self.held.lock().expired

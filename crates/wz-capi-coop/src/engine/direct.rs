@@ -10477,22 +10477,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(pump) = pump_of(slot) else {
             return;
         };
-        let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
-            ReadInput::Due
-        } else {
-            ReadInput::Resume
-        };
         // A link that owes answers it had no room for is sent them first, and while it still owes
         // any its input is not read: its own time is served when it comes, and otherwise the walk
-        // tells the link's facts alone, so the face is waited on for room (`Self::face_owes`).
+        // tells the link's facts alone, so the face is waited on for room (`Self::face_owes`). A
+        // link that owes none ends its wait, so the next it owes waits its own.
         #[cfg(wz_finals_kept)]
         let owes = self.face_owes(face.row) && {
             let _ = face.mark_owed(now_us, self.owed_wait_us);
             self.send_answers_owed();
             self.face_owes(face.row)
         };
+        #[cfg(wz_finals_kept)]
+        if !owes {
+            let _ = face.owed_due_us(false, now_us, self.owed_wait_us);
+        }
         #[cfg(not(wz_finals_kept))]
         let owes = false;
+        // Read after what was owed was sent: a send past its wait may have asked the session for
+        // its close (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
+        let input = if now_us >= face.read.due.pump_us() || pump.owes_out_of_band() {
+            ReadInput::Due
+        } else {
+            ReadInput::Resume
+        };
         // A face the router does not read now has its own time served and nothing of its input
         // taken: what it holds waits for the router to let it go.
         #[cfg(feature = "router")]
@@ -10606,6 +10613,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owes = self.face_owes(face.row);
         #[cfg(wz_finals_kept)]
         let due_us = due_us.min(face.owed_due_us(owes, now_us, self.owed_wait_us));
+        // A send of what the link owed made past its wait may have asked the session for its
+        // close, which the walk's next service raises: due at once.
+        #[cfg(wz_finals_kept)]
+        let due_us = if pump.owes_out_of_band() {
+            now_us
+        } else {
+            due_us
+        };
         // A step that ended the pump or moved the link's session tells the life an event: its
         // entry armed at once, so the turn looks at it.
         let moved = face.tell_facts(read, mark, taken != 0, owes);
@@ -10832,12 +10847,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(group.offer_final(unsent.rid(), unsent.qos()));
         }
         let wire = tx.wire()?;
-        Some(send_final_reserved(
-            &wire.actions,
-            unsent.rid(),
-            unsent.qos(),
-            ask,
-        ))
+        let took = send_final_reserved(&wire.actions, unsent.rid(), unsent.qos(), ask);
+        // Counted as every answer the reader owed and let go of past its wait is.
+        if took && ask == RoomAsk::Spent {
+            self.answers_owed.count_expired();
+        }
+        Some(took)
     }
 
     /// What a look at the face's life answered (`SessionState::look`): its next look armed at the
