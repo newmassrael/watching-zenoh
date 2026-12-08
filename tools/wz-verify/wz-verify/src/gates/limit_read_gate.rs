@@ -67,7 +67,7 @@ pub const ALLOWED: &[Site] = &[
     ),
     Site::new(
         "crates/wz-app-frame/src/message_catalog.rs",
-        "limits_with_messages",
+        "limits_lent",
         "the catalog's door reads a deployment's catalog with no session in reach, so it judges a message's replay depth against the build's REPLAY_DEPTH_MAX; the replay cache made on a session judges it again against that session's",
     ),
     Site::new(

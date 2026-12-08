@@ -1992,6 +1992,25 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "E2E_SENDER_SLOTS": {
+              "description": "How many senders one receiving judge of end-to-end protected frames keeps a counter for, when the e2e-sender-demux capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "remote",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
             "REPLAY_DEPTH_MAX": {
               "description": "The deepest replay a message may keep: how many of the frames it last sent, as they were sent, a publisher holds for a subscriber that arrives later and asks for them.",
               "oneOf": [
@@ -2013,6 +2032,44 @@
             },
             "MESSAGE_CATALOG_ENTRIES": {
               "description": "How many messages one message catalog declares, when the message-catalog capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "INSTANCE_KEY_FIELDS": {
+              "description": "How many fields of a payload one message's instance key names, when the instance-key capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "build",
+              "x-zext-wire": "none"
+            },
+            "INSTANCES_PER_MESSAGE": {
+              "description": "How many instances one message's instance key may tell apart, when the instance-key capability is on: the product of the lengths of the lists of values its key fields may take.",
               "oneOf": [
                 {
                   "type": "integer",

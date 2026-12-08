@@ -531,7 +531,10 @@ fn the_messages_a_catalog_is_read_under_are_the_ones_it_is_lent() {
         crate::message_catalog::build_limits().messages,
         wz_session_core::process_limits::ProcessRows::BUILD.message_catalog_entries
     );
-    let lent = crate::message_catalog::limits_with_messages(1);
+    let lent = crate::message_catalog::limits_lent(crate::message_catalog::LentRows {
+        messages: 1,
+        ..crate::message_catalog::LentRows::of(&wz_session_core::process_limits::ProcessRows::BUILD)
+    });
     assert_eq!(lent.messages, 1);
     assert_eq!(
         lent.replay_depth_max,
@@ -541,6 +544,44 @@ fn the_messages_a_catalog_is_read_under_are_the_ones_it_is_lent() {
     assert_eq!(refusal.kind, RefusalKind::TooManyMessages);
     assert_eq!(refusal.path, "/messages");
     assert!(format!("{refusal}").contains("MESSAGE_CATALOG_ENTRIES"));
+}
+
+/// The bounds a catalog is read under are what the runtime lends, the replay depth alone being the
+/// build's ceiling: a runtime that lends one sender slot, one key field and two instances refuses
+/// a catalog past each. Turned red by bounds that read any of the three from the build.
+#[test]
+fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent() {
+    use crate::message_catalog::{limits_lent, LentRows};
+    let lent = LentRows {
+        messages: 4,
+        sender_slots: 1,
+        key_fields: 1,
+        instances: 2,
+    };
+    let limits = limits_lent(lent);
+    assert_eq!(
+        (
+            limits.messages,
+            limits.sender_slots,
+            limits.key_fields,
+            limits.instances
+        ),
+        (4, 1, 1, 2)
+    );
+    assert_eq!(
+        limits.replay_depth_max,
+        wz_session_core::caps::REPLAY_DEPTH_MAX
+    );
+    let rows = wz_session_core::process_limits::ProcessRows::BUILD;
+    assert_eq!(
+        LentRows::of(&rows),
+        LentRows {
+            messages: rows.message_catalog_entries,
+            sender_slots: rows.e2e_sender_slots,
+            key_fields: rows.instance_key_fields,
+            instances: rows.instances_per_message,
+        }
+    );
 }
 
 /// The build's own bounds are the build's limits of the same names.
@@ -789,13 +830,13 @@ const CORPUS_WORDS: &[&str] = &[
     "senders_without_protection at /messages/0/senders: a receiver tells senders apart by the protection header",
     "sender_not_publisher at /messages/0/senders/0/node: `b` does not publish the message",
     "duplicate_sender at /messages/0/senders/1: `b` or the identity 1 is stated twice",
-    "too_many_senders at /messages/0/senders: 3 senders, and the build's E2E_SENDER_SLOTS is 2",
+    "too_many_senders at /messages/0/senders: 3 senders, and the E2E_SENDER_SLOTS it is read under is 2",
     "instance_key_with_senders at /messages/0/instance_key: a message keeps its streams by sender or by instance, not both",
     "duplicate_instance_key at /messages/0/instance_key/0/values/1: the value is listed twice",
     "duplicate_instance_key at /messages/0/instance_key/1/field: the field `zone` is named twice",
-    "too_many_key_fields at /messages/0/instance_key: 3 fields, and the build's INSTANCE_KEY_FIELDS is 2",
-    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the build's INSTANCES_PER_MESSAGE, 6",
-    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the build's INSTANCES_PER_MESSAGE, 2",
+    "too_many_key_fields at /messages/0/instance_key: 3 fields, and the INSTANCE_KEY_FIELDS it is read under is 2",
+    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the INSTANCES_PER_MESSAGE it is read under, 6",
+    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the INSTANCES_PER_MESSAGE it is read under, 2",
     "e2e_profile_invalid at /e2e_profiles/p: the key `fields` is required",
     "segment_profile_invalid at /segment_profiles/s: the key `segments` is required",
     "values_invalid at /messages/0/protection/values: for `a`: no value for the field `cell`",

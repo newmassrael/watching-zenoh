@@ -54,6 +54,12 @@ pub struct ProcessRows {
     pub link_interfaces: usize,
     /// The bytes of one interface name a link keeps at most (`LINK_INTERFACE_NAME_BYTES`).
     pub link_interface_name_bytes: usize,
+    /// The sender slots one receiving judge keeps at most (`E2E_SENDER_SLOTS`).
+    pub e2e_sender_slots: usize,
+    /// The key fields one keyer names at most (`INSTANCE_KEY_FIELDS`).
+    pub instance_key_fields: usize,
+    /// The instances one keyer tells apart at most (`INSTANCES_PER_MESSAGE`).
+    pub instances_per_message: usize,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -85,6 +91,9 @@ impl ProcessRows {
             serialize_quota_bytes: 0,
             link_interfaces: 0,
             link_interface_name_bytes: 0,
+            e2e_sender_slots: 0,
+            instance_key_fields: 0,
+            instances_per_message: 0,
         },
     };
 
@@ -124,6 +133,26 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        let e2e_sender_slots =
+            match lent::<{ caps::E2E_SENDER_SLOTS }>("E2E_SENDER_SLOTS", limits.e2e_sender_slots())
+            {
+                Ok(rows) => rows,
+                Err(refused) => return Err(refused),
+            };
+        let instance_key_fields = match lent::<{ caps::INSTANCE_KEY_FIELDS }>(
+            "INSTANCE_KEY_FIELDS",
+            limits.instance_key_fields(),
+        ) {
+            Ok(rows) => rows,
+            Err(refused) => return Err(refused),
+        };
+        let instances_per_message = match lent::<{ caps::INSTANCES_PER_MESSAGE }>(
+            "INSTANCES_PER_MESSAGE",
+            limits.instances_per_message(),
+        ) {
+            Ok(rows) => rows,
+            Err(refused) => return Err(refused),
+        };
         Ok(Self {
             supervision_checkpoints,
             message_catalog_entries,
@@ -131,6 +160,9 @@ impl ProcessRows {
             serialize_quota_bytes: limits.serialize_quota_bytes(),
             link_interfaces,
             link_interface_name_bytes,
+            e2e_sender_slots,
+            instance_key_fields,
+            instances_per_message,
         })
     }
 }
@@ -152,6 +184,12 @@ pub struct ProcessStatement {
     pub link_interfaces: Option<usize>,
     /// The bytes of one interface name, where stated (`LINK_INTERFACE_NAME_BYTES`).
     pub link_interface_name_bytes: Option<usize>,
+    /// The sender slots of one receiving judge, where stated (`E2E_SENDER_SLOTS`).
+    pub e2e_sender_slots: Option<usize>,
+    /// The key fields of one keyer, where stated (`INSTANCE_KEY_FIELDS`).
+    pub instance_key_fields: Option<usize>,
+    /// The instances of one keyer, where stated (`INSTANCES_PER_MESSAGE`).
+    pub instances_per_message: Option<usize>,
 }
 
 impl ProcessStatement {
@@ -177,6 +215,10 @@ impl ProcessStatement {
             link_interfaces: stated("LINK_INTERFACES").then_some(rows.link_interfaces),
             link_interface_name_bytes: stated("LINK_INTERFACE_NAME_BYTES")
                 .then_some(rows.link_interface_name_bytes),
+            e2e_sender_slots: stated("E2E_SENDER_SLOTS").then_some(rows.e2e_sender_slots),
+            instance_key_fields: stated("INSTANCE_KEY_FIELDS").then_some(rows.instance_key_fields),
+            instances_per_message: stated("INSTANCES_PER_MESSAGE")
+                .then_some(rows.instances_per_message),
         })
     }
 
@@ -188,6 +230,9 @@ impl ProcessStatement {
             && self.serialize_quota_bytes.is_none()
             && self.link_interfaces.is_none()
             && self.link_interface_name_bytes.is_none()
+            && self.e2e_sender_slots.is_none()
+            && self.instance_key_fields.is_none()
+            && self.instances_per_message.is_none()
     }
 
     /// Whether `rows` holds every row it states.
@@ -205,6 +250,9 @@ impl ProcessStatement {
                 self.link_interface_name_bytes,
                 rows.link_interface_name_bytes,
             )
+            && agrees(self.e2e_sender_slots, rows.e2e_sender_slots)
+            && agrees(self.instance_key_fields, rows.instance_key_fields)
+            && agrees(self.instances_per_message, rows.instances_per_message)
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -226,6 +274,11 @@ impl ProcessStatement {
             link_interface_name_bytes: self
                 .link_interface_name_bytes
                 .unwrap_or(rows.link_interface_name_bytes),
+            e2e_sender_slots: self.e2e_sender_slots.unwrap_or(rows.e2e_sender_slots),
+            instance_key_fields: self.instance_key_fields.unwrap_or(rows.instance_key_fields),
+            instances_per_message: self
+                .instances_per_message
+                .unwrap_or(rows.instances_per_message),
         }
     }
 }
@@ -262,6 +315,9 @@ mod tests {
                 serialize_quota_bytes: caps::SERIALIZE_QUOTA_BYTES,
                 link_interfaces: caps::LINK_INTERFACES,
                 link_interface_name_bytes: caps::LINK_INTERFACE_NAME_BYTES,
+                e2e_sender_slots: caps::E2E_SENDER_SLOTS,
+                instance_key_fields: caps::INSTANCE_KEY_FIELDS,
+                instances_per_message: caps::INSTANCES_PER_MESSAGE,
             }
         );
         assert_eq!(
@@ -354,6 +410,59 @@ mod tests {
             Err(_) => assert!(!LinkInterfaceNameBytes::DOMAIN.contains(
                 crate::limit_binding::LimitValue::Integer(caps::LINK_INTERFACE_NAME_BYTES + 1)
             )),
+        }
+    }
+
+    /// What the runtime states of a receiving judge's slots and of a keyer's fields and instances
+    /// is what those machines are lent, and a value over the build's is refused under the limit's
+    /// name, so a door that makes one with no session reads the runtime's value. Turned red by rows
+    /// that keep the build's value of any of the three.
+    #[test]
+    fn a_judges_slots_and_a_keyers_bounds_are_the_runtimes() {
+        let mut limits = RuntimeLimits::defaults();
+        assert!(limits.select_e2e_sender_slots(Quota::at_most(1)).is_ok());
+        assert!(limits.select_instance_key_fields(Quota::at_most(1)).is_ok());
+        assert!(limits
+            .select_instances_per_message(Quota::at_most(2))
+            .is_ok());
+        let rows = ProcessRows::of(&limits).expect("values under the build's");
+        assert_eq!(
+            (
+                rows.e2e_sender_slots,
+                rows.instance_key_fields,
+                rows.instances_per_message
+            ),
+            (1, 1, 2)
+        );
+        assert_eq!(rows.message_catalog_entries, caps::MESSAGE_CATALOG_ENTRIES);
+        type Select =
+            fn(&mut RuntimeLimits, Quota) -> Result<(), crate::limit_binding::OutsideLimitDomain>;
+        let selects: [(&str, usize, Select); 3] = [
+            (
+                "E2E_SENDER_SLOTS",
+                caps::E2E_SENDER_SLOTS,
+                RuntimeLimits::select_e2e_sender_slots,
+            ),
+            (
+                "INSTANCE_KEY_FIELDS",
+                caps::INSTANCE_KEY_FIELDS,
+                RuntimeLimits::select_instance_key_fields,
+            ),
+            (
+                "INSTANCES_PER_MESSAGE",
+                caps::INSTANCES_PER_MESSAGE,
+                RuntimeLimits::select_instances_per_message,
+            ),
+        ];
+        // A domain that leaves the value over the build's out refuses the statement itself.
+        for (name, ceiling, select) in selects {
+            let mut limits = RuntimeLimits::defaults();
+            if select(&mut limits, Quota::at_most(ceiling + 1)).is_ok() {
+                assert_eq!(
+                    ProcessRows::of(&limits).map_err(|refused| refused.limit),
+                    Err(name)
+                );
+            }
         }
     }
 

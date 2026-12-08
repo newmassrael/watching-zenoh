@@ -1490,7 +1490,7 @@ impl LimitSpec for E2eSenderSlots {
     type Value = Quota;
     const LIMIT: &'static str = "E2E_SENDER_SLOTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = fixed_capacity(caps::E2E_SENDER_SLOTS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::E2E_SENDER_SLOTS);
@@ -1555,7 +1555,7 @@ impl LimitSpec for InstanceKeyFields {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCE_KEY_FIELDS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCE_KEY_FIELDS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCE_KEY_FIELDS);
@@ -1577,7 +1577,7 @@ impl LimitSpec for InstancesPerMessage {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCES_PER_MESSAGE";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCES_PER_MESSAGE);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCES_PER_MESSAGE);
@@ -2054,10 +2054,7 @@ impl SessionLimits {
         limits.keep(&QueryAttachmentMaxBytesHeld::build_default());
         limits.keep(&PicoTxQueueSizeHeld::build_default());
         limits.keep(&AppLinkQueueBytesHeld::build_default());
-        limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&ReplayDepthMaxHeld::build_default());
-        limits.keep(&InstanceKeyFieldsHeld::build_default());
-        limits.keep(&InstancesPerMessageHeld::build_default());
         limits.keep(&DeclarationSyncBurstMessagesHeld::build_default());
         limits.keep(&DeclarationSyncFinalTimeoutMsHeld::build_default());
         limits.keep(&DeclarationSyncIntervalMsHeld::build_default());
@@ -3100,23 +3097,6 @@ impl SessionLimits {
         Ok(())
     }
 
-    /// `E2E_SENDER_SLOTS` as this snapshot holds it.
-    pub const fn e2e_sender_slots(&self) -> Quota {
-        self.e2e_sender_slots_held().get()
-    }
-
-    /// `E2E_SENDER_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn e2e_sender_slots_held(&self) -> E2eSenderSlotsHeld {
-        self.limit()
-    }
-
-    /// Selects `E2E_SENDER_SLOTS`, when the build's domain holds `value`.
-    pub fn select_e2e_sender_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&E2eSenderSlotsHeld::select(value)?);
-        Ok(())
-    }
-
     /// `REPLAY_DEPTH_MAX` as this snapshot holds it.
     pub const fn replay_depth_max(&self) -> Quota {
         self.replay_depth_max_held().get()
@@ -3131,40 +3111,6 @@ impl SessionLimits {
     /// Selects `REPLAY_DEPTH_MAX`, when the build's domain holds `value`.
     pub fn select_replay_depth_max(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&ReplayDepthMaxHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `INSTANCE_KEY_FIELDS` as this snapshot holds it.
-    pub const fn instance_key_fields(&self) -> Quota {
-        self.instance_key_fields_held().get()
-    }
-
-    /// `INSTANCE_KEY_FIELDS` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn instance_key_fields_held(&self) -> InstanceKeyFieldsHeld {
-        self.limit()
-    }
-
-    /// Selects `INSTANCE_KEY_FIELDS`, when the build's domain holds `value`.
-    pub fn select_instance_key_fields(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&InstanceKeyFieldsHeld::select(value)?);
-        Ok(())
-    }
-
-    /// `INSTANCES_PER_MESSAGE` as this snapshot holds it.
-    pub const fn instances_per_message(&self) -> Quota {
-        self.instances_per_message_held().get()
-    }
-
-    /// `INSTANCES_PER_MESSAGE` as the snapshot keeps it, for the table the bound limits to keep
-    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
-    pub const fn instances_per_message_held(&self) -> InstancesPerMessageHeld {
-        self.limit()
-    }
-
-    /// Selects `INSTANCES_PER_MESSAGE`, when the build's domain holds `value`.
-    pub fn select_instances_per_message(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
-        self.keep(&InstancesPerMessageHeld::select(value)?);
         Ok(())
     }
 
@@ -3830,32 +3776,14 @@ unsafe impl LimitField<SessionLimits> for AppLinkQueueBytes {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for E2eSenderSlots {
+unsafe impl LimitField<SessionLimits> for ReplayDepthMax {
     const WORD: usize = word_after::<AppLinkQueueBytes, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for ReplayDepthMax {
-    const WORD: usize = word_after::<E2eSenderSlots, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for InstanceKeyFields {
-    const WORD: usize = word_after::<ReplayDepthMax, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for InstancesPerMessage {
-    const WORD: usize = word_after::<InstanceKeyFields, SessionLimits>();
-}
-
-// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
-// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
 unsafe impl LimitField<SessionLimits> for DeclarationSyncBurstMessages {
-    const WORD: usize = word_after::<InstancesPerMessage, SessionLimits>();
+    const WORD: usize = word_after::<ReplayDepthMax, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3949,7 +3877,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 75;
+pub const SESSION_LIMIT_COUNT: usize = 72;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4010,10 +3938,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "QUERY_ATTACHMENT_MAX_BYTES",
     "PICO_TX_QUEUE_SIZE",
     "APP_LINK_QUEUE_BYTES",
-    "E2E_SENDER_SLOTS",
     "REPLAY_DEPTH_MAX",
-    "INSTANCE_KEY_FIELDS",
-    "INSTANCES_PER_MESSAGE",
     "DECLARATION_SYNC_BURST_MESSAGES",
     "DECLARATION_SYNC_FINAL_TIMEOUT_MS",
     "DECLARATION_SYNC_INTERVAL_MS",
@@ -4090,10 +4015,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<QueryAttachmentMaxBytes>(),
     LimitEntry::of::<PicoTxQueueSize>(),
     LimitEntry::of::<AppLinkQueueBytes>(),
-    LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<ReplayDepthMax>(),
-    LimitEntry::of::<InstanceKeyFields>(),
-    LimitEntry::of::<InstancesPerMessage>(),
     LimitEntry::of::<DeclarationSyncBurstMessages>(),
     LimitEntry::of::<DeclarationSyncFinalTimeoutMs>(),
     LimitEntry::of::<DeclarationSyncIntervalMs>(),
@@ -4148,7 +4070,10 @@ impl RuntimeLimits {
         limits.keep(&SerializeQuotaBytesHeld::build_default());
         limits.keep(&EventRingSlotsHeld::build_default());
         limits.keep(&ClockSourcesHeld::build_default());
+        limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&MessageCatalogEntriesHeld::build_default());
+        limits.keep(&InstanceKeyFieldsHeld::build_default());
+        limits.keep(&InstancesPerMessageHeld::build_default());
         limits.keep(&ClockMaxForwardStepMsHeld::build_default());
         limits
     }
@@ -4372,6 +4297,23 @@ impl RuntimeLimits {
         Ok(())
     }
 
+    /// `E2E_SENDER_SLOTS` as this snapshot holds it.
+    pub const fn e2e_sender_slots(&self) -> Quota {
+        self.e2e_sender_slots_held().get()
+    }
+
+    /// `E2E_SENDER_SLOTS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn e2e_sender_slots_held(&self) -> E2eSenderSlotsHeld {
+        self.limit()
+    }
+
+    /// Selects `E2E_SENDER_SLOTS`, when the build's domain holds `value`.
+    pub fn select_e2e_sender_slots(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&E2eSenderSlotsHeld::select(value)?);
+        Ok(())
+    }
+
     /// `MESSAGE_CATALOG_ENTRIES` as this snapshot holds it.
     pub const fn message_catalog_entries(&self) -> Quota {
         self.message_catalog_entries_held().get()
@@ -4389,6 +4331,40 @@ impl RuntimeLimits {
         value: Quota,
     ) -> Result<(), OutsideLimitDomain> {
         self.keep(&MessageCatalogEntriesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `INSTANCE_KEY_FIELDS` as this snapshot holds it.
+    pub const fn instance_key_fields(&self) -> Quota {
+        self.instance_key_fields_held().get()
+    }
+
+    /// `INSTANCE_KEY_FIELDS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn instance_key_fields_held(&self) -> InstanceKeyFieldsHeld {
+        self.limit()
+    }
+
+    /// Selects `INSTANCE_KEY_FIELDS`, when the build's domain holds `value`.
+    pub fn select_instance_key_fields(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&InstanceKeyFieldsHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `INSTANCES_PER_MESSAGE` as this snapshot holds it.
+    pub const fn instances_per_message(&self) -> Quota {
+        self.instances_per_message_held().get()
+    }
+
+    /// `INSTANCES_PER_MESSAGE` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn instances_per_message_held(&self) -> InstancesPerMessageHeld {
+        self.limit()
+    }
+
+    /// Selects `INSTANCES_PER_MESSAGE`, when the build's domain holds `value`.
+    pub fn select_instances_per_message(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&InstancesPerMessageHeld::select(value)?);
         Ok(())
     }
 
@@ -4494,18 +4470,36 @@ unsafe impl LimitField<RuntimeLimits> for ClockSources {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for MessageCatalogEntries {
+unsafe impl LimitField<RuntimeLimits> for E2eSenderSlots {
     const WORD: usize = word_after::<ClockSources, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
+unsafe impl LimitField<RuntimeLimits> for MessageCatalogEntries {
+    const WORD: usize = word_after::<E2eSenderSlots, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for InstanceKeyFields {
     const WORD: usize = word_after::<MessageCatalogEntries, RuntimeLimits>();
 }
 
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for InstancesPerMessage {
+    const WORD: usize = word_after::<InstanceKeyFields, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
+    const WORD: usize = word_after::<InstancesPerMessage, RuntimeLimits>();
+}
+
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
-pub const RUNTIME_LIMIT_COUNT: usize = 13;
+pub const RUNTIME_LIMIT_COUNT: usize = 16;
 
 /// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4522,7 +4516,10 @@ pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
     "SERIALIZE_QUOTA_BYTES",
     "EVENT_RING_SLOTS",
     "CLOCK_SOURCES",
+    "E2E_SENDER_SLOTS",
     "MESSAGE_CATALOG_ENTRIES",
+    "INSTANCE_KEY_FIELDS",
+    "INSTANCES_PER_MESSAGE",
     "CLOCK_MAX_FORWARD_STEP_MS",
 ];
 
@@ -4540,7 +4537,10 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
     LimitEntry::of::<SerializeQuotaBytes>(),
     LimitEntry::of::<EventRingSlots>(),
     LimitEntry::of::<ClockSources>(),
+    LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<MessageCatalogEntries>(),
+    LimitEntry::of::<InstanceKeyFields>(),
+    LimitEntry::of::<InstancesPerMessage>(),
     LimitEntry::of::<ClockMaxForwardStepMs>(),
 ];
 

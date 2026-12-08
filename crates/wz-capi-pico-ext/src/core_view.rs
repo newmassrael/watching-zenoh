@@ -173,7 +173,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 6;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 7;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -222,6 +222,9 @@ pub mod ext_interface {
         pub struct_size: usize,
         pub message_catalog_entries: usize,
         pub e2e_supervised_streams: usize,
+        pub e2e_sender_slots: usize,
+        pub instance_key_fields: usize,
+        pub instances_per_message: usize,
     }
 
     core_imports! {

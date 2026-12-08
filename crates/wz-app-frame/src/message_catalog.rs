@@ -603,24 +603,52 @@ fn table_message(table: &Table, row: &MessageRow, at: &Pointer<'_>) -> Result<Js
     Ok(Json5Value::Object(entries))
 }
 
-/// The bounds of a runtime that states nothing: the messages its `MESSAGE_CATALOG_ENTRIES` lends a
-/// catalog at the build's value, and the rest as [`limits_with_messages`] reads them.
-pub fn build_limits() -> Limits {
-    limits_with_messages(
-        wz_session_core::process_limits::ProcessRows::BUILD.message_catalog_entries,
-    )
+/// What the process's runtime lends the machines a catalog is read for, under the build's values:
+/// the rows of `wz_session_core::process_limits::ProcessRows` of the same limits, as the door
+/// that reads a catalog holds them, from the snapshot or through the extension interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LentRows {
+    /// The messages one catalog declares (`MESSAGE_CATALOG_ENTRIES`).
+    pub messages: usize,
+    /// The sender slots one receiving judge keeps (`E2E_SENDER_SLOTS`).
+    pub sender_slots: usize,
+    /// The key fields one keyer names (`INSTANCE_KEY_FIELDS`).
+    pub key_fields: usize,
+    /// The instances one keyer tells apart (`INSTANCES_PER_MESSAGE`).
+    pub instances: usize,
 }
 
-/// The bounds a catalog is read against: `messages`, the messages the runtime's
-/// `MESSAGE_CATALOG_ENTRIES` lends one catalog under the build's value
-/// (`wz_session_core::process_limits::ProcessRows`), and this build's `REPLAY_DEPTH_MAX`,
-/// `E2E_SENDER_SLOTS`, `INSTANCE_KEY_FIELDS` and `INSTANCES_PER_MESSAGE`.
-pub fn limits_with_messages(messages: usize) -> Limits {
+impl LentRows {
+    /// The rows `rows`, a process's, lend a catalog's machines.
+    pub const fn of(rows: &wz_session_core::process_limits::ProcessRows) -> Self {
+        Self {
+            messages: rows.message_catalog_entries,
+            sender_slots: rows.e2e_sender_slots,
+            key_fields: rows.instance_key_fields,
+            instances: rows.instances_per_message,
+        }
+    }
+}
+
+/// The bounds of a runtime that states nothing: what it lends at the build's values, read as
+/// [`limits_lent`] reads them.
+pub fn build_limits() -> Limits {
+    limits_lent(LentRows::of(
+        &wz_session_core::process_limits::ProcessRows::BUILD,
+    ))
+}
+
+/// The bounds a catalog is read against: what the process's runtime lends (`lent`), and the
+/// build's `REPLAY_DEPTH_MAX` for a message's replay depth. A replay depth is a session's bound, and
+/// a catalog is read before any session holds its messages, so it is judged against the build's
+/// ceiling, which no session's value passes; the replay cache made on a session judges it again
+/// against that session's.
+pub fn limits_lent(lent: LentRows) -> Limits {
     Limits {
-        messages,
+        messages: lent.messages,
         replay_depth_max: wz_session_core::caps::REPLAY_DEPTH_MAX,
-        sender_slots: wz_session_core::caps::E2E_SENDER_SLOTS,
-        key_fields: wz_session_core::caps::INSTANCE_KEY_FIELDS,
-        instances: wz_session_core::caps::INSTANCES_PER_MESSAGE,
+        sender_slots: lent.sender_slots,
+        key_fields: lent.key_fields,
+        instances: lent.instances,
     }
 }

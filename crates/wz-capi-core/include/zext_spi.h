@@ -66,7 +66,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 6
+#define ZEXT_INTERFACE_MINOR 7
 
 /* ================================================ types */
 
@@ -110,13 +110,21 @@ typedef struct zext_session_facts_t {
 
 /* What the library says of the process's runtime: the rows its limits lend
  * each machine a door of the additional features makes, how many messages
- * one message catalog may declare (MESSAGE_CATALOG_ENTRIES) and how many
- * streams one reception supervisor may hold (E2E_SUPERVISED_STREAMS). Added
- * in minor version 2. 24 bytes on a 64-bit target, 12 on a 32-bit one. */
+ * one message catalog may declare (MESSAGE_CATALOG_ENTRIES), how many
+ * streams one reception supervisor may hold (E2E_SUPERVISED_STREAMS), how
+ * many sender slots one receiving judge may keep (E2E_SENDER_SLOTS) and how
+ * many key fields and instances one instance keyer may name and tell apart
+ * (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE). Added in minor version 2; the
+ * last three in minor version 7, written only into a struct whose
+ * struct_size holds them, so a caller of minor version 6 is still answered
+ * its first three words. 48 bytes on a 64-bit target, 24 on a 32-bit one. */
 typedef struct zext_runtime_facts_t {
     size_t struct_size;
     size_t message_catalog_entries;
     size_t e2e_supervised_streams;
+    size_t e2e_sender_slots;
+    size_t instance_key_fields;
+    size_t instances_per_message;
 } zext_runtime_facts_t;
 
 /* ================================================ doors */
@@ -136,7 +144,8 @@ zext_interface_version(zext_interface_version_t *out);
 /* What the library says of the process's runtime. A door asks it when it
  * makes a machine, so the process's limits are taken from then on
  * (zext_runtime_limits_apply_document). Z_OK; ZEXT_ERR_NULL for a NULL out;
- * Z_EINVAL as above, nothing taken. */
+ * Z_EINVAL for a struct_size short of the struct of minor version 6, nothing
+ * taken. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_runtime_facts(zext_runtime_facts_t *out);
 

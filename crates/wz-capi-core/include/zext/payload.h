@@ -50,12 +50,12 @@ typedef uint8_t zext_instance_key_last_t;
 
 /* Which instance of a message a sample is, read from fields of its payload.
  * A message is published on one key expression whatever its instance; a
- * KEYER names up to the build's INSTANCE_KEY_FIELDS fields of the payload's
+ * KEYER names up to the process's INSTANCE_KEY_FIELDS fields of the payload's
  * protobuf message (integers, enumerations by their numbers, or strings), read
  * through the program's schema, and the values each may take. The
  * instance of a sample is the position of its values in the product of those
- * lists, row-major (the last field varies fastest), at most
- * INSTANCES_PER_MESSAGE of them; it is never on the wire. A node makes one
+ * lists, row-major (the last field varies fastest), at most the process's
+ * INSTANCES_PER_MESSAGE of them (zext_runtime_limits_apply_document); it is never on the wire. A node makes one
  * keyer per message and direction, with the values it sends or receives.
  *
  * A sample of no instance is DROPPED and counted: its payload is not a message

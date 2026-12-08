@@ -157,11 +157,19 @@ unsafe impl SizedOut for zext_e2e_receiver_counts_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// The most sender slots a receiver of this build keeps.
+/// The most sender slots a receiver keeps: what the process's runtime lends one under the build's
+/// `E2E_SENDER_SLOTS`, read as the receiver is made, after which the process's limits are taken.
 #[cfg(feature = "e2e-sender-demux")]
-pub(crate) const SLOT_LIMIT: usize = wz_session_core::caps::E2E_SENDER_SLOTS;
+pub(crate) fn slot_limit() -> Result<usize, ZResult> {
+    crate::door_reads::runtime_facts().map(|facts| facts.e2e_sender_slots)
+}
+
+/// The most sender slots a receiver keeps: none, in a build without `e2e-sender-demux`, whose
+/// receiver judges one stream and reads nothing of the runtime.
 #[cfg(not(feature = "e2e-sender-demux"))]
-pub(crate) const SLOT_LIMIT: usize = 0;
+pub(crate) fn slot_limit() -> Result<usize, ZResult> {
+    Ok(0)
+}
 
 /// The handle word of a loaned receiver.
 fn word(this_: *const zext_loaned_e2e_receiver_t) -> *const *mut c_void {
@@ -335,7 +343,11 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
             }
         };
         let max_gap = (options.max_gap != 0).then_some(options.max_gap);
-        match Receiver::new(profile, &expected, keying, max_gap, SLOT_LIMIT) {
+        let slots = match slot_limit() {
+            Ok(slots) => slots,
+            Err(code) => return code,
+        };
+        match Receiver::new(profile, &expected, keying, max_gap, slots) {
             Ok(receiver) => {
                 adopt_receiver(&mut *this_, receiver);
                 Z_OK
