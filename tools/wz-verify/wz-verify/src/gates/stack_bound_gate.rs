@@ -60,6 +60,15 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/stack_bound_gate.py"],
+    env: &[],
+    outside: &["a copy of the tree no corpus can read"],
+};
+
 /// The rules for the calls through a register, relative to the root.
 const CONTRACTS: &str = "deploy/stack_call_contracts.json";
 const CONTRACTS_NAME: &str = "stack_call_contracts.json";
@@ -1593,6 +1602,10 @@ impl Gate for StackBound {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn lists(&self) -> bool {

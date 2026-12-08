@@ -44,6 +44,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The integer door, its allocating form, and its form on a structured writer.
 const DOORS: [&str; 3] = ["u64_into", "u64_json", "uint_exact"];
 /// Where each door is DEFINED: a call inside these bodies is the door, not a cell.
@@ -1059,6 +1068,10 @@ impl Gate for JsonIntegerCell {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

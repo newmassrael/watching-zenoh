@@ -92,7 +92,18 @@ jobs:
       - name: Install cargo-mutants at the table's pin
         run: bash scripts/install-cargo-mutants.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer Cmut — mutate ${{ matrix.scope }} and hold it to its row
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Cmut
 
       # Every night and not only a red one: the missed list and each mutant's log are what a

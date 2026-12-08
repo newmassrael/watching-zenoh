@@ -2497,7 +2497,7 @@ mod tests {
     ))]
     #[test]
     fn a_link_socket_of_its_own_posts_as_its_platform_socket_and_a_share_does_not() {
-        assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER);
+        const { assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER) };
         let own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
         let LinkSocket::Own(platform) = &own else {
             unreachable!("made as its own");

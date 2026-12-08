@@ -2103,7 +2103,6 @@ mod time_base {
                 }
                 zext_time_base_drop(zext_time_base_move(&mut time_base));
             }
-            drop(time);
         });
 
         let answered = opened.recv_timeout(OPEN_BOUND);

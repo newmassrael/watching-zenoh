@@ -212,6 +212,10 @@ limit and binds the name the code uses to the generated value.
      reaches wz-session-core: the policies and limits it reads from the build's environment reach
      that compilation too, without the image's capabilities, and a carried statement is refused
      there (`host_reach_findings`).
+ 15. Every tracked manifest that depends on wz-capi-c builds it with an engine (`c_engines`, read
+     from the library's own refusal of a build without one): the dependency's line and what the
+     package's default, or the feature that turns an optional dependency on, names for it
+     (`c_engine_consumer_findings`). A build on its own is judged, as a lane builds it.
 
 ## Domains
 
@@ -281,6 +285,10 @@ CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
 # A product of scripts/provision-kconfiglib.sh, so it is where the artifact root rule puts it.
 KCONFIG_VENV = artifact("target/kconfig-venv")
+# The build fleet's declaration of the tools a machine holds, and the entry of the pinned
+# kconfiglib there (`kconfig_tool_prefix`).
+BX_TOML = ROOT / "bx.toml"
+KCONFIG_TOOL = "kconfiglib"
 # A job that provisions kconfiglib arms this; where it is set, an absent interpreter is a FAIL
 # in every command that needs one, never a SKIP.
 KCONFIG_REQUIRED = os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
@@ -388,7 +396,8 @@ def read_decl_toml(text: str) -> dict:
     `dependencies`, which `derived_merge.py` reads with this, or a list too long for a line); a `'''`
     literal string whose lines run to the closing `'''` (the newline right after the opening
     delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); `#` comments on lines of their own. Anything else is refused by line
+    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
+    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
     number rather than skipped, so the file cannot grow a shape this reader silently drops.
     `--selftest` holds it to `tomllib` wherever the interpreter has one.
 
@@ -461,6 +470,8 @@ def read_decl_toml(text: str) -> dict:
             value = rest[3:-3]
         elif rest.startswith("'''"):
             raise ValueError(f"line {number}: a ''' string opens a line of its own")
+        elif re.fullmatch(r"'[^'\n]*'", rest):
+            value = rest[1:-1]
         elif rest.startswith("{"):
             # An inline table of bare keys to integers on one line (a policy's `wire_codes`).
             body_m = re.fullmatch(r"\{\s*(.*?)\s*\}", rest)
@@ -3650,6 +3661,9 @@ _RUST_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re
 _CFG_TOKEN = re.compile(r'"[^"]*"|[A-Za-z_][A-Za-z0-9_]*|[(),=]')
 _CFG_ATTR = re.compile(r"#\s*\[\s*cfg\s*\(")
 _OTHER_ATTR = re.compile(r"#\s*\[[^\]]*\]\s*")
+# Matched in place, as `_OTHER_ATTR` is: a match of the text's rest copies that rest.
+_ATTR_CLOSE = re.compile(r"\s*\]\s*")
+_COMPILE_ERROR = re.compile(r"compile_error\s*!")
 
 
 def parse_cfg(text: str) -> tuple:
@@ -3725,13 +3739,13 @@ def compile_refusals(text: str) -> list[tuple]:
         while depth and i < len(masked):
             depth += {"(": 1, ")": -1}.get(masked[i], 0)
             i += 1
-        rest = re.match(r"\s*\]\s*", masked[i:])
+        rest = _ATTR_CLOSE.match(masked, i)
         if depth or rest is None:
             continue
-        j = i + rest.end()
+        j = rest.end()
         while (other := _OTHER_ATTR.match(masked, j)) is not None:
             j = other.end()
-        if re.match(r"compile_error\s*!", masked[j:]):
+        if _COMPILE_ERROR.match(masked, j):
             out.append(parse_cfg(masked[attr.end():i - 1]))
     return out
 
@@ -6988,9 +7002,10 @@ def manifest_features(path: pathlib.Path) -> dict:
 
 
 @functools.cache
-def package_features(manifest: pathlib.Path) -> dict:
-    """The `[features]` table of the package `manifest` names, which may be a workspace of its own
-    (an image under `deploy/`): asked of cargo, as [`workspace_features`] does, for the same reason."""
+def manifest_package(manifest: pathlib.Path) -> dict:
+    """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
          "--manifest-path", str(manifest)],
@@ -7002,8 +7017,76 @@ def package_features(manifest: pathlib.Path) -> dict:
     wanted = manifest.resolve()
     for package in json.loads(proc.stdout)["packages"]:
         if pathlib.Path(package["manifest_path"]).resolve() == wanted:
-            return package["features"]
+            return package
     raise KeyError(f"{manifest} names no package of its workspace")
+
+
+def package_features(manifest: pathlib.Path) -> dict:
+    """The `[features]` table of the package `manifest` names (`manifest_package`)."""
+    return manifest_package(manifest)["features"]
+
+
+# The C library's source, whose refusal of a build without an engine names the engines it has.
+C_LIB_RS = ROOT / "crates" / "wz-capi-c" / "src" / "lib.rs"
+C_ENGINE_REFUSAL_RE = re.compile(
+    r'#\[cfg\(not\(any\(([^()]*)\)\)\)\]\s*compile_error!\(\s*"wz-capi-c: a build needs an engine')
+# A manifest line that depends on the C library, under its own name or renamed to it.
+C_DEPENDENCY_RE = re.compile(r'^\s*wz-capi-c\s*=|package\s*=\s*"wz-capi-c"', re.M)
+
+
+def c_engines(lib_rs: str) -> set[str]:
+    """The features of `wz-capi-c` that each give a build its engine, read from the library's own
+    refusal of a build that names none (`src/lib.rs`), so no list here can drift from it."""
+    found = C_ENGINE_REFUSAL_RE.search(lib_rs)
+    if found is None:
+        raise KeyError(f"{C_LIB_RS.relative_to(ROOT)} refuses no build without an engine")
+    return set(FEATURE_NAME_RE.findall(found.group(1)))
+
+
+def c_engine_consumer_findings(where: str, package: dict, c_feats: dict, engines: set[str]) -> list[str]:
+    """Where `package` (its manifest at `where`) builds `wz-capi-c` with no engine, which the
+    library refuses at compile time: a dependency that is always on takes its line's features and
+    those the package's default turns on for it; one that is optional takes, for each feature of the
+    package that turns it on, that feature's. A build of the package on its own is the one judged:
+    a feature another crate of a workspace would unify in is no part of it."""
+    out: list[str] = []
+    own = package["features"]
+    for dep in package["dependencies"]:
+        if dep["name"] != "wz-capi-c":
+            continue
+        key = dep.get("rename") or dep["name"]
+        line = list(dep["features"]) + (["default"] if dep["uses_default_features"] else [])
+
+        def asked(start: list[str]) -> list[str]:
+            reached = enabled_features(own, start) if start else set()
+            return [entry.split("/", 1)[1] for feat in sorted(reached) for entry in own[feat]
+                    if entry.split("/", 1)[0].rstrip("?") == key and "/" in entry]
+
+        if dep["optional"]:
+            builds = {feat: asked([feat]) for feat in sorted(own)
+                      if any(entry == f"dep:{key}" or entry.startswith(f"{key}/") for entry in own[feat])}
+        else:
+            builds = {"its default": asked(["default"] if "default" in own else [])}
+        for how, named in builds.items():
+            if not enabled_features(c_feats, line + named) & engines:
+                via = how if how == "its default" else f"feature `{how}`"
+                out.append(f"{where}: {package['name']} builds wz-capi-c by {via} with no engine "
+                           f"({' or '.join(sorted(engines))}), which the library refuses")
+    return out
+
+
+def c_consumers() -> dict[str, dict]:
+    """Every tracked manifest but the library's own that depends on `wz-capi-c`, by its path from
+    the root, with its package (`manifest_package`)."""
+    proc = subprocess.run(["git", "ls-files", "-z", "--", "*Cargo.toml"], cwd=ROOT,
+                          capture_output=True, encoding="utf-8", check=True)
+    own = MANIFESTS["c"].relative_to(ROOT).as_posix()
+    out: dict[str, dict] = {}
+    for rel in sorted(p for p in proc.stdout.split("\0") if p and p != own):
+        path = ROOT / rel
+        if path.is_file() and C_DEPENDENCY_RE.search(path.read_text(encoding="utf-8")):
+            out[rel] = manifest_package(path)
+    return out
 
 
 def check_manifest(decl: dict, abi: str, feats: dict,
@@ -7184,26 +7267,70 @@ class PresetError(ValueError):
     """A preset that cannot be resolved as written: refused, never resolved in part (C9)."""
 
 
-def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter or from this checkout's venv; None if neither.
+def tool_entry(text: str, name: str) -> dict | None:
+    """The `[tools.<name>]` table of bx.toml's text, read with `read_decl_toml`, or None when the
+    file declares no such tool. Only the table's own lines are read: the rest of the file has
+    shapes this reader refuses, and no other table bears on the tool."""
+    lines = text.splitlines()
+    header = f"[tools.{name}]"
+    if header not in lines:
+        return None
+    start = lines.index(header)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+    return read_decl_toml("\n".join(lines[start:end]))["tools"][name]
 
-    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv at the version and hashes
-    scripts/requirements-kconfig.txt pins. kconfiglib is pure Python, so the venv's
-    site-packages serves the interpreter that runs this tool. A venv keeps it in
-    lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
+
+def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
+    """Where bx's tool store keeps a tool on every machine that holds it: the entry's
+    `prefix_link` at the version its `version_pattern` reads in its `version_file` (each line of
+    it, as bx reads it), the home directory expanded. `read` gives a file of the tree by its path.
+    ValueError for an entry that names no place, or a version file that holds no version."""
+    try:
+        link, source, pattern = entry["prefix_link"], entry["version_file"], entry["version_pattern"]
+    except KeyError as err:
+        raise ValueError(f"bx.toml: the tool entry names no {err}, so its place cannot be read") from None
+    found = re.search(pattern, read(source), re.MULTILINE)
+    if found is None:
+        raise ValueError(f"bx.toml: {source} holds no version {pattern!r} reads")
+    return pathlib.Path(link.replace("{version}", found.group(1))).expanduser()
+
+
+def kconfig_tool_prefix() -> pathlib.Path | None:
+    """The venv of the pinned kconfiglib in bx's tool store (`[tools.kconfiglib]` of bx.toml):
+    bx places a run whose command names a script of the entry's `needed_by` only on a machine
+    that holds it, and this is where such a run finds it. None in a tree without bx.toml or the
+    entry."""
+    if not BX_TOML.is_file():
+        return None
+    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+    if entry is None:
+        return None
+    return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
+
+
+def kconfiglib_module():
+    """The pinned kconfiglib, from the interpreter, this checkout's venv or bx's tool store
+    (`kconfig_tool_prefix`); None if none holds it.
+
+    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv, or in the tool store's
+    prefix for bx, at the version and hashes scripts/requirements-kconfig.txt pins. kconfiglib is
+    pure Python, so a venv's site-packages serves the interpreter that runs this tool. A venv
+    keeps it in lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    sites = sorted(KCONFIG_VENV.glob("lib/python*/site-packages"))
-    sites += sorted(KCONFIG_VENV.glob("Lib/site-packages"))
-    for site in sites:
-        sys.path.insert(0, str(site))
-        try:
-            return importlib.import_module("kconfiglib")
-        except ImportError:
-            sys.path.remove(str(site))
+    for venv in (KCONFIG_VENV, kconfig_tool_prefix()):
+        if venv is None:
+            continue
+        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+        for site in sites:
+            sys.path.insert(0, str(site))
+            try:
+                return importlib.import_module("kconfiglib")
+            except ImportError:
+                sys.path.remove(str(site))
     return None
 
 
@@ -8131,6 +8258,14 @@ def cmd_check() -> int:
             return 1
         findings += check_manifest(decl, abi, feats, names_only,
                                    core_hands_nothing(names_only, manifest_features(MANIFESTS["core"])))
+    try:
+        c_engine_set = c_engines(C_LIB_RS.read_text(encoding="utf-8"))
+        c_table = manifest_features(MANIFESTS["c"])
+        for rel, package in c_consumers().items():
+            findings += c_engine_consumer_findings(rel, package, c_table, c_engine_set)
+    except (KeyError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"  wz-config FAIL: the C library's consumers: {exc}", file=sys.stderr)
+        return 1
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
@@ -9372,6 +9507,40 @@ def cmd_selftest() -> int:
            core_hands_nothing({"a", "b", "d"}, {"a": ["b"], "b": ["c"], "c": ["dep:x"], "d": ["e/f"]})
            == {"d"}
            and core_hands_nothing({"a", "b"}, {"a": ["b"], "b": []}) == {"a", "b"})
+    toy_c = {"default": ["x"], "x": [], "engine-tokio": [], "os-host": [], "bundle": ["os-host"]}
+    engines = {"engine-tokio", "os-host"}
+
+    def consumer(dep: dict, features: dict) -> dict:
+        return {"name": "user", "features": features, "dependencies": [
+            {"name": "wz-capi-c", "rename": None, "features": [], "uses_default_features": False,
+             "optional": False, **dep}]}
+
+    expect("a consumer that builds the C library with no engine is found, by its line or by the "
+           "feature that turns an optional dependency on",
+           c_engine_consumer_findings("u/Cargo.toml", consumer({"features": ["x"]}, {}), toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by its default with no engine (engine-tokio or "
+               "os-host), which the library refuses"]
+           and c_engine_consumer_findings(
+               "u/Cargo.toml", consumer({"optional": True}, {"c": ["dep:wz-capi-c", "wz-capi-c/x"]}),
+               toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by feature `c` with no engine (engine-tokio or "
+               "os-host), which the library refuses"])
+    expect("an engine named on the line, through a library feature that implies one, by the "
+           "consumer's default, or by the feature that turns the dependency on is enough",
+           not c_engine_consumer_findings("u", consumer({"features": ["os-host"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings("u", consumer({"features": ["bundle"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({}, {"default": ["e"], "e": ["wz-capi-c/engine-tokio"]}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({"optional": True, "rename": "capi"},
+                             {"c": ["dep:capi", "d"], "d": ["capi?/os-host"]}), toy_c, engines))
+    expect("the C library's engines are read from its refusal of a build without one, and every "
+           "tracked consumer of it names one",
+           c_engines(C_LIB_RS.read_text(encoding="utf-8")) == {"engine-tokio", "os-host"}
+           and "crates/wz-fuzz/Cargo.toml" in c_consumers()
+           and [f for rel, package in c_consumers().items()
+                for f in c_engine_consumer_findings(rel, package, c_good,
+                                                    c_engines(C_LIB_RS.read_text(encoding="utf-8")))] == [])
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
@@ -11795,6 +11964,41 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a ''' string closed on its own line is read as TOML reads it",
            read_decl_toml(one_line) == {"a": "why it is", "b": "  "})
     expect("a ''' string that closes twice on its line is refused", not refuses("a = '''x''' '''\n"))
+    literal = "a = '^k==([0-9.]+)'\nb = ''\n"
+    expect("a one-line literal string is read as TOML reads it",
+           read_decl_toml(literal) == {"a": "^k==([0-9.]+)", "b": ""})
+    expect("a literal string with a quote inside is refused", not refuses("a = 'x'y'\n"))
+    # Red if the tool store's place is read from anything but the entry, or a broken entry is
+    # read as no tool.
+    fleet = ("[commands.x]\nalone_uncovered = { wait_s = 900 }\n[tools.kconfiglib]\n"
+             "version_file = \"req.txt\"\nversion_pattern = '^kconfiglib==([0-9.]+)'\n"
+             "prefix_link = \"~/.local/share/kconfiglib/{version}\"\nneeded_by = [\"a.py\"]\n"
+             "[tools.zig]\npath = \"z\"\n")
+    entry = tool_entry(fleet, "kconfiglib")
+    expect("a tool's table is read alone, past shapes the reader refuses elsewhere in the file",
+           entry is not None and entry["needed_by"] == ["a.py"] and "path" not in entry)
+    expect("a tool the file does not declare is none", tool_entry(fleet, "cmake") is None)
+    pins = {"req.txt": "# a comment first\nkconfiglib==14.1.0 \\\n"}
+    expect("the place is the prefix link at the version the version file pins",
+           tool_prefix(entry, pins.__getitem__)
+           == pathlib.Path("~/.local/share/kconfiglib/14.1.0").expanduser())
+
+    def unplaced(given: dict, files: dict) -> bool:
+        try:
+            tool_prefix(given, files.__getitem__)
+        except ValueError:
+            return True
+        return False
+
+    expect("a version file that pins no version is refused, not read as no tool",
+           unplaced(entry, {"req.txt": "kconfiglib>=14\n"}))
+    expect("an entry without a prefix link is refused",
+           unplaced({k: v for k, v in entry.items() if k != "prefix_link"}, pins))
+    shipped = kconfig_tool_prefix()
+    pinned = re.search(r"^kconfiglib==([0-9.]+)", (ROOT / "scripts" / "requirements-kconfig.txt")
+                       .read_text(encoding="utf-8"), re.MULTILINE)
+    expect("bx.toml's kconfiglib entry is read, at the version scripts/requirements-kconfig.txt pins",
+           shipped is not None and pinned is not None and shipped.name == pinned.group(1))
     expect("a table, a table array, an integer and both string shapes are read",
            read_decl_toml('n = 3\n[t]\nk = "v"\n[[c]]\nx = ["a", "b"]\n[[c]]\nx = []\ny = \'\'\'\nl\n\'\'\'\n')
            == {"n": 3, "t": {"k": "v"}, "c": [{"x": ["a", "b"]}, {"x": [], "y": "l\n"}]})
@@ -11810,6 +12014,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(one_line) == stdlib_toml.loads(one_line))
         expect("a multi-line string array reads the same as tomllib reads it",
                read_decl_toml(multi) == stdlib_toml.loads(multi))
+        expect("a one-line literal string reads the same as tomllib reads it",
+               read_decl_toml(literal) == stdlib_toml.loads(literal))
+        expect("bx.toml's kconfiglib table reads the same as tomllib reads it",
+               tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+               == stdlib_toml.loads(BX_TOML.read_text(encoding="utf-8"))["tools"][KCONFIG_TOOL])
     expect("two interpreters agreeing give no difference",
            configuration_diff({"A": "y", "B": "3"}, {"A": "y", "B": "3"}) == [])
     expect("a value the two interpreters give differently is a difference",

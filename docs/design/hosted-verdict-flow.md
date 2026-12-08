@@ -93,12 +93,16 @@ What moves it, in order:
    into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
    for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
    C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
-   before they built. The planner now reads it off the lane's function
+   before they built. The planner now reads the need off the lane's function
    (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
-   that starts provisioning.
+   that starts provisioning, and the unit asks the tool, not the package: `tools =
+   ["kconfiglib"]`. The package is what building that tool takes, so its entry's `packages`
+   carries it, and a machine that holds the tool ran the same provisioner and can make the venv.
+   Asking the machine for the package itself made C1cs, C1tw and C1nh, class D, ask for something
+   their key does not hold (`lanes_gate.py` FIELD); a store tool is keyed by its version and
+   install inputs, so asking it leaves them class D.
 
-   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
-   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   The tool store's copy is not what the lane runs. Its entry is keyed by its install inputs, the provisioner among them, so
    teaching the provisioner to reuse it would make every machine's entry stale and leave the
    landing's action no machine until each is provisioned again; and the lane's verdict is the
    same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
@@ -217,8 +221,9 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
   branch's own never replace each other while they wait.
 - **Caches.** A candidate's run saves no cache (`!inputs.sha` in every save condition): it runs
   on `main`'s ref, and an entry it wrote would be restored by `main`'s runs.
-- **Dispatch and verdict.** `night_dispatch.py --sha <commit> --apply` dispatches every run of the
-  candidate at once and prints each run's id; `night_dispatch.py --verdict <commit>` reads the
+- **Dispatch and verdict.** `night_dispatch.py --sha <commit> --apply` asks the dispatcher for every
+  run of the candidate, served one at a time before the nights (2.6, decision 6), and prints the
+  ask's run id; `night_dispatch.py --verdict <commit>` reads the
   newest run of each name and prints one JSON line, the candidate's verdict (red when any run
   ended other than in success, naming its red jobs; missing or pending while a run is not made
   or not done; green otherwise) and each run's, with exit 0, 1 or 3 by that verdict.
@@ -228,6 +233,109 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
 
 `mutation.yml` (Layer Cmut) is a night of the table too, named "Mutation", dispatched as the
 others are and owed by a candidate as they are; its schedule (`41 4 * * *`) went with the move.
+
+
+### 2.6 A push run judges a range of commits
+
+Measured 2026-12-08 14:00Z over `ci.yml`'s runs on `main`:
+
+| | |
+|---|---|
+| landings (first-parent commits of `main`) | 247 on 2026-12-07, 157 on 2026-12-08 to 14:00Z |
+| push runs made on 2026-12-08 | 100: 84 ended `cancelled` with no job, 10 ran, 6 in flight or waiting |
+| runs that ran | all 10 ended `failure`, 5 of their 6 jobs red each time |
+| last green push run | 43677168173 on d43d73683, 2026-11-15 |
+| a run that ran, end to end | 40 to 170 min; its jobs ran 4 to 16 min each and waited 5 to 54 min for a runner |
+
+A `cancelled` run with no job is not a lost verdict. The group (`cancel-in-progress: false`)
+keeps one run in flight and one waiting, and a push replaces the waiting one: greedy batching with
+one run in flight, the policy a post-submit builder of a busy repository uses (a build's
+"blamelist" in buildbot, `GREEDY_BATCHING` in the LUCI scheduler). Each run that ran judged every
+commit since the run before it that ran. What is missing is that nothing says so: a list of 84
+`cancelled` runs reads as no verdict, and a red is not narrowed to the commits that could have
+caused it. Ranges do not make `main` green; they make the first red range of a lane findable.
+
+Decided (coordinator, 2026-12-08, on the owner's rule of 2026-12-07: the long-term, textbook
+structure, cost not a reason to defer):
+
+1. **The range is derived, not recorded.** A push run that ran judges `(H', H]`: `H` its head,
+   `H'` the head of the push run on `main` before it that ran (a run that ended `cancelled`
+   with no job was replaced waiting, the rule `night_dispatch.newest_ran` reads). The replaced
+   commits are the first-parent commits of that range; a record of them would be a second copy of
+   what git and the run list already hold, free to disagree with them.
+2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
+   dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
+   sets on its commit. A replaced run costs a run record and one skipped job of each
+   `workflow_run` listener, which is accepted.
+3. **Every run that starts ends; no forced full run by count.** No started run is cancelled (the
+   group never cancels in flight, the stall watch only a run that never got a job), so each
+   commit of `main` is in exactly one range once the run after it ends.
+4. **A reader names the ranges**, `scripts/lib/hosted_ranges.py`: for each push run of `main` that
+   ran, its range (count, first and last commit) and each unit's verdict, a lane read from its
+   step (`run-ci.sh --layer <lane>`) and a job with no lane step as `job:<name>`; `--json` for
+   a reader that hands a range's red units on. `ci.yml`'s `nightly-verdict` job prints the run's
+   own range in its summary.
+5. **A red is searched for its culprit, as TAP does.** For a unit red in the newest run that judged
+   it, the span is `(G, F]`: `G` the newest push run that passed it, `F` the oldest red one
+   after `G`. The digest narrows it first: only a commit that moves the unit's digest
+   (`lane_digest.py`, read with `F`'s declaration, kept where the fleet's search keeps them) can
+   have made it red; a `job:` unit has none, so every commit is a candidate. One candidate is the
+   culprit, named with nothing run. Several are bisected by running them: the next commit is asked
+   of the night dispatcher as a run of the push jobs at that commit ("CI @ <c>", decision 6), and
+   each later call reads what the runs at each candidate said; the search is a function of the runs
+   (`hosted_ranges.py --culprits [--apply]`). A named culprit becomes its repay item: the round's
+   files the fleet's search writes (`postsubmit.keep_repay`, `postsubmit/repay/<unit>/<F>/` of the
+   receipt store) with the Change-Id of the item that landed it, and the `scripts/land.sh` line
+   that files them beside the fix.
+
+   **Flaky quarantine.** Two observations of a unit at one commit that disagree (two attempts of a
+   run, or a push run and an asked run of its head) make it flaky there. A flaky observation is
+   never read as a pass or a fail; the search stops at it and names it. The unit then goes on the
+   quarantine list (`deploy/quarantine.json`, `quarantine_gate.py`): an entry citing the flake,
+   with the debt that owns its fix as its own repay item and an expiry. A unit the list holds at a
+   run's head is left out of that run's red units and printed with its entry, and no culprit is
+   searched for it.
+6. **A release candidate is judged by the whole postsubmit set on its fixed commit, ahead of the
+   nights.** Its runs are asked of the dispatcher (`night_dispatch.py --sha <c> --apply`), not
+   dispatched at once: an ask is a run of `night-dispatch.yml` named `Ask <runs> @ <sha>`, the
+   whole record of it. The dispatcher serves asked runs one at a time with the nights and before
+   them, oldest ask first, and runs when any run of the table ends. A culprit search's runs are
+   asks too. The push keeps its six runners; the queue holds the rest.
+7. **A lane's verdict is cached by the digest of what it read** (Bazel's action cache): a lane that
+   passed at a digest on hosted runners is not run again at that digest there, keyed by the digest
+   with the runner image (`ImageOS`, `ImageVersion`) in it. D and E lanes, never S; a red is
+   never cached; only hosted's own passes count, so hosted stays the second, independent judge.
+   Its correctness condition is a complete input declaration, so:
+   - a lane whose record is opaque (`lane_digest.py`: it reads its whole tree) is never cached;
+   - a declaration is held complete by running the lane in a sandbox that holds only its declared
+     inputs, where reading any other file fails the lane;
+   - only a lane that passes there is cached.
+
+   No lane runs in such a sandbox today, so **no lane meets the condition yet**. The sandbox
+   comes first. It is a bind-mount view of the record's `inputs` (`bwrap --ro-bind`, which the
+   fleet already provisions for the raw-link tests). Each lane joins the cache when it passes
+   there, and a lane that fails there stays uncached with the undeclared read named in this note.
+
+**Cost.** The push costs what one run in flight costs, whatever the landing rate: about 10 to 20
+runs a day at six jobs of 4 to 16 minutes, under 2,000 runner-minutes; a replaced run costs nothing.
+A culprit search costs one push-jobs run per bisection step, log2 of the candidates the digest left;
+a release candidate its five runs; both are queued, not added to the push's six. Cost is not a
+reason to defer any of these.
+
+**Order.** 1 to 5 and 6 in code now: `hosted_ranges.py`, the ask queue of `night_dispatch.py`.
+Then 7: the sandbox, the lanes that pass in it, the cache.
+
+**Each lane its own verdict.** A job's prerequisites (checkout, toolchains, caches) end at its
+`ready` step; every step from its first lane to its last runs on that step alone
+(`!cancelled() && steps.ready.outcome == 'success'`), so a lane runs whatever an earlier lane
+found and the job's conclusion is the sum of its lanes'. A failed prerequisite runs no lane, and a
+step of the job says so: no verdict, never a pass or a fail. `lanes_gate.py` (MASK) holds every
+job of the hosted workflows to it; the search still reports a candidate a run judged nothing of as
+`masked`, which now means a failed prerequisite.
+
+**What these do not do yet.**
+- A quarantined lane's step still fails its hosted job. The readers leave it out of the verdict;
+  the job's own conclusion follows when a lane step reads the list.
 
 ## 3. What this leaves
 

@@ -168,7 +168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "query")]
                 let gets = {
-                    core.sweep_gets(now_us);
+                    core.session.time_out_gets(now_us / 1000);
                     let clock_ms = now_us / 1000;
                     let due_in_ms = core
                         .session

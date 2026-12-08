@@ -72,6 +72,15 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The atomic store, read (never written) for the inventory reasons.
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
@@ -2313,6 +2322,10 @@ impl Gate for UpstreamLinkConfigKeysGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn cli(&self) -> Cli {

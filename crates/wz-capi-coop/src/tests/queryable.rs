@@ -37,15 +37,15 @@ fn declare<L: CoopLinks + 'static>(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |query, row, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                QueryableSink::shared(move |query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     answer(&engine, query, row);
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
 }
@@ -119,14 +119,14 @@ fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
                     keyexpr,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Remote,
-                        sink: QueryableSink::shared(move |_query, _row, queryable| {
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Remote,
+                        false,
+                        false,
+                        QueryableSink::shared(move |_query, _row, queryable| {
                             calls.lock().unwrap().push((name, queryable));
                         }),
-                    },
+                    ),
                 )
                 .expect("the engine has queryables in this build")
                 .id;
@@ -656,7 +656,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
         let count = asked.clone();
         declare(&engine, "demo/full/**", move |engine, query, row| {
             *count.lock().unwrap() += 1;
-            // A reply the link has no room for now is the session's to send once it has.
+            // A reply the link has no room for yet is the session's to send once it has.
             let _ = reply_own(engine, query, row, b"one");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {

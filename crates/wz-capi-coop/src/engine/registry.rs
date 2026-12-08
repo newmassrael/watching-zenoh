@@ -2840,6 +2840,7 @@ pub(super) mod test_faces {
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
         SessionState {
+            engine: (),
             faces,
             decl_watches: watches_beside(&delivery),
             app,
@@ -2863,6 +2864,7 @@ pub(super) mod test_faces {
             #[cfg(not(feature = "queryable"))]
             plane: (),
             gets,
+            holds: (),
         }
     }
 
@@ -3212,9 +3214,10 @@ mod leg_tests {
     use wz_session_core::get_legs::{LegColumn, LegOwes};
 
     /// The column has a bit for every place of the face table and, with `local-queryable` or
-    /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and none past those. Turned red by a
-    /// column width read off the face table alone (`GetColumn`), which would refuse the leg on the
-    /// session's own queryables or tokens.
+    /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and, in the
+    /// router role, the router's one past those, and none past these. Turned red by a column width
+    /// read off the face table alone (`GetColumn`), which would refuse the leg on the session's own
+    /// queryables or tokens, or on the router.
     #[test]
     fn the_column_holds_every_face_place_and_the_own_queryables_alone() {
         let mut owed = GetColumn::NONE;
@@ -3227,8 +3230,15 @@ mod leg_tests {
             Some(1),
             "the session itself"
         );
-        let past =
-            LEG_PLACES + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
+        #[cfg(feature = "router")]
+        assert_eq!(
+            owed.owe(ROUTER_PLACE, LegOwes::Final),
+            Some(1),
+            "the router the engine owns"
+        );
+        let past = LEG_PLACES
+            + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
+            + usize::from(cfg!(feature = "router"));
         assert!(
             past >= LEG_FACES && !owed.owes(past),
             "CONTROL: nothing is owed past the column's places"

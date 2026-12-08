@@ -220,11 +220,11 @@ impl Sends {
                     "shm/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Any,
-                        sink: wz_capi_port::QueryableSink::shared(
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        wz_capi_port::QueryableSink::shared(
                             move |query: &wz_session_core::query_sink::QueryRef<'_>,
                                   _,
                                   _queryable: wz_capi_port::QblId| {
@@ -234,19 +234,19 @@ impl Sends {
                                 ));
                             },
                         ),
-                    },
+                    ),
                 )
                 .expect("the listener declares");
             return;
         }
-        let order = wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+        let order = wz_capi_port::EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 into.lock()
                     .unwrap()
                     .push((sample.payload.to_vec(), sample.payload_shared_owned()));
             }),
-        };
+        );
         listener
             .declare_entity_on_wire("shm/**", WireKey::literal(), None, order)
             .expect("the listener declares");

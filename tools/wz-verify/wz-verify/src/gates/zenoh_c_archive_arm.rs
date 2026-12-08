@@ -54,6 +54,15 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/zenoh-c-oracle.pin"],
+    env: &[],
+    outside: &["the location of the tree", "the selftest's own checkout"],
+};
+
 /// The release the arm was derived at.
 pub const PIN: &str = "1.10.2";
 /// The arm upstream's release workflow builds the published package with.
@@ -1769,6 +1778,10 @@ impl Gate for ZenohCArchiveArm {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The archive arm the zenoh-c oracle lane derives and requires.

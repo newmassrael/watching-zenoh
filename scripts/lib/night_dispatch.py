@@ -40,27 +40,44 @@ hosted run a release owes runs on it. Those runs are the candidate's (`CANDIDATE
 the table and each entry of its `candidate` list (`ci.yml`'s push run), dispatched on `BRANCH`
 with `sha` set to the commit. Each workflow checks that commit out in every job and names the run
 `<title> @ <sha>` (`candidate_title`); that name is the only thing that ties a run to the commit,
-since a dispatched run's `head_sha` is the branch's head. `--sha` dispatches them all at once and
-prints their ids; `--verdict` reads, for each, the newest run of that name and folds them into one
+since a dispatched run's `head_sha` is the branch's head. `--sha` asks for them (below);
+`--verdict` reads, for each, the newest run of that name and folds them into one
 verdict (`fold`): red when any run ended other than in success, naming its jobs; otherwise not
 yet while one is missing or in flight; otherwise green. The branch's nights are named without a
 commit, so no reader of them takes a candidate's run for one, and the dispatcher's rule above
 never sees one.
 
+## Asked runs go first
+
+A commit's runs are asked for, not dispatched at once (`ask`): `--sha` dispatches the dispatcher
+itself with the commit and the runs' names, a run named `Ask <names> @ <sha>` (`ask_title`), and
+that run is the whole record of the ask. Every dispatcher reads the asks among its own dispatched
+runs and serves them through the rule the nights keep, one run at a time (`busy`: a night or an
+asked run of any workflow in flight holds the next), and before any night (`next_run`): oldest ask
+first, its runs in the order it names them. A run answers an ask when it carries the asked name and
+was made at or after the ask (`owed`), so asking again for a commit that has run asks for another
+run of it. Two askers use this: a release candidate, which owes every run of the table, and the
+culprit search of a red push run (`scripts/lib/hosted_ranges.py`), which asks for `ci.yml`'s push
+jobs ("CI") at the landing it bisects at, or twice at one commit to tell a flake. The push runs
+themselves are not in this queue: they keep their own group and their six runners. The dispatcher
+runs when any run of the table ends (`workflow_run` of each workflow's `name`), so the queue moves
+on at once; the hourly net stays.
+
     night_dispatch.py --repo <owner/name> [--apply]
         says which night is due and why; dispatches it with --apply; exit 0, or 1 when the runs
         could not be read or a dispatch made no run
-    night_dispatch.py --sha <commit> --repo <owner/name> [--apply]
-        dispatches every run of a candidate on the commit (a dry run without --apply) and prints
-        each run's id, then the same as one JSON line; exit 0, or 1 when a dispatch was refused
-        or made no run
+    night_dispatch.py --sha <commit> [--runs "<name>, <name>"] --repo <owner/name> [--apply]
+        asks for the runs of the commit, every run of a candidate by default (a dry run without
+        --apply), prints the ask's run id, then the same as one JSON line; exit 0, 1 when the ask
+        was refused or made no run, 2 for a name no run of the table carries
     night_dispatch.py --verdict <commit> --repo <owner/name>
         one JSON line: the candidate's verdict and each run's; exit 0 green, 1 red, 3 not yet
         (a run missing or in flight), 4 when the runs could not be read
     night_dispatch.py --check
         each workflow of a candidate takes the dispatch the table makes, names its night and a
         candidate's run as they are read, checks the candidate's commit out in every job, and
-        starts on no schedule; exit 0, or 1 naming what does not
+        starts on no schedule, and the dispatcher takes an ask and runs when any of them ends;
+        exit 0, or 1 naming what does not
     night_dispatch.py --selftest
 """
 
@@ -91,6 +108,11 @@ class Night(NamedTuple):
 TABLE = Path(__file__).with_name("nights.json")
 #: Where the workflows are, from the root of the tree.
 WORKFLOWS = ".github/workflows"
+#: The dispatcher's own workflow, and the name of a run of it that asks for runs of a commit
+#: (`ask`): the names of the runs asked for, parted by `ASK_SEP`, and the commit.
+DISPATCHER = "night-dispatch.yml"
+ASK = re.compile(r"^Ask (.+) @ ([0-9a-f]{40})$")
+ASK_SEP = ", "
 
 
 def _entries(doc: dict, key: str) -> tuple[Night, ...]:
@@ -118,6 +140,12 @@ def load(text: str) -> tuple[tuple[Night, ...], tuple[Night, ...]]:
     titles = [(run.workflow, run.title) for run in nights + others]
     if len(set(titles)) != len(titles):
         raise ValueError(f"{TABLE.name}: two runs of a workflow share a name: {titles}")
+    bare = [title for _, title in titles]
+    if len(set(bare)) != len(bare):
+        raise ValueError(f"{TABLE.name}: two runs share a name, and an ask names its runs by name alone: {bare}")
+    for title in bare:
+        if ASK_SEP.strip() in title or " @ " in title:
+            raise ValueError(f"{TABLE.name}: the name {title!r} holds a separator of an ask's name")
     return nights, others
 
 
@@ -132,6 +160,8 @@ BRANCH = "main"
 PERIOD_H = 24
 #: A run in one of these states has not ended: a dispatch now would queue a second night.
 IN_FLIGHT = ("queued", "in_progress", "requested", "waiting", "pending")
+#: How many of the dispatcher's dispatched runs are read for asks.
+ASKS_READ = 100
 #: How long a dispatch waits for the run it made to appear, and how often it looks.
 SEEN_WITHIN_S = 90
 SEEN_EVERY_S = 10
@@ -215,6 +245,80 @@ def seen(runs: list[dict], since: dt.datetime, title: str) -> int | None:
                 and _when(run["created_at"]) >= since):
             return run["id"]
     return None
+
+
+class Ask(NamedTuple):
+    """A run of the dispatcher that asks for runs of one commit (`ask`)."""
+    id: int
+    created_at: str
+    titles: tuple[str, ...]
+    sha: str
+
+
+def ask_title(titles: list[str] | tuple[str, ...], sha: str) -> str:
+    """The name of a run of the dispatcher that asks for the runs `titles` of the commit `sha`."""
+    return f"Ask {ASK_SEP.join(titles)} @ {sha}"
+
+
+def asks_of(runs: list[dict]) -> list[Ask]:
+    """The asks among the dispatcher's runs, oldest first."""
+    out = []
+    for run in runs:
+        m = ASK.match(str(run.get("display_title", "")))
+        if m and run.get("event") == "workflow_dispatch":
+            out.append(Ask(run["id"], run["created_at"], tuple(t for t in m.group(1).split(ASK_SEP) if t),
+                           m.group(2)))
+    return sorted(out, key=lambda a: (a.created_at, a.id))
+
+
+def owed(asks: list[Ask], dispatched: dict[str, list[dict]],
+         table: tuple[Night, ...] = CANDIDATE) -> tuple[list[tuple[Ask, Night]], list[str]]:
+    """The asked runs no run answers yet, oldest ask first and each ask's runs in the order it names
+    them, and a line for each name no run of the table carries. A run answers an ask when it carries
+    the asked name with the ask's commit and was made at or after the ask, so an ask of a commit that
+    has run asks for another run of it: a verdict read twice at one commit, which tells a flake."""
+    by_title = {night.title: night for night in table}
+    out: list[tuple[Ask, Night]] = []
+    lines: list[str] = []
+    for one in asks:
+        since = _when(one.created_at)
+        for title in one.titles:
+            night = by_title.get(title)
+            if night is None:
+                lines.append(f"ask {one.id}: no run of the table is named {title!r}, so none is dispatched for it")
+                continue
+            if seen(dispatched.get(night.workflow, []), since, candidate_title(night, one.sha)) is None:
+                out.append((one, night))
+    return out, lines
+
+
+def busy(dispatched: dict[str, list[dict]], table: tuple[Night, ...] = CANDIDATE) -> dict | None:
+    """A night or an asked run of any workflow that has not ended: one runs at a time. A run of a
+    workflow under another name (a dispatch of `platform.yml` narrowed to one target) is neither."""
+    titles = {night.title for night in table}
+    for runs in dispatched.values():
+        for run in runs:
+            title = str(run.get("display_title", ""))
+            asked = re.fullmatch(r"(.+) @ [0-9a-f]{40}", title)
+            if run.get("status") in IN_FLIGHT and (title in titles or (asked and asked.group(1) in titles)):
+                return run
+    return None
+
+
+def next_run(flying: dict | None, owed_runs: list[tuple[Ask, Night]], states: list[tuple[Night, Runs]],
+             head: str, now: dt.datetime) -> tuple[Night | None, str, list[str]]:
+    """What to dispatch now: nothing while a run is in flight; else the oldest asked run owed, at its
+    commit, before any night (a release's verdict, or a culprit search's step, waits on it); else the
+    night `choose` names, at the branch's head (""). With a line for each reason."""
+    if flying is not None:
+        return None, "", [f"run {flying['id']} ('{flying.get('display_title')}') is {flying['status']}: "
+                          "one night or asked run at a time"]
+    if owed_runs:
+        first, night = owed_runs[0]
+        return night, first.sha, [f"ask {first.id} goes before the nights: '{candidate_title(night, first.sha)}'"
+                                  f" ({len(owed_runs)} asked run(s) owed)"]
+    night, lines = choose(states, head, now)
+    return night, "", lines
 
 
 #: A job that ended so did not pass.
@@ -326,21 +430,50 @@ def findings(nights: tuple[Night, ...], docs: dict[str, dict | None]) -> list[st
     return out
 
 
+#: The inputs a run of the dispatcher that asks for runs is dispatched with (`ask`).
+ASK_INPUTS = ("apply", "sha", "runs")
+
+
+def dispatcher_findings(doc: dict | None, names: list[str]) -> list[str]:
+    """What keeps the dispatcher from taking an ask, or from running when a night or an asked run
+    ends. `names` are the workflows' names (`name:`) of the table's runs."""
+    if doc is None:
+        return [f"{DISPATCHER}: no such workflow, so no night and no asked run is dispatched"]
+    out: list[str] = []
+    on = doc.get("on", doc.get(True)) or {}
+    on = on if isinstance(on, dict) else {}
+    declared = ((on.get("workflow_dispatch") or {}).get("inputs") or {})
+    for name in ASK_INPUTS:
+        if name not in declared:
+            out.append(f"{DISPATCHER}: its dispatch declares no input `{name}`, which an ask is dispatched with")
+    if "'Ask {0} @ {1}'" not in str(doc.get("run-name", "")):
+        out.append(f"{DISPATCHER}: its run-name does not name an ask 'Ask <runs> @ <sha>', so no dispatcher "
+                   "reads it")
+    listened = set(((on.get("workflow_run") or {}).get("workflows")) or [])
+    missing = [name for name in names if name not in listened]
+    if missing:
+        out.append(f"{DISPATCHER}: its workflow_run does not list {', '.join(missing)}, so the next run waits "
+                   "for the hourly net when one of those ends")
+    return out
+
+
 def check(root: Path) -> int:
     import yaml  # PyYAML, as lanes_gate.py reads the workflows; the dispatcher does not need it
 
-    docs: dict[str, dict | None] = {}
-    for night in CANDIDATE:
-        path = root / WORKFLOWS / night.workflow
-        docs[night.workflow] = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else None
-    found = findings(CANDIDATE, docs)
+    def read(name: str) -> dict | None:
+        path = root / WORKFLOWS / name
+        return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else None
+
+    docs: dict[str, dict | None] = {night.workflow: read(night.workflow) for night in CANDIDATE}
+    names = sorted({str(doc.get("name")) for doc in docs.values() if doc and doc.get("name")})
+    found = findings(CANDIDATE, docs) + dispatcher_findings(read(DISPATCHER), names)
     for line in found:
         print(f"night-dispatch: FAIL -- {line}")
     if found:
         return 1
     print(f"night-dispatch: ok -- {len(NIGHTS)} night(s) and {len(CANDIDATE)} run(s) of a candidate, each "
           "dispatched as its workflow takes it, named as it is read, checking the candidate out and "
-          "saving no cache from it")
+          f"saving no cache from it; {DISPATCHER} takes an ask and runs when any of them ends")
     return 0
 
 
@@ -391,62 +524,83 @@ def with_jobs(repo: str, runs: list[dict]) -> Runs:
     return out
 
 
+def read_dispatched(repo: str, workflow: str, count: int = 30) -> list[dict]:
+    """The runs of `workflow` on the branch made by a dispatch, newest first: the nights, the asked
+    runs, and (of the dispatcher) the asks."""
+    query = f"repos/{repo}/actions/workflows/{workflow}/runs?branch={BRANCH}&event=workflow_dispatch&per_page={count}"
+    return json.loads(gh("api", query))["workflow_runs"]
+
+
 def dispatch(repo: str, apply: bool) -> int:
     try:
         head = json.loads(gh("api", f"repos/{repo}/commits/{BRANCH}"))["sha"]
         states = [(night, with_jobs(repo, read_runs(repo, night))) for night in NIGHTS]
+        dispatched = {w: read_dispatched(repo, w) for w in dict.fromkeys(night.workflow for night in CANDIDATE)}
+        asks = asks_of(read_dispatched(repo, DISPATCHER, ASKS_READ))
     except (subprocess.CalledProcessError, KeyError, ValueError) as err:
         print(f"night-dispatch: the nights could not be read ({err}); nothing dispatched")
         return 1
     now = dt.datetime.now(dt.timezone.utc)
-    night, lines = choose(states, head, now)
-    for line in lines:
+    owed_runs, notes = owed(asks, dispatched)
+    night, sha, lines = next_run(busy(dispatched), owed_runs, states, head, now)
+    for line in notes + lines:
         print(f"night-dispatch: {line}")
     if night is None:
         return 0
+    title = candidate_title(night, sha) if sha else night.title
     if not apply:
-        print(f"night-dispatch: would dispatch {night.workflow} on {BRANCH} (dry run)")
+        print(f"night-dispatch: would dispatch {night.workflow} on {BRANCH} as '{title}' (dry run)")
         return 0
     asked = now.replace(microsecond=0)
     try:
-        _dispatch(repo, night)
+        _dispatch(repo, night, sha)
     except subprocess.CalledProcessError as err:
         print(f"night-dispatch: the dispatch of {night.workflow} was refused: {(err.stderr or '').strip() or err}")
         return 1
-    made = _await_run(repo, night, night.title, asked)
+    made = _await_run(repo, night, title, asked)
     if made is not None:
-        print(f"night-dispatch: DISPATCHED {night.workflow} on {BRANCH} at {head[:12]}, run {made}")
+        print(f"night-dispatch: DISPATCHED {night.workflow} '{title}' on {BRANCH} at {(sha or head)[:12]}, run {made}")
         return 0
-    print(f"night-dispatch: dispatched {night.workflow}, and no night of it appeared within {SEEN_WITHIN_S} s")
+    print(f"night-dispatch: dispatched {night.workflow}, and no run '{title}' appeared within {SEEN_WITHIN_S} s")
     return 1
 
 
-def dispatch_candidate(repo: str, sha: str, apply: bool) -> int:
-    """Dispatch every run the candidate `sha` owes, all at once, and name each run made."""
+def ask(repo: str, sha: str, titles: list[str], apply: bool) -> int:
+    """Ask the dispatcher for the runs `titles` of the commit `sha`: a run of it named for them
+    (`ask_title`), which it and every later dispatcher read and serve before the nights, one at a
+    time. The run is the record of the ask; nothing else holds it."""
+    known = [night.title for night in CANDIDATE]
+    unknown = [title for title in titles if title not in known]
+    if unknown or not titles:
+        print(f"night-dispatch: {unknown or 'no run'} is none of the runs a commit can be asked for: {known}",
+              file=sys.stderr)
+        return 2
+    name = ask_title(titles, sha)
     if not apply:
-        for night in CANDIDATE:
-            print(f"night-dispatch: would dispatch {night.workflow} on {BRANCH} as '{candidate_title(night, sha)}' "
-                  "(dry run)")
+        print(f"night-dispatch: would ask '{name}' (dry run)")
         return 0
     asked = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
-    rc, made = 0, []
-    for night in CANDIDATE:
+    fields = ["-f", f"ref={BRANCH}", "-f", "inputs[apply]=true", "-f", f"inputs[sha]={sha}",
+              "-f", f"inputs[runs]={ASK_SEP.join(titles)}"]
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/actions/workflows/{DISPATCHER}/dispatches", *fields)
+    except subprocess.CalledProcessError as err:
+        print(f"night-dispatch: the ask was refused: {(err.stderr or '').strip() or err}")
+        return 1
+    deadline = time.monotonic() + SEEN_WITHIN_S
+    made = None
+    while made is None and time.monotonic() < deadline:
+        time.sleep(SEEN_EVERY_S)
         try:
-            _dispatch(repo, night, sha)
-        except subprocess.CalledProcessError as err:
-            print(f"night-dispatch: the dispatch of {night.workflow} was refused: {(err.stderr or '').strip() or err}")
-            rc = 1
-    for night in CANDIDATE:
-        title = candidate_title(night, sha)
-        run_id = _await_run(repo, night, title, asked)
-        if run_id is None:
-            print(f"night-dispatch: no run '{title}' of {night.workflow} appeared within {SEEN_WITHIN_S} s")
-            rc = 1
-        else:
-            print(f"night-dispatch: DISPATCHED {night.workflow} '{title}', run {run_id}")
-        made.append({"workflow": night.workflow, "title": title, "id": run_id})
-    print(json.dumps({"sha": sha, "runs": made}, sort_keys=True))
-    return rc
+            made = seen(read_dispatched(repo, DISPATCHER, 10), asked, name)
+        except (subprocess.CalledProcessError, KeyError, ValueError):
+            made = None
+    if made is None:
+        print(f"night-dispatch: no run '{name}' appeared within {SEEN_WITHIN_S} s")
+        return 1
+    print(f"night-dispatch: ASKED '{name}', run {made}")
+    print(json.dumps({"sha": sha, "runs": list(titles), "ask": made}, sort_keys=True))
+    return 0
 
 
 def read_jobs(repo: str, run_id: int) -> list[dict]:
@@ -668,6 +822,84 @@ def selftest() -> int:
                           ' "candidate": [{"workflow": "a.yml", "inputs": {"x": "1"}, "title": "A2", "event": null}]}')
     check("a candidate owes the nights and the table's other runs", len(nights) == 1 and len(others) == 1
           and others[0].inputs == (("x", "1"),))
+    # Red if an asked run waits behind a night, two runs go at once, an answered ask is asked
+    # again, or an ask is read from a run that is not one.
+    sha2 = "c" * 40
+    ask_runs = [run(20, "2026-12-08T08:00:00Z", event="workflow_dispatch", title=ask_title(["CI", "Nightly"], sha2)),
+                run(21, "2026-12-08T08:30:00Z", event="workflow_dispatch", title="Night dispatch"),
+                run(22, "2026-12-08T08:10:00Z", title=ask_title(["CI"], head))]
+    asks = asks_of(ask_runs)
+    check("an ask is read from a dispatched run of its name, and nothing else is one",
+          [(a.id, a.titles, a.sha) for a in asks] == [(20, ("CI", "Nightly"), sha2)], asks)
+    ci_push = {night.title: night for night in CANDIDATE}["CI"]
+    pending, notes = owed(asks, {})
+    check("an ask no run answers owes each run it names, in its order",
+          [(a.id, n.title) for a, n in pending] == [(20, "CI"), (20, "Nightly")] and not notes, pending)
+
+    def asked_run(run_id: int, created: str, night: Night, sha: str, status: str = "completed") -> dict:
+        return run(run_id, created, status=status, conclusion=None if status != "completed" else "failure",
+                   event="workflow_dispatch", title=candidate_title(night, sha))
+
+    pending, _ = owed(asks, {ci_push.workflow: [asked_run(30, "2026-12-08T08:05:00Z", ci_push, sha2)]})
+    check("a run of the asked name and commit made after the ask answers it",
+          [n.title for _, n in pending] == ["Nightly"], pending)
+    pending, _ = owed(asks, {ci_push.workflow: [asked_run(30, "2026-12-08T07:05:00Z", ci_push, sha2)]})
+    check("a run of the commit made before the ask does not answer it: an ask again is a run again",
+          [n.title for _, n in pending] == ["CI", "Nightly"], pending)
+    pending, _ = owed(asks, {ci_push.workflow: [asked_run(30, "2026-12-08T08:05:00Z", ci_push, head)]})
+    check("a run of another commit does not answer it", [n.title for _, n in pending] == ["CI", "Nightly"], pending)
+    pending, notes = owed(asks_of([run(23, "2026-12-08T08:00:00Z", event="workflow_dispatch",
+                                       title=ask_title(["Nope"], sha2))]), {})
+    check("a name no run of the table carries is said, and owes nothing", pending == [] and len(notes) == 1, notes)
+    pending, _ = owed(asks_of([run(24, "2026-12-08T07:00:00Z", event="workflow_dispatch",
+                                   title=ask_title(["Mutation"], head))] + ask_runs), {})
+    check("the oldest ask is served first", pending[0][0].id == 24, pending)
+    flying_ask = {ci_push.workflow: [asked_run(31, hours_old, ci_push, sha2, status="in_progress")]}
+    check("an asked run in flight holds the queue", busy(flying_ask) is not None)
+    check("a night in flight holds the queue",
+          busy({nightly.workflow: [run(32, hours_old, status="queued", conclusion=None,
+                                       event="workflow_dispatch")]}) is not None)
+    check("a run under another name (a narrowed dispatch) does not hold it",
+          busy({"platform.yml": [run(33, hours_old, status="in_progress", conclusion=None,
+                                     event="workflow_dispatch", title="Platform")]}) is None)
+    states_due = [(nightly, old_night), (ci, new_night)]
+    pending, _ = owed(asks, {})
+    got, got_sha, _ = next_run(None, pending, states_due, head, now)
+    check("an asked run goes before a night that is due", got is ci_push and got_sha == sha2, (got, got_sha))
+    got, got_sha, _ = next_run(None, [], states_due, head, now)
+    check("with nothing asked the nights go as before", got is nightly and got_sha == "", got)
+    got, _, lines = next_run(busy(flying_ask), pending, states_due, head, now)
+    check("nothing goes while a night or an asked run is in flight", got is None, lines)
+    # Red if the dispatcher stops taking asks or stops running when a run of the table ends.
+    names = ["CI", "Nightly"]
+    dispatcher = {True: {"workflow_run": {"workflows": list(names)},
+                         "workflow_dispatch": {"inputs": {name: {} for name in ASK_INPUTS}}},
+                  "run-name": "${{ inputs.sha && format('Ask {0} @ {1}', inputs.runs, inputs.sha) || 'Night dispatch' }}"}
+    check("a dispatcher that takes an ask and runs when each run ends passes",
+          dispatcher_findings(dispatcher, names) == [], dispatcher_findings(dispatcher, names))
+    for name, doc, want in [
+        ("no dispatcher", None, "no such workflow"),
+        ("a dispatcher that does not run when one of the runs ends",
+         {**dispatcher, True: {**dispatcher[True], "workflow_run": {"workflows": ["CI"]}}}, "does not list Nightly"),
+        ("a dispatcher whose dispatch takes no `runs`",
+         {**dispatcher, True: {**dispatcher[True], "workflow_dispatch": {"inputs": {"apply": {}, "sha": {}}}}},
+         "no input `runs`"),
+        ("a dispatcher whose run-name names no ask", {**dispatcher, "run-name": "Night dispatch"}, "does not name an ask"),
+    ]:
+        got = dispatcher_findings(doc, names)
+        check(f"refused: {name}", len(got) == 1 and want in got[0], got)
+    for name, text, want in [
+        ("two runs of two workflows with one name",
+         '{"nights": [{"workflow": "a.yml", "inputs": {}, "title": "A", "event": null},'
+         ' {"workflow": "b.yml", "inputs": {}, "title": "A", "event": null}]}', "by name alone"),
+        ("a name holding an ask's separator",
+         '{"nights": [{"workflow": "a.yml", "inputs": {}, "title": "A, B", "event": null}]}', "separator"),
+    ]:
+        try:
+            load(text)
+            check(f"refused: {name}", False)
+        except ValueError as err:
+            check(f"refused: {name}", want in str(err), err)
     print(f"night-dispatch selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -677,7 +909,7 @@ def main(argv: list[str]) -> int:
         return selftest()
     if argv == ["--check"]:
         return check(Path(__file__).resolve().parents[2])
-    repo, apply, sha, judge = None, False, None, None
+    repo, apply, sha, judge, runs = None, False, None, None, None
     it = iter(argv)
     for key in it:
         if key == "--repo":
@@ -686,20 +918,25 @@ def main(argv: list[str]) -> int:
             apply = True
         elif key == "--sha":
             sha = next(it, None)
+        elif key == "--runs":
+            runs = next(it, None)
         elif key == "--verdict":
             judge = next(it, None)
         else:
             print(__doc__, file=sys.stderr)
             return 2
     commit = sha if sha is not None else judge
-    if not repo or (sha is not None and judge is not None) or (judge is not None and apply):
+    if not repo or (sha is not None and judge is not None) or (judge is not None and apply) \
+            or (runs is not None and sha is None):
         print(__doc__, file=sys.stderr)
         return 2
     if commit is not None and not SHA.match(commit):
         print(f"night-dispatch: {commit!r} is not a whole commit id (40 lowercase hex digits)", file=sys.stderr)
         return 2
     if sha is not None:
-        return dispatch_candidate(repo, sha, apply)
+        titles = [night.title for night in CANDIDATE] if runs is None else \
+            [title.strip() for title in runs.split(",") if title.strip()]
+        return ask(repo, sha, titles, apply)
     if judge is not None:
         return verdict(repo, judge)
     return dispatch(repo, apply)

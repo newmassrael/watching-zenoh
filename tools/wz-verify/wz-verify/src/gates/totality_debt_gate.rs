@@ -51,6 +51,23 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-coop/src/lib.rs",
+        "crates/wz-capi-pico/src/lib.rs",
+        "crates/wz-capi-port/src/lib.rs",
+        "crates/wz-platform/src/lib.rs",
+        "crates/wz-runtime-coop/src/lib.rs",
+        "crates/wz-session-core/src/lib.rs",
+        "crates/wz-session-mcu/src/lib.rs",
+    ],
+    env: &[],
+    outside: &[],
+};
+
 /// The crates whose release code is held total (the release C ABI library's core).
 pub const CRATES: &[&str] = &[
     "wz-session-core",
@@ -1058,6 +1075,10 @@ impl Gate for TotalityDebtGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

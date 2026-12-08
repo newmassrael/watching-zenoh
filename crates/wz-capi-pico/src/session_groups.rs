@@ -406,7 +406,10 @@ pub(crate) fn admit_at_open(
     let quota = limits.max_session_groups();
     let mut groups: Vec<SessionGroup> = Vec::new();
     for row in composed(cfg, listened) {
-        let joined = groups.len() + 1 + usize::from(listened.is_some());
+        let joined = groups
+            .len()
+            .saturating_add(1)
+            .saturating_add(usize::from(listened.is_some()));
         let joined_twice = Some(row.endpoint.as_str()) == listened
             || groups.iter().any(|group| group.endpoint == row.endpoint);
         if !quota.admits(joined)

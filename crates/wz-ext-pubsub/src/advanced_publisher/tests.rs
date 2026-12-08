@@ -723,7 +723,6 @@ impl Beacons {
     }
 
     #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
-
     fn all(&self) -> Vec<(String, Vec<u8>, bool)> {
         self.0.lock().unwrap().clone()
     }

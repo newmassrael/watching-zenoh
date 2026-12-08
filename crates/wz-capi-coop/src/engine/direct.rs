@@ -5336,21 +5336,6 @@ pub(super) unsafe fn init_face_rows<
     }
 }
 
-#[cfg(all(
-    any(feature = "listen", feature = "group"),
-    feature = "reassembly-router"
-))]
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
-    /// The Router of a face past the dial role's, over the session's chain buffers, made where the
-    /// face's read slot is made at its place's first face or its group's join
-    /// (`make_face_row`); `None` where the session's policy rejoins in the links' own buffers.
-    pub(super) fn face_router(&self) -> Option<SessionReassembly> {
-        chain_router(&self.engine.policy, &self.engine.face_chains)
-    }
-}
-
 /// What a read's turn of a face came to (`CoopEngine::row_turn`).
 enum FaceStep {
     /// Stepped with no look, its look not due: the face's own entry of the wait, which a kept
@@ -6772,9 +6757,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the read task's team leads and follows on the reader's seat (`read-team`): a team
-    /// whose threads past the first own faces (`owners`) has none that comes to the seat, each
-    /// waiting on its own set, so its first thread claims every face a pass owes a turn; a team
-    /// whose stack made it no set, and a read task of the program's, lead and follow.
+    /// whose stack made it no set has threads past its first that come to the seat. A team whose
+    /// threads past the first own faces (`owners`) has none, each waiting on its own set, and a
+    /// read of the program's or a read with no task running has no thread of the team to leave a
+    /// face to: their read claims every face a pass owes a turn, so it waits on none it could
+    /// step, and the faces it steps hand out what they read in the order of their rows.
     #[cfg(all(
         wz_leaders,
         feature = "read-team",
@@ -6782,14 +6769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[inline(always)]
     fn team_follows(&self) -> bool {
-        #[cfg(wz_owners)]
-        {
-            self.owners.width() == 0
-        }
-        #[cfg(not(wz_owners))]
-        {
-            true
-        }
+        self.followers.load(Ordering::Acquire)
     }
 
     /// Whether a pass that claimed a face already leaves the next face it owes a turn to the read
@@ -8470,7 +8450,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(test, feature = "threads"))]
             self.takes.served_at_us.store(now_us, Ordering::Relaxed);
             // A get the sweep timed out is handed out once the lock is let go of (`SessionServed`).
-            core.sweep_gets(now_us);
+            #[cfg(feature = "query")]
+            core.session.time_out_gets(now_us / 1000);
             // What the peers declared moved only where a face's tables were written since the
             // listeners were last read.
             let written = core.session.matching.written();
@@ -9994,7 +9975,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(test)]
                 core.engine.services.set(core.engine.services.get() + 1);
                 // A get the sweep timed out is read as the look's hold ends (`LinkTurn`).
-                core.sweep_gets(now_us);
+                #[cfg(feature = "query")]
+                core.session.time_out_gets(now_us / 1000);
             }
             let moved = if moves_link {
                 #[cfg(test)]

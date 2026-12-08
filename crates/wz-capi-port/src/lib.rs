@@ -115,8 +115,8 @@ pub mod test_groups;
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
     non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
-    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OwnDeclaration, OwnKeyStep,
-    OwnPrefix,
+    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OrderCallback, OrderCallbacks,
+    OrderKind, OwnDeclaration, OwnKeyStep, OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{

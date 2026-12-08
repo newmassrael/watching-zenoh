@@ -527,6 +527,10 @@ fn apfull_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
 }
 
 /// Leg 1 on the cooperative engine's host, where the storage stays on the node's one session.
+// The cooperative host keeps its storages in the storage host's own manager, which this build
+// compiles without `storage-mgr-multi-storage-host` (that atom gates the tokio engine's kernel
+// manager), so the serving it shows is credited to no atom.
+// wz-proves: none -- the coop host's manager is not the code the multi-storage atom gates
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
 fn coop_storage_plane_serves_a_pico_write_to_a_later_pico_read() {
@@ -577,6 +581,8 @@ fn apfull_storage_plane_survives_a_host_restart_on_a_durable_volume() {
 
 /// Leg 2 on the cooperative engine's host: its filesystem volume, rooted at `--storage-host-dir`,
 /// keeps the storage a storage-add places there without naming a volume.
+// The volume is the one `storage-backend-filesystem` compiles into the storage host.
+// wz-proves: storage-backend-filesystem wz->pico
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
 fn coop_storage_plane_survives_a_host_restart_on_a_durable_volume() {
@@ -647,6 +653,9 @@ fn apfull_storage_plane_is_volatile_across_a_restart_without_the_durable_volume(
 }
 
 /// Leg 3 on the cooperative engine's host, the calibration of its leg 2.
+// With no --storage-host-dir the storage host places its storages on its in-memory volume.
+// wz-proves: storage-backend-memory-volume wz->pico partial
+// wz-proves: storage-backend-filesystem wz->pico partial
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
 fn coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume() {
@@ -711,6 +720,9 @@ fn apfull_storage_del_stops_serving_a_real_pico_get() {
 }
 
 /// Leg 4 on the cooperative engine's host: `storage-del` written as the manager's document.
+// The storage host applies the difference of its document, the config-diff lifecycle the atom
+// names; `partial` as on the tokio engine's host, one intent of the document observed.
+// wz-proves: adminspace-config-hotreload wz->pico partial
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,storage-backend-filesystem + zenoh-pico z_put/z_get); Layer E13c runs via --ignored"]
 fn coop_storage_del_stops_serving_a_real_pico_get() {

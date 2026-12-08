@@ -869,7 +869,7 @@ fn the_refusals_are_said_in_these_words() {
         .collect();
     let schema = compiled();
     for name in ["wz.common.Quality", "wz.fixture.Nothing"] {
-        said.push(schema.message(name).err().expect("refused"));
+        said.push(schema.message(name).expect_err("refused"));
     }
     let reading = schema
         .message("wz.fixture.Reading")
@@ -892,8 +892,7 @@ fn the_refusals_are_said_in_these_words() {
         said.push(
             schema
                 .decode(reading, bytes)
-                .err()
-                .expect("refused")
+                .expect_err("refused")
                 .to_string(),
         );
     }

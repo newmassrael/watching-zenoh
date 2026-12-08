@@ -92,9 +92,9 @@ fn answering(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let mut next = sample.payload.to_vec();
                     into.lock().unwrap().heard.push(next.clone());
                     let Some(hop) = next.first_mut() else {
@@ -115,7 +115,7 @@ fn answering(
                         Err(why) => answers.refused.push((next, why)),
                     }
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     answers
