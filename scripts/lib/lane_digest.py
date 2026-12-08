@@ -6763,10 +6763,9 @@ _GUARD_RECORDS = ("deploy/test-sets/C1ay.txt", "deploy/test-sets/removed.toml",
                   "deploy/test-sets/pending/gone/C1ay.000000000000.txt",
                   "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt")
 #: The units that read the records on purpose: the static legs that hold the tables' form and the
-#: completeness criterion that counts a suite's recorded tests. The first must move, or the change
-#: is not one the planner sees and the guard holds nothing.
-_GUARD_RECORD_READERS = ("C0:test_sets", "C0:test_sets.selftest", "C0:completeness_gate",
-                         "C0:completeness_gate.selftest")
+#: completeness criterion that counts a suite's recorded tests, each a part of C0 named by its first
+#: leg. The first must move, or the change is not one the planner sees and the guard holds nothing.
+_GUARD_RECORD_READERS = ("C0:test_sets.selftest", "C0:completeness_gate.selftest")
 #: A file no unit names: the units its addition moves read the whole tree, and move for any change.
 _GUARD_ANY = ".lane-digest-guard-any-change"
 
