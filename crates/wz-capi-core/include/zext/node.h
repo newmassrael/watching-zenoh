@@ -266,7 +266,7 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * no clock registered, z_timestamp_new reads the system clock. A read runs
  * while the library holds the registry, so the release waits for it: read
  * makes and drops none of the library's objects. Since revision
- * @abi-revision.
+ * 40.
  *
  * zext_clock_source_unregister removes a clock registered earlier; the
  * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
@@ -308,7 +308,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_clock_report(zext_clock_event_t event);
  * answers ZEXT_ERR_PROCESS_NOT_OPEN, and one after the release, until a
  * next first object opens a new ring, ZEXT_ERR_PROCESS_RELEASED: nothing
  * is written or read, and a cursor does not move. Since revision
- * @abi-revision. */
+ * 40. */
 #if defined(ZEXT_FEATURE_EVENT_RING) && ZEXT_FEATURE_EVENT_RING == 1
 /* Write an event. args is arg_count integers (NULL when 0); the log keeps as
  * many as the build allows. The time is the clock's now: the clocks the
@@ -482,7 +482,7 @@ zext_supervision_get_state(uint8_t checkpoint);
  * SNAPSHOT_HISTOGRAM_BUCKETS, and fewer where the runtime limits of the node
  * that took it stated fewer. The buckets keep one scale whatever their count,
  * the last holding every interval above it. A reader that takes its own count
- * for the record's is outside this contract. Since revision @abi-revision. */
+ * for the record's is outside this contract. Since revision 40. */
 #if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The

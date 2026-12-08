@@ -1,7 +1,0 @@
-summary = '''
-Two codes of wz-capi-c, outside zenoh-c's `Z_E*` range as its other own codes are:
-`WZ_CAPI_C_E_NOT_OPEN` (-103), a door of the event log called before the process's instruments
-were opened, and `WZ_CAPI_C_E_RELEASED` (-104), one called after they were let go.
-'''
-change = "addition"
-family = "capi-c"
