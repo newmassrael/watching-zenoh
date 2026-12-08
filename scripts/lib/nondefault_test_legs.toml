@@ -3697,6 +3697,13 @@
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
 
+# The router as the feature names it and nothing an engine adds (`router` alone): no Put or Del
+# read for a hosted subscriber, no fragmentation, no batching. The wide leg below turns on what
+# an engine's features do, so a test that holds only beside one of them is caught here, the only
+# leg at this form. `lane`, as the wide leg is. The whole crate.
+"wz-router-core:*:240be29a" = "wz-router-core|lane||"
+"wz-router-core:*:240be29a router" = ""
+
 # The interceptor chain with its three enforcers and no router under it (`access-acl`,
 # `access-downsampling`, `access-quota`, without `routing-peer`): the session core is built there
 # with the admission of replies and no session's link, so nothing that only a link's send calls

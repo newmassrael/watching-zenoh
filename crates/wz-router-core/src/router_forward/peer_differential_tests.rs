@@ -1795,9 +1795,9 @@ fn a_node_advertises_its_locators_in_the_flood_it_originates() {
 }
 
 /// What the hosting scene claims to exercise, counted in what the region-hat peer's hosts
-/// were given and what it sent in `mode`: the hosted subscriber hears a peer's Put and its
-/// own, hears nothing once taken back, and a hosted queryable answers a peer and a client
-/// until it is taken back.
+/// were given and what it sent in `mode`: the hosted subscriber hears a peer's Put (in a build
+/// that reads a Put) and its own, hears nothing once taken back, and a hosted queryable answers a
+/// peer and a client until it is taken back.
 fn assert_the_hosting_scene_exercises_what_it_claims(mode: Mode) {
     let mut node = peer_node(0x01, mode);
     let mut heard_by_hosts: Vec<Seen> = Vec::new();
@@ -1814,11 +1814,19 @@ fn assert_the_hosting_scene_exercises_what_it_claims(mode: Mode) {
             .iter()
             .any(|s| matches!(s, Seen::Hosted(h) if h.contains(what)))
     };
-    assert!(
+    // A build that reads no Put makes no sample of a peer's, so its hosted subscriber hears only
+    // the node's own.
+    let reads_puts = cfg!(feature = "pubsub-put");
+    assert_eq!(
         heard_payload("demo/h/a"),
+        reads_puts,
         "{mode:?}: the hosted subscriber hears the peer"
     );
-    assert!(heard_payload("demo/h/b"), "{mode:?}: and the next Put");
+    assert_eq!(
+        heard_payload("demo/h/b"),
+        reads_puts,
+        "{mode:?}: and the next Put"
+    );
     assert!(heard_payload("demo/h/c"), "{mode:?}: and the node's own");
     assert!(
         !heard_payload("demo/h/d"),
