@@ -4736,9 +4736,8 @@ enum Open {
     GroupRows(GroupPair),
     #[cfg(all(feature = "config-policy", feature = "tls-mbedtls"))]
     BehavedTls(SocketPair),
-    /// Boxed: the putting thread holds the dialling session's address.
     #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
-    TlsHeld(Box<TlsHeld>),
+    TlsHeld(TlsHeld),
     #[cfg(feature = "log-sink")]
     LogSink(Pair),
     /// No pair: each round's scout takes a config of its own, and asks the group the stage
@@ -5447,16 +5446,17 @@ struct Feed {
 /// link stays full, so the record each put seals is held until a step of the listener makes room.
 #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
 struct TlsHeld {
-    pair: SocketPair,
+    /// Boxed: the putting thread holds the dialling session's address, which then stays where it
+    /// is as the stage moves.
+    pair: Box<SocketPair>,
     feed: std::sync::Arc<Feed>,
     putter: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
 impl TlsHeld {
-    /// Boxed before the putting thread starts, as it holds the dialler's address.
-    unsafe fn open() -> Box<Self> {
-        let mut pair = open_tls();
+    unsafe fn open() -> Self {
+        let mut pair = Box::new(open_tls());
         assert_eq!(
             wz_capi_pico::zp_stop_read_task(wz_capi_pico::z_session_loan_mut(&mut pair.listener)),
             Z_OK,
@@ -5471,19 +5471,19 @@ impl TlsHeld {
             stopped: AtomicBool::new(false),
             batch: vec![0x5A; batch_len],
         });
-        let mut held = Box::new(Self {
+        let dialler = &pair.dialler as *const wz_capi_pico::z_owned_session_t as usize;
+        let putter = std::thread::Builder::new()
+            .name("tls-held-putter".into())
+            .spawn({
+                let feed = std::sync::Arc::clone(&feed);
+                move || feed_puts(&feed, dialler)
+            })
+            .expect("the putting thread starts");
+        Self {
             pair,
-            feed: std::sync::Arc::clone(&feed),
-            putter: None,
-        });
-        let dialler = &held.pair.dialler as *const wz_capi_pico::z_owned_session_t as usize;
-        held.putter = Some(
-            std::thread::Builder::new()
-                .name("tls-held-putter".into())
-                .spawn(move || feed_puts(&feed, dialler))
-                .expect("the putting thread starts"),
-        );
-        held
+            feed,
+            putter: Some(putter),
+        }
     }
 
     /// One round: the thread's put waits on the full link, its record held, and the listener is
@@ -5512,14 +5512,14 @@ impl TlsHeld {
 
     /// Stop the putting thread, the listener stepped until the put it waits in is taken, then
     /// close both sessions.
-    unsafe fn close(mut self: Box<Self>) -> (bool, bool) {
+    unsafe fn close(mut self) -> (bool, bool) {
         let feed = std::sync::Arc::clone(&self.feed);
         feed.quit.store(true, Ordering::SeqCst);
         step_until(&self.pair.listener, || feed.stopped.load(Ordering::SeqCst));
         if let Some(putter) = self.putter.take() {
             putter.join().expect("the putting thread ends");
         }
-        self.pair.close()
+        (*self.pair).close()
     }
 }
 
@@ -5528,8 +5528,8 @@ impl TlsHeld {
 #[cfg(all(feature = "tls-mbedtls", feature = "session-step"))]
 fn feed_puts(feed: &Feed, dialler: usize) {
     while !feed.quit.load(Ordering::SeqCst) {
-        // SAFETY: the dialler lives in the boxed `TlsHeld`, which joins this thread before it
-        // closes the dialler.
+        // SAFETY: the dialler lives in the box `TlsHeld` holds its pair in, and `TlsHeld` joins
+        // this thread before it closes the dialler.
         unsafe {
             let dialler = &*(dialler as *const wz_capi_pico::z_owned_session_t);
             let mut bytes: z_owned_bytes_t = std::mem::zeroed();
