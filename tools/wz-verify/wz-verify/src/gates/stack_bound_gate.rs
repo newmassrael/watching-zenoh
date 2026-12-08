@@ -41,8 +41,24 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::stack_frame_gate::{COLD, IMAGES, POLLED_TASK, REGISTER_CALL};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "a copy of the tree no corpus can read",
+        "the checkout of vendor/freertos-kernel",
+        "the checkout of vendor/lwip",
+        "the checkout of vendor/mbedtls",
+        "the checkout of vendor/sce",
+        "the checkout of vendor/tf-psa-crypto",
+        "the checkout of vendor/zenoh-pico",
+    ],
+};
 
 /// The rules for the calls through a register, relative to the root.
 const CONTRACTS: &str = "deploy/stack_call_contracts.json";
@@ -1573,6 +1589,10 @@ impl Gate for StackBound {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn lists(&self) -> bool {

@@ -30,8 +30,16 @@ use wz_corpus::py::{py_repr, strip, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Origin, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 pub const ALL_FEATURES: &str = "--all-features";
 pub const NO_DEFAULT_FEATURES: &str = "--no-default-features";
@@ -1117,6 +1125,10 @@ impl Gate for DocFeatureSets {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The test sets and the largest set of a crate the lanes plan.

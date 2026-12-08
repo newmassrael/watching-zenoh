@@ -38,9 +38,21 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use self::pyjson::{dumps, float_repr, loads, repr, str_of, Pj};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c",
+        "crates/wz-capi-pico/tests/no_heap_after_open.rs",
+        "deploy/no_heap_ratchet.json",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// Python's `json.loads` over a `str`, as CPython 3.12's C scanner reads it: the error texts
 /// (`<msg>: line L column C (char P)`, positions in characters), `NaN` and `Infinity`, ints and
@@ -1653,6 +1665,10 @@ impl Gate for NoHeapRatchet {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The release form the no-heap lane resolves before it measures.

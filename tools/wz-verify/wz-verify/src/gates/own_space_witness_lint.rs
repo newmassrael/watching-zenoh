@@ -30,7 +30,15 @@ use wz_corpus::py::universal_newlines;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree", "the test log --executed names"],
+};
 
 const SRC_ROOT: &str = "crates/wz-session-core/src";
 static FAN_PARAM: LazyLock<Re> =
@@ -207,6 +215,10 @@ impl Gate for OwnSpaceWitnessLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The cargo test log the witness lane names; any file stands for it.

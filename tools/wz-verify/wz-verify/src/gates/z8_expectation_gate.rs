@@ -35,8 +35,16 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["docs/z8-examples-expected.tsv", "docs/z8-expected.tsv"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The table of the test bridge, from the root.
 pub const EXPECTED: &str = "docs/z8-expected.tsv";
@@ -1042,6 +1050,10 @@ impl Gate for Z8Expectation {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The rows and scenarios the Z8 lane runs, every one.

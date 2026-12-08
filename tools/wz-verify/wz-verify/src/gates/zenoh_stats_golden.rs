@@ -32,7 +32,18 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/stats_registry/zenoh_stats.golden",
+        "oracles/Cargo.lock",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const LOCK: &str = "oracles/Cargo.lock";
 const GOLDEN: &str = "crates/wz-session-core/src/stats_registry/zenoh_stats.golden";
@@ -168,6 +179,10 @@ impl Gate for ZenohStatsGolden {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The header selftest the static lane runs beside the header check.

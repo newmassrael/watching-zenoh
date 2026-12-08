@@ -32,9 +32,17 @@
 use wz_corpus::py::{self, J};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Origin, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::doc_feature_sets::{
     clippy_arguments, ALL_FEATURES, ALL_TARGETS, METADATA_KEY, NO_DEFAULT_FEATURES,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &["scripts/lib/allfeat_clippy_costs.txt"],
+    env: &[],
+    outside: &[],
 };
 
 /// The cost table, read from the tree.
@@ -593,6 +601,10 @@ impl Gate for AllfeatClippyPlan {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The plan the all-features clippy lane deals, whole and as one shard.

@@ -43,9 +43,17 @@ use serde_json::{json, Map, Value};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Reads, Report};
 use crate::gates::gate_reason_claims::{pin_file_sources, UPSTREAM_SOURCES};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The upstream this census grades, keyed as the pin deriver keys it.
 pub const UPSTREAM_URL: &str = "https://github.com/eclipse-zenoh/zenoh";
@@ -1083,6 +1091,10 @@ impl Gate for UpstreamFeatureCensus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The upstream arm, which a lane asks for and the port refuses.

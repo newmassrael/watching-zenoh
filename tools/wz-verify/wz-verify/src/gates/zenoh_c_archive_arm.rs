@@ -38,8 +38,21 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["HOME", "WZ_ZENOH_C_PREFIX", "WZ_ZENOH_C_REF"],
+    outside: &[
+        "the location of the tree",
+        "the selftest's own checkout",
+        "the zenoh-c checkout --ref names",
+        "the zenoh-c oracle installed under --prefix",
+    ],
+};
 
 /// The release the arm was derived at.
 pub const PIN: &str = "1.10.2";
@@ -1752,6 +1765,10 @@ impl Gate for ZenohCArchiveArm {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The archive arm the zenoh-c oracle lane derives and requires.

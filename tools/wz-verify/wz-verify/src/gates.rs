@@ -61,25 +61,10 @@ mod tests {
     /// plan. The list only shrinks; each gate leaves it with the declaration its runs over this
     /// repository are held to (`over_this_repository`).
     const NOT_YET_DECLARED: &[&str] = &[
-        "allfeat_clippy_plan",
         "census_shard_plan",
         "coverage_floor_gate",
-        "doc_feature_sets",
-        "doclink_dependents",
-        "home_path_range_gate",
         "mutation_ratchet_gate",
-        "no_heap_ratchet_gate",
-        "own_space_witness_lint",
         "reduced_docs_gate",
-        "round_prose_shape",
-        "stack_bound_gate",
-        "tree_citation_gate",
-        "upstream_citation_anchor_gate",
-        "upstream_feature_census",
-        "z8_expectation_gate",
-        "zenoh_c_archive_arm",
-        "zenoh_stats_golden",
-        "zephyr_board_table_gate",
     ];
 
     #[test]

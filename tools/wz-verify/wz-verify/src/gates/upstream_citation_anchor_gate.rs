@@ -113,8 +113,29 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::{Outside, LOCATION};
 use wz_corpus::{py, SourceFile, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use wz_corpus::argparse::{Arg, Cli};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the pinned upstream checkout",
+        "the prose files --prose names",
+        "the selftest's own checkouts",
+    ],
+};
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
@@ -2636,6 +2657,10 @@ impl Gate for UpstreamCitationAnchor {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from
