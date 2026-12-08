@@ -12724,8 +12724,12 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     #[cfg(feature = "sample-verdict")]
     sample_judge: Option<SessionSampleJudge>,
     /// The engine's types, which a build that keeps none of the parts names nowhere else.
-    of: core::marker::PhantomData<fn() -> (L, C, Abi)>,
+    of: core::marker::PhantomData<EngineTypesOf<L, C, Abi>>,
 }
+
+/// The engine's types the parts are made for, named as a function's answer: the parts own none
+/// of them.
+type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
