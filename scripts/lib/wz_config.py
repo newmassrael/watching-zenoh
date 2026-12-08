@@ -165,7 +165,9 @@ limit and binds the name the code uses to the generated value.
      restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>` unless the
      core carries only the capability's name, or that and the session core's carrier the ABI's
      feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
-     and a new line naming that engine is what `tokio_exit_ratchet.py` refuses.
+     and a new line naming that engine is what `tokio_exit_ratchet.py` refuses. So an ABI's
+     feature of a capability whose core feature implies nothing with code, however far down
+     (`core_hands_nothing`), does not forward to the core at all.
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -890,7 +892,7 @@ def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> se
     crate's feature of such a capability need not forward to the core: the forward would hand the
     tokio engine nothing (docs/design/tokio-engine-exit.md, A6), since the ABI's own feature
     forwards that carrier to the session core itself (rule 11). A capability the core implies one
-    with code of forwards that one through the ABI's own edge."""
+    with code forwards that one through the ABI's own edge."""
     caps = decl["caps"]
     read = {name for text in sources.values() for name in FEATURE_NAME_RE.findall(text)}
     carriers: dict[str, set[str]] = {}
@@ -901,6 +903,20 @@ def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> se
     return {cid for cid in caps
             if cid in core_feats and cid not in read
             and all(edge in caps or edge in carriers.get(cid, set()) for edge in core_feats[cid])}
+
+
+def core_hands_nothing(names_only: set[str], core_feats: dict) -> set[str]:
+    """What of `names_only` a forward to the core hands nothing at all: its feature implies no
+    capability the core carries more than the name of, however far down. A capability that implies
+    one with code hands that code on through the core's edge, which the ABI's own edge may not
+    reach, so a forward of it is kept."""
+    out = set(names_only)
+    while True:
+        handing = {cid for cid in out if any(edge in core_feats and edge not in out
+                                             for edge in core_feats[cid] if "/" not in edge)}
+        if not handing:
+            return out
+        out -= handing
 
 
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
@@ -6991,9 +7007,11 @@ def package_features(manifest: pathlib.Path) -> dict:
 
 
 def check_manifest(decl: dict, abi: str, feats: dict,
-                   names_only: set[str] | frozenset[str] = frozenset()) -> list[str]:
+                   names_only: set[str] | frozenset[str] = frozenset(),
+                   hands_nothing: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5;
-    `names_only` is what the core carries only the name of (`core_names_only`)."""
+    `names_only` is what the core carries only the name of (`core_names_only`), and
+    `hands_nothing` what of it a forward hands nothing at all (`core_hands_nothing`)."""
     out: list[str] = []
     caps = decl["caps"]
     mine = {cid for cid, c in caps.items() if abi in c["abis"]}
@@ -7012,9 +7030,15 @@ def check_manifest(decl: dict, abi: str, feats: dict,
         # An ABI whose sessions run on the core's engine, the tokio one, hands each capability on
         # to the core, weakly (`wz-capi-core?/<cid>`) or not; the pico ABI's engine is its own and
         # hands nothing to the core. One the core carries only the name of has nothing to hand on.
+        forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
         if (abi != "core" and statement_engine(abi) == "tokio" and cid not in names_only
-                and not ({f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid]))):
+                and not forwards):
             out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
+        # The converse: a forward of what the core carries only the name of is a line that names
+        # the tokio engine and hands it nothing, which the engine's exit removes.
+        if abi != "core" and cid in hands_nothing and forwards:
+            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, which hands the tokio "
+                       "engine nothing: the core carries only the capability's name")
     others = set(caps) - mine
     for cid in sorted(others & set(feats)):
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
@@ -8105,7 +8129,8 @@ def cmd_check() -> int:
         except (KeyError, OSError) as exc:
             print(f"  wz-config FAIL: {abi}: {exc}", file=sys.stderr)
             return 1
-        findings += check_manifest(decl, abi, feats, names_only)
+        findings += check_manifest(decl, abi, feats, names_only,
+                                   core_hands_nothing(names_only, manifest_features(MANIFESTS["core"])))
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
@@ -9333,6 +9358,20 @@ def cmd_selftest() -> int:
            c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
            and {"peer", "query", "queryable", "liveliness", "router-node"} <= set(c_coop)
            and "engine-tokio" not in enabled_features(c_good, ["router-node"]))
+    hands_nothing = core_hands_nothing(names_only, manifest_features(MANIFESTS["core"]))
+    fwd = dict(c_good)
+    fwd["config-verdict"] = c_good["config-verdict"] + ["wz-capi-core?/config-verdict"]
+    expect("a forward to the core of a capability it carries only the name of is a finding, and the "
+           "shipped c manifest has none",
+           check_manifest(decl, "c", c_good, names_only, hands_nothing) == []
+           and check_manifest(decl, "c", fwd, names_only, hands_nothing)
+           == ["c: `config-verdict` forwards wz-capi-core?/config-verdict, which hands the tokio "
+               "engine nothing: the core carries only the capability's name"])
+    expect("a forward of a name that implies a capability with code, however far down, hands that "
+           "code on and is kept",
+           core_hands_nothing({"a", "b", "d"}, {"a": ["b"], "b": ["c"], "c": ["dep:x"], "d": ["e/f"]})
+           == {"d"}
+           and core_hands_nothing({"a", "b"}, {"a": ["b"], "b": []}) == {"a", "b"})
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
