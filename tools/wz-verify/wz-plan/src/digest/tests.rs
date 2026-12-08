@@ -1367,12 +1367,12 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
     );
 }
 
-/// The acceptance case of a change to test code alone, on this repository's own history: two
-/// commits changed only `#[cfg(test)]` code in nine sources of five crates. Their change undone
-/// on the later of them selects no opaque unit, and each unit it selects moves only through
-/// those sources; a unit of static gates does not move. The case is read on that commit rather
-/// than on this checkout's, where a later edit of one of the sources would leave the change
-/// nothing to undo. It reads every lane of the tree twice, so it runs by name:
+/// The acceptance case of a change to test code alone, made on this checkout's commit: a line
+/// added inside the `#[cfg(test)] mod tests` of one source of each of five crates (the first of
+/// its sources, by path, that has one). The change selects no opaque unit, each unit it selects
+/// moves only through those sources, and a unit of static gates does not move. The case makes
+/// its change from the tree it reads, so it holds whatever commit is checked out. It reads every
+/// lane of the tree twice, so it runs by name:
 /// `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
 #[test]
 #[ignore = "reads every lane of this repository twice"]
@@ -1403,40 +1403,80 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     let git = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| {
         raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
     };
-    let (done, undone) = ("f9506de29b", "73421b56fe^");
     let subject = "digest_a_test_only_change_of_this_repository";
     let Some(base) = git(
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{done}^{{commit}}"),
-        ],
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         None,
         None,
     ) else {
-        eprintln!("this checkout does not hold {done}: the case is not read here");
+        eprintln!("this checkout has no commit: the case is not read here");
         return;
     };
-    let Some(patch) = raw(
-        &[
-            "diff",
-            "--binary",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            done,
-            undone,
-        ],
-        None,
-        None,
-    ) else {
-        eprintln!("this checkout does not hold {done} and {undone}: the case is not read here");
-        return;
-    };
+    let fail = |text: String| -> ! { wz_corpus::hold::failed("wz-plan", subject, &text) };
+    // The line goes right after the module's opening line, inside code a test build alone has.
+    let opening = "#[cfg(test)]\nmod tests {\n";
+    let mut changed: Vec<String> = Vec::new();
     let index = std::env::temp_dir().join(format!("wz-plan-accept-{}.index", std::process::id()));
-    let head = git(&["read-tree", &base], Some(&index), None)
-        .and_then(|_| git(&["apply", "--cached", "-"], Some(&index), Some(&patch)))
-        .and_then(|_| git(&["write-tree"], Some(&index), None))
+    let mut staged = git(&["read-tree", &base], Some(&index), None).is_some();
+    for krate in [
+        "wz-capi-coop",
+        "wz-runtime-coop",
+        "wz-session-lwip",
+        "wz-session-mcu",
+        "wz-switchboard-example",
+    ] {
+        let listed = git(
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &base,
+                "--",
+                &format!("crates/{krate}/src"),
+            ],
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        let mut sources: Vec<&str> = listed.lines().filter(|p| p.ends_with(".rs")).collect();
+        sources.sort_unstable();
+        let found = sources.into_iter().find_map(|path| {
+            let text = raw(&["show", &format!("{base}:{path}")], None, None)?;
+            let text = String::from_utf8(text).ok()?;
+            let at = text.find(opening)? + opening.len();
+            Some((
+                path.to_string(),
+                format!("{}    // a test-only line\n{}", &text[..at], &text[at..]),
+            ))
+        });
+        let Some((path, text)) = found else {
+            fail(format!(
+                "crates/{krate}/src has no source with `#[cfg(test)] mod tests` at {base}"
+            ));
+        };
+        staged = staged
+            && git(
+                &["hash-object", "-w", "--stdin"],
+                None,
+                Some(text.as_bytes()),
+            )
+            .and_then(|oid| {
+                git(
+                    &[
+                        "update-index",
+                        "--cacheinfo",
+                        &format!("100644,{oid},{path}"),
+                    ],
+                    Some(&index),
+                    None,
+                )
+            })
+            .is_some();
+        changed.push(path);
+    }
+    let head = staged
+        .then(|| git(&["write-tree"], Some(&index), None))
+        .flatten()
         .and_then(|tree| {
             git(
                 &["commit-tree", &tree, "-p", &base, "-m", "accept"],
@@ -1446,11 +1486,9 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         });
     let _ = std::fs::remove_file(&index);
     let head = head.unwrap_or_else(|| {
-        wz_corpus::hold::failed(
-            "wz-plan",
-            subject,
-            &format!("the change {done}..{undone} could not be undone on {base}"),
-        )
+        fail(format!(
+            "a line added to the tests of {changed:?} could not be committed on {base}"
+        ))
     });
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),
@@ -1462,17 +1500,6 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    let changed = [
-        "crates/wz-capi-coop/src/engine/registry.rs",
-        "crates/wz-runtime-coop/src/owned_session.rs",
-        "crates/wz-runtime-coop/src/session_drive.rs",
-        "crates/wz-runtime-coop/src/session_runtime.rs",
-        "crates/wz-runtime-coop/src/stream_link.rs",
-        "crates/wz-session-lwip/src/session_drive.rs",
-        "crates/wz-session-mcu/src/app_layer.rs",
-        "crates/wz-session-mcu/src/dial.rs",
-        "crates/wz-switchboard-example/src/lib.rs",
-    ];
     let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
         let reading = |_: Option<&str>| machine.clone();
         let reader: EnvReader = &reading;
@@ -1492,7 +1519,7 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             let through = moved.iter().all(|l| {
                 l.starts_with("  files changed (") && {
                     let named = l.split_once("): ").map_or("", |(_, rest)| rest);
-                    named.split(", ").all(|p| changed.contains(&p))
+                    named.split(", ").all(|p| changed.iter().any(|c| c == p))
                 }
             });
             if moved.is_empty() || !through {
