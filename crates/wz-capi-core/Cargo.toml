@@ -377,12 +377,13 @@ dial-in-flight = []
 # capability's name.
 dial-address-reader = []
 # A listen locator tried once behind the open (`wz-capi-pico/listen-in-background`): this engine
-# adds a listener its open need not wait for on a task of its own whatever is named, so the
-# feature only carries the capability's name.
-listen-in-background = []
+# adds a listener its open need not wait for on a task of its own whatever is named, as zenoh does,
+# so the policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
+listen-in-background = ["wz-session-core/carries-listen-in-background"]
 # A connection past the handshakes closed at once (`wz-capi-pico/accept-pending-close`): this
-# engine's intake closes it whatever is named, so the feature only carries the capability's name.
-accept-pending-close = []
+# engine's intake closes it whatever is named, as zenoh does, so the policy's domain holds zenoh's
+# `on`, which a build of zenoh's preset states.
+accept-pending-close = ["wz-session-core/carries-accept-pending-close"]
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
@@ -493,9 +494,9 @@ interest-answer = ["wz-session-core/carries-interest-answer"]
 # keeps a row where the session's policy of the same name or its `interest-answer` policy is on.
 interest-future = ["wz-session-core/carries-interest-future"]
 # One link to a remote node when both dial (`wz-capi-pico/link-admission`): this engine's runtime
-# admits its links through its own registry whatever is named, so the feature only carries the
-# capability's name.
-link-admission = []
+# admits its links through its own registry whatever is named, one transport to a node as zenoh
+# holds, so the policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
+link-admission = ["wz-session-core/carries-link-admission"]
 # The stateless acceptor (`wz-capi-pico/accept-cookie`): this engine's runtime takes the session
 # core with its defaults, the stateless acceptor among them, so the feature only carries the
 # capability's name.
@@ -505,9 +506,9 @@ accept-cookie = []
 # capability's name.
 face-send-places = []
 # Reads of one session from several threads at once (`wz-capi-pico/concurrent-reads`): this
-# engine's runtime reads its links on tasks of its own whatever is named, so the feature only
-# carries the capability's name.
-concurrent-reads = []
+# engine's runtime reads its links on tasks of its own whatever is named, as zenoh does, so the
+# policy's domain holds zenoh's `on`, which a build of zenoh's preset states.
+concurrent-reads = ["wz-session-core/carries-concurrent-reads"]
 # A link's messages rejoined in a reassembly Router (`wz-capi-pico/reassembly-router`): this
 # engine's runtime rejoins them in its Router whatever is named, so the feature only carries the
 # capability's name.
@@ -722,9 +723,10 @@ tls-mbedtls = ["link-tls"]
 # of the core's, and this one turns nothing on here.
 link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
 # The policies of the same names over the certificate material of the tls/ and quic/ links, which
-# a TLS link provides: the plan and the pico ABI read them, not this engine, so each carries the
-# name alone.
-tls-material-at-link = []
+# a TLS link provides: the plan and the pico ABI read them, not this engine. The material read at
+# the link is zenoh's, so that policy's domain holds zenoh's `on`; the refusal of empty roots is
+# no value of zenoh's, so that feature carries the name alone.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
 tls-empty-roots-refused = []
 # wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
 # transmit admission behind one of them, and a session opened with its declarations: doors the
