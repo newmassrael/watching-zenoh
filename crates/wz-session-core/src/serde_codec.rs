@@ -104,24 +104,6 @@ use core::{
 
 use hashbrown::{HashMap, HashSet};
 
-/// Append `v` to `out` as canonical LEB128 — the encoding zenoh-ext's
-/// `VarInt<usize>` uses (`leb128::write::unsigned`). Seven data bits per
-/// byte, the high bit marking continuation, so `u64::MAX` takes ten
-/// bytes where the protocol VLE ([`crate::vle`]) would take nine.
-fn write_leb128(out: &mut Vec<u8>, mut v: u64) {
-    loop {
-        let mut byte = (v as u8) & 0x7f;
-        v >>= 7;
-        if v != 0 {
-            byte |= 0x80;
-        }
-        out.push(byte);
-        if v == 0 {
-            return;
-        }
-    }
-}
-
 /// Error returned when deserialization fails (truncated input, an
 /// invalid `bool` byte, a non-UTF-8 `String`, or trailing bytes after a
 /// top-level [`z_deserialize`]). Mirror of zenoh-ext's `ZDeserializeError`.
@@ -294,30 +276,20 @@ impl<'a> ZDeserializer<'a> {
         Ok(slice)
     }
 
-    /// Read one canonical-LEB128 `u64` (the `VarInt` reader), advancing
-    /// the cursor by the consumed byte count. Rejects an encoding whose
-    /// value does not fit a `u64`, the same overflow rule
-    /// `leb128::read::unsigned` applies at `shift == 63`.
+    /// Read one `VarInt`'s value with `serde_leb128_value`, which refuses one cut short or past
+    /// 64 bits, and move past the bytes it took. The cursor stays where it was on a refusal.
     fn read_leb128(&mut self) -> Result<u64, ZDeserializeError> {
-        let mut result: u64 = 0;
-        let mut shift: u32 = 0;
-        loop {
-            let [byte] = *self
-                .read_bytes(1)?
-                .first_chunk::<1>()
-                .ok_or(ZDeserializeError)?;
-            if shift == 63 && byte != 0x00 && byte != 0x01 {
-                return Err(ZDeserializeError);
-            }
-            if shift > 63 {
-                return Err(ZDeserializeError);
-            }
-            result |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Ok(result);
-            }
-            shift = shift.saturating_add(7);
-        }
+        let read = format::serde_leb128_value::serde_leb128_value(self.window(VARINT_MAX))
+            .map_err(|_| ZDeserializeError)?;
+        self.pos += read.length as usize;
+        Ok(read.value)
+    }
+
+    /// At most `n` of the bytes left to read, from the cursor: what a document that reads its own
+    /// length is handed.
+    fn window(&self, n: usize) -> &'a [u8] {
+        let rest = self.bytes.get(self.pos..).unwrap_or_default();
+        &rest[..rest.len().min(n)]
     }
 }
 
@@ -382,7 +354,7 @@ pub struct VarInt<T>(pub T);
 
 impl Serialize for VarInt<usize> {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        write_leb128(&mut serializer.0, self.0 as u64);
+        serializer.put_varint(self.0 as u64);
     }
 }
 
@@ -453,11 +425,12 @@ macro_rules! impl_num {
 }
 impl_num!(i128, u128);
 
-/// The serialization format's fixed-width numbers of 64 bits or fewer, as SCE algorithm documents
-/// (`sources/algorithms/serde_unsigned_byte.scxml` and `serde_unsigned_value.scxml`,
-/// docs/design/sce-generic-instances.md section 5), each instantiated at the four unsigned widths
-/// and generated into `out/wz-session-core/` by the xtask.
-mod fixed_width {
+/// The serialization format's rules as SCE algorithm documents (`sources/algorithms/serde_*.scxml`,
+/// docs/design/sce-generic-instances.md sections 5 and 6), generated into `out/wz-session-core/` by
+/// the xtask: the fixed-width numbers of 64 bits or fewer, each document instantiated at the four
+/// unsigned widths, the `VarInt` and the `bool`. One directory, so a unit names the record it
+/// returns as its sibling (`super::serde_leb128_read`).
+mod format {
     macro_rules! generated {
         ($($name:ident),* $(,)?) => {
             $(
@@ -482,6 +455,12 @@ mod fixed_width {
         serde_unsigned_value_t1_wn6_uint16,
         serde_unsigned_value_t1_wn6_uint32,
         serde_unsigned_value_t1_wn6_uint64,
+        serde_leb128_length,
+        serde_leb128_byte,
+        serde_leb128_value,
+        serde_leb128_read,
+        serde_bool_byte,
+        serde_bool_value,
     );
 }
 
@@ -489,12 +468,24 @@ mod fixed_width {
 /// of `serde_unsigned_value`'s `bytes`.
 const FIXED_WIDTH_MAX: usize = 8;
 
+/// The most bytes a `VarInt` takes: ten LEB128 bytes for a value of 2^63 or more, the bound of
+/// `serde_leb128_value`'s `bytes`.
+const VARINT_MAX: usize = 10;
+
 impl ZSerializer {
-    /// Append the `n` bytes the format writes for `bits`, each answered by `byte`.
+    /// Append bytes `0` to `n - 1`, each answered by `byte`: the one place the bytes the documents
+    /// answer one at a time are written, so how they are gathered is decided here alone.
     #[inline]
-    fn put_fixed<B: Copy>(&mut self, bits: B, n: usize, byte: fn(B, u32) -> u8) {
-        // `k` runs below a width of at most 8.
-        self.0.extend((0..n as u32).map(|k| byte(bits, k)));
+    fn put_each(&mut self, n: usize, byte: impl Fn(u32) -> u8) {
+        // `n` is a width of at most `VARINT_MAX`.
+        self.0.extend((0..n as u32).map(byte));
+    }
+
+    /// Append `v` as the format's `VarInt`, canonical LEB128, by the documents.
+    #[inline]
+    fn put_varint(&mut self, v: u64) {
+        let n = format::serde_leb128_length::serde_leb128_length(v) as usize;
+        self.put_each(n, |k| format::serde_leb128_byte::serde_leb128_byte(v, k));
     }
 }
 
@@ -507,9 +498,7 @@ impl ZDeserializer<'_> {
         n: usize,
         value: fn(&[u8]) -> Result<B, sce_forge_runtime::algorithm::AlgorithmError>,
     ) -> Result<B, ZDeserializeError> {
-        let rest = self.bytes.get(self.pos..).unwrap_or_default();
-        let bits =
-            value(&rest[..rest.len().min(FIXED_WIDTH_MAX)]).map_err(|_| ZDeserializeError)?;
+        let bits = value(self.window(FIXED_WIDTH_MAX)).map_err(|_| ZDeserializeError)?;
         self.pos += n;
         Ok(bits)
     }
@@ -525,7 +514,8 @@ macro_rules! impl_fixed {
             fn serialize(&self, serializer: &mut ZSerializer) {
                 const N: usize = core::mem::size_of::<$ty>();
                 let to: fn($ty) -> $bits = $to;
-                serializer.put_fixed(to(*self), N, fixed_width::$byte::$byte);
+                let bits = to(*self);
+                serializer.put_each(N, |k| format::$byte::$byte(bits, k));
             }
 
             /// The bulk write: one `reserve` for the whole run instead of `len` growth checks.
@@ -535,7 +525,8 @@ macro_rules! impl_fixed {
                 let to: fn($ty) -> $bits = $to;
                 serializer.0.reserve(slice.len().saturating_mul(N));
                 for t in slice {
-                    serializer.put_fixed(to(*t), N, fixed_width::$byte::$byte);
+                    let bits = to(*t);
+                    serializer.put_each(N, |k| format::$byte::$byte(bits, k));
                 }
             }
         }
@@ -547,7 +538,7 @@ macro_rules! impl_fixed {
                 const N: usize = core::mem::size_of::<$ty>();
                 let from: fn($bits) -> $ty = $from;
                 deserializer
-                    .take_fixed(N, fixed_width::$value::$value)
+                    .take_fixed(N, format::$value::$value)
                     .map(from)
             }
 
@@ -565,7 +556,7 @@ macro_rules! impl_fixed {
                 let bytes = deserializer.read_bytes(span)?;
                 let mut out = Vec::with_capacity(len);
                 for chunk in bytes.chunks_exact(N) {
-                    let bits = fixed_width::$value::$value(chunk).map_err(|_| ZDeserializeError)?;
+                    let bits = format::$value::$value(chunk).map_err(|_| ZDeserializeError)?;
                     out.push(from(bits));
                 }
                 Ok(out)
@@ -598,16 +589,14 @@ impl_fixed! {
 
 impl Serialize for bool {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        (*self as u8).serialize(serializer);
+        let value = *self;
+        serializer.put_each(1, |_| format::serde_bool_byte::serde_bool_byte(value));
     }
 }
 impl Deserialize for bool {
     fn deserialize(deserializer: &mut ZDeserializer<'_>) -> Result<Self, ZDeserializeError> {
-        match u8::deserialize(deserializer)? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(ZDeserializeError),
-        }
+        let byte = u8::deserialize(deserializer)?;
+        format::serde_bool_value::serde_bool_value(byte).map_err(|_| ZDeserializeError)
     }
 }
 
@@ -800,6 +789,37 @@ impl_tuple!(
 mod tests {
     use super::*;
     use alloc::{string::ToString, vec};
+
+    /// Canonical LEB128 written by hand, the encoder the documents replaced: kept as the tests'
+    /// oracle of what the documents write, so a change to either reds here.
+    fn write_leb128(out: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut byte = (v as u8) & 0x7f;
+            v >>= 7;
+            if v != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if v == 0 {
+                return;
+            }
+        }
+    }
+
+    /// The text of the generated unit `$name` of `out/wz-session-core/`, with its name.
+    macro_rules! unit {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../out/wz-session-core/",
+                    $name,
+                    ".rs"
+                )),
+            )
+        };
+    }
 
     /// The exact byte vectors from zenoh-ext serialization.rs:653-673
     /// (`binary_format` test). Locks wz's emit to zenoh's wire bytes.
@@ -1262,8 +1282,8 @@ mod tests {
     /// The byte document answers byte `k` of the bits below the width and 0 past it.
     #[test]
     fn fixed_width_byte_unit_answers_zero_past_the_width() {
-        use super::fixed_width::serde_unsigned_byte_t1_wn5_uint8::serde_unsigned_byte_t1_wn5_uint8 as byte8;
-        use super::fixed_width::serde_unsigned_byte_t1_wn6_uint64::serde_unsigned_byte_t1_wn6_uint64 as byte64;
+        use super::format::serde_unsigned_byte_t1_wn5_uint8::serde_unsigned_byte_t1_wn5_uint8 as byte8;
+        use super::format::serde_unsigned_byte_t1_wn6_uint64::serde_unsigned_byte_t1_wn6_uint64 as byte64;
         assert_eq!(byte8(0xab, 0), 0xab);
         assert_eq!(byte8(0xab, 1), 0);
         assert_eq!(byte64(0x0807_0605_0403_0201, 0), 0x01);
@@ -1276,19 +1296,6 @@ mod tests {
     /// section 4.4): what the MCU preset links.
     #[test]
     fn fixed_width_units_name_no_allocator_and_no_std() {
-        macro_rules! unit {
-            ($name:literal) => {
-                (
-                    $name,
-                    include_str!(concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../out/wz-session-core/",
-                        $name,
-                        ".rs"
-                    )),
-                )
-            };
-        }
         for (name, text) in [
             unit!("serde_unsigned_byte_t1_wn5_uint8"),
             unit!("serde_unsigned_byte_t1_wn6_uint16"),
@@ -1298,6 +1305,94 @@ mod tests {
             unit!("serde_unsigned_value_t1_wn6_uint16"),
             unit!("serde_unsigned_value_t1_wn6_uint32"),
             unit!("serde_unsigned_value_t1_wn6_uint64"),
+        ] {
+            for word in ["std::", "alloc::", "Vec<", "Box<"] {
+                assert!(!text.contains(word), "{name} names {word}");
+            }
+        }
+    }
+
+    /// The `VarInt` the documents write is canonical LEB128 at every length from one byte to ten,
+    /// and reads back to its value.
+    #[test]
+    fn document_varint_is_canonical_leb128_at_every_length() {
+        use super::format::serde_leb128_byte::serde_leb128_byte as byte;
+        use super::format::serde_leb128_length::serde_leb128_length as length;
+        for n in 1..=10u32 {
+            // The least value of n bytes, and the greatest.
+            let least = if n == 1 { 0 } else { 1u64 << (7 * (n - 1)) };
+            let most = if n == 10 {
+                u64::MAX
+            } else {
+                (1u64 << (7 * n)) - 1
+            };
+            for value in [least, most] {
+                assert_eq!(length(value), n, "length of {value}");
+                let mut expected = Vec::new();
+                write_leb128(&mut expected, value);
+                let written: Vec<u8> = (0..n).map(|k| byte(value, k)).collect();
+                assert_eq!(written, expected, "bytes of {value}");
+                if let Ok(as_usize) = usize::try_from(value) {
+                    let bytes = z_serialize(&VarInt(as_usize));
+                    assert_eq!(bytes, expected, "VarInt({value})");
+                    assert_eq!(
+                        z_deserialize::<VarInt<usize>>(&bytes).unwrap(),
+                        VarInt(as_usize)
+                    );
+                }
+            }
+        }
+        // No byte of the format stands past the tenth.
+        assert_eq!(byte(u64::MAX, 10), 0);
+        assert_eq!(byte(u64::MAX, u32::MAX), 0);
+        assert_eq!(byte(300, 0), 0xac);
+        assert_eq!(byte(300, 1), 0x02);
+    }
+
+    /// A `VarInt` cut short, or one whose tenth byte holds bits past 64, is refused and the cursor
+    /// stays; a longer encoding than the canonical one reads as the value it states.
+    #[test]
+    fn document_varint_refusals_keep_the_cursor_and_longer_forms_read() {
+        assert!(z_deserialize::<VarInt<usize>>(&[]).is_err());
+        assert!(z_deserialize::<VarInt<usize>>(&[0x80]).is_err());
+        let mut past = vec![0xff; 9];
+        past.push(0x02);
+        assert!(z_deserialize::<VarInt<usize>>(&past).is_err());
+        assert!(z_deserialize::<VarInt<usize>>(&[0xff; 10]).is_err());
+        let mut d = ZDeserializer::new(&[0x80]);
+        assert!(d.deserialize::<VarInt<usize>>().is_err());
+        assert_eq!(d.deserialize::<u8>().unwrap(), 0x80);
+        assert!(d.done());
+        let mut d = ZDeserializer::new(&[0x80, 0x00, 0x07]);
+        assert_eq!(d.deserialize::<VarInt<usize>>().unwrap(), VarInt(0));
+        assert_eq!(d.deserialize::<u8>().unwrap(), 7);
+        assert!(d.done());
+    }
+
+    /// A `bool` is one byte, 1 or 0, by the documents; any other byte is refused.
+    #[test]
+    fn document_bool_is_one_byte_of_one_or_zero() {
+        assert_eq!(z_serialize(&true), vec![1]);
+        assert_eq!(z_serialize(&false), vec![0]);
+        assert!(z_deserialize::<bool>(&[1]).unwrap());
+        assert!(!z_deserialize::<bool>(&[0]).unwrap());
+        for refused in [2u8, 0x80, 0xff] {
+            assert!(z_deserialize::<bool>(&[refused]).is_err(), "{refused}");
+        }
+        assert!(z_deserialize::<bool>(&[]).is_err());
+    }
+
+    /// The `VarInt` and `bool` units hold no allocator and no `std`
+    /// (docs/design/sce-generic-instances.md, section 4.4).
+    #[test]
+    fn document_units_of_varint_and_bool_name_no_allocator_and_no_std() {
+        for (name, text) in [
+            unit!("serde_leb128_length"),
+            unit!("serde_leb128_byte"),
+            unit!("serde_leb128_value"),
+            unit!("serde_leb128_read"),
+            unit!("serde_bool_byte"),
+            unit!("serde_bool_value"),
         ] {
             for word in ["std::", "alloc::", "Vec<", "Box<"] {
                 assert!(!text.contains(word), "{name} names {word}");

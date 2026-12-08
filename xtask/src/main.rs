@@ -513,6 +513,11 @@ fn regen_codec_deployment(
 ///   wz-volume-abi    : abi_gate_verdict, volume_abi_verdict (algorithms)
 ///   wz-session-core  : also fragment_pacing_wait (algorithm), fragment_pacing_step
 ///                      (event-schema)
+///   wz-session-core  : also the serialization format: serde_leb128_length,
+///                      serde_leb128_byte, serde_leb128_value, serde_bool_byte,
+///                      serde_bool_value (algorithms), serde_leb128_read (event-schema),
+///                      and serde_unsigned_byte, serde_unsigned_value at uint8 to
+///                      uint64 (instances of generic algorithms)
 fn regen_statecharts_and_pools(root: &Path) {
     // `Codegen::from_manifest` derives the SCE workspace as
     // <manifest>/../../vendor/sce; any crates/* dir resolves to repo/vendor/sce.
@@ -601,6 +606,14 @@ fn regen_statecharts_and_pools(root: &Path) {
         // A datagram writer's fragment pacing (wz-session-core `fragment_pacing`): how long the
         // writer waits before a datagram, the pacer's run taken and given back.
         "fragment_pacing_wait",
+        // The serialization format's `VarInt` and `bool` (wz-session-core `serde_codec`,
+        // docs/design/sce-generic-instances.md section 6): the bytes written one at a time and
+        // read back, the `VarInt`'s read as its record, `serde_leb128_read`.
+        "serde_leb128_length",
+        "serde_leb128_byte",
+        "serde_leb128_value",
+        "serde_bool_byte",
+        "serde_bool_value",
     ];
     // One set, as the C11 lane generates them: the generator reads which of these call which,
     // and hints `#[inline]` only on the leaves no other document of the set calls
@@ -623,6 +636,7 @@ fn regen_statecharts_and_pools(root: &Path) {
         "reset_peer_schema",
         "take_generation_duplicate",
         "fragment_pacing_step",
+        "serde_leb128_read",
     ] {
         codegen.emit_event_schema(stem, &algorithms, &sc_out);
     }
