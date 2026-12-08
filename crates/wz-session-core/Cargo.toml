@@ -363,6 +363,7 @@ alloc = [
     "dep:hashbrown",
     "zeroize/alloc",
     "dep:wz-heap",
+    "wz-keyexpr-match/alloc",
 ]
 
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
@@ -403,7 +404,7 @@ peer-row-pools = ["storage-profile"]
 # dependency line, where workspace feature unification would hand the AP the
 # capped backing. It implies nothing: without `alloc` the backing is already
 # fixed.
-bounded-heapless = []
+bounded-heapless = ["wz-keyexpr-match/bounded-heapless"]
 
 # `action-trace` keeps the session machine's action counters (`action_trace::ActionTrace`): every
 # action the unicast machine runs counts itself under the session's lock, and
@@ -1364,9 +1365,9 @@ interest-answer = []
 # preset's group answers what is declared now and keeps no row. Gate-only.
 interest-future = ["interest-answer"]
 declare-queryable = ["codec-declare"]
-# R311jf — keyexpr matching composition toggles (§5.6). Gate-only (no
-# dep): each strips a branch in `keyexpr_match.rs` (an always-compiled
-# module). Off-semantics = the pattern token degrades to a literal
+# R311jf — keyexpr matching composition toggles (§5.6). Each forwards to
+# the matcher's switch of the same name (wz-keyexpr-match, re-exported as
+# the always-compiled `keyexpr_match`), which strips a branch. Off-semantics = the pattern token degrades to a literal
 # chunk compare. In `default` (above) so the matcher is batteries-
 # included for AP + every `cargo test -p wz-session-core` subset; a
 # minimal profile opts out via `--no-default-features` (MCU) and the
@@ -1375,10 +1376,10 @@ declare-queryable = ["codec-declare"]
 # (literal / canon / mapping / intersect) ship always-on with no feature
 # here (intersect is called unconditionally by the always-compiled
 # subscriber/queryable has_matching).
-keyexpr-wildcard-single = []
-keyexpr-wildcard-double = []
-keyexpr-dollar-star = []
-keyexpr-includes = []
+keyexpr-wildcard-single = ["wz-keyexpr-match/keyexpr-wildcard-single"]
+keyexpr-wildcard-double = ["wz-keyexpr-match/keyexpr-wildcard-double"]
+keyexpr-dollar-star = ["wz-keyexpr-match/keyexpr-dollar-star"]
+keyexpr-includes = ["wz-keyexpr-match/keyexpr-includes"]
 # R311y105 — keyexpr-prefix: the ungated non-wild-prefix SSOT (`keyexpr_prefix`
 # module: the `NonWildKeyExpr` newtype + `strip_nonwild_prefix`, the wz port of
 # zenoh `keyexpr::strip_nonwild_prefix`). A SELECTED primitive (the
@@ -1878,13 +1879,15 @@ wz-switchboard-schema = { path = "../wz-switchboard-schema", optional = true }
 # declared direct so the import path `sce_forge_runtime::codec::CodecError`
 # resolves without going through wz-codecs's namespace.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
-# The schema units this crate includes (`key_facts_schema`, `keyexpr_shape_schema`)
-# implement `::sce_portable_bytes::MapKey`, so a payload can key a map (SCE ADR 0108
+# The schema units this crate includes (`reset_peer_schema`, `fragment_pacing_step` and the
+# others of its generated records) implement `::sce_portable_bytes::MapKey`, so a payload can key a map (SCE ADR 0108
 # D1). The crate is already in the graph through wz-codecs; declared direct so the
 # generated path resolves. No feature here: `MapKey` and an `Inline` map need no
 # allocator. `alloc` forwards `sce-portable-bytes/alloc` because the heap profile's
 # reset table names the `Heap` storage, which exists only under it.
 sce-portable-bytes = { path = "../../vendor/sce/backends/rust/portable-bytes", default-features = false }
+# The keyexpr matcher (`keyexpr_match`), its backing and wildcards this crate's features.
+wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false }
 # R311di-13 — hashbrown for the resolve_wireexpr peer-keyexpr-table
 # lookup (HashMap<u64, String>). default-features = false stays
 # no_std-clean; the wz-runtime-tokio side already depends on hashbrown
@@ -1974,6 +1977,9 @@ wz-session-core = { path = ".", default-features = false, features = ["transport
 # The host's lock for the process's snapshot in the test build (`process-runtime`), which links no
 # critical-section implementation.
 wz-platform = { path = "../wz-platform", features = ["std"] }
+# The matcher's count of its walks, which the tests of the registries read to tell an answer from
+# the keys' facts from a walk.
+wz-keyexpr-match = { path = "../wz-keyexpr-match", default-features = false, features = ["walk-count"] }
 # R311ds — the four declare/* registries' wider behavioural tests
 # (callback fan-out value capture, mixed-message dispatch) migrated
 # here from the wz-runtime-tokio shells, joining the existing R311dm

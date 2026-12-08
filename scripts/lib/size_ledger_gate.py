@@ -6073,7 +6073,7 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
     image = _built_dll(sections, guid, 3, (1, 0x50))
     tx = "C:\\w\\crates\\wz-session-core\\src\\tx_buf.rs"
     ptr = "/rustc/0123abcd\\library\\core\\src\\ptr\\mod.rs"
-    matcher = "C:\\w\\crates\\wz-session-core\\src\\keyexpr_match.rs"
+    matcher = "C:\\w\\crates\\wz-keyexpr-match\\src\\lib.rs"
     vec = ("C:\\Users\\u\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\heapless-0.8.0"
            "\\src\\vec.rs")
     put = "C:\\w\\crates\\wz-capi-pico\\src\\put.rs"
@@ -6217,7 +6217,7 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
     table = {"areas": [{"id": a} for a in ("transport", "keyexpr", "doors", "language")],
              "rules": {"wz": {"names": {"^_?z[a-z]?_": "doors"},
                               "owners": {"wz_session_core": "transport",
-                                         "wz_session_core::keyexpr_match": "keyexpr",
+                                         "wz_keyexpr_match": "keyexpr",
                                          "wz_capi_pico": "doors", "heapless": "language"}},
                        "pico": {"names": {}, "owners": {}}}}
     counted = count_dll(read, table, cargo_home=pathlib.Path("/no/cargo"))
@@ -6628,7 +6628,7 @@ def cmd_selftest() -> int:
                and placed("wz", "_R", "wz_session_core::session_actions::open") == "transport"
                and placed("wz", "_R", "wz_session_core::inbound::parse_inbound") == "codec"
                and placed("wz", "_R", "wz_codecs::msg_put::encode") == "codec"
-               and placed("wz", "_R", "wz_session_core::keyexpr_match::intersects") == "keyexpr"
+               and placed("wz", "_R", "wz_keyexpr_match::intersects") == "keyexpr"
                and placed("wz", "_R", "wz_runtime_coop::executor::run") == "driver"
                and placed("wz", "_R", "core::ptr::drop_glue") == "language"
                and placed("wz", "_R", "core_arch::x86::sse2") == "language"
