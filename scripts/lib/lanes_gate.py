@@ -20,7 +20,9 @@ declaration nothing reads. Findings, each a word the reader can grep:
               this tree says the rule it is judged by), or is class D while its hosted
               job provisions something before it or the lane asks the machine for a program or a
               package (`runci_plan.py`'s requirements): such a verdict depends on the machine, which
-              a D key does not hold (RFC 0001 5.5)
+              a D key does not hold (RFC 0001 5.5). A tool of bx's store the lane asks by name
+              (`tools`) is no such ask: its entry is keyed by its version and install inputs,
+              and what building it takes from the system is the entry's `packages`, not the lane's
   CADENCE     a job of a hosted workflow runs a lane on another run than the lane's `cadence`
               says (a nightly lane on the push run, a push lane on the scheduled run only), or a
               job of a workflow that both a push and a schedule start does not say in its `if`
@@ -225,7 +227,8 @@ def check(root: Path) -> int:
     if runci_text is None or decl_text is None:
         print(f"lanes_gate: FAIL -- {RUNCI} or {lane_decl.DECL_PATH} is not a tracked file", file=sys.stderr)
         return 1
-    asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
+    asks = runci_plan.lane_asks(runci_text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
+                                runci_plan.LANE_TOOLS)
     entries, _ = lane_decl.parse(decl_text)
     found = findings(runci_text, decl_text, tree, _hosted(tree), asks)
     found += cadence_findings(entries, _workflows(tree))
@@ -302,6 +305,10 @@ def selftest() -> int:
         e_asks = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet, {"B": runci_plan.Asks(["zenohd"])})
         # Red if the class-D machine rule is applied to an E lane too.
         expect("an E lane may ask the machine", e_asks == [], e_asks)
+        d_tool = findings(_RUNCI, _DECL, WorkTree(fx.root), quiet,
+                          {"A": runci_plan.Asks(tools=[runci_plan.KCONFIG_TOOL])})
+        # Red if a tool of bx's store, keyed by its pin, is read as the machine's.
+        expect("a D lane may ask a tool of bx's store", d_tool == [], d_tool)
         sampled = _DECL.replace('class = "E"\nreason = "an oracle"\n',
                                 'class = "S"\nreason = "timed"\nnondet = ["wall-clock"]\nsample = { runs = 5, passes = 5 }\n')
         got = findings(_RUNCI, sampled, WorkTree(fx.root), quiet, none)

@@ -3434,7 +3434,8 @@ _ASKS: dict[str, dict[str, runci_plan.Asks]] = {}
 def _unit(ctx: Ctx, lane: str, part: str | None) -> dict:
     """The planner's unit for the lane (or one part of it), as `bx --checks ci` receives it."""
     if ctx.text not in _ASKS:
-        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES)
+        _ASKS[ctx.text] = runci_plan.lane_asks(ctx.text, runci_plan.lane_commands(), runci_plan.LANE_PACKAGES,
+                                               runci_plan.LANE_TOOLS)
     return runci_plan.unit(lane, _ASKS[ctx.text].get(lane, runci_plan.Asks()), part)
 
 
@@ -3716,7 +3717,7 @@ def _planned(root: Path, rev: str, *, tables: dict | None = None, decls_from: st
             SPENT["listing"] += time.monotonic() - started
         try:
             units = runci_plan.plan(ctx.text, None, ctx.hosted, tables.get("commands"),
-                                    tables.get("packages"), parted, listed)
+                                    tables.get("packages"), parted, listed, tables.get("tools"))
         except ValueError as err:
             raise DigestError(f"the planner refuses the tree of {rev}: {err}") from err
     undeclared = sorted({u["name"].split(":")[0] for u in units} - set(ctx.decls))
@@ -4655,7 +4656,7 @@ def selftest() -> int:
     def reader(channel: str | None) -> dict[str, str]:
         return dict(machine)
 
-    tables = {"commands": {}, "packages": {}, "parted": {}}
+    tables = {"commands": {}, "packages": {}, "parted": {}, "tools": {}}
     with Fixture() as fx:
         revs = [fx.commit(FIXTURE, lane_graph.FIXTURE_LINKS)]
         root = fx.root
@@ -4975,7 +4976,8 @@ def selftest() -> int:
             raise AssertionError("lane_digest selftest: a lane with no declaration was digested")
         # A lane parted at the head whose function at the base never reads the part key: the base
         # is planned whole, and every head part differs from it.
-        split_tables = {"commands": {}, "packages": {}, "parted": {"B": ("FIXTURE_B_PART", ["printf", "one\ntwo\n"])}}
+        split_tables = {"commands": {}, "packages": {}, "tools": {},
+                        "parted": {"B": ("FIXTURE_B_PART", ["printf", "one\ntwo\n"])}}
         parted_text = _RUNCI_FIXTURE.replace("layer_b_build() {\n", 'layer_b_build() {\n    local part="${FIXTURE_B_PART:-}"\n')
         step({RUNCI: _RUNCI_FIXTURE, WORKFLOWS[0]: _CI_FIXTURE})
         split = step({RUNCI: parted_text})
