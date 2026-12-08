@@ -13,8 +13,12 @@
 //! # The rule
 //!
 //! The population is every tracked `.py` file below `scripts/` whose code reads `--selftest` from
-//! its command line, read for the shape that takes it (`ARMS`); a file that carries the constant in
-//! no such shape is a finding, and one that does not parse is a member whose runs fail. Each member
+//! its command line, read for the shape that takes it (`ARMS`). An `add_argument` is read through
+//! a name the file assigns once, and through a loop that adds what it runs over: its iterable a
+//! literal written there or named once, its target a name or a tuple, aliased in its body. A file
+//! that carries the constant in no such shape is a finding that says why (the loop that adds what
+//! this cannot read, or that runs over the constant and adds something else), and one that does
+//! not parse is a member whose runs fail. Each member
 //! runs as `python3 <file> --selftest` from the root, twice: with `PYTHONHASHSEED=0` and `TMPDIR` a
 //! fresh directory, then with `PYTHONHASHSEED=1` and another. The runs are compared on their exit
 //! codes and both texts, each run's `TMPDIR` written as one token and each entry below it by its
@@ -37,8 +41,10 @@
 //!    ended by `kill -KILL`, where the script calls `killpg`.
 //! 4. A failing row of the selftest prints `got` and `want` in Rust's debug form, where the
 //!    script prints Python's `repr`, and a failing population row prints neither.
+//! 5. A finding quotes a loop's iterable and the arguments it adds as the file writes them
+//!    (`ast.get_source_segment`), where the script prints `ast.unparse` of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Stdio;
@@ -107,40 +113,276 @@ fn adds_argument(tree: &Tree, id: usize, reads: impl Fn(usize) -> bool) -> bool 
             && args.iter().any(|&a| reads(a)))
 }
 
-/// A loop over a literal holding the constant whose body adds its variable as an argument
-/// (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`): the same reading
-/// as an `add_argument` per flag, written once.
-fn adds_each_flag(tree: &Tree, id: usize) -> bool {
-    let K::For {
-        target,
-        iter,
-        body,
-        is_async: false,
-        ..
-    } = tree.kind(id)
-    else {
-        return false;
-    };
-    let K::Name { id: name, .. } = tree.kind(*target) else {
-        return false;
-    };
-    let is_target = |arg: usize| matches!(tree.kind(arg), K::Name { id, .. } if id == name);
-    holds_flag(tree, *iter)
-        && body.iter().any(|&stmt| {
-            tree.walk(stmt)
-                .into_iter()
-                .any(|inner| adds_argument(tree, inner, is_target))
-        })
+/// What a name the file assigns exactly once holds.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// The value of a plain `name = value` (or an annotated one).
+    Value(usize),
+    /// A target of a loop or a comprehension, whose value is not one expression.
+    Loop,
 }
 
-/// The shapes of `ARMS` in which a tree reads the constant.
-fn arms_in(tree: &Tree) -> Vec<&'static str> {
+/// Each name the file assigns exactly once, by a plain `name = value`, with that value: what a
+/// loop's iterable or an argument may be read through. A name assigned twice is none of them, as
+/// which value reaches a use is not read here.
+fn bindings(tree: &Tree) -> HashMap<&str, Bound> {
+    let mut seen: HashMap<&str, Vec<Bound>> = HashMap::new();
+    for node in tree.walk(tree.root) {
+        match tree.kind(node) {
+            K::Assign { targets, value } => {
+                for &target in targets {
+                    if let K::Name { id, .. } = tree.kind(target) {
+                        seen.entry(id.as_str())
+                            .or_default()
+                            .push(Bound::Value(*value));
+                    }
+                }
+            }
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            } => {
+                if let K::Name { id, .. } = tree.kind(*target) {
+                    seen.entry(id.as_str())
+                        .or_default()
+                        .push(Bound::Value(*value));
+                }
+            }
+            K::For {
+                target,
+                is_async: false,
+                ..
+            }
+            | K::Comprehension { target, .. } => {
+                for name in tree.walk(*target) {
+                    if let K::Name { id, .. } = tree.kind(name) {
+                        seen.entry(id.as_str()).or_default().push(Bound::Loop);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    seen.into_iter()
+        .filter_map(|(name, values)| match values.as_slice() {
+            [one] => Some((name, *one)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `id`, or the value of the name it is, followed through names assigned once.
+fn resolved(tree: &Tree, mut id: usize, bound: &HashMap<&str, Bound>) -> usize {
+    let mut hops = 0;
+    while let K::Name { id: name, .. } = tree.kind(id) {
+        if hops >= bound.len() {
+            break;
+        }
+        match bound.get(name.as_str()) {
+            Some(Bound::Value(value)) => {
+                id = *value;
+                hops += 1;
+            }
+            Some(Bound::Loop) | None => break,
+        }
+    }
+    id
+}
+
+/// The names of a loop's target that some element of `iterable`, a literal collection, binds
+/// to the constant: the target itself for an element that is it, the place of a tuple target
+/// for a tuple element that holds it there. None when `iterable` is no literal collection.
+fn flag_names(tree: &Tree, target: usize, iterable: usize) -> Option<BTreeSet<String>> {
+    let (K::List { elts, .. } | K::Tuple { elts, .. } | K::Set(elts)) = tree.kind(iterable) else {
+        return None;
+    };
+    let mut names = BTreeSet::new();
+    for &element in elts {
+        match (tree.kind(target), tree.kind(element)) {
+            (K::Name { id, .. }, _) if is_flag(tree, element) => {
+                names.insert(id.clone());
+            }
+            (
+                K::Tuple { elts: places, .. } | K::List { elts: places, .. },
+                K::Tuple { elts: values, .. } | K::List { elts: values, .. },
+            ) if places.len() == values.len() => {
+                for (&place, &value) in places.iter().zip(values) {
+                    if let K::Name { id, .. } = tree.kind(place) {
+                        if is_flag(tree, value) {
+                            names.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(names)
+}
+
+/// `ast.get_source_segment`: the text of the file a node spans.
+fn segment(source: &str, tree: &Tree, id: usize) -> String {
+    let Some(span) = tree.span(id) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let (first, last) = (span.line as usize, span.end_line as usize);
+    let line = |n: usize| {
+        n.checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .map_or(&b""[..], |text| text.as_bytes())
+    };
+    let (col, end_col) = (span.col as usize, span.end_col as usize);
+    let bytes: Vec<u8> = if first == last {
+        let text = line(first);
+        text[col.min(text.len())..end_col.min(text.len())].to_vec()
+    } else {
+        let head = line(first);
+        let tail = line(last);
+        let mut out = head[col.min(head.len())..].to_vec();
+        for n in first + 1..last {
+            out.extend_from_slice(line(n));
+        }
+        out.extend_from_slice(&tail[..end_col.min(tail.len())]);
+        out
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The name a loop body's `name` was assigned from, followed through its `aliases`.
+fn alias_origin<'t>(aliases: &HashMap<&'t str, &'t str>, mut name: &'t str) -> &'t str {
+    let mut hops = 0;
+    while let Some(&from) = aliases.get(name) {
+        if hops > aliases.len() {
+            break;
+        }
+        name = from;
+        hops += 1;
+    }
+    name
+}
+
+/// Whether a loop adds the constant as an argument, each value it runs over added once
+/// (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`, the iterable
+/// written there or named once elsewhere, a tuple target, a name the body aliases to it), and
+/// otherwise the reason it is not read, when the loop runs over the constant or adds what it runs
+/// over: none for a loop that does neither.
+fn loop_reading(
+    source: &str,
+    tree: &Tree,
+    node: usize,
+    bound: &HashMap<&str, Bound>,
+) -> (bool, Option<String>) {
+    let K::For {
+        target, iter, body, ..
+    } = tree.kind(node)
+    else {
+        return (false, None);
+    };
+    let target_names: BTreeSet<&str> = tree
+        .walk(*target)
+        .into_iter()
+        .filter_map(|n| match tree.kind(n) {
+            K::Name { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let carrying = flag_names(tree, *target, resolved(tree, *iter, bound));
+    let inner: Vec<usize> = body.iter().flat_map(|&stmt| tree.walk(stmt)).collect();
+    // A name the body assigns from a carrying name carries what it does.
+    let mut aliases: HashMap<&str, &str> = HashMap::new();
+    for &n in &inner {
+        if let K::Assign { targets, value } = tree.kind(n) {
+            if let ([one], K::Name { id: from, .. }) = (targets.as_slice(), tree.kind(*value)) {
+                if let K::Name { id: to, .. } = tree.kind(*one) {
+                    aliases.insert(to.as_str(), from.as_str());
+                }
+            }
+        }
+    }
+    let added: Vec<usize> = inner
+        .iter()
+        .filter(|&&n| adds_argument(tree, n, |_| true))
+        .flat_map(|&n| match tree.kind(n) {
+            K::Call { args, .. } => args.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let names_added: Vec<&str> = added
+        .iter()
+        .filter_map(|&arg| match tree.kind(arg) {
+            K::Name { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let carries = |names: &BTreeSet<String>| {
+        names_added
+            .iter()
+            .any(|&n| names.contains(alias_origin(&aliases, n)))
+    };
+    if let Some(names) = &carrying {
+        if !names.is_empty() && carries(names) {
+            return (true, None);
+        }
+    }
+    let at = format!("the loop at line {}", tree.line(node));
+    let over = segment(source, tree, *iter);
+    match &carrying {
+        None if names_added
+            .iter()
+            .any(|&n| target_names.contains(alias_origin(&aliases, n))) =>
+        {
+            (
+                false,
+                Some(format!(
+                    "{at} adds what `{over}` holds, which is no literal collection this reads, so \
+                 whether it holds {SELFTEST} is not known"
+                )),
+            )
+        }
+        Some(names) if !names.is_empty() => {
+            let shown: Vec<String> = added
+                .iter()
+                .map(|&arg| format!("`{}`", segment(source, tree, arg)))
+                .collect();
+            let shown = if shown.is_empty() {
+                "nothing".to_string()
+            } else {
+                shown.join(", ")
+            };
+            (
+                false,
+                Some(format!(
+                    "{at} runs over {SELFTEST} and adds {shown}, which it does not take from what \
+                     it runs over"
+                )),
+            )
+        }
+        _ => (false, None),
+    }
+}
+
+/// The shapes of `ARMS` in which a tree reads the constant, and the reason each loop near one of
+/// them is not read.
+fn readings(source: &str, tree: &Tree) -> (Vec<&'static str>, Vec<String>) {
     let mut found = Vec::new();
+    let mut reasons = Vec::new();
+    let bound = bindings(tree);
     for node in tree.walk(tree.root) {
         let arm = match tree.kind(node) {
-            _ if adds_argument(tree, node, |a| is_flag(tree, a)) || adds_each_flag(tree, node) => {
+            _ if adds_argument(tree, node, |a| is_flag(tree, resolved(tree, a, &bound))) => {
                 "argparse"
             }
+            K::For {
+                is_async: false, ..
+            } => match loop_reading(source, tree, node, &bound) {
+                (true, _) => "argparse",
+                (false, why) => {
+                    reasons.extend(why);
+                    continue;
+                }
+            },
             K::Compare {
                 left, comparators, ..
             } if std::iter::once(left)
@@ -164,37 +406,46 @@ fn arms_in(tree: &Tree) -> Vec<&'static str> {
             found.push(arm);
         }
     }
-    found
+    (found, reasons)
+}
+
+/// How a file's code reads `--selftest`, none for code that does not carry it, and for code that
+/// carries it in no shape this reads, why: the loops that come near the constant and are not
+/// read, or that no shape of `ARMS` takes it.
+fn reading_of(source: &str) -> (Option<Arm>, String) {
+    let Ok(tree) = pyparse::parse(source) else {
+        return (Some(Arm::Unparsed), String::new());
+    };
+    if !tree.walk(tree.root).into_iter().any(|n| is_flag(&tree, n)) {
+        return (None, String::new());
+    }
+    let (found, reasons) = readings(source, &tree);
+    match ARMS.iter().copied().find(|arm| found.contains(arm)) {
+        Some(arm) => (Some(Arm::Read(arm)), String::new()),
+        None if reasons.is_empty() => (
+            Some(Arm::Unread),
+            format!("no shape of ARMS ({}) reads it", ARMS.join(", ")),
+        ),
+        None => (Some(Arm::Unread), reasons.join("; ")),
+    }
 }
 
 /// How a file's code reads `--selftest`; none for code that does not carry it.
 fn arm_of(source: &str) -> Option<Arm> {
-    let Ok(tree) = pyparse::parse(source) else {
-        return Some(Arm::Unparsed);
-    };
-    if !tree.walk(tree.root).into_iter().any(|n| is_flag(&tree, n)) {
-        return None;
-    }
-    let found = arms_in(&tree);
-    Some(
-        ARMS.iter()
-            .copied()
-            .find(|arm| found.contains(arm))
-            .map_or(Arm::Unread, Arm::Read),
-    )
+    reading_of(source).0
 }
 
-/// The members of a population (path and text) and the files that carry the constant in no
-/// shape this reads, each sorted.
-fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+/// The members of a population (path and text), and each file that carries the constant in no
+/// shape this reads with why, each sorted.
+fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<(String, String)>) {
     let mut sorted: Vec<&(String, String)> = sources.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let (mut member, mut unread) = (Vec::new(), Vec::new());
     for (path, source) in sorted {
-        match arm_of(source) {
-            Some(Arm::Unread) => unread.push(path.clone()),
-            Some(_) => member.push(path.clone()),
-            None => {}
+        match reading_of(source) {
+            (Some(Arm::Unread), why) => unread.push((path.clone(), why)),
+            (Some(_), _) => member.push(path.clone()),
+            (None, _) => {}
         }
     }
     (member, unread)
@@ -218,14 +469,13 @@ fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-fn unread_findings(unread: &[String]) -> Vec<String> {
+fn unread_findings(unread: &[(String, String)]) -> Vec<String> {
     unread
         .iter()
-        .map(|path| {
+        .map(|(path, why)| {
             format!(
-                "`{path}` carries {SELFTEST} in its code and no shape of ARMS ({}) reads it: add \
-                 the shape it uses, or take the constant out",
-                ARMS.join(", ")
+                "`{path}` carries {SELFTEST} in its code and is not read: {why}: add the shape it \
+                 uses, or take the constant out"
             )
         })
         .collect()
@@ -262,6 +512,31 @@ fn fixture_sources() -> Vec<(String, String)> {
         (
             "scripts/lib/a_loop_other.py",
             "for flag in (\"--selftest\", \"--check\"):\n    p.add_argument(other, action=\"store_true\")\n",
+        ),
+        (
+            "scripts/lib/a_loop_named.py",
+            "FLAGS = (\"--selftest\", \"--check\")\nfor flag in FLAGS:\n    p.add_argument(flag)\n",
+        ),
+        (
+            "scripts/lib/a_loop_pairs.py",
+            "for name, text in ((\"--selftest\", \"run\"), (\"--check\", \"judge\")):\n    \
+             p.add_argument(name, help=text)\n",
+        ),
+        (
+            "scripts/lib/a_loop_alias.py",
+            "for flag in (\"--selftest\",):\n    option = flag\n    p.add_argument(option)\n",
+        ),
+        (
+            "scripts/lib/a_loop_unknown.py",
+            "import m\nX = \"--selftest\"\nfor flag in m.flags():\n    p.add_argument(flag)\n",
+        ),
+        (
+            "scripts/lib/a_named_flag.py",
+            "SELF = \"--selftest\"\np.add_argument(SELF)\n",
+        ),
+        (
+            "scripts/lib/a_named_twice.py",
+            "SELF = \"--selftest\"\nSELF = \"--check\"\np.add_argument(SELF)\n",
         ),
         (
             "scripts/lib/a_in.py",
@@ -305,6 +580,12 @@ fn population_rows() -> Vec<(&'static str, bool)> {
             .find(|(p, _)| p == path)
             .map_or("", |(_, t)| t.as_str())
     };
+    let why = |path: &str| {
+        unread
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or("", |(_, why)| why.as_str())
+    };
     let shapes: Vec<Option<Arm>> = [
         "scripts/lib/a_argparse.py",
         "scripts/lib/a_loop.py",
@@ -329,13 +610,45 @@ fn population_rows() -> Vec<(&'static str, bool)> {
                     "scripts/lib/a_in.py",
                     "scripts/lib/a_list.py",
                     "scripts/lib/a_loop.py",
+                    "scripts/lib/a_loop_alias.py",
+                    "scripts/lib/a_loop_named.py",
+                    "scripts/lib/a_loop_pairs.py",
                     "scripts/lib/a_match.py",
+                    "scripts/lib/a_named_flag.py",
                 ],
         ),
         (
-            "the constant in no shape this reads is a finding, never skipped, and a loop over it \
-             that adds another name reads no flag",
-            unread == ["scripts/lib/a_loop_other.py", "scripts/lib/a_passes.py"],
+            "the constant in no shape this reads is a finding, never skipped",
+            unread.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+                == [
+                    "scripts/lib/a_loop_other.py",
+                    "scripts/lib/a_loop_unknown.py",
+                    "scripts/lib/a_named_twice.py",
+                    "scripts/lib/a_passes.py",
+                ],
+        ),
+        (
+            "a loop over the constant that adds a name it does not take from it says so",
+            why("scripts/lib/a_loop_other.py")
+                == "the loop at line 1 runs over --selftest and adds `other`, which it does not \
+                    take from what it runs over",
+        ),
+        (
+            "a loop that adds what an iterable it cannot read holds says so",
+            why("scripts/lib/a_loop_unknown.py")
+                == "the loop at line 3 adds what `m.flags()` holds, which is no literal collection \
+                    this reads, so whether it holds --selftest is not known",
+        ),
+        (
+            "a file with no loop near the constant says no shape reads it",
+            why("scripts/lib/a_passes.py")
+                == "no shape of ARMS (argparse, compare, dispatch, match) reads it",
+        ),
+        (
+            "the finding names the file and why",
+            unread_findings(&[("scripts/lib/a_passes.py".to_string(), "why".to_string())])
+                == ["`scripts/lib/a_passes.py` carries --selftest in its code and is not read: \
+                     why: add the shape it uses, or take the constant out"],
         ),
         (
             "the shapes are named",
@@ -1388,8 +1701,8 @@ mod tests {
         assert_eq!(
             report.stderr,
             "python-selftest-determinism: `scripts/lib/c.py` carries --selftest in its code \
-             and no shape of ARMS (argparse, compare, dispatch, match) reads it: add the shape it \
-             uses, or take the constant out\n"
+             and is not read: no shape of ARMS (argparse, compare, dispatch, match) reads it: add \
+             the shape it uses, or take the constant out\n"
         );
         assert_eq!(report.code, 1);
     }
