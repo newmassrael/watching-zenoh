@@ -224,9 +224,8 @@ The one structure is chosen by what W-M1, W-M2 and W-B0 say; neither is written 
 - **If the posted receive's request a wake is the cost (C2 (a), C3).** A socket the seat waits on alone
   (the session's one stream, or its one group, beside the session's wake) is waited on in its receive, as
   zenoh-pico's read task does: one request that waits inside, no port packet and no request posted again; the
-  session's wake reaches that receive (a datagram to the joined socket's own port for a group; for a
-  stream, the waker cancels the seat's waiting receive, `CancelSynchronousIo`, which the receive reads as a
-  wake). A seat with more than one input
+  session's wake reaches that receive (the seat's own event, set beside the packet: 3.3). A seat with more
+  than one input
   keeps the port. This is S2 and W9's form restored for a lone input with a wake that the port gave and the
   readiness waits before it lacked. Expected: the round trip's minimum and the subscriber's CPU a datagram to
   P's, since the calls become P's.
@@ -238,6 +237,107 @@ The one structure is chosen by what W-M1, W-M2 and W-B0 say; neither is written 
 
 **Size.** The lone-input wait reuses S2's receive arms (`windows/net.rs`, `windows/group.rs`); RIO is a new
 host type of the Windows stack only. Neither moves a Linux build.
+
+### 3.3 C2 (a) and C3: the receive posted again a wake, against a lone receive and RIO
+
+Read from the code at `21811c6dc2` (W5 as main has it since `1e2335e479`); nothing here was run. Marks as
+`win-io-structure.md`'s: **R** read from the code, **P** a property of the platform a trace confirms, **M** to
+measure.
+
+**W5's path a message (R).** The seat's wait is `WindowsWaits::waited`
+(`crates/wz-runtime-posix/src/windows/mod.rs`) into `Port::wait_for` (`windows/posted.rs`): the port's state lock, then, with no other thread dequeuing, one
+`CompletionPort::dequeue` (`windows/completion.rs`, `GetQueuedCompletionStatusEx` of up to `DEQUEUED` entries,
+the one entry that waits), the lock again, `mark_taken` (the slot READY; LANDED where a completion in place is
+not skipped) and `turn.notify_all`. The pass reads through `Posted::read`: the slot forgotten, the standing
+receive found done (a volatile read of its `OVERLAPPED` status where the skip is set), its count taken by
+`WSAGetOverlappedResult` with no wait (**P**: answered from the `OVERLAPPED`, no entry), the bytes already in
+the link's buffer. Once the batch is handed out the next read posts again (`Slot::post_read`, `WSARecv` or
+`WSARecvFrom` into the same buffer, 1 entry): it pends and the read answers `Ok(None)`, or it completes in
+place with input already queued and queues no packet. The answer is the putting thread's `WSASend`
+(`send_leg_alone`) or the group row's `sendto`. The session's wake (`post_wake`, one
+`PostQueuedCompletionStatus` while none is queued) is on no message's path in these cells: the engine wakes
+the seat for a face left to a follower, a group made due by a refused send, a get's due and a stop
+(`engine/direct.rs` `leaves_to_follower`, `mark_group_due`, `engine/ledger.rs` `owe_leg_due`). So the
+receive posted again a wake is W5's whole cost a message that waits: the dequeue 1 and the post 1.
+
+**The forms, a message (entries by `win-io-structure.md` 2.1).**
+
+| form | stream, a message that waits | group, a datagram that waits | input already queued | what stands in the kernel between messages | the wake |
+|---|---:|---:|---:|---|---|
+| W5 (R) | dequeue 1, post 1 = **2** | dequeue 1, post 1 = **2** | the post completes in place: 1 | a receive holding the link's buffer, its completion a packet to the port | a packet |
+| L, a lone input waits in its receive | post 1 with an event of its own (its low bit set, so no packet), wait 1 on that event and the wake's = **2** | the same, or S2's blocking `recvfrom` = **2** | 1 | the same receive and buffer; its completion sets the event | the event set and the packet posted both (2, on the waker, off the message path), so neither wait misses it |
+| Z, a receive of no bytes stands and the read is made in the call (R: `Posted::read_in_call`, ARM) | dequeue 1, `recv` 1, post of no bytes 1 = **3** | with `MSG_PEEK`, the same = **3** | 2 | a request with no buffer | a packet |
+| R, registered I/O | the completion queue's notice dequeued 1, `RIONotify` 1, `RIOReceive` 1 = **3**; the completions read in user memory | **3** | the notice takes every queued completion | a request from a buffer registered once at the open (**P**: no buffer locked a request) | a packet on the same port |
+| zenoh-pico (R, 2.2 of `win-io-structure.md`) | `select` 2, `recv` 1 = **3** | blocking `recvfrom` = **2** | 1 | tcp: a poll request, no buffer; group: a receive holding its buffer | none in these cells |
+
+By count W5 is already at or below zenoh-pico in every cell (2 against 3 a stream's message, 2 against 2 a
+datagram; `win-io-structure.md` 4.4 said so). A loss with these counts is the price of an entry or the
+read's user time, not their number, and none of L, Z and R makes fewer entries than W5: **W-M1 cannot choose
+between them**. It is the control that the counts are W5's design (below); the choice is W-M2's and the arms'.
+
+**The hypotheses, and the cell that isolates each.**
+
+- **H1, entries past the design.** A dequeue that finds nothing, a completion in place not skipped (a second
+  dequeue), a wake packet a message, a lock or condition sleep (`NtWaitForAlertByThreadId`) a message. W-M1's
+  services a message say it; the fix is in W5, no new form.
+- **H2, the standing receive.** A request with the buffer held for the device, built a message and completed
+  into that buffer, against zenoh-pico's poll with no buffer and a receive of input already queued. zenoh-pico's
+  group read keeps a receive with its buffer standing too, so H2 is a W-against-P difference on tcp alone.
+  Cured by Z (in the tree) or R; L keeps the same request and does not cure it.
+- **H3, the port.** The packet queued at completion, the thread readied from the port's wait, the dequeue, and
+  W5's own state lock, `mark_taken` and notify around it, against an event set and a wait on it. Cured by L
+  where the seat has one input; R and Z keep the port.
+- **H4, neither.** The read pass's user time (the engine's turn of the batch). None of L, Z, R touches it.
+
+On `multicast/off/thr/8`'s subscriber both arms keep a receive with its buffer standing, so W against P there
+is H3 and H4 alone. On `tcp/off/rtt/8` it is H2, H3 and H4 together; the group's reading of H3 taken from it
+leaves H2.
+
+**Which seats L serves (R).** A tcp cell's server side (pong, subscriber) waits on its accepted stream and its
+listener, whose `AcceptEx` stands on the port (`Posted::accept`), beside the wake: two inputs, so L does not
+apply there and the port stays. The client side (ping, publisher) waits on its one stream and the wake, and a
+group member on its joined socket and the wake: L applies. Whether the preset's scouting group is a second
+input of a group member's seat (`begin_answering`) is **M**: the wait's set size, read once in a debug build.
+
+**L's limits (P).** A stream's lone wait is not a blocking `recv` bounded by `SO_RCVTIMEO`: Winsock leaves a
+stream whose receive timed out in an indeterminate state, so its bound is the event wait's timeout. The wake
+is not a datagram to the group's port: the joined socket shares that port with the host's other members
+(`windows/group.rs` module doc), and a datagram sent to it may be delivered to another member's socket. The
+wake is the seat's event, set by the waker beside the packet it posts now. A seat whose set grows past one
+input goes back to the port's wait; the socket stays associated, and a receive posted with the event's low bit
+set queues nothing to it.
+
+**The verdict each reading gives.**
+
+| reading | then |
+|---|---|
+| W-M1: W's services a message above the table's W5 row | H1: the entry named is removed from W5; L, Z, R wait |
+| W-M2 on `multicast/off/thr/8`'s subscriber: kernel samples a datagram above P's in the port's dequeue and completion | H3: L, for the client side and group members; the server side keeps the port |
+| W-M2 on `tcp/off/rtt/8`: kernel samples a round trip above P's in the receive's request and completion, the group level | H2: the arm Z first (one constant, below); R only where Z's third entry leaves the excess |
+| W-M2: the excess in user samples (`posted.rs` frames, or the engine's pass) | H4: neither form; the frames named are the work |
+| W-B0: `1e2335e479` did not move the rows against `58c9f0b919` | the excess predates W5 (the event model had it too): H2 and H3 are not W5's, H4 first |
+
+**Per cell.** "M1" is W5's count a message by the table (W against P) and the services it reads; "M2" what the
+trace reads; "arm" the build that measures a cure directly.
+
+| cell (rows) | side | M1, W5 against P | M2 | arm |
+|---|---|---|---|---|
+| `tcp/off/rtt/8`, `/64`, `/1024` (`rtt_p50_us`, `pong_cpu_ns_per_rtt`) | pong, ping | a round trip 3 (`NtRemoveIoCompletionEx` 1, `NtDeviceIoControlFile` 2) against 4 (`NtDeviceIoControlFile` 3, `NtWaitForSingleObject` 1) | each side's seat thread: kernel samples a round trip by the request's build and completion, the port, the scheduler; ReadyThread: what readied the seat and from which wait | Z on both sides; L on the ping alone |
+| `tcp/on/rtt/*` (the same rows) | ping | as above; the ping's kernel time is 1.03 of P's here against 1.20 off, so equal W counts off and on put the move on P's side | as above | as above |
+| `multicast/off/thr/8`, `/64`, `/1024`, `multicast/on/thr/1024` (`cpu_ns_per_msg`) | subscriber | a datagram 2 (`NtRemoveIoCompletionEx` 1, `NtDeviceIoControlFile` 1) against 2 (`NtDeviceIoControlFile` 1, `NtWaitForSingleObject` 1) | the cell that isolates H3: the port's dequeue and completion against P's event wait | L |
+| `multicast/*/rtt/*` (`rtt_p50_us`, `/off/1024` and `/on/8` `rtt_p99_us`, `/on/8` `pong_cpu_ns_per_rtt`) | pong, ping | a round trip 4 (the dequeue 1; `sendto`, the post that takes the own answer in place, the post that pends: `NtDeviceIoControlFile` 3) against 4; a second `NtRemoveIoCompletionEx` a round trip means the own answer was not taken in place (H1) | as the subscriber's, on both sides | L |
+
+W-M0 below reads, with no new run, each side's kernel and user time a message from the run of section 1: a
+subscriber's or pong's excess that is user time alone is H4 before any trace.
+
+**Size.** L: a mode of the same slot in `windows/posted.rs` (the event, the post with its low bit) and of
+`WindowsWaits::waited` (one socket and the wake), the wake's event in `Port::post_wake`; Windows only, no
+Linux build moves. Z: for streams, `COMPLETES_INTO_BUFFER` of `windows/stream.rs` to `false`, which routes the
+read to `try_read` and `Posted::read_in_call` as a reader that reads in the call; one constant, an arm for
+the measurement before it is a choice. R: a host type of its own (`RIOCreateCompletionQueue` with the port as
+its notice, `RIORegisterBuffer` of the receive pool once at the open, sockets made with
+`WSA_FLAG_REGISTERED_IO`, the listener's accepted sockets too), the registered pool a row of the working set
+the `rss_kib` rows now win; written only on H2 with Z short.
 
 ## 4. What is not a cause here
 
@@ -251,15 +351,21 @@ host type of the Windows stack only. Neither moves a Linux build.
 `<run-args>` and `<dir>` are `docs/pico-perf-matrix.md` section 6's, with the plan of the package of
 section 1 or of the newest preset package of main.
 
+- **W-M0, the split a message, from the run of section 1** (no new run): each side's `cpu_user_s_*` and
+  `cpu_sys_s_*` over its own messages, W against P, for the subscriber of `multicast/off/thr/*` and
+  `multicast/on/thr/1024` and both sides of `tcp/off/rtt/*` and `multicast/off/rtt/*` (3.3).
 - **W-M1, the entries a message** (elevated shell; W0a), one call a cell: `tcp on thr 8`, `tcp off thr 8`,
-  `tcp off rtt 8`, `multicast off rtt 8`, `multicast off thr 8`:
+  `tcp off rtt 8`, `tcp on rtt 8`, `multicast off rtt 8`, `multicast off thr 8`, `multicast on thr 1024` (3.3
+  for what each line decides):
   `powershell -NoProfile -ExecutionPolicy Bypass -File <dir>\perf_matrix.ps1 -Mode count <run-args> -Transports tcp -Workloads thr -Batching on -Sizes 8 -WindowS 2`,
   then `python3 scripts/host-bench/perf_matrix.py windows-counts <run>/counts.jsonl`.
 - **W-M2, where the time goes** (win-io-structure M2): `xperf -on PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER
   -stackwalk Profile+CSwitch+ReadyThread`, one repetition of the cell by `-Mode run <run-args> -Reps 1`, `xperf -d
   <dir>\m2.etl`, read with the package's PDB for wz's frames: `tcp on thr 8` (the publisher: user time by
   function), `tcp off rtt 8` (the ping: what readied its main thread and after which wait; the pong's kernel
-  time by module), `multicast off thr 8` (the subscriber: kernel time by module a datagram).
+  time by module), `multicast off thr 8` (the subscriber: kernel time by module a datagram); for 3.3, each
+  side's seat thread of `tcp off rtt 8` and `multicast off rtt 8` as well, its kernel samples by function and
+  the ReadyThread of each wake.
 - **W-B0, what W5 moved**: arm B the zenoh-pico preset package of `58c9f0b919`, arm W that of `1e2335e479`
   (main's first-parent pair around W5's arrival, 71 commits, W5 the one change to the Windows wait),
   `windows-plan` with the two and their udp packages, 6 repetitions, `-Transports tcp,multicast -Workloads rtt
