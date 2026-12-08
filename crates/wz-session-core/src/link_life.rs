@@ -654,6 +654,9 @@ struct LinkData {
     /// Whether the session goes on without the link when no endpoint answered its open
     /// ([`UnicastLink::rest_when_unreached`]).
     rests_unreached: bool,
+    /// Whether the session goes on without the link once it was up and is lost with no endpoint
+    /// to dial again ([`UnicastLink::rest_when_lost`]).
+    rests_lost: bool,
 }
 
 impl LinkData {
@@ -757,6 +760,7 @@ impl UnicastLink {
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
                 rests_unreached: false,
+                rests_lost: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -811,6 +815,23 @@ impl UnicastLink {
     pub fn end_when_unreached(&mut self) -> bool {
         self.data.rests_unreached = false;
         !matches!(self.engine.get_current_state(), UnicastLinkState::Closed)
+    }
+
+    /// Have the session go on without this link once it was up and is lost where it dials no
+    /// endpoint again: its life rests ([`Effects::rests`]) where it would end the session. What a
+    /// client that looked its node up asks where it does not look again after a loss, as zenoh's
+    /// client stays open without the node it scouted (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`). Asked before the open.
+    pub fn rest_when_lost(&mut self) {
+        self.data.rests_lost = true;
+    }
+
+    /// Have the walk go over the first `rows` of the session's endpoints from its next step on:
+    /// what a dial role whose endpoints a lookup writes asks each time the lookup wrote them, so
+    /// the walk dials where the node it found answered and no row past those. The row dialled now
+    /// keeps its place.
+    pub fn walk_over(&mut self, rows: usize) {
+        self.data.endpoints = rows;
     }
 
     /// Whether an open that waits for this link waits no more: its link up, or standing by while
@@ -1140,6 +1161,10 @@ impl UnicastLink {
             return UnicastLinkEvent::LinkGone;
         }
         if !(self.data.redials() && self.data.endpoints > 0) {
+            // The rest of a face that stays: its link let go of, no session ended.
+            if self.data.rests_lost {
+                return UnicastLinkEvent::LinkGone;
+            }
             return UnicastLinkEvent::LinkEnded;
         }
         // Without held departures `link.lost` enters `Dialing`, which dials the row readied here.
@@ -2161,6 +2186,60 @@ mod tests {
         assert!(lost.ends_session());
         assert_eq!(lost.dial(), None);
         assert_eq!(link.phase(), LinkPhase::Closed);
+    }
+
+    /// A link told to rest once lost goes on without its node where it dials none again: the
+    /// lost link is let go of and its life rests, no session ended and nothing dialled, where the
+    /// CONTROL, a link not told so, ends the session. Turned red by `lost` ending the session past
+    /// `rests_lost`, or resting a link not told to.
+    #[test]
+    fn a_link_told_to_rest_once_lost_goes_on_without_it() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        for rests in [false, true] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, times, 1);
+            if rests {
+                link.rest_when_lost();
+            }
+            bring_up(link, 0);
+            let lost = link.input(LinkInput::Ended, 9);
+            assert!(lost.lose(), "rests {rests}");
+            assert_eq!(lost.ends_session(), !rests, "rests {rests}");
+            assert_eq!(lost.rests(), rests);
+            assert!(!lost.removes(), "the dial role's face stays");
+            assert_eq!(lost.dial(), None);
+            assert_eq!(link.phase(), LinkPhase::Closed);
+        }
+    }
+
+    /// A walk told to go over more rows dials each of them before it ends, and one left at its
+    /// first count (the CONTROL) ends past it: what a dial role whose endpoints a lookup writes
+    /// reads. Turned red by `walk` reading the count the link was built with.
+    #[test]
+    fn a_walk_goes_over_the_rows_it_was_last_told() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let control = made(&mut slot, times, 1);
+        assert_eq!(control.input(LinkInput::Open, 0).dial(), Some(0));
+        assert!(
+            control.input(LinkInput::DialRefused, 1).ends_session(),
+            "CONTROL: one row"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        link.walk_over(3);
+        assert_eq!(link.input(LinkInput::DialRefused, 1).dial(), Some(1));
+        assert_eq!(link.input(LinkInput::DialRefused, 2).dial(), Some(2));
+        let past = link.input(LinkInput::DialRefused, 3);
+        assert_eq!(past.dial(), None);
+        assert!(past.ends_session(), "past the third row");
     }
 
     /// A handshake over at the last endpoint ends its task and backs off once the link has been
