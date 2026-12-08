@@ -805,16 +805,21 @@ _RUNCI_LEGS_VERDICT=""
 _RUNCI_LEGS_CLOSED=""
 # A ledger at a width: the directory of its legs' output and exit codes, the
 # ledger's own stdout and stderr, and the legs held for the close. Each held leg
-# is its name, its `--after` as written, its command quoted for `eval`, and the
-# descriptor its own call had sent its stdout and its stderr to, when that was
-# not the ledger's.
+# is its name, its `--after` as written, its command's words (a slice of
+# _RUNCI_LEGS_HELD_ARGV: where it starts and how many), and the descriptor its own
+# call had sent its stdout and its stderr to, when that was not the ledger's. The
+# words are kept as words and run as they were given, never through `eval`: an
+# `eval` in the code every lane reaches would key every lane by the whole of this
+# file (lane_digest.py, computed_calls), and every lane would read as opaque.
 _RUNCI_LEGS_WIDTH=1
 _RUNCI_LEGS_DIR=""
 _RUNCI_LEGS_OUT=""
 _RUNCI_LEGS_ERR=""
 _RUNCI_LEGS_HELD=()
 _RUNCI_LEGS_HELD_AFTER=()
-_RUNCI_LEGS_HELD_CMD=()
+_RUNCI_LEGS_HELD_ARGV=()
+_RUNCI_LEGS_HELD_FROM=()
+_RUNCI_LEGS_HELD_ARGC=()
 _RUNCI_LEGS_HELD_OUT=()
 _RUNCI_LEGS_HELD_ERR=()
 
@@ -873,7 +878,9 @@ _runci_legs_unhold() {
     _RUNCI_LEGS_ERR=""
     _RUNCI_LEGS_HELD=()
     _RUNCI_LEGS_HELD_AFTER=()
-    _RUNCI_LEGS_HELD_CMD=()
+    _RUNCI_LEGS_HELD_ARGV=()
+    _RUNCI_LEGS_HELD_FROM=()
+    _RUNCI_LEGS_HELD_ARGC=()
     _RUNCI_LEGS_HELD_OUT=()
     _RUNCI_LEGS_HELD_ERR=()
 }
@@ -975,7 +982,9 @@ _runci_leg() {
         fi
         _RUNCI_LEGS_HELD+=("$_rl_leg")
         _RUNCI_LEGS_HELD_AFTER+=("$_rl_after")
-        _RUNCI_LEGS_HELD_CMD+=("$(printf '%q ' "$@")")
+        _RUNCI_LEGS_HELD_FROM+=("${#_RUNCI_LEGS_HELD_ARGV[@]}")
+        _RUNCI_LEGS_HELD_ARGC+=("$#")
+        _RUNCI_LEGS_HELD_ARGV+=("$@")
         _RUNCI_LEGS_HELD_OUT+=("$_rl_out")
         _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
         return 0
@@ -1089,7 +1098,7 @@ _runci_legs_run_held() {
                 else
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
-                eval "${_RUNCI_LEGS_HELD_CMD[_rl_i]}"
+                "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 echo "$?" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
@@ -1420,6 +1429,19 @@ _runci_legs_selftest() {
     } 2>&1 )"
     _rl_expect "two legs at a width run at the same time" "close=0 verdict=" "$_rl_out"
     _rl_expect "and close with their evidence" "FX: OK (2 ledger leg(s)" "$_rl_out"
+
+    # A held leg's words reach its command as they were given: a blank inside a
+    # word, a glob, an empty word and a dollar are neither split, expanded nor lost.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        _runci_leg first -- printf '<%s>' 'a b' '*' ''
+        _runci_leg second -- printf '<%s>\n' '$HOME' "two  blanks"
+        _runci_legs_close
+    } 2>&1 )"
+    _rl_expect "a held leg's words reach its command as given" \
+        $'<a b><*><><$HOME>\n<two  blanks>' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
