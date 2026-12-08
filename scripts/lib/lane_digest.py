@@ -1031,10 +1031,13 @@ class _TempPaths:
     does not leave it (no leading "/", no ".." segment). A string joined onto such a path names a
     file of that directory and nothing of the tree, as a selftest's fixture does (`tree /
     "crates"`). A module that can bind a name by a computed name (`_dynamic`) has none, and so
-    has a module that binds `tempfile`, `pathlib`, a name it imports of them or `str` again."""
+    has a module that binds `tempfile`, `pathlib`, a name it imports of them or `str` again. A
+    parameter is one where every call of its function passes it one (`_passed`); `outside` names
+    the top-level functions code outside the module may call, None for every one."""
 
-    def __init__(self, parsed: _PyText) -> None:
+    def __init__(self, parsed: _PyText, outside: frozenset[str] | None) -> None:
         self.parents = parsed.parents
+        self.outside = outside
         bindings: dict[str, int] = {}
         self.dynamic = False
         for node in parsed.nodes:
@@ -1109,6 +1112,8 @@ class _TempPaths:
     def _binds(self, node: ast.AST) -> bool:
         """Whether a binding of a name binds it to such a path: a `with`'s target, or the one
         target of an assignment of one."""
+        if isinstance(node, ast.arg):
+            return self._passed(node)
         if not isinstance(node, ast.Name):
             return False
         p = self.parents.get(id(node))
@@ -1119,6 +1124,44 @@ class _TempPaths:
         if isinstance(p, ast.AnnAssign):
             return bool(p.simple) and p.target is node and p.value is not None and self.path(p.value)
         return False
+
+    def _passed(self, param: ast.arg) -> bool:
+        """Whether every call of the function `param` is a parameter of passes it such a path, by
+        its place or its name. Every call is read only of an undecorated function its definition
+        alone binds, in a function's scope, or in the module's where no code outside the module may
+        call it (`outside`), and that every name of which calls; any other takes what a caller
+        this reader does not see gives it (the tree's root)."""
+        args = self.parents.get(id(param))
+        fn = self.parents.get(id(args))
+        if not isinstance(args, ast.arguments) or not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return False
+        if fn.decorator_list:
+            return False
+        positional = [*args.posonlyargs, *args.args]
+        at = next((i for i, p in enumerate(positional) if p is param), None)
+        if at is None and not any(p is param for p in args.kwonlyargs):
+            return False
+        scope = self.flow.resolve(fn, fn.name)
+        if isinstance(scope, ast.ClassDef):
+            return False
+        if scope is self.flow.module and (self.outside is None or fn.name in self.outside):
+            return False
+        key = (id(scope), fn.name)
+        binds = self.binds.get(key, [])
+        calls = self.flow.loads.get(key, [])
+        if len(binds) != 1 or binds[0] is not fn or not calls:
+            return False
+        for ref in calls:
+            call = self.parents.get(id(ref))
+            if (not isinstance(call, ast.Call) or call.func is not ref
+                    or any(isinstance(a, ast.Starred) for a in call.args)
+                    or any(k.arg is None for k in call.keywords)):
+                return False
+            value = (call.args[at] if at is not None and at < len(call.args)
+                     else next((k.value for k in call.keywords if k.arg == param.arg), None))
+            if value is None or not self.path(value):
+                return False
+        return True
 
 
 #: Calls that reach a top-level definition by a name no code spells.
@@ -1646,11 +1689,14 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             before.update(names)
 
     temps: _TempPaths | None = None
+    # Who may call a top-level function but the module's own code: nobody in a run, its importers'
+    # names in a module imported, anybody in the whole text.
+    outside = used if used is not None else (frozenset() if given is not None else None)
 
     def under_temp(e: ast.AST) -> bool:
         # A path joined onto a directory the code made for itself names nothing of the tree.
         nonlocal temps
-        temps = temps or _TempPaths(parsed)
+        temps = temps or _TempPaths(parsed, outside)
         return isinstance(e, ast.expr) and temps.path(e)
 
     nodes = parsed.nodes if reached is None else reached
@@ -5707,6 +5753,8 @@ def selftest() -> int:
         if "sites" in case:
             runs = call_modes(case["sites"], "scripts/lib/x.py", py_options(case["text"]))
             refs = python_runs_refs(case["text"], runs)
+        elif case.get("used") is not None:
+            refs = python_refs(case["text"], None, frozenset(case["used"]))
         else:
             refs = python_refs(case["text"], None if case["given"] is None else frozenset(case["given"]))
         got_reads = None if refs is None else sorted({f for f, _ in refs.found})

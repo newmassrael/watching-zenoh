@@ -1,5 +1,5 @@
 {
- "about": "What a python script's runs reach, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it) or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
+ "about": "What a python script's runs reach, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it), imported by code that uses its names used or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
  "cases": [
   {
    "case": "a run given an option whose branch surely returns reaches nothing after it",
@@ -235,6 +235,46 @@
    ],
    "sites": "python3 scripts/lib/x.py --plan\n",
    "text": "import argparse\n\nMODES = (\"--plan\", \"--run\")\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    for flag in MODES:\n        ap.add_argument(flag, action=\"store_true\")\n    args = ap.parse_args()\n    if args.plan:\n        print(\"docs/plan.md\")\n    elif args.run:\n        print(\"docs/run.md\")\n\n\nif __name__ == \"__main__\":\n    main()\n"
+  },
+  {
+   "case": "a parameter every call passes a made directory names nothing of the tree under it, in a run",
+   "given": [],
+   "options": true,
+   "reads": [
+    "scripts",
+    "tools"
+   ],
+   "text": "import pathlib\nimport tempfile\n\nROOT = pathlib.Path(__file__).resolve().parents[2]\nKEEP = []\n\n\ndef fixture(root):\n    (root / \"docs/notes/a.md\").write_text(\"\")\n    return root / \"crates\"\n\n\ndef build(tree, *, base):\n    return tree / \"deploy\", base / \"oracles\"\n\n\ndef both(root):\n    return root / \"scripts\"\n\n\ndef escaped(root):\n    return root / \"tools\"\n\n\ndef selftest():\n    with tempfile.TemporaryDirectory() as tmp:\n        fixture(pathlib.Path(tmp))\n        fixture(root=tmp)\n        build(tmp, base=pathlib.Path(tmp) / \"b\")\n        both(tmp)\n        escaped(tmp)\n    both(ROOT)\n    KEEP.append(escaped)\n\n\ndef nested():\n    def inner(here):\n        return here / \"xtask\"\n\n    with tempfile.TemporaryDirectory() as t:\n        return inner(t)\n\n\nselftest()\nnested()\n"
+  },
+  {
+   "case": "a top-level function's parameter an importer may pass the tree is read whole, a nested one's is not",
+   "given": null,
+   "options": true,
+   "reads": [
+    "crates",
+    "deploy",
+    "docs/notes/a.md",
+    "oracles",
+    "scripts",
+    "tools"
+   ],
+   "text": "import pathlib\nimport tempfile\n\nROOT = pathlib.Path(__file__).resolve().parents[2]\nKEEP = []\n\n\ndef fixture(root):\n    (root / \"docs/notes/a.md\").write_text(\"\")\n    return root / \"crates\"\n\n\ndef build(tree, *, base):\n    return tree / \"deploy\", base / \"oracles\"\n\n\ndef both(root):\n    return root / \"scripts\"\n\n\ndef escaped(root):\n    return root / \"tools\"\n\n\ndef selftest():\n    with tempfile.TemporaryDirectory() as tmp:\n        fixture(pathlib.Path(tmp))\n        fixture(root=tmp)\n        build(tmp, base=pathlib.Path(tmp) / \"b\")\n        both(tmp)\n        escaped(tmp)\n    both(ROOT)\n    KEEP.append(escaped)\n\n\ndef nested():\n    def inner(here):\n        return here / \"xtask\"\n\n    with tempfile.TemporaryDirectory() as t:\n        return inner(t)\n\n\nselftest()\nnested()\n"
+  },
+  {
+   "case": "a top-level function an importer may call is read whole, one only the module's code calls is read by its calls",
+   "given": null,
+   "options": true,
+   "reads": [
+    "crates",
+    "docs/notes/a.md",
+    "scripts",
+    "tools"
+   ],
+   "text": "import pathlib\nimport tempfile\n\nROOT = pathlib.Path(__file__).resolve().parents[2]\nKEEP = []\n\n\ndef fixture(root):\n    (root / \"docs/notes/a.md\").write_text(\"\")\n    return root / \"crates\"\n\n\ndef build(tree, *, base):\n    return tree / \"deploy\", base / \"oracles\"\n\n\ndef both(root):\n    return root / \"scripts\"\n\n\ndef escaped(root):\n    return root / \"tools\"\n\n\ndef selftest():\n    with tempfile.TemporaryDirectory() as tmp:\n        fixture(pathlib.Path(tmp))\n        fixture(root=tmp)\n        build(tmp, base=pathlib.Path(tmp) / \"b\")\n        both(tmp)\n        escaped(tmp)\n    both(ROOT)\n    KEEP.append(escaped)\n\n\ndef nested():\n    def inner(here):\n        return here / \"xtask\"\n\n    with tempfile.TemporaryDirectory() as t:\n        return inner(t)\n\n\nselftest()\nnested()\n",
+   "used": [
+    "fixture",
+    "selftest"
+   ]
   }
  ]
 }
