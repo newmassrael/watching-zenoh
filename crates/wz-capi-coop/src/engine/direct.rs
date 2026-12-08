@@ -12544,10 +12544,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let named = alone.actions.set_chain_sender(sender);
                     // A refusal before this leg was another send's.
                     let _ = alone.actions.take_room_refused();
+                    let kept = alone.actions.kept_chain_sent(sender);
                     let sent = leg(tx, first_pass);
                     let refused = alone.actions.take_room_refused();
                     if refused {
-                        wait.kept(alone.actions.kept_chain_sent(sender));
+                        wait.kept(kept, alone.actions.kept_chain_sent(sender));
                     }
                     alone.actions.set_chain_sender(named);
                     alone.actions.set_room_ask(before);

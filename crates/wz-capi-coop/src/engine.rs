@@ -5439,13 +5439,39 @@ struct ShmMessage {
     reservation: Box<dyn wz_session_core::extshm::ShmReservation>,
 }
 
+/// What a face's link made of one send of a put's leg ([`LinkLeg::send_to`]), apart from what the
+/// send means for the publish: a link that is down is skipped by the publish as one that took the
+/// leg is passed (`leg_outcome` answers both `Ok(0)`), but took nothing of it, which a send that
+/// waits for its room tells apart (`SendWait::answered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LegFate {
+    /// The link took the leg: what was left of it left, or is queued on the link.
+    Took,
+    /// The link had no room for a send that may not wait, which its pass then waits for
+    /// (`CoopEngine::until_room`).
+    NoRoom,
+    /// The link took nothing of the leg: it is down, or it refused the send.
+    TookNothing,
+}
+
+impl LegFate {
+    /// The fate of a send its link answered `sent`, read before `leg_outcome` folds a link that
+    /// is down into a skip.
+    fn of(sent: &Result<(), SendWireError>) -> Self {
+        if sent.is_ok() {
+            Self::Took
+        } else {
+            Self::TookNothing
+        }
+    }
+}
+
 /// What one link's send of a put came to ([`LinkLeg::send_to`]).
 struct LegSent {
     /// What the send means for the publish ([`leg_outcome`]).
     outcome: Result<usize, FanoutError>,
-    /// The link had no room for a send that may not wait, which its pass then waits for
-    /// (`CoopEngine::until_room`).
-    stop: bool,
+    /// What the link made of the send.
+    fate: LegFate,
     /// Whether the link was sent the head its publisher's plan wrote.
     #[cfg(test)]
     planned: bool,
@@ -5453,10 +5479,10 @@ struct LegSent {
 
 impl LegSent {
     /// A send that does not wait, ended before the head was asked for.
-    fn of(outcome: Result<usize, FanoutError>, stop: bool) -> Self {
+    fn of(outcome: Result<usize, FanoutError>, fate: LegFate) -> Self {
         Self {
             outcome,
-            stop,
+            fate,
             #[cfg(test)]
             planned: false,
         }
@@ -5803,7 +5829,7 @@ impl LinkLeg<'_> {
         use wz_session_core::session_actions::Unsent;
         let ShmMessage { msg, reservation } = match self.shm_push(actions, buffer)? {
             Ok(message) => message,
-            Err(refused) => return Some(LegSent::of(Err(refused), false)),
+            Err(refused) => return Some(LegSent::of(Err(refused), LegFate::TookNothing)),
         };
         let wz_session_core::session_actions::SendAs {
             reliable,
@@ -5816,7 +5842,7 @@ impl LinkLeg<'_> {
         let sent = if how == FaceSend::Probe {
             match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
                 Ok(()) => Ok(()),
-                Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), true)),
+                Err(Unsent::NoRoom) => return Some(LegSent::of(Ok(0), LegFate::NoRoom)),
                 Err(Unsent::Chain) => actions.send_network_message_asked(
                     msg,
                     reliable,
@@ -5832,7 +5858,8 @@ impl LinkLeg<'_> {
         if sent.is_ok() {
             reservation.commit();
         }
-        Some(LegSent::of(leg_outcome(sent), false))
+        let fate = LegFate::of(&sent);
+        Some(LegSent::of(leg_outcome(sent), fate))
     }
 
     /// [`Self::offer_to`] of the put as the descriptor of `buffer` (`Self::shm_push`), offered
@@ -5950,8 +5977,15 @@ impl LinkLeg<'_> {
                 None => ProbeAnswer::Chain,
             };
             match after_probe(answer) {
-                AfterProbe::WaitForRoom => return LegSent::of(outcome, true),
-                AfterProbe::Next => return LegSent::of(outcome, false),
+                AfterProbe::WaitForRoom => return LegSent::of(outcome, LegFate::NoRoom),
+                AfterProbe::Next => {
+                    let fate = if answer == ProbeAnswer::Sent {
+                        LegFate::Took
+                    } else {
+                        LegFate::TookNothing
+                    };
+                    return LegSent::of(outcome, fate);
+                }
                 AfterProbe::SendAsOwn => {}
             }
         }
@@ -5961,26 +5995,31 @@ impl LinkLeg<'_> {
         } else {
             actions.send_push_qos(key, parts, send, ask)
         };
-        let sent = if let Some(lent) = lent {
-            leg_outcome(lent)
+        let (sent, fate) = if let Some(lent) = lent {
+            let fate = LegFate::of(&lent);
+            (leg_outcome(lent), fate)
         } else {
             let wz_session_core::session_actions::SendAs {
                 reliable,
                 express,
                 priority,
             } = send;
-            self.owned_push(actions, key).and_then(|push| {
-                leg_outcome(
-                    actions.send_network_message_asked(push, reliable, express, priority, ask),
-                )
-            })
+            match self.owned_push(actions, key) {
+                Ok(push) => {
+                    let sent =
+                        actions.send_network_message_asked(push, reliable, express, priority, ask);
+                    let fate = LegFate::of(&sent);
+                    (leg_outcome(sent), fate)
+                }
+                Err(refused) => (Err(refused), LegFate::TookNothing),
+            }
         };
         if sent.is_err() {
             outcome = sent;
         }
         LegSent {
             outcome,
-            stop: false,
+            fate,
             #[cfg(test)]
             planned: parts.takes_head(key),
         }
@@ -17321,9 +17360,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         no_room.insert(at);
                         return Ok(0);
                     }
+                    let kept = alone.actions.kept_chain_sent(sender);
                     let mut sent = Ok(0);
-                    if self.send_alone(leg, alone, how, sender, &mut sent) {
-                        wait.kept(alone.actions.kept_chain_sent(sender));
+                    let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+                    wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
+                    if fate == LegFate::NoRoom {
                         no_room.insert(at);
                     }
                     sent
@@ -18048,8 +18089,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Send `leg` over `alone` as `how` says, under the name `sender` (`Self::chain_sender`),
-    /// with nothing of the session held, the failure kept in `outcome`: whether the link had no
-    /// room for a send that waits for none.
+    /// with nothing of the session held, the failure kept in `outcome`: what the link made of it,
+    /// [`LegFate::NoRoom`] where it had no room for a send that waits for none.
     fn send_alone(
         &self,
         leg: &LinkLeg<'_>,
@@ -18057,7 +18098,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         how: FaceSend,
         sender: u64,
         outcome: &mut Result<usize, FanoutError>,
-    ) -> bool {
+    ) -> LegFate {
         let sent = leg.send_to(&alone.actions, how, sender);
         #[cfg(test)]
         if sent.planned {
@@ -18066,7 +18107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if sent.outcome.is_err() {
             *outcome = sent.outcome;
         }
-        sent.stop
+        sent.fate
     }
 
     /// Send `leg` to the session's links as `fan` says, each face marked as the session's holder's
@@ -18128,6 +18169,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            // What the face's link kept of the send's chain before this send, read only for a send
+            // that waits for its room.
+            let kept = fan
+                .wait
+                .and_then(|_| kept_chain_through(&wire, tx, fan.sender));
             // A link not lent to the put skips it, as a link that is down does.
             let Some(sent) = publish_through(&wire, tx, leg, fan.how, fan.sender) else {
                 continue;
@@ -18141,13 +18187,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             // Only a send that waits for no room finds none, and its pass waits for that face's,
             // within a wait a chain the face's link keeps for it extends.
-            if sent.stop {
+            if sent.fate == LegFate::NoRoom {
                 if let Some(no_room) = fan.no_room.as_deref_mut() {
                     no_room.insert(at);
                 }
-                if let Some(wait) = fan.wait {
-                    wait.kept(kept_chain_through(&wire, tx, fan.sender));
-                }
+            }
+            // The send's wait reads what the link made of it, a link that is down taking nothing.
+            if let Some(wait) = fan.wait {
+                wait.answered(sent.fate, kept, || {
+                    kept_chain_through(&wire, tx, fan.sender)
+                });
             }
         }
         // A put so dropped is counted once and its caller told as its profile says. A publish
@@ -24375,8 +24424,23 @@ mod leg_deadline_tests {
 #[cfg(test)]
 mod leg_outcome_tests {
     //! What a publish's leg answers for each way its send ended.
-    use super::leg_outcome;
+    use super::{leg_outcome, LegFate};
     use wz_session_core::send_wire_error::SendWireError;
+
+    /// A link that is down is skipped by the publish as a link that took the leg is passed, both
+    /// `Ok(0)`, but took nothing of it: the fate tells the two apart, and so does a send the link
+    /// refused. Red if a link that is down reads as one that took the leg.
+    #[test]
+    fn a_link_that_is_down_took_nothing_though_the_publish_skips_it() {
+        let down = Err(SendWireError::TransportUnavailable);
+        assert_eq!(LegFate::of(&down), LegFate::TookNothing);
+        assert_eq!(leg_outcome(down), Ok(0), "CONTROL: the publish skips it");
+        assert_eq!(LegFate::of(&Ok(())), LegFate::Took);
+        assert_eq!(
+            LegFate::of(&Err(SendWireError::Expired)),
+            LegFate::TookNothing
+        );
+    }
 
     /// A send the link refused for want of a slot is a failed send, where a link that is down is
     /// skipped and a sent frame is sent. Turned red by a `leg_outcome` that answers the refusal

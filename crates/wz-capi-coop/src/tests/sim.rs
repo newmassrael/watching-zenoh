@@ -1019,6 +1019,14 @@ pub(super) fn room_again(peer: SocketAddr) {
     WORLD.with(World::net).state().withheld.remove(&peer);
 }
 
+/// [`Sim::beside_withheld_room`] where no borrow of the simulation reaches: inside what was set
+/// beside an earlier wait, which is taken before it runs, so that what a test sets beside one wait
+/// of a long send can set itself beside the next and act at a point of the session's clock it
+/// chooses within that send.
+pub(super) fn beside_the_next_withheld_room(beside: impl FnOnce() + 'static) {
+    WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
@@ -2481,7 +2489,7 @@ impl Sim {
     /// for its link's room, the one interleaving a second thread would reach only by its schedule.
     /// An ask with no bound runs nothing: it waits for nothing.
     pub(super) fn beside_withheld_room(&self, beside: impl FnOnce() + 'static) {
-        WORLD.with(|world| *world.beside.borrow_mut() = Some(Box::new(beside)));
+        beside_the_next_withheld_room(beside);
     }
 
     /// From now on a wait at rest, one that found none of its inputs ready on a turn made while
