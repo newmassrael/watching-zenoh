@@ -201,6 +201,22 @@ the frame append and not before it, the structure is the append's (`text.md` X1)
 that seam, in the engine, and is written after D3-8d or with its owner. `ir-send-query.md` S2 and S3 and
 `text.md` X1 state parts of it; what of them landed is read in the code before the first commit.
 
+**As built.** The value lives beside the filters' verdict words, not in the entity row: `PreparedPuts`
+(`crates/wz-session-core/src/filter_verdicts.rs`), one slot a write filter row, its words written under a
+sequence count (a seqlock) by the take that finds the row's plan standing (`Session::put_on_faces`, its
+`LegKey::Planned` arm), and every slot forgotten by each hold that writes the verdicts
+(`Declarations::publish_verdicts`), which is every hold that moved what a plan, a verdict, a row's way or
+its node stands on. No epoch word of its own: the slot's count and the row handle it keeps are what a put
+checks. A bare put (`Session::put_prepared`) reads the slot with nothing taken and sends to the faces the
+keeping take marked up (`DirectFace::up_at_take`), each under its own send place, as that take's legs are
+sent. Only where each face's leg is sent apart (`wz_face_places`); a session that joins a group, a put by
+options and a put that brings its own facts go by the take as before. After a hold that moved anything, the
+first two bare puts take the session (the one that plans, the one that prepares); the puts after them take
+nothing. Size: 48 bytes a filter row on a 64-bit host, in `wz_face_places` builds alone. It names no `L`,
+`C` or `Abi` and adds no column to a row, so it crosses neither the control plane's boundary
+(`control-plane-one-body.md` 3.5 to 3.7) nor T-ROWS; the plane's `publish_verdicts` gains one call. Its
+effect on the cells is not measured yet.
+
 ### 3.2 C2 and C3: a seat's wake on Windows
 
 The one structure is chosen by what W-M1, W-M2 and W-B0 say; neither is written before.
