@@ -66,8 +66,8 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    ByteBacking, CapacityFull, Described, KeyBacking, KeyLength, KeyMaker, KeyUnkept, Profile,
-    Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
+    ByteBacking, CapacityFull, Described, KeyBacking, KeyLength, KeyLookup, KeyMaker, KeyUnkept,
+    Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -4688,20 +4688,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        // The key is kept first, and the declaration found by it: where the policy's keys are
-        // shared ones that is the key the text is kept as already, taking no room, and a row of the
-        // text holds that one key. Its refusal waits for the refusals that come before it.
-        let kept = KeyMaker::key(&self.keys, key);
+        // Find, then insert: the key the text is kept as already is looked up, taking no room, and
+        // the declaration found by it; a key is made only once the table has room for its row, so
+        // a refusal is counted where the caller is refused for it alone.
+        let lookup = KeyMaker::lookup(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
         // hold, so the key is declared apart.
-        let found = match &kept {
-            Ok(kept) if !apart => self
+        let found = match lookup {
+            KeyLookup::Unkept => None,
+            _ if apart => None,
+            _ => self
                 .keyexpr_rows()
-                .find(|(_, row)| row.key == *kept && row.links() == links)
+                .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
                 .map(|(handle, row)| (handle, row, row.head.count().retain(handle))),
-            _ => None,
         };
         match found {
             Some((handle, row, Ok(()))) => {
@@ -4722,7 +4723,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = kept.map_err(unkept)?;
+        let kept = match lookup {
+            KeyLookup::Kept(kept) => kept,
+            KeyLookup::Unkept | KeyLookup::Text(_) => {
+                KeyMaker::key(&self.keys, key).map_err(unkept)?
+            }
+        };
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let (handle, row) = self

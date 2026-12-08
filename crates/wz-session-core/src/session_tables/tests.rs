@@ -3556,9 +3556,11 @@ fn small_rows() -> TableRows {
 
 /// A declaration of a text the session keeps is found by the key the text is kept as, and takes no
 /// room of the key arena: with room for one block, the key is declared, held again, and declared
-/// apart under an id of its own, all holding that block; past the table's rows another key is
-/// refused. Turned red by a declaration that makes a block of its own for a kept text (the one
-/// declared apart is then refused for want of room), or a find that misses the row by its key.
+/// apart under an id of its own, all holding that block. Another key is refused past the table's
+/// rows with the arena asked nothing, and with room for its row by the arena, which counts it.
+/// Turned red by a declaration that makes a block of its own for a kept text (the one declared
+/// apart is then refused for want of room), a find that misses the row by its key, or a key made
+/// before the table's room is read (the arena then counts the refusal the table made).
 #[test]
 fn a_declaration_of_a_kept_text_is_found_by_its_key_and_takes_no_room() {
     let block = crate::key_arena::block_bytes("demo/kept".len()).expect("short");
@@ -3584,9 +3586,23 @@ fn a_declaration_of_a_kept_text_is_found_by_its_key_and_takes_no_room() {
         tables.declare_keyexpr("demo/else").err(),
         Some(RegisterError::TableFull)
     );
+    assert_eq!(
+        keys.counts().refused,
+        0,
+        "the table refused it, the arena was asked nothing"
+    );
     assert_eq!(tables.undeclare_keyexpr(first.handle), None, "held twice");
     assert_eq!(tables.undeclare_keyexpr(first.handle), Some(first.id));
     assert_eq!(keys.counts().used, block, "the row apart holds the block");
+    assert_eq!(
+        tables.declare_keyexpr("demo/else").err(),
+        Some(RegisterError::TableFull)
+    );
+    assert_eq!(
+        keys.counts().refused,
+        1,
+        "a row's room, and the arena refused it"
+    );
     assert_eq!(tables.undeclare_keyexpr(apart.handle), Some(apart.id));
     assert_eq!(keys.counts().used, 0);
 }

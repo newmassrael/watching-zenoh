@@ -65,8 +65,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
-    Arena, ByteBacking, KeyBacking, KeyMaker, KeyUnkept, RegionLines, RowCounts, TableLender,
-    ZeroEmpty,
+    Arena, ByteBacking, KeyBacking, KeyLookup, KeyMaker, KeyUnkept, RegionLines, RowCounts,
+    TableLender, ZeroEmpty,
 };
 
 /// The bytes of a block's header: its length and how many keys hold it (or, free, the next free
@@ -830,6 +830,15 @@ impl KeyMaker<KeyRef> for LentKeys {
             return Err(KeyUnkept::TooLong);
         }
         keys.key(text).map_err(|_| KeyUnkept::NoRoom)
+    }
+
+    /// The block the arena keeps `text` in already, one holder more ([`KeySpace::kept`]); none
+    /// for a text it keeps no block of, which no row holds, and for a table handed no arena.
+    fn lookup<'t>(&self, text: &'t str) -> KeyLookup<'t, KeyRef> {
+        match self.0.as_ref().and_then(|keys| keys.kept(text)) {
+            Some(kept) => KeyLookup::Kept(kept),
+            None => KeyLookup::Unkept,
+        }
     }
 }
 

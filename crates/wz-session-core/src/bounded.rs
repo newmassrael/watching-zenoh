@@ -782,6 +782,29 @@ pub enum KeyUnkept {
     NoRoom,
 }
 
+/// What a row of a text holds, as the policy names it before any key of the text is made
+/// ([`KeyMaker::lookup`]): what a find of the text's row compares each row's key with.
+#[derive(Debug)]
+pub enum KeyLookup<'t, K> {
+    /// The policy's one key of the text, which every row of the text holds.
+    Kept(K),
+    /// The policy's keys are shared ones and none is of the text: no row holds it.
+    Unkept,
+    /// The policy's keys are each their own copy of their text: a row of it holds that text.
+    Text(&'t str),
+}
+
+impl<K: KeyBacking> KeyLookup<'_, K> {
+    /// Whether `key`, a row's, is a key of the text looked up.
+    pub fn holds(&self, key: &K) -> bool {
+        match self {
+            Self::Kept(kept) => key == kept,
+            Self::Unkept => false,
+            Self::Text(text) => KeyBacking::as_str(key) == *text,
+        }
+    }
+}
+
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
 pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// `bytes` no one reads as text (a schema) as a row keeps them, or why they are not kept:
@@ -794,6 +817,12 @@ pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
     /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
     /// made of bytes kept for something else.
     fn key(&self, text: &str) -> Result<K, KeyUnkept>;
+
+    /// What a row of `text` holds, found and not made: taking no room and refusing nothing. The
+    /// provided answer is the text itself, for a policy whose keys are each their own copy of it.
+    fn lookup<'t>(&self, text: &'t str) -> KeyLookup<'t, K> {
+        KeyLookup::Text(text)
+    }
 }
 
 /// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
