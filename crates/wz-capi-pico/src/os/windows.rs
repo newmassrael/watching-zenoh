@@ -112,39 +112,6 @@ pub unsafe fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void {
     crt_realloc(ptr, size)
 }
 
-/// The C runtime's `strtod`: the number at the head of the NUL-terminated `text`, with where it
-/// stopped written through `end` when that is not null. Imported from the system's C runtime by
-/// DLL name as its heap is (the API set it exports its conversions by): the reader zenoh-pico's build
-/// on this host calls for a duration's number, so the library links no float reader of its own.
-///
-/// # Safety
-/// `text` is a NUL-terminated string, and `end` is null or a place the call may write.
-#[cfg(feature = "advanced")]
-pub(crate) unsafe fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64 {
-    #[cfg_attr(
-        target_arch = "x86",
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim",
-            import_name_type = "undecorated"
-        )
-    )]
-    #[cfg_attr(
-        not(target_arch = "x86"),
-        link(
-            name = "api-ms-win-crt-convert-l1-1-0.dll",
-            kind = "raw-dylib",
-            modifiers = "+verbatim"
-        )
-    )]
-    extern "C" {
-        #[link_name = "strtod"]
-        fn crt_strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
-    }
-    crt_strtod(text, end)
-}
-
 // ---------------------------------------------------------------------------
 // Monotonic clock
 // ---------------------------------------------------------------------------
@@ -737,6 +704,187 @@ mod threads {
 }
 #[cfg(feature = "multi-thread")]
 pub use threads::*;
+
+// ---------------------------------------------------------------------------
+// Reading a number
+// ---------------------------------------------------------------------------
+
+/// The C runtime's `LC_NUMERIC`.
+#[cfg(feature = "advanced")]
+const LC_NUMERIC: core::ffi::c_int = 4;
+
+// The C runtime's locale and number reader, imported by DLL name as its heap is.
+#[cfg(feature = "advanced")]
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "C" {
+    #[link_name = "_create_locale"]
+    fn crt_create_locale(category: core::ffi::c_int, locale: *const c_char) -> *mut c_void;
+    #[link_name = "_free_locale"]
+    fn crt_free_locale(locale: *mut c_void);
+}
+
+#[cfg(feature = "advanced")]
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "C" {
+    #[link_name = "_strtod_l"]
+    fn crt_strtod_l(text: *const c_char, end: *mut *mut c_char, locale: *mut c_void) -> f64;
+}
+
+/// The C runtime's `strtod` in the C locale, whatever locale the program set: a radix character
+/// a program's `setlocale` chose (`,`) would cut a number short or read another. Read with
+/// `_strtod_l` over a locale made once for the process; `None` where the C locale cannot be made.
+///
+/// # Safety
+/// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
+/// stopped.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn strtod_c(text: *const c_char, end: *mut *mut c_char) -> Option<f64> {
+    let locale = c_locale()?;
+    // SAFETY: the caller's, and `locale` is a locale the process keeps for its life.
+    Some(unsafe { crt_strtod_l(text, end, locale) })
+}
+
+/// The C locale's numeric category, made once for the process and kept: `None` while the C
+/// runtime cannot make it (it has no memory).
+#[cfg(feature = "advanced")]
+fn c_locale() -> Option<*mut c_void> {
+    use core::sync::atomic::AtomicPtr;
+    static C_LOCALE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+    let held = C_LOCALE.load(Ordering::Acquire);
+    if !held.is_null() {
+        return Some(held);
+    }
+    // SAFETY: "C" names the locale every C runtime has.
+    let made = unsafe { crt_create_locale(LC_NUMERIC, c"C".as_ptr()) };
+    if made.is_null() {
+        return None;
+    }
+    match C_LOCALE.compare_exchange(
+        core::ptr::null_mut(),
+        made,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => Some(made),
+        Err(first) => {
+            // Another thread made it first; its locale is the one kept.
+            // SAFETY: `made` is this call's own locale, which nothing else holds.
+            unsafe { crt_free_locale(made) };
+            Some(first)
+        }
+    }
+}
+
+#[cfg(all(test, feature = "advanced"))]
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "api-ms-win-crt-locale-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "C" {
+    #[link_name = "_configthreadlocale"]
+    fn crt_configthreadlocale(kind: core::ffi::c_int) -> core::ffi::c_int;
+    #[link_name = "setlocale"]
+    fn crt_setlocale(category: core::ffi::c_int, locale: *const c_char) -> *mut c_char;
+}
+
+#[cfg(all(test, feature = "advanced"))]
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "C" {
+    #[link_name = "strtod"]
+    fn crt_strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
+}
+
+/// Runs `read` with this thread's numeric locale German's, whose radix is `,`, and gives back
+/// what it returned: `None` where the runtime refuses the locale. A test of a reader that must
+/// not follow the locale a program set.
+#[cfg(test)]
+#[cfg(feature = "advanced")]
+pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> Option<R> {
+    /// `_ENABLE_PER_THREAD_LOCALE`: a `setlocale` after it sets this thread's locale alone.
+    const PER_THREAD: core::ffi::c_int = 1;
+    // SAFETY: plain calls of the runtime with its own constants and NUL-terminated names.
+    let kept = unsafe { crt_configthreadlocale(PER_THREAD) };
+    // SAFETY: as above.
+    if unsafe { crt_setlocale(LC_NUMERIC, c"de-DE".as_ptr()) }.is_null() {
+        // SAFETY: as above.
+        unsafe { crt_configthreadlocale(kept) };
+        return None;
+    }
+    // SAFETY: a NUL-terminated literal and no end.
+    let plain = unsafe { crt_strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+    let read = read();
+    // SAFETY: as above; the thread goes back to the C locale and to the process's.
+    unsafe {
+        crt_setlocale(LC_NUMERIC, c"C".as_ptr());
+        crt_configthreadlocale(kept);
+    }
+    assert_eq!(
+        plain, 1.0,
+        "the comma locale is this thread's while the reader runs"
+    );
+    Some(read)
+}
 
 #[cfg(test)]
 mod tests {

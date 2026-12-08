@@ -692,7 +692,7 @@ SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
-# runtime's heap and decimal reader (wz-capi-pico `src/os/windows.rs`), and the string and stream
+# runtime's heap, decimal reader and locale (wz-capi-pico `src/os/windows.rs`), and the string and stream
 # functions the TLS link's C code calls (wz-tls-mbedtls `build.rs`, `UCRT_IMPORTS`), by the API
 # sets the system exports them through, `advapi32` by the import library the library's build
 # writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
@@ -704,9 +704,9 @@ SCN_MEM_WRITE = 0x80000000
 # machine without its redistributable.
 SYSTEM_IMPORTS = frozenset({
     "kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-    "api-ms-win-crt-convert-l1-1-0.dll", "api-ms-win-crt-string-l1-1-0.dll",
-    "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll",
-    "iphlpapi.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll", "api-ms-win-crt-locale-l1-1-0.dll",
+    "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll",
+    "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions
 # (`wcslen` among them), the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,

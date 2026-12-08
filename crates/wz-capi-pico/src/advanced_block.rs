@@ -1000,40 +1000,32 @@ pub(crate) unsafe fn beat_at(state: *const AdvPubState) -> bool {
     unsafe { (*crate::object_slot::kept_at::<AdvPubState, AdvPubKept>(state)).beat() }
 }
 
-// The C library's decimal reader the two readings below take, as zenoh-pico's build on the host
-// calls it: the C library's on a POSIX host, the system C runtime's on Windows (`os::strtod`).
-#[cfg(windows)]
-use crate::os::strtod;
-#[cfg(unix)]
-use libc::strtod;
-
 /// The number of a `_time` selector, read by the C library's own reader as zenoh-pico reads it:
-/// `strtod` over a NUL-terminated copy of the literal wz's grammar admitted
-/// ([`decimal_text`](wz_session_core::time_range::decimal_text)), so the value is the literal
-/// correctly rounded and the library links no float reader of its own. A reader that stops before
-/// the copy's end reads a radix character other than `.` (the locale a program set), and the
-/// literal is read again as
-/// [`decimal_digits`](wz_session_core::time_range::decimal_digits) writes it, with none.
-#[cfg(all(any(unix, windows), feature = "advanced-time-grammar"))]
+/// `strtod` in the C locale ([`crate::os::strtod_c`]) over a NUL-terminated copy of the literal
+/// wz's grammar admitted ([`decimal_text`](wz_session_core::time_range::decimal_text)), so the
+/// value is the literal correctly rounded, whatever locale the program set, and the library links
+/// no float reader of its own.
+#[cfg(all(
+    feature = "os-host",
+    any(unix, windows),
+    feature = "advanced-time-grammar"
+))]
 fn time_number(text: &str) -> Result<f64, wz_session_core::time_range::FloatError> {
-    use wz_session_core::time_range::{decimal_digits, decimal_text, Decimal, FloatError};
+    use wz_session_core::time_range::{decimal_text, Decimal, FloatError};
     let mut written = [0u8; wz_session_core::time_range::DECIMAL_TEXT];
-    let len = match decimal_text(text, &mut written)? {
-        Decimal::Read(value) => return Ok(value),
-        Decimal::Written(len) => len,
-    };
-    if let Some(value) = read_whole(&written, len) {
-        return Ok(value);
-    }
-    match decimal_digits(text, &mut written)? {
+    match decimal_text(text, &mut written)? {
         Decimal::Read(value) => Ok(value),
         Decimal::Written(len) => read_whole(&written, len).ok_or(FloatError::Invalid),
     }
 }
 
-/// `strtod` over the `len` bytes `written` holds before a NUL: `None` when it stops before their
-/// end.
-#[cfg(all(any(unix, windows), feature = "advanced-time-grammar"))]
+/// `strtod` in the C locale over the `len` bytes `written` holds before a NUL: `None` when it
+/// stops before their end, or the C locale cannot be made.
+#[cfg(all(
+    feature = "os-host",
+    any(unix, windows),
+    feature = "advanced-time-grammar"
+))]
 fn read_whole(
     written: &[u8; wz_session_core::time_range::DECIMAL_TEXT],
     len: usize,
@@ -1041,23 +1033,26 @@ fn read_whole(
     let mut end: *mut core::ffi::c_char = core::ptr::null_mut();
     // SAFETY: `written` holds a NUL at `len`, so the reader reads inside the array, and `end` is
     // the place the reader writes where it stopped.
-    let value = unsafe { strtod(written.as_ptr().cast(), &mut end) };
+    let value = unsafe { crate::os::strtod_c(written.as_ptr().cast(), &mut end) }?;
     (end.cast_const().cast::<u8>() == written.as_ptr().wrapping_add(len)).then_some(value)
 }
 
 /// A host whose C library's reader is not named here reads with core's.
-#[cfg(all(not(any(unix, windows)), feature = "advanced-time-grammar"))]
+#[cfg(all(
+    not(all(feature = "os-host", any(unix, windows))),
+    feature = "advanced-time-grammar"
+))]
 use wz_session_core::time_range::core_float as time_number;
 
 /// The most bytes of a duration's text the C library's reader is handed: past them a number's
 /// digits round to the same value.
-#[cfg(any(unix, windows))]
+#[cfg(all(feature = "os-host", any(unix, windows)))]
 const HEAD_TEXT: usize = 128;
 
-/// The number at the head of a duration's text, read by the C library's `strtod` as zenoh-pico's
-/// cache reads it ([`wz_ext_pubsub::pico_time_range::HeadRead`]): over a NUL-terminated copy of
-/// the text, `0.0` when no number heads it.
-#[cfg(any(unix, windows))]
+/// The number at the head of a duration's text, read by the C library's `strtod` in the C locale
+/// as zenoh-pico's cache reads it ([`wz_ext_pubsub::pico_time_range::HeadRead`]): over a
+/// NUL-terminated copy of the text, `0.0` when no number heads it or the C locale cannot be made.
+#[cfg(all(feature = "os-host", any(unix, windows)))]
 fn time_head(text: &str) -> f64 {
     let mut copy = [0u8; HEAD_TEXT];
     let len = text.len().min(HEAD_TEXT - 1);
@@ -1066,18 +1061,23 @@ fn time_head(text: &str) -> f64 {
     }
     // SAFETY: `copy` holds a NUL at `len` or after it, so the reader reads inside the array, and
     // a null end is one the reader writes nothing through.
-    unsafe { strtod(copy.as_ptr().cast(), core::ptr::null_mut()) }
+    unsafe { crate::os::strtod_c(copy.as_ptr().cast(), core::ptr::null_mut()) }.unwrap_or(0.0)
 }
 
 /// A host whose C library's reader is not named here reads a duration's head with core's.
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(all(feature = "os-host", any(unix, windows))))]
 use wz_ext_pubsub::pico_time_range::core_head as time_head;
 
 /// The C library's reader reads a `_time` number as core's does, and refuses what core refuses.
 /// Turned red by a literal handed to the reader in another form than the one it reads (the
 /// halfway point `1 + 2^-53` and the literals a digit either side of it, which a reading short of
 /// their digits rounds the wrong way), or a grammar the platform reader admits more of.
-#[cfg(all(test, any(unix, windows), feature = "advanced-time-grammar"))]
+#[cfg(all(
+    test,
+    feature = "os-host",
+    any(unix, windows),
+    feature = "advanced-time-grammar"
+))]
 mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
@@ -1142,7 +1142,7 @@ mod time_number_tests {
 /// The C library's reader reads the number at the head of a duration's text as `strtod` reads it,
 /// the text after it unread, as zenoh-pico's cache reads a `_time` duration. Turned red by a
 /// reader that refuses the text after the number, or reads it into the number.
-#[cfg(all(test, any(unix, windows)))]
+#[cfg(all(test, feature = "os-host", any(unix, windows)))]
 mod time_head_tests {
     #[test]
     fn the_c_librarys_reader_reads_the_head_of_a_duration() {
@@ -1150,6 +1150,42 @@ mod time_head_tests {
         assert_eq!(super::time_head("-1.5e3s"), -1_500.0);
         assert_eq!(super::time_head("5x"), 5.0);
         assert_eq!(super::time_head("x"), 0.0);
+    }
+}
+
+/// A time is read with a point whatever locale the program set: under a locale whose radix is
+/// `,`, which the plain `strtod` follows (`in_comma_locale` holds that it does), the readers
+/// read `1.5` and the grammar's literals as the C locale reads them. Turned red by a reader that
+/// follows the program's locale. A host with no such locale installed reads nothing here and says
+/// so.
+#[cfg(all(
+    test,
+    feature = "os-host",
+    any(target_os = "linux", target_vendor = "apple", windows)
+))]
+mod time_locale_tests {
+    #[test]
+    fn a_time_is_read_with_a_point_whatever_locale_the_program_set() {
+        let read =
+            crate::os::in_comma_locale(|| (super::time_head("1.5s"), super::time_head("0.25ms")));
+        let Some((head, short)) = read else {
+            std::eprintln!("no locale with a comma radix on this host: nothing read");
+            return;
+        };
+        assert_eq!(head, 1.5);
+        assert_eq!(short, 0.25);
+    }
+
+    #[cfg(feature = "advanced-time-grammar")]
+    #[test]
+    fn a_time_literal_is_read_with_a_point_whatever_locale_the_program_set() {
+        let read =
+            crate::os::in_comma_locale(|| (super::time_number("2.25"), super::time_number("1e-3")));
+        let Some(numbers) = read else {
+            std::eprintln!("no locale with a comma radix on this host: nothing read");
+            return;
+        };
+        assert_eq!(numbers, (Ok(2.25), Ok(1e-3)));
     }
 }
 

@@ -723,6 +723,120 @@ mod threads {
 #[cfg(feature = "multi-thread")]
 pub use threads::*;
 
+// ---------------------------------------------------------------------------
+// Reading a number
+// ---------------------------------------------------------------------------
+
+/// The C library's `strtod` in the C locale, whatever locale the program set: a radix character
+/// a program's `setlocale` chose (`,`) would cut a number short or read another. Linux's and
+/// Apple's C libraries read it with `strtod_l` over a locale made once for the process; bionic's
+/// only radix is the C locale's, so on Android its `strtod` is that reader. Another Unix reads
+/// with its `strtod`, under the program's locale. `None` where the C locale cannot be made.
+///
+/// # Safety
+/// `text` is a NUL-terminated string, and `end` null or a place the reader writes where it
+/// stopped.
+#[cfg(feature = "advanced")]
+pub(crate) unsafe fn strtod_c(text: *const c_char, end: *mut *mut c_char) -> Option<f64> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    {
+        let locale = c_locale()?;
+        // SAFETY: the caller's, and `locale` is a locale the process keeps for its life.
+        Some(unsafe { strtod_l(text, end, locale) })
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        // SAFETY: the caller's.
+        Some(unsafe { libc::strtod(text, end) })
+    }
+}
+
+#[cfg(all(
+    feature = "advanced",
+    any(target_os = "linux", target_vendor = "apple")
+))]
+extern "C" {
+    fn strtod_l(text: *const c_char, end: *mut *mut c_char, locale: libc::locale_t) -> f64;
+}
+
+/// The C locale's numeric category, made once for the process and kept: `None` while the C
+/// library cannot make it (it has no memory).
+#[cfg(all(
+    feature = "advanced",
+    any(target_os = "linux", target_vendor = "apple")
+))]
+fn c_locale() -> Option<libc::locale_t> {
+    use core::sync::atomic::{AtomicPtr, Ordering};
+    static C_LOCALE: AtomicPtr<c_void> = AtomicPtr::new(core::ptr::null_mut());
+    let held = C_LOCALE.load(Ordering::Acquire);
+    if !held.is_null() {
+        return Some(held);
+    }
+    // SAFETY: "C" names the locale every C library has, and a null base makes every other
+    // category the C locale's too.
+    let made =
+        unsafe { libc::newlocale(libc::LC_NUMERIC_MASK, c"C".as_ptr(), core::ptr::null_mut()) };
+    if made.is_null() {
+        return None;
+    }
+    match C_LOCALE.compare_exchange(
+        core::ptr::null_mut(),
+        made,
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    ) {
+        Ok(_) => Some(made),
+        Err(first) => {
+            // Another thread made it first; its locale is the one kept.
+            // SAFETY: `made` is this call's own locale, which nothing else holds.
+            unsafe {
+                libc::freelocale(made);
+            }
+            Some(first)
+        }
+    }
+}
+
+/// Runs `read` with this thread's numeric locale one whose radix is `,`, and gives back what it
+/// returned: `None` where the host has no such locale installed. A test of a reader that must
+/// not follow the locale a program set.
+#[cfg(all(
+    test,
+    feature = "advanced",
+    any(target_os = "linux", target_vendor = "apple")
+))]
+pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> Option<R> {
+    let comma = [
+        c"de_DE.UTF-8",
+        c"de_DE.utf8",
+        c"fr_FR.UTF-8",
+        c"fr_FR.utf8",
+        c"nl_NL.UTF-8",
+        c"ru_RU.UTF-8",
+    ]
+    .into_iter()
+    .map(|name| {
+        // SAFETY: `name` is a NUL-terminated string and a null base takes the rest from C.
+        unsafe { libc::newlocale(libc::LC_NUMERIC_MASK, name.as_ptr(), core::ptr::null_mut()) }
+    })
+    .find(|locale| !locale.is_null())?;
+    // SAFETY: `comma` is a live locale; the thread's locale is set back before it is freed.
+    let before = unsafe { libc::uselocale(comma) };
+    // SAFETY: a NUL-terminated literal and no end.
+    let plain = unsafe { libc::strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
+    let read = read();
+    // SAFETY: `before` is the locale the thread had; `comma` is no longer in use.
+    unsafe {
+        libc::uselocale(before);
+        libc::freelocale(comma);
+    }
+    assert_eq!(
+        plain, 1.0,
+        "the comma locale is this thread's while the reader runs"
+    );
+    Some(read)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
