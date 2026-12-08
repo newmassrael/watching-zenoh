@@ -1001,7 +1001,7 @@ mod tests {
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
         assert_eq!(
-            lines[6],
+            lines[7],
             format!(
                 "  RUNS      {:<62} 0.0 (one git config read)s",
                 "wz.land-integrator"
@@ -1009,7 +1009,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 6 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 7 check(s) run on every push through .githooks/pre-push, \
              12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(
