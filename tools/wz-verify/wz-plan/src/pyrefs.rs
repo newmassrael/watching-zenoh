@@ -168,8 +168,7 @@ const PARSES: [&str; 4] = [
     "parse_intermixed_args",
     "parse_known_intermixed_args",
 ];
-const UNREAD_MODES: [&str; 11] = [
-    "sys.argv",
+const UNREAD_MODES: [&str; 10] = [
     "set_defaults",
     "fromfile_prefix_chars",
     "Namespace(",
@@ -181,6 +180,17 @@ const UNREAD_MODES: [&str; 11] = [
     "eval(",
     "exec(",
 ];
+/// `_UNREAD_MODE`: a word of [`UNREAD_MODES`] as a name of its own, not the end of a longer one.
+fn unread_mode_re() -> &'static Re {
+    static CELL: OnceLock<Re> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let alternatives: Vec<String> = UNREAD_MODES
+            .iter()
+            .map(|w| format!(r"(?<!\w){}", pyre::escape(w)))
+            .collect();
+        Re::new(&alternatives.join("|"), pyre::NONE)
+    })
+}
 /// What may stand in the word a script's name ends, backed over to find the word's start.
 const WORD_TAIL: &str = "_./${}-\"'";
 
@@ -1343,11 +1353,12 @@ fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
 /// None when it has no `store_true` option a call site alone decides, or when a parse is given a
 /// list [`argv_seams`] does not read.
 pub fn py_options(text: &str) -> Option<PyOptions> {
-    if UNREAD_MODES.iter().any(|w| text.contains(w)) {
+    if unread_mode_re().search(text).is_some() {
         return None;
     }
     let t = pyparse::parse(text).ok()?;
     argv_seams(&t)?;
+    let tests = argv_tests(&t)?;
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
@@ -1415,6 +1426,14 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         }
     }
     flags.retain(|_, d| !others.contains(d));
+    // A word a test of the whole command line holds is an option of its own, unless argparse has it.
+    for (_, words) in &tests {
+        for w in words {
+            if w.starts_with('-') && !valued.contains(w) {
+                flags.entry(w.clone()).or_insert_with(|| w.clone());
+            }
+        }
+    }
     if flags.is_empty() {
         None
     } else {
@@ -1422,14 +1441,353 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
     }
 }
 
+/// `_plain_sys`: whether the name `sys` is the module `sys`: imported once as itself at the top,
+/// bound nowhere else, and nothing imported of it (`from sys import argv` reads the command line
+/// by another name).
+fn plain_sys(t: &Tree) -> bool {
+    let walked = t.walk(t.root);
+    if walked.iter().any(
+        |&n| matches!(t.kind(n), K::ImportFrom { module: Some(m), level: 0, .. } if m == "sys"),
+    ) {
+        return false;
+    }
+    binding_counts(t).get("sys") == Some(&1)
+        && t.body().iter().any(|&s| match t.kind(s) {
+            K::Import(names) => names
+                .iter()
+                .any(|&a| matches!(t.kind(a), K::Alias { name, asname: None } if name == "sys")),
+            _ => false,
+        })
+}
+
+/// `_ends_test`: whether a statement surely ends the block it is in: a `return`, a `raise`, a
+/// `continue`, a `break`, or a call of `exit` of the module `sys` ([`plain_sys`]) as a statement.
+fn ends_test(t: &Tree) -> impl Fn(Id) -> bool + '_ {
+    let sys_bound = plain_sys(t);
+    move |stmt: Id| match t.kind(stmt) {
+        K::Return(_) | K::Raise { .. } | K::Continue | K::Break => true,
+        K::Expr(call) => {
+            sys_bound
+                && matches!(t.kind(*call), K::Call { func, .. } if matches!(
+                    t.kind(*func),
+                    K::Attribute { value, attr, .. } if attr == "exit" && t.name_id(*value) == Some("sys")
+                ))
+        }
+        _ => false,
+    }
+}
+
+/// `_argv_tests`: the tests a script makes of its whole command line, `sys.argv[1:] == [<word>,
+/// ...]` (`sys` the module, [`plain_sys`]), in walk order: each test and its words. None when it
+/// reads `sys.argv` any other way: then no call site's words decide what it runs.
+fn argv_tests(t: &Tree) -> Option<Vec<(Id, Vec<String>)>> {
+    let is_argv = |n: Id| matches!(t.kind(n), K::Attribute { value, attr, .. } if attr == "argv" && t.name_id(*value) == Some("sys"));
+    let mut tests: Vec<(Id, Vec<String>)> = Vec::new();
+    let mut seen: HashSet<Id> = HashSet::new();
+    let walked = t.walk(t.root);
+    for &node in &walked {
+        let K::Compare {
+            left,
+            ops,
+            comparators,
+        } = t.kind(node)
+        else {
+            continue;
+        };
+        if ops.len() != 1 || ops[0] != CmpOp::Eq {
+            continue;
+        }
+        let K::Subscript { value, slice, .. } = t.kind(*left) else {
+            continue;
+        };
+        let from_one = matches!(
+            t.kind(*slice),
+            K::Slice { lower: Some(lower), upper: None, step: None }
+                if matches!(t.kind(*lower), K::Constant(C::Int(Some(1))))
+        );
+        if !from_one || !is_argv(*value) {
+            continue;
+        }
+        let K::List { elts, .. } = t.kind(comparators[0]) else {
+            continue;
+        };
+        let words: Option<Vec<String>> = elts
+            .iter()
+            .map(|&e| t.const_str(e).map(str::to_string))
+            .collect();
+        let Some(words) = words else {
+            continue;
+        };
+        seen.insert(*value);
+        tests.push((node, words));
+    }
+    let argv: Vec<Id> = walked.into_iter().filter(|&n| is_argv(n)).collect();
+    if argv.iter().any(|n| !seen.contains(n)) || (!argv.is_empty() && !plain_sys(t)) {
+        return None;
+    }
+    Some(tests)
+}
+
+/// The lists of statements a node holds (the fields of `ast` whose items are statements).
+fn stmt_lists(t: &Tree, node: Id) -> Vec<&[Id]> {
+    match t.kind(node) {
+        K::Module { body }
+        | K::FunctionDef { body, .. }
+        | K::ClassDef { body, .. }
+        | K::With { body, .. }
+        | K::ExceptHandler { body, .. }
+        | K::MatchCase { body, .. } => vec![body.as_slice()],
+        K::For { body, orelse, .. }
+        | K::While { body, orelse, .. }
+        | K::If { body, orelse, .. } => {
+            vec![body.as_slice(), orelse.as_slice()]
+        }
+        K::Try {
+            body,
+            orelse,
+            finalbody,
+            ..
+        } => vec![body.as_slice(), orelse.as_slice(), finalbody.as_slice()],
+        _ => vec![],
+    }
+}
+
+/// A block as far as a run goes in it: up to and with the first statement `cuts` says ends it.
+fn block<'s>(stmts: &'s [Id], cuts: &dyn Fn(Id) -> bool) -> &'s [Id] {
+    match stmts.iter().position(|&s| cuts(s)) {
+        Some(i) => &stmts[..=i],
+        None => stmts,
+    }
+}
+
+/// `ast.iter_child_nodes`, each list of statements cut by [`block`].
+fn run_children(t: &Tree, node: Id, cuts: &dyn Fn(Id) -> bool) -> Vec<Id> {
+    let mut dropped: HashSet<Id> = HashSet::new();
+    for list in stmt_lists(t, node) {
+        dropped.extend(&list[block(list, cuts).len()..]);
+    }
+    let mut children = t.children(node);
+    children.retain(|c| !dropped.contains(c));
+    children
+}
+
+/// `_TEMP_WITH`, `_TEMP_CALL`: the functions of `tempfile` that make a directory for the code and
+/// give its path: the value a `with` binds of the first, and what the second returns. The third
+/// positional argument of each, or a `dir` keyword, places the directory, perhaps in the tree.
+const TEMP_WITH: &str = "TemporaryDirectory";
+const TEMP_CALL: &str = "mkdtemp";
+
+/// `_TempPaths`: which expressions of a module are paths under a directory the code makes for
+/// itself with `tempfile` ([`TEMP_WITH`], [`TEMP_CALL`], given no place for it): what a `with` of
+/// the first binds, what the second returns, a name every binding of which in its scope
+/// ([`Flow::resolve`]) is one of these, a class of `pathlib` or `str` called on one alone, and one
+/// `/` a string that does not leave it (no leading "/", no ".." segment). A string joined onto
+/// such a path names a file of that directory and nothing of the tree. A module that can bind a
+/// name by a computed name has none, and so has one that binds `tempfile`, `pathlib`, a name it
+/// imports of them or `str` again.
+struct TempPaths<'a> {
+    t: &'a Tree,
+    flow: Flow<'a>,
+    dynamic: bool,
+    /// each name an import binds once to one of the two modules, or to a name of one
+    modules: HashMap<String, String>,
+    imported: HashMap<String, (String, String)>,
+    str_free: bool,
+    /// every binding of each name, by the scope that holds it
+    binds: HashMap<(Id, String), Vec<Id>>,
+    names: HashMap<(Id, String), bool>,
+}
+
+impl<'a> TempPaths<'a> {
+    fn new(t: &'a Tree) -> Self {
+        let walked = t.walk(t.root);
+        let bindings = binding_counts(t);
+        let once = |name: &str| bindings.get(name) == Some(&1);
+        let dynamic = walked.iter().any(|&n| dynamic(t, n));
+        let mut modules: HashMap<String, String> = HashMap::new();
+        let mut imported: HashMap<String, (String, String)> = HashMap::new();
+        for &node in &walked {
+            match t.kind(node) {
+                K::Import(names) => {
+                    for &a in names {
+                        if let K::Alias { name, asname } = t.kind(a) {
+                            let bound = asname.as_deref().unwrap_or(name);
+                            if (name == "tempfile" || name == "pathlib") && once(bound) {
+                                modules.insert(bound.to_string(), name.clone());
+                            }
+                        }
+                    }
+                }
+                K::ImportFrom {
+                    module: Some(m),
+                    names,
+                    level: 0,
+                } if m == "tempfile" || m == "pathlib" => {
+                    for &a in names {
+                        if let K::Alias { name, asname } = t.kind(a) {
+                            let bound = asname.as_deref().unwrap_or(name);
+                            if once(bound) {
+                                imported.insert(bound.to_string(), (m.clone(), name.clone()));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let flow = Flow::new(t);
+        let mut binds: HashMap<(Id, String), Vec<Id>> = HashMap::new();
+        for &node in &walked {
+            if node == t.root {
+                continue;
+            }
+            for name in bound_names(t, node) {
+                let scope = flow.resolve(node, &name);
+                binds.entry((scope, name)).or_default().push(node);
+            }
+        }
+        TempPaths {
+            t,
+            flow,
+            dynamic,
+            modules,
+            imported,
+            str_free: !bindings.contains_key("str"),
+            binds,
+            names: HashMap::new(),
+        }
+    }
+
+    /// Whether `f` is a function of `names` of `module`, read off it or imported from it.
+    fn of(&self, f: Id, module: &str, names: &[&str]) -> bool {
+        match self.t.kind(f) {
+            K::Attribute { value, attr, .. } => match self.t.name_id(*value) {
+                Some(v) => {
+                    self.modules.get(v).is_some_and(|m| m == module)
+                        && names.contains(&attr.as_str())
+                }
+                None => false,
+            },
+            K::Name { id, .. } => self
+                .imported
+                .get(id)
+                .is_some_and(|(m, n)| m == module && names.contains(&n.as_str())),
+            _ => false,
+        }
+    }
+
+    /// Whether `e` calls `function` of `tempfile` with no place for the directory.
+    fn made(&self, e: Id, function: &str) -> bool {
+        let t = self.t;
+        let K::Call {
+            func,
+            args,
+            keywords,
+        } = t.kind(e)
+        else {
+            return false;
+        };
+        self.of(*func, "tempfile", &[function])
+            && args.len() < 3
+            && !args.iter().any(|&a| matches!(t.kind(a), K::Starred { .. }))
+            && keywords.iter().all(|&k| {
+                matches!(t.kind(k), K::Keyword { arg: Some(a), .. } if !a.is_empty() && a != "dir")
+            })
+    }
+
+    /// Whether `e` is a path under a directory the code made (the type's rule).
+    fn path(&mut self, e: Id) -> bool {
+        if self.dynamic {
+            return false;
+        }
+        let t = self.t;
+        match t.kind(e) {
+            K::Name { id, ctx } => *ctx == Ctx::Load && self.name(e, id),
+            K::Call {
+                func,
+                args,
+                keywords,
+            } => {
+                if self.made(e, TEMP_CALL) {
+                    return true;
+                }
+                let wraps = self.of(*func, "pathlib", &PATH_CLASSES)
+                    || (t.name_id(*func) == Some("str") && self.str_free);
+                wraps
+                    && args.len() == 1
+                    && keywords.is_empty()
+                    && !matches!(t.kind(args[0]), K::Starred { .. })
+                    && self.path(args[0])
+            }
+            K::BinOp {
+                left,
+                op: BinOpKind::Div,
+                right,
+            } => match t.const_str(*right) {
+                Some(r) => {
+                    !r.starts_with('/') && !r.split('/').any(|s| s == "..") && self.path(*left)
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn name(&mut self, e: Id, id: &str) -> bool {
+        let key = (self.flow.resolve(e, id), id.to_string());
+        if let Some(&known) = self.names.get(&key) {
+            return known;
+        }
+        // A name bound through itself is none while it is read: the answer can only narrow.
+        self.names.insert(key.clone(), false);
+        let binds = self.binds.get(&key).cloned().unwrap_or_default();
+        let got = !binds.is_empty() && binds.iter().all(|&b| self.binds_path(b));
+        self.names.insert(key, got);
+        got
+    }
+
+    /// Whether a binding of a name binds it to such a path: a `with`'s target, or the one target
+    /// of an assignment of one.
+    fn binds_path(&mut self, node: Id) -> bool {
+        let t = self.t;
+        if !matches!(t.kind(node), K::Name { .. }) {
+            return false;
+        }
+        let Some(&p) = self.flow.parents.get(&node) else {
+            return false;
+        };
+        match t.kind(p) {
+            K::WithItem { context, vars } => *vars == Some(node) && self.made(*context, TEMP_WITH),
+            K::Assign { targets, value } => {
+                targets.len() == 1 && targets[0] == node && self.path(*value)
+            }
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                simple: true,
+                ..
+            } => *target == node && self.path(*value),
+            _ => false,
+        }
+    }
+}
+
 /// `_py_reached`: the nodes a run reaches when its command line holds the `store_true` options
-/// whose dests are `given`; a call that hands a parse a list made elsewhere ([`argv_seams`])
-/// gives every dest where it is reached. None when no body is left out.
+/// whose dests are `given`: never the body of a test of an option not given, nor of a test of the
+/// whole command line ([`argv_tests`]) that holds an option not given, nor a statement of a block
+/// after one that surely ends it ([`ends_test`]) or after a test of an option given, in a run
+/// alone, whose body surely ends it; a function only where a reached node names it or a decorator
+/// other than a standard wrapper may keep it; a call that hands a parse a list made elsewhere
+/// ([`argv_seams`]) gives every dest where it is reached. None, the whole text, when a reached
+/// node can reach a definition by a computed name.
 fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Vec<Id>> {
     let mut dests: BTreeSet<String> = opts.flags.values().cloned().collect();
     let mut parsed: BTreeSet<String> = BTreeSet::new();
     let mut declared: HashSet<Id> = HashSet::new();
     let handed = argv_seams(t).unwrap_or_default();
+    // A test of the whole command line: its words are spelled to be compared, not passed to a
+    // run of the script.
+    let whole: HashMap<Id, Vec<String>> = argv_tests(t).unwrap_or_default().into_iter().collect();
     for node in t.walk(t.root) {
         match t.kind(node) {
             K::Assign { targets, value } => {
@@ -1458,6 +1816,11 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             {
                 declared.extend(args.iter().copied());
             }
+            K::Compare { comparators, .. } if whole.contains_key(&node) => {
+                if let K::List { elts, .. } = t.kind(comparators[0]) {
+                    declared.extend(elts.iter().copied());
+                }
+            }
             _ => {}
         }
     }
@@ -1467,6 +1830,8 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             defs.insert(name.to_string(), s);
         }
     }
+    let ends = ends_test(t);
+    let wrapper = wrapper_test(t);
     let consts = module_constants(t);
     // A constant's string is bound once at the top and spelled where its name is read: in
     // `add_argument` it declares an option, anywhere else it may run the script with it.
@@ -1487,17 +1852,68 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         .collect();
     let mut on: BTreeSet<String> = given.clone();
     // An inert value's strings are read where its name is ([`inert_bindings`]), as an
-    // importer's are; unless a reached node can name it by a computed name.
-    let mut values = inert_bindings(t);
-    let mut deferred: HashSet<Id> = values.values().flatten().copied().collect();
+    // importer's are.
+    let values = inert_bindings(t);
+    let deferred: HashSet<Id> = values.values().flatten().copied().collect();
+    // A test of an option of the run's (`if args.x:`): the option.
+    let option_test = |test: Id| -> Option<&String> {
+        match t.kind(test) {
+            K::Attribute { value, attr, .. }
+                if t.name_id(*value).is_some_and(|v| parsed.contains(v))
+                    && dests.contains(attr) =>
+            {
+                Some(attr)
+            }
+            _ => None,
+        }
+    };
     // While no reached code runs the script again with other options, the run is this one
     // alone: an option it is given holds, so the `else` of a test of it is not reached.
     let mut alone = true;
     loop {
+        // A run goes no further in a block than a statement that surely ends it, or a test of an
+        // option it is given, alone, whose body surely ends it (`if args.selftest: return`).
+        let cuts = |s: Id| -> bool {
+            if ends(s) {
+                return true;
+            }
+            match t.kind(s) {
+                K::If { test, body, .. } => {
+                    alone
+                        && option_test(*test).is_some_and(|o| given.contains(o))
+                        && body.last().is_some_and(|&b| ends(b))
+                }
+                _ => false,
+            }
+        };
         let mut roots: Vec<Id> = Vec::new();
-        for &stmt in t.body() {
+        let mut named: HashSet<String> = HashSet::new();
+        let enter = |d: Id, roots: &mut Vec<Id>, named: &mut HashSet<String>| {
+            if let Some(name) = def_name(t, d) {
+                named.insert(name.to_string());
+            }
+            match t.kind(d) {
+                K::ClassDef { body, .. } => roots.extend(body.iter().filter(|&&s| is_def(t, s))),
+                K::FunctionDef { body, .. } => roots.extend(block(body, &cuts)),
+                _ => {}
+            }
+        };
+        for &stmt in block(t.body(), &cuts) {
             match t.kind(stmt) {
-                K::ClassDef { .. } | K::FunctionDef { .. } => definition_roots(t, stmt, &mut roots),
+                K::ClassDef { body, .. } => {
+                    definition_roots(t, stmt, &mut roots);
+                    let own: Vec<Id> = body.iter().copied().filter(|&s| !is_def(t, s)).collect();
+                    roots.extend(block(&own, &cuts));
+                }
+                K::FunctionDef {
+                    name, decorators, ..
+                } => {
+                    definition_roots(t, stmt, &mut roots);
+                    // A decorator other than a standard wrapper may keep the function.
+                    if !decorators.iter().all(|&d| wrapper(d)) && !named.contains(name) {
+                        enter(stmt, &mut roots, &mut named);
+                    }
+                }
                 K::AnnAssign { annotation, .. } if deferred.contains(&stmt) => {
                     roots.push(*annotation)
                 }
@@ -1506,11 +1922,9 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             }
         }
         let mut out = Vec::new();
-        let mut named: HashSet<String> = HashSet::new();
         let mut valued: HashSet<String> = HashSet::new();
         let mut computed = false;
         let mut more: BTreeSet<String> = BTreeSet::new();
-        let mut left_out = false;
         while let Some(node) = roots.pop() {
             out.push(node);
             computed = computed || dynamic(t, node);
@@ -1527,37 +1941,40 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                     }
                 }
             }
-            if let K::If { test, body, orelse } = t.kind(node) {
-                if let K::Attribute { value, attr, .. } = t.kind(*test) {
-                    if t.name_id(*value).is_some_and(|v| parsed.contains(v)) && dests.contains(attr)
-                    {
-                        if !on.contains(attr) {
-                            roots.push(*test);
-                            roots.extend(orelse);
-                            left_out = true;
-                            continue;
-                        }
-                        if alone && given.contains(attr) {
-                            roots.push(*test);
-                            roots.extend(body);
-                            left_out = left_out || !orelse.is_empty();
-                            continue;
-                        }
-                    }
+            if let K::If { test, orelse, .. } = t.kind(node) {
+                if option_test(*test).is_some_and(|o| !on.contains(o)) {
+                    roots.push(*test);
+                    roots.extend(block(orelse, &cuts));
+                    continue;
+                }
+                let lacks = whole.get(test).is_some_and(|words| {
+                    words
+                        .iter()
+                        .any(|w| opts.flags.get(w).is_some_and(|d| !on.contains(d)))
+                });
+                if lacks {
+                    // The command line is not these words when one of them is an option it lacks.
+                    roots.push(*test);
+                    roots.extend(block(orelse, &cuts));
+                    continue;
                 }
             }
             if handed.contains(&node) {
                 // The run parses a list made elsewhere: any option may hold from here on.
                 more.extend(opts.flags.values().cloned());
             }
+            if let K::If { test, body, .. } = t.kind(node) {
+                if alone && option_test(*test).is_some_and(|o| given.contains(o)) {
+                    roots.push(*test);
+                    roots.extend(block(body, &cuts));
+                    continue;
+                }
+            }
             if let Some(n) = t
                 .name_id(node)
                 .filter(|n| defs.contains_key(*n) && !named.contains(*n))
             {
-                named.insert(n.to_string());
-                if let K::FunctionDef { body, .. } | K::ClassDef { body, .. } = t.kind(defs[n]) {
-                    roots.extend(body);
-                }
+                enter(defs[n], &mut roots, &mut named);
             } else if let Some(s) = match t.kind(node) {
                 K::Name { id, ctx: Ctx::Load } if !declared.contains(&node) => {
                     consts.get(id).map(String::as_str)
@@ -1573,22 +1990,18 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                         .map(|(_, d)| d.clone()),
                 );
             }
-            roots.extend(t.children(node));
+            roots.extend(run_children(t, node, &cuts));
         }
-        if computed && !deferred.is_empty() {
-            deferred.clear();
-            values.clear();
-            continue;
+        if computed {
+            return None;
         }
-        left_out =
-            left_out || (!deferred.is_empty() && values.keys().any(|name| !valued.contains(name)));
         if alone && !more.is_empty() {
             alone = false;
             on.extend(more);
             continue;
         }
         if more.is_subset(&on) {
-            return if left_out { Some(out) } else { None };
+            return Some(out);
         }
         on.extend(more);
     }
@@ -1627,7 +2040,20 @@ pub fn python_refs(
             _ => None,
         })
         .collect();
+    // The `/` whose right operand each string is, for [`TempPaths`].
+    let joined: HashMap<Id, Id> = walked
+        .iter()
+        .filter_map(|&n| match t.kind(n) {
+            K::BinOp {
+                op: BinOpKind::Div,
+                right,
+                ..
+            } => Some((*right, n)),
+            _ => None,
+        })
+        .collect();
     let nodes = reached.unwrap_or(walked);
+    let mut temps: Option<TempPaths> = None;
     let mut consumed: HashSet<Id> = HashSet::new();
     let mut imports: Vec<String> = Vec::new();
     let mut found: Vec<(String, bool)> = Vec::new();
@@ -1712,11 +2138,17 @@ pub fn python_refs(
                 ..
             } if !consumed.contains(&node) => {
                 let segs = div_segments(&t, node, &mut consumed);
-                if !segs.is_empty() {
+                // A path joined onto a directory the code made for itself names nothing of the tree.
+                if !segs.is_empty() && !temps.get_or_insert_with(|| TempPaths::new(&t)).path(node) {
                     found.push((segs.join("/"), line_runs(&t, node, &lines)));
                 }
             }
             K::Constant(C::Str(value)) if !bare.contains(&node) => {
+                if let Some(&j) = joined.get(&node) {
+                    if temps.get_or_insert_with(|| TempPaths::new(&t)).path(j) {
+                        continue;
+                    }
+                }
                 let runs = line_runs(&t, node, &lines);
                 for m in path_re().finditer(value) {
                     if !escaped(value, m.start(), false) {
@@ -2315,6 +2747,52 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(
                 (py_options(&text).is_some(), reads),
+                (case["options"].as_bool().unwrap(), words(&case["reads"])),
+                "{name}"
+            );
+        }
+    }
+
+    /// The table `lane_digest.py`'s selftest reads too, so the two readers give one answer.
+    const RUN_REACH: &str = include_str!("../../../../scripts/lib/lane_digest_run_reach.json");
+
+    #[test]
+    fn pyrefs_run_reach_reads_as_the_python_reader_does() {
+        let doc: serde_json::Value = serde_json::from_str(RUN_REACH).unwrap();
+        let cases = doc["cases"].as_array().unwrap();
+        let words = |v: &serde_json::Value| -> BTreeSet<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_str().unwrap().to_string())
+                .collect()
+        };
+        // Red if a run reaches the code after a statement that surely ends its block, a branch of
+        // a test of the whole command line whose words it is not given, or a function it never
+        // names; if a path joined onto a directory the code made with tempfile names a path of
+        // the tree; or if a case that may run anything is narrowed.
+        assert!(cases.len() >= 10, "the table lost its cases");
+        let answers: BTreeSet<bool> = cases
+            .iter()
+            .map(|c| c["options"].as_bool().unwrap())
+            .collect();
+        assert_eq!(
+            answers,
+            BTreeSet::from([false, true]),
+            "the table lost a kind of answer"
+        );
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            let text = case["text"].as_str().unwrap();
+            let given = (!case["given"].is_null()).then(|| words(&case["given"]));
+            let reads: BTreeSet<String> = python_refs(text, given.as_ref(), None)
+                .unwrap()
+                .found
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            assert_eq!(
+                (py_options(text).is_some(), reads),
                 (case["options"].as_bool().unwrap(), words(&case["reads"])),
                 "{name}"
             );
