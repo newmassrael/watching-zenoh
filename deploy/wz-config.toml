@@ -6223,15 +6223,16 @@ storage = "quota"
 scope = "message"
 binding_heap = "open"
 binding_fixed = "none"
-read = "build"
+read = "snapshot"
 wire = "none"
 help = '''
 The most bytes the storage of one message's serialized values takes under the
-build's quota (`Quota::of_build`): a value written there by `serialize_into` whose
-encoding would pass what is left is refused whole, before a byte of it is
-written, and counted. 0 states no quota, so every write fits, as in upstream's
-codec, whose `z_serialize` fails on no value; every preset states none. A build
-that serializes values a peer or the program does not bound states one.
+quota its session's limits state (`Quota::held_to`): a value written there by
+`serialize_into` whose encoding would pass what is left is refused whole, before
+a byte of it is written, and counted. 0 states no quota, so every write fits, as
+in upstream's codec, whose `z_serialize` fails on no value; every preset states
+none. A build that serializes values a peer or the program does not bound states
+one.
 '''
 
 [limit.upstream]
