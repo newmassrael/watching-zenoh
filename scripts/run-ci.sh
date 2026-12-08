@@ -14579,9 +14579,11 @@ layer_c1nh_no_heap_after_open() {
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
+    wz_test_args wz-capi-pico no_heap_after_open \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
-        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+        -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
         env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
