@@ -924,7 +924,7 @@ pub fn classify(tree: &Tree, sibling: Sibling<'_>) -> Vec<Table> {
     let closure = selftest_closure(tree);
     let mut out = Vec::new();
     for (name, node) in &assigns {
-        let tokens: Vec<String> = string_texts(tree, assign_value(tree, *node), sibling)
+        let tokens: Vec<Token> = string_texts(tree, assign_value(tree, *node), sibling)
             .iter()
             .map(String::as_str)
             .flat_map(claimed_tokens)
@@ -1227,14 +1227,18 @@ pub struct Survey {
 /// The tables of the gate at `path` and the sibling keys its claims may name, read by the reader
 /// of its language: a script under [`GATES`] as Python, a port under [`PORTS`] by the grammar.
 /// None for any other file, and for one its reader cannot read.
-fn gate_tables(corpus: &Corpus, path: &str) -> Option<(BTreeSet<String>, Vec<Table>)> {
+fn gate_tables(
+    corpus: &Corpus,
+    path: &str,
+    sibling: Sibling<'_>,
+) -> Option<(BTreeSet<String>, Vec<Table>)> {
     let under = |dir: &str, ext: &str| {
         path.strip_prefix(dir)
             .is_some_and(|rest| rest.starts_with('/') && path.ends_with(ext))
     };
     if under(GATES, ".py") {
         let tree = pyparse::parse(corpus.text(path).ok()??).ok()?;
-        Some((sibling_keys(&tree), classify(&tree)))
+        Some((sibling_keys(&tree), classify(&tree, sibling)))
     } else if under(PORTS, ".rs") {
         let file = corpus.file(path)?.tables().ok()?;
         Some((rust_sibling_keys(file), classify_rust(file)))
@@ -1256,7 +1260,7 @@ pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
         module_strings(&tree).remove(name)
     };
     for path in corpus.entries().keys() {
-        let Some((siblings, classified)) = gate_tables(corpus, path) else {
+        let Some((siblings, classified)) = gate_tables(corpus, path, &sibling) else {
             continue;
         };
         for (_name, kind, tokens) in classified {
@@ -1693,7 +1697,10 @@ fn tokens_repr(source: &str, key: &str, sibling: Sibling<'_>) -> String {
             .find(|(name, ..)| name == key)
     });
     match found {
-        Some((_, kind, tokens)) => format!("({}, {})", py_str(kind), py_str_list(&tokens)),
+        Some((_, kind, tokens)) => {
+            let texts: Vec<String> = tokens.into_iter().map(|token| token.text).collect();
+            format!("({}, {})", py_str(kind), py_str_list(&texts))
+        }
         None => "None".to_string(),
     }
 }

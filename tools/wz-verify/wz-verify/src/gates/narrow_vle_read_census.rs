@@ -199,9 +199,9 @@ pub const ADJUDICATED: &[(&str, &str, &str)] = &[
         "the Query value's slice count, the sibling of `msg_put.rs`'s above: `ValueType`'s reader hands its payload to `Zenoh080Sliced::<u32>`, whose count is `Zenoh080Bounded::<u32>`, so a varint past u32 is `DidntRead` upstream too.",
     ),
     (
-        "out/wz-codecs/query_value_zbuf.rs::read_with::",
+        "out/wz-codecs/query_value_zbuf.rs::read::",
         "REFUSE",
-        "the same field as `read_into` above, read where a chain hook drives the decode.",
+        "the same field as `read_into` above, in the one body every read of the view runs: `read_with` hands its hook's read to it (SCE ADR 0195).",
     ),
     // The extension admission's readers (`ext_admit.rs`): each reads a field of a
     // declared extension's body to judge that the body holds it, as upstream's codec reads it.

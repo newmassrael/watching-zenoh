@@ -54,7 +54,7 @@ pub const READS: Reads = Reads {
 
 const BUILDER_FILE: &str = "crates/wz-session-core/src/interest_build.rs";
 const ROUTER_PLANE_BUILDER: &str = "build_interest_propagated";
-const ROUTER_FACE_ID_FILE: &str = "crates/wz-runtime-tokio/src/accept_loop.rs";
+const ROUTER_FACE_ID_FILE: &str = "crates/wz-router-core/src/face.rs";
 
 static BUILDER_DEF: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^pub fn (build_interest_\w+)\s*\(", pyre::NONE));
