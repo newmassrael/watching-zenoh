@@ -4617,6 +4617,14 @@
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273" = "wz-runtime-tokio|hook|zenoh_config_runtime_tests::|"
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 zenoh-config" = ""
 
+# A group member's session with no unicast session: its link halves keep no batch their link
+# refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
+# session's. The filter is EMPTY: the leg is the build of that form, every test it compiles.
+"wz-session-core:*:4ed7e32d" = "wz-session-core|hook||"
+"wz-session-core:*:4ed7e32d codec-response-final" = ""
+"wz-session-core:*:4ed7e32d declare-subscriber" = ""
+"wz-session-core:*:4ed7e32d session-multicast" = ""
+
 # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
 # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
 # other tests build, so the filter is EMPTY. `declare-subscriber` is what the pooled interest and
