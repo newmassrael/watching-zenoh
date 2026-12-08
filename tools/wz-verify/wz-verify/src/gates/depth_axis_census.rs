@@ -33,10 +33,18 @@ use wz_corpus::py;
 use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::atom_test_graph;
 use crate::gates::upstream_citation_anchor_gate::{resolved_spans, UPSTREAM_ROOTS};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The SSOT the inventory grades are read from.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -399,6 +407,10 @@ impl Gate for DepthAxisCensus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The lane runs the script with no argument.

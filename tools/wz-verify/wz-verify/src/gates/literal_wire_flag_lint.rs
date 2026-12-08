@@ -32,7 +32,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates", "runtime"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// A hex literal OR-ed into a header byte, in either order (the script's verbose pattern,
 /// written on one line).
@@ -140,6 +148,10 @@ impl Gate for LiteralWireFlagLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -37,8 +37,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 pub const RUN_CI: &str = "scripts/run-ci.sh";
 
@@ -832,6 +840,10 @@ impl Gate for RunciLegLedgerGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

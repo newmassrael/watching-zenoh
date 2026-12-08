@@ -31,9 +31,27 @@ use wz_corpus::py::{decode_replace, strip, strip_chars, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/link.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// wz's link module, whose two functions and doc table this grades.
 const WZ_LINK: &str = "crates/wz-session-core/src/link.rs";
@@ -1106,6 +1124,10 @@ impl Gate for UpstreamLinkAxis {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

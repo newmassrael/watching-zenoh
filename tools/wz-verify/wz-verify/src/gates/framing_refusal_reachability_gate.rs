@@ -41,8 +41,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-runtime-tokio/src/lib.rs"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const SUBJECT: &str = "crates/wz-runtime-tokio/src/lib.rs";
 const FUNCTION: &str = "poll_framed";
@@ -402,6 +410,10 @@ impl Gate for FramingRefusalReachabilityGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

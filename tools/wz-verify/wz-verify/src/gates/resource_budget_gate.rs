@@ -39,8 +39,28 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py::{self, py_repr, py_repr_str, J};
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::stack_frame_gate::{committed_peaks, declared_stack, IMAGES};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "deploy/mcu-freertos-demo/src/main.rs",
+        "deploy/mcu-freertos-demo/src/two_session/main.rs",
+        "deploy/resource_budget.json",
+        "deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_batching.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_fixed.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_get.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_heap.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_fixed.conf",
+        "scripts/lib/stack_frame_gate.py",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const TABLE: &str = "deploy/resource_budget.json";
 const STACK_SCRIPT: &str = "scripts/lib/stack_frame_gate.py";
@@ -1012,6 +1032,10 @@ impl Gate for ResourceBudget {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

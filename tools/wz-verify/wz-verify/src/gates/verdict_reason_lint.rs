@@ -31,7 +31,15 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates"],
+    env: &[],
+    outside: &[],
+};
 
 /// The declaration the population is read out of.
 pub const ENUM_FILE: &str = "crates/wz-capture/src/report.rs";
@@ -350,6 +358,10 @@ impl Gate for VerdictReasonLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument.

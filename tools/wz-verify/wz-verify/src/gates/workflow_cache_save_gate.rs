@@ -45,7 +45,15 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const KCONFIG_ACTION: &str = "./.github/actions/kconfig-interpreter";
 const KCONFIG_ACTION_FILE: &str = ".github/actions/kconfig-interpreter/action.yml";
@@ -915,6 +923,10 @@ impl Gate for WorkflowCacheSave {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

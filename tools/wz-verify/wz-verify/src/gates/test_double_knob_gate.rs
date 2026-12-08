@@ -36,8 +36,16 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// One test scope: `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) before a `mod <name> {`.
 static TEST_MOD_RE: LazyLock<Re> = LazyLock::new(|| {
@@ -661,6 +669,10 @@ impl Gate for TestDoubleKnob {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -33,9 +33,17 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::analysis_surface_parity::{capi_symbols, cli_flags, CAPI, CLI, NO_REACH_PATH};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const NAME: &str = "analysis-surface-config-free";
 const KEYS_CONST: &str = "HONOURED_CONFIG_KEYS";
@@ -799,6 +807,10 @@ impl Gate for AnalysisSurfaceConfigFree {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

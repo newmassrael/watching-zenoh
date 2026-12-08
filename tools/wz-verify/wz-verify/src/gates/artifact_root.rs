@@ -25,8 +25,16 @@ use std::collections::BTreeMap;
 use wz_corpus::py::normpath;
 use wz_corpus::trace::LOCATION;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// The variable the rule reads.
 const ENV: &str = "WZ_ARTIFACT_ROOT";
@@ -183,6 +191,10 @@ impl Gate for ArtifactRoot {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The leg `run-ci.sh` runs.

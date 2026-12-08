@@ -29,7 +29,15 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".githooks/pre-commit"],
+    env: &[],
+    outside: &[],
+};
 
 const HOOK: &str = ".githooks/pre-commit";
 const SURFACES: [&str; 4] = ["index-paths", "index-content", "worktree", "not-a-file"];
@@ -398,6 +406,10 @@ impl Gate for HookGradedSurface {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

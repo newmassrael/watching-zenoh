@@ -53,8 +53,19 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
 use wz_corpus::{Corpus, Read, Tracer};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the bash that sources the build-evidence helper",
+        "the location of the tree",
+    ],
+};
 
 pub const HELPER: &str = "scripts/lib/build-evidence.sh";
 
@@ -775,6 +786,10 @@ impl Gate for BuildEvidenceLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

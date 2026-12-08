@@ -37,8 +37,26 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/serde_codec.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The wz side. One file: the codec is a single module by construction.
 pub const WZ_REL: &str = "crates/wz-session-core/src/serde_codec.rs";
@@ -681,6 +699,10 @@ impl Gate for SerdeFormatSurface {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -36,7 +36,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pytok, strip, Literals};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const WRAPPER: &str = "scripts/qemu-arm.sh";
 const SUFFIXES: [&str; 6] = [".sh", ".py", ".rs", ".toml", ".yml", ".yaml"];
@@ -345,6 +353,10 @@ impl Gate for QemuGuestClock {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

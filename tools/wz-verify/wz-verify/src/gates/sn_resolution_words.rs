@@ -43,9 +43,24 @@ use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::{checkout_at_pin, pathlib_str, pinned, UPSTREAM};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The router pin this mapping was derived at.
 pub const PIN: &str = "1.10.2";
@@ -956,6 +971,10 @@ impl Gate for SnResolutionWords {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

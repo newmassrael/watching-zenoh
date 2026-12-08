@@ -31,8 +31,16 @@ use serde_json::Value;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 fn re(pattern: &str, flags: pyre::Flags) -> Re {
     Re::new(pattern, flags)
@@ -779,6 +787,10 @@ impl Gate for ProseBuildClosureGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

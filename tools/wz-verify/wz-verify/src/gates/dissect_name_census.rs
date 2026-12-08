@@ -36,8 +36,21 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/dissect.rs",
+        "crates/wz-session-core/src/dissect_schema.rs",
+        "crates/wz-session-core/src/ext_name.rs",
+        "out/wz-codecs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
 const SCHEMA: &str = "crates/wz-session-core/src/dissect_schema.rs";
@@ -985,6 +998,10 @@ impl Gate for DissectNameCensus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

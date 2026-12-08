@@ -32,8 +32,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::ast::{BinOpKind, CmpOp, Id, Tree, C, K};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// A minimum: a population under it has stopped being graded.
 ///
@@ -472,6 +480,10 @@ impl Gate for RootRelativeExclusion {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

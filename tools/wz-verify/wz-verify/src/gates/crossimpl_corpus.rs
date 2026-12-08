@@ -38,9 +38,17 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const LIB_RS: &str = "crates/wz-integration-tests/src/lib.rs";
@@ -1538,6 +1546,10 @@ impl Gate for CrossimplCorpus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script has no `--check`: with no argument it scans the corpus and prints nothing.

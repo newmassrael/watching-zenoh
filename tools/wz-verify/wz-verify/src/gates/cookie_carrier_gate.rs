@@ -32,9 +32,28 @@ use wz_corpus::py::{decode_replace, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/accept_cookie.rs",
+        "crates/wz-session-core/src/accept_state.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 const LABEL: &str = "cookie-carrier";
 
@@ -379,6 +398,10 @@ impl Gate for CookieCarrier {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

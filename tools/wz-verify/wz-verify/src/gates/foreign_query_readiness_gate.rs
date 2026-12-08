@@ -35,9 +35,17 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::fnmatch;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const DECLARER_BINS: [&str; 2] = ["z_queryable", "z_storage"];
 const QUERIER_BINS: [&str; 2] = ["z_get", "z_querier"];
@@ -410,6 +418,10 @@ impl Gate for ForeignQueryReadiness {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

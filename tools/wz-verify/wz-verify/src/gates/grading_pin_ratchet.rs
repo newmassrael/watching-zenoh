@@ -34,10 +34,18 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["docs/.atomic/workspace.atomic.json"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 const STALE_VERSION: &str = "1.5.0";
@@ -239,6 +247,10 @@ impl Gate for GradingPinRatchet {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

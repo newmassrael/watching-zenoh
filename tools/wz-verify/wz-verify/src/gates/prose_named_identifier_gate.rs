@@ -48,8 +48,16 @@ use wz_corpus::py::{basename, lstrip, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{pyparse, pytok, Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 static CODE_SPAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]{1,160})`", pyre::NONE));
 static CONST: LazyLock<Re> =
@@ -1113,6 +1121,10 @@ impl Gate for ProseNamedIdentifier {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

@@ -52,10 +52,18 @@ use wz_corpus::py::{self, py_repr_str};
 use wz_corpus::pyre::{self, Re, NONE};
 use wz_corpus::{Corpus, SourceFile};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::crossimpl_corpus::unescape_rust_string;
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::silent_skip_gate::{fn_table, innermost, match_close, FnItem};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the checkout of vendor/zenoh-pico"],
+};
 
 const BASE_WAIT: &str = "wait_for_substring";
 /// A placeholder prints one token this long, at most.
@@ -2559,6 +2567,10 @@ impl Gate for BarrierNeedleGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

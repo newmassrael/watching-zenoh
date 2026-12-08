@@ -30,7 +30,15 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Origin, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The script's docstring, which it prints for an argv it does not take.
 pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
@@ -306,6 +314,10 @@ impl Gate for WindowsLongpaths {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

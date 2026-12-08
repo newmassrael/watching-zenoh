@@ -35,8 +35,20 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// `bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 30`
 static MARGIN: LazyLock<Re> =
@@ -248,6 +260,10 @@ impl Gate for JobBudgetBinding {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

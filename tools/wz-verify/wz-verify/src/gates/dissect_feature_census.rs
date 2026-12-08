@@ -35,8 +35,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wz_corpus::py::J;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CODECS_PACKAGE: &str = "wz-codecs";
 const SESSION_PACKAGE: &str = "wz-session-core";
@@ -262,6 +270,10 @@ impl Gate for DissectFeatureCensus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

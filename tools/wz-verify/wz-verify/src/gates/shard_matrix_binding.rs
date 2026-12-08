@@ -33,8 +33,20 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 
-use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const MATRIX_REF: &str = "${{ matrix.shard }}";
 
@@ -322,6 +334,10 @@ impl Gate for ShardMatrixBinding {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

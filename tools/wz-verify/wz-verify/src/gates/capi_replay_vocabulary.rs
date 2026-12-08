@@ -37,7 +37,20 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-replay/include/wz_replay.h",
+        "crates/wz-capi-replay/src/lib.rs",
+        "crates/wz-replay/src",
+        "crates/wz-workload/src",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const UPSTREAM: &str = "crates/wz-replay/src";
 const ABI: &str = "crates/wz-capi-replay/src/lib.rs";
@@ -340,6 +353,10 @@ impl Gate for CapiReplayVocabulary {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

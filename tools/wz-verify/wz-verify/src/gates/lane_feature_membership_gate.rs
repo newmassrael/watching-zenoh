@@ -38,9 +38,17 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::crossimpl_corpus::unescape_rust_string;
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::{feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -978,6 +986,10 @@ impl Gate for LaneFeatureMembershipGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

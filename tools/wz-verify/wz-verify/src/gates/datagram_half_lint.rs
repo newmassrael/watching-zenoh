@@ -25,8 +25,16 @@
 
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::solo_plane_page_lint::blank_noncode;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The crate where the defects landed: the consumer of both halves.
 const CRATE: &str = "crates/wz-analyze";
@@ -172,6 +180,10 @@ impl Gate for DatagramHalfLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

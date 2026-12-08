@@ -30,7 +30,23 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-analyze/src/lib.rs",
+        "crates/wz-capi-dissect/src/lib.rs",
+        "crates/wz-capi-dissect/src/tests/session_table.rs",
+        "crates/wz-capture/src/census_json.rs",
+        "crates/wz-capture/src/fields_json.rs",
+        "crates/wz-capture/src/report.rs",
+        "crates/wz-capture/src/session_table_json.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CAPI: &str = "crates/wz-capi-dissect/src/lib.rs";
 const CLI: &str = "crates/wz-analyze/src/lib.rs";
@@ -346,6 +362,10 @@ impl Gate for BoundedOutputParity {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument.

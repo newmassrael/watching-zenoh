@@ -36,9 +36,23 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::artifact_root;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-capi-c/src/abi.rs",
+        "crates/wz-capi-c/src/abi_origin.rs",
+    ],
+    env: &["HOME", "WZ_ARTIFACT_ROOT", "WZ_ZENOH_C_REF"],
+    outside: &[
+        "the generator tables and zenoh-c's opaque-type source",
+        "the location of the tree",
+    ],
+};
 
 /// What the gate reads from the disk outside the tree's files: the generator tables, a product
 /// of the tree, and zenoh-c's opaque-type source, outside it.
@@ -773,6 +787,10 @@ impl Gate for CapiCAbiProvenance {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

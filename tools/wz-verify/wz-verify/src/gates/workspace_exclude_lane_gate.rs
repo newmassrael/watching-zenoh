@@ -31,7 +31,15 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/Cargo.toml", "scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const MANIFEST: &str = "crates/Cargo.toml";
@@ -302,6 +310,10 @@ impl Gate for WorkspaceExcludeLane {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

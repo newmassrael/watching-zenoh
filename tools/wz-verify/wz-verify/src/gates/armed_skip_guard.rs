@@ -41,7 +41,15 @@ use wz_corpus::ast::{Id, Tree, C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".github", "crates", "scripts"],
+    env: &[],
+    outside: &[],
+};
 
 static HANDLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bWZ_[A-Z0-9_]*_REQUIRE\b", pyre::NONE));
 static FUNC: LazyLock<Re> = LazyLock::new(|| {
@@ -1077,6 +1085,10 @@ impl Gate for ArmedSkipGuard {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

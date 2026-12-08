@@ -37,7 +37,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// What makes a script a store reader.
 const STORE_MARKERS: [&str; 3] = ["mnemosyne-cli", "workspace.atomic.json", "inventory_kinds"];
@@ -454,6 +462,10 @@ impl Gate for StoreReaderLaneLint {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

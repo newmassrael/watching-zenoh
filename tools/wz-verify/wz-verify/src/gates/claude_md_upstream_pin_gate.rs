@@ -32,8 +32,20 @@ use wz_corpus::ast::{C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "CLAUDE.md",
+        "crates/wz-open-plan/src/zenoh_config.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CLAUDE_MD: &str = "CLAUDE.md";
 const CENSUS: &str = "scripts/lib/upstream_feature_census.py";
@@ -537,6 +549,10 @@ impl Gate for ClaudeMdUpstreamPin {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

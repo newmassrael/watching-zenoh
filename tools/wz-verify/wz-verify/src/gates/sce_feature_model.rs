@@ -40,8 +40,19 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{xml, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[
+        "crates/wz-session-core/Cargo.toml",
+        "sources/features/wz-session-core.scxml",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 /// The crates whose generated state machines are gated, and where each one's model lives.
 const MODELS: [(&str, &str); 1] = [("wz-session-core", "sources/features/wz-session-core.scxml")];
@@ -414,6 +425,10 @@ impl Gate for SceFeatureModel {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

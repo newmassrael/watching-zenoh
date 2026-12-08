@@ -38,8 +38,16 @@ use wz_corpus::py::{is_space, py_repr_str};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::fnmatch;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The command line's source: its `USAGE` constant is the surface.
 pub const CLI: &str = "crates/wz-analyze/src/lib.rs";
@@ -2020,6 +2028,10 @@ impl Gate for AnalysisSurfaceParity {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

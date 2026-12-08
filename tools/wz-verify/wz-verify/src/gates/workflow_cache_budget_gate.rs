@@ -37,8 +37,16 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["GITHUB_ACTIONS"],
+    outside: &["the clock"],
+};
 
 pub const REGISTRY: &str = ".github/cache-classes.json";
 pub const PRUNE_WORKFLOW: &str = ".github/workflows/cache-prune.yml";
@@ -2013,6 +2021,10 @@ impl Gate for WorkflowCacheBudget {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

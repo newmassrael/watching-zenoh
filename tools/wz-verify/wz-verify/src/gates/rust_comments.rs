@@ -19,7 +19,15 @@
 //! 1. The script ignores every argument and runs its selftest; so does the port's `main`, and
 //!    its check is the selftest too.
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 /// Whether a raw string opens at `i`: its body's start and its terminator.
 fn raw_string_open(text: &[char], i: usize) -> Option<(usize, String)> {
@@ -309,6 +317,10 @@ impl Gate for RustComments {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

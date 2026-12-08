@@ -40,8 +40,16 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals, SourceFile};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::cargo_workspaces;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const CORE: &str = "wz-session-core";
 
@@ -1305,6 +1313,10 @@ impl Gate for LayerDirection {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

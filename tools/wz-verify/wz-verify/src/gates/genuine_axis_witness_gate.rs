@@ -35,11 +35,19 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 
 use super::crossimpl_corpus;
 use super::negotiated_axis_witness_gate::{
     assert_arguments, axes_of, rust_sources_in, text_of, witnesses, Axis, ACTIONS_REL, CAPS_REL,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
 };
 
 /// Measured, not chosen: the number this gate prints. Raise it in the commit that adds the next
@@ -544,6 +552,10 @@ impl Gate for GenuineAxisWitness {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

@@ -72,9 +72,17 @@ use wz_corpus::item_tables::{self as rust, Tables};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::resolved_spans;
 use crate::text::{fnmatch, py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const GATES: &str = "scripts/lib";
 /// Where the Rust ports of the gates live: a gate is a script under [`GATES`] or a port here.
@@ -1694,6 +1702,10 @@ impl Gate for GateReasonClaims {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

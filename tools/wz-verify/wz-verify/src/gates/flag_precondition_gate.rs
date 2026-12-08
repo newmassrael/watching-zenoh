@@ -38,8 +38,21 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-ap-demo/src/args.rs",
+        "crates/wz-ap-demo/src/main.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config/mod.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const DEMO_SRC: &str = "crates/wz-ap-demo/src";
 const ARGS_RS: &str = "crates/wz-ap-demo/src/args.rs";
@@ -1018,6 +1031,10 @@ impl Gate for FlagPrecondition {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

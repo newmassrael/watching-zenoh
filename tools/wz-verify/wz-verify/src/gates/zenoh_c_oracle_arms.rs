@@ -24,8 +24,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::zenoh_c_archive_arm::{ARCHIVE_ARM, ARMS};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// `${WZ_ZENOH_C_ANYTHING_PREFIX:-<default>}`: the default runs to the closing brace.
 static PREFIX_DEFAULT: LazyLock<Re> =
@@ -378,6 +386,10 @@ impl Gate for ZenohCOracleArms {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {

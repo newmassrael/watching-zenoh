@@ -45,9 +45,28 @@ use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[
+        ".github/workflows/platform.yml",
+        "crates",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The hosts graded, in the order every set of them is printed.
 pub const HOSTS: [&str; 3] = ["linux", "macos", "windows"];
@@ -2932,6 +2951,10 @@ impl Gate for PlatformSurfaceMatrix {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {

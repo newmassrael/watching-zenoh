@@ -48,8 +48,20 @@ use std::collections::BTreeSet;
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 pub const LAYER: &str = "--layer C1cn";
 pub const PARTS: [&str; 3] = ["census", "builds", "join"];
@@ -688,6 +700,10 @@ impl Gate for C1cnPartBinding {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument but `--selftest`.

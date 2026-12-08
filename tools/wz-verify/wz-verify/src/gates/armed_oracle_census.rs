@@ -30,9 +30,17 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the oracles installed on this machine or on the host a probe names"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const TESTS: &str = "crates/wz-integration-tests/tests";
@@ -785,6 +793,10 @@ impl Gate for ArmedOracle {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {

@@ -31,7 +31,15 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-storage/src/storage_state.rs"],
+    env: &[],
+    outside: &[],
+};
 
 const TARGET: &str = "crates/wz-storage/src/storage_state.rs";
 /// The function whose body defines what the digest is a function of.
@@ -392,6 +400,10 @@ impl Gate for ReplicationLogFunnelGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -42,9 +42,17 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::{deepenable_audit, feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const FIXTURE_TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const FIXTURE_STEM: &str = "wz_reads_a_stock_zenohd_config";
@@ -1232,6 +1240,10 @@ impl Gate for ConfigKeyFixtureGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

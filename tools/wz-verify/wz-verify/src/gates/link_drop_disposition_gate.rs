@@ -34,8 +34,20 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-runtime-tokio/src/session/tests.rs",
+        "crates/wz-session-core/src/link.rs",
+        "crates/wz-session-core/src/transport_tx.rs",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 pub const LINK_RS: &str = "crates/wz-session-core/src/link.rs";
 pub const DISPOSE_RS: &str = "crates/wz-session-core/src/transport_tx.rs";
@@ -362,6 +374,10 @@ impl Gate for LinkDropDisposition {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

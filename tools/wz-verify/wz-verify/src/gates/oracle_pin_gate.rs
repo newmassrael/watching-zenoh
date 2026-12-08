@@ -37,8 +37,20 @@ use wz_corpus::scratch::TempDir;
 use wz_corpus::trace::Outside;
 use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::artifact_root;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/build-zenohd.sh"],
+    env: &["WZ_ARTIFACT_ROOT"],
+    outside: &[
+        "the location of the tree",
+        "the selftest's own oracles",
+        "the zenohd oracles under the artifact root",
+    ],
+};
 
 const BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
 
@@ -470,6 +482,10 @@ impl Gate for OraclePin {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {

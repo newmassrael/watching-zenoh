@@ -35,7 +35,20 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+        "docs/.atomic/workspace.atomic.json",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
 
@@ -251,6 +264,10 @@ impl Gate for LaneLocalityClaimGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

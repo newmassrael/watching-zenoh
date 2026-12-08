@@ -33,7 +33,15 @@ use wz_corpus::py::py_repr_str;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/capi_abi_pin.py"],
+    env: &[],
+    outside: &[],
+};
 
 /// The script whose table this port reads.
 const SCRIPT: &str = "scripts/lib/capi_abi_pin.py";
@@ -309,6 +317,10 @@ impl Gate for CapiAbiPin {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

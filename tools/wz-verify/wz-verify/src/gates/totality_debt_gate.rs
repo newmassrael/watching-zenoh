@@ -40,8 +40,16 @@ use wz_corpus::{py, Corpus};
 
 use super::rust_comments::strip_comments;
 use super::subsystem_spawn_gate::{cfg_test_files, cfg_test_spans};
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The crates whose release code is held total (the release C ABI library's core).
 pub const CRATES: &[&str] = &[
@@ -1046,6 +1054,10 @@ impl Gate for TotalityDebtGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

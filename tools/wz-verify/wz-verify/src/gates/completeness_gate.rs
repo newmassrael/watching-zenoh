@@ -40,11 +40,19 @@ use wz_corpus::{py, Corpus};
 
 use wz_corpus::argparse::Group;
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Reads, Report};
 use crate::gates::logic_census_coverage_gate;
 use crate::gates::workflow_cache_budget_gate::{iso_text, today};
 use crate::gates::z8_expectation_gate::shlex_split;
 use crate::text::{fnmatch, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["WZ_FEATURE_CATALOGUE"],
+    outside: &["the checkout of vendor/zenoh-pico", "the clock"],
+};
 
 pub const RATCHET: &str = "deploy/completeness_ratchet.json";
 pub const RUNCI: &str = "scripts/run-ci.sh";
@@ -1917,6 +1925,10 @@ impl Gate for CompletenessGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {

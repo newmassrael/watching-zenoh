@@ -34,8 +34,25 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-codecs/src/whatami.rs",
+        "crates/wz-session-core/src/dissect.rs",
+        "crates/wz-session-core/src/qos.rs",
+        "crates/wz-session-core/src/query_mode.rs",
+        "vendor/zenoh-pico",
+    ],
+    env: &[],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+    ],
+};
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
 const QOS: &str = "crates/wz-session-core/src/qos.rs";
@@ -511,6 +528,10 @@ impl Gate for DissectLabelCensus {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument.

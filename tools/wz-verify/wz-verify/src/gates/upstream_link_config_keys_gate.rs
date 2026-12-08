@@ -49,9 +49,28 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::{py, Corpus, Literals, SourceFile};
 
-use crate::gate::{prog, Context, Docstring, Gate, Origin, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the pinned upstream checkout",
+    ],
+};
 
 /// The atomic store, read (never written) for the inventory reasons.
 const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -2290,6 +2309,10 @@ impl Gate for UpstreamLinkConfigKeysGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {

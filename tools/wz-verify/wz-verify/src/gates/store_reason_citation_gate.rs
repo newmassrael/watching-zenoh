@@ -37,11 +37,30 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::Value;
 use wz_corpus::{py, Tracer};
 
-use crate::gate::{standard_main, Context, Gate, Origin, Report};
+use crate::gate::{standard_main, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::{
     own_directory_names, pinned, residue_ratchet_report, rootless_candidate_teachers,
     rootless_locations, rootless_residue_by_segment, scan, segment_occurrences_by_file,
     tracked_files, ByFile, Cited, Counts, Finding, Pin, FIXTURES, ROOTLESS_SEGMENTS,
+};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the location of the tree",
+        "the pinned upstream checkout",
+        "the selftest's own checkouts",
+    ],
 };
 
 /// The store, relative to the root.
@@ -428,6 +447,10 @@ impl Gate for StoreReasonCitation {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

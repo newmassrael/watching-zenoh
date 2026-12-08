@@ -44,8 +44,16 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use super::oracle_pin_gate::population;
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const RESOLVER_LIB: &str = "crates/wz-integration-tests/src/lib.rs";
 const RESOLVER_TESTS: &str = "crates/wz-integration-tests/tests";
@@ -546,6 +554,10 @@ impl Gate for OracleProvenance {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
