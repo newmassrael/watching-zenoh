@@ -280,6 +280,17 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         })
     }
 
+    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close, its
+    /// KeepAlive), to the socket now, behind what the batch holds, without waiting on it and
+    /// keeping nothing of it: whether the socket took it. Not while another sender is inside the
+    /// send place. In every profile, as the keep-alive tick that sends through it is.
+    // One body for the Close and the KeepAlive, each sent from a body of its own.
+    #[inline(never)]
+    pub fn send_unframed(&self, datagram: &[u8]) -> bool {
+        self.with_place(|place, wire| place.send_unframed(wire, datagram))
+            .unwrap_or(false)
+    }
+
     /// Start every conduit of the group at `initial_sn`, the origin stated for the group's link,
     /// so its first JOIN states it. Called before the group's first beacon and its first send.
     pub fn start_at(&self, initial_sn: u64) {

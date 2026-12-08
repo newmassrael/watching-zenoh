@@ -70,16 +70,6 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         }
         outcome
     }
-
-    /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to the
-    /// socket now, behind what the batch holds, without waiting on it and keeping nothing of it:
-    /// whether the socket took it. Not while another sender is inside the send place.
-    // One body for the Close and the KeepAlive, each sent from a body of its own.
-    #[inline(never)]
-    pub fn send_unframed(&self, datagram: &[u8]) -> bool {
-        self.with_place(|place, wire| place.send_unframed(wire, datagram))
-            .unwrap_or(false)
-    }
 }
 
 /// The first, fallible half of a group's join ([`ReadyDriver::over`]): the driver that sends on

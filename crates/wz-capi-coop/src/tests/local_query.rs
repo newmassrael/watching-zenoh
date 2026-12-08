@@ -1123,7 +1123,8 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
-    let kept: Arc<Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>> = Arc::default();
+    type Kept = Vec<(Option<Vec<u8>>, Option<RxBytes>)>;
+    let kept: Arc<Mutex<Kept>> = Arc::default();
     let into = kept.clone();
     declare(
         &engine,
@@ -1142,7 +1143,7 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
     let mut opts = QueryOptions::get();
     opts.allowed_destination = Locality::SessionLocal;
     opts.timeout_ms = 60_000;
-    let heard = |kept: &Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>| -> Vec<Option<Vec<u8>>> {
+    let heard = |kept: &Mutex<Kept>| -> Vec<Option<Vec<u8>>> {
         kept.lock()
             .unwrap()
             .iter()

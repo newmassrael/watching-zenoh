@@ -78,9 +78,6 @@ mod under_way {
     use wz_session_core::app_link_table::ProgramEvent;
     use wz_session_core::link_life::OpenRetry;
 
-    #[cfg(feature = "group")]
-    use wz_capi_port::SessionApi;
-
     use super::*;
     use crate::{OpenError, OpenPersistence};
 
