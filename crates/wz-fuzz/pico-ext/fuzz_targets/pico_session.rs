@@ -1048,8 +1048,10 @@ fn declare_to(far: &FarEnd, a: &mut Reader) {
         }
         _ => destination.id = [0; 16],
     }
-    let mut declaration = zext_publisher_options_t::default();
-    declaration.destination = &destination;
+    let declaration = zext_publisher_options_t {
+        destination: &destination,
+        ..Default::default()
+    };
     let key = view(PUBLISHED);
     let mut publisher: z_owned_publisher_t = unsafe { core::mem::zeroed() };
     // SAFETY: a live session; the declaration and the key are live for the call.

@@ -11,12 +11,21 @@
 # profile behind them; `crates/wz-fuzz/README.md`).
 #
 #   bash scripts/fuzz.sh build [TARGET...]         build every target, or those named (ASan)
+#   bash scripts/fuzz.sh lint                      every package through clippy, warnings denied
 #   bash scripts/fuzz.sh regress [TARGET...]       every seed and every committed
 #                                                  reproducer through each target, once
 #   bash scripts/fuzz.sh run TARGET SECONDS [JOBS] fuzz one target for SECONDS
 #   bash scripts/fuzz.sh sweep SECONDS [JOBS]      fuzz every target in turn, past a failure
 #   bash scripts/fuzz.sh logs TARGET [LINES]       the end of each worker log of TARGET's last run
 #   bash scripts/fuzz.sh targets                   print the targets
+#
+# `lint` is what Layer Fzl of scripts/run-ci.sh runs: every package of the fuzz
+# workspace, each with all its targets and in the features its build takes,
+# through clippy with every warning denied, on the product workspace's pinned
+# toolchain and without the instrumentation. It compiles what `build` compiles,
+# so a capability the release profile gains that no row of the pico package
+# forwards, or a door that moves out from under a target, is red on the
+# landing that makes it rather than on the night's build.
 #
 # `regress` is what Layer Fz of scripts/run-ci.sh runs: it passes when every
 # input ran and none failed, and it counts what ran, so a target that read no
@@ -41,7 +50,8 @@
 # cargo-fuzz passes, so no machine needs cargo-fuzz itself; a person who has it
 # may still run `cargo fuzz run <target>` inside crates/wz-fuzz.
 #
-# Exit codes: 0 pass; 1 a target failed or ran nothing; 2 usage or a missing tool.
+# Exit codes: 0 pass; 1 a target failed or ran nothing, or a package has a lint
+# finding; 2 usage or a missing tool.
 
 set -euo pipefail
 
@@ -97,6 +107,28 @@ fuzz_rustflags=(
     -Cforce-frame-pointers=yes
 )
 
+# The cargo arguments of the features PACKAGE is built with, in the array
+# `FEATURE_ARGS`: the release profile's for a package whose features are the
+# release build's (`fuzz_seeds.py --resolved-packages`), resolved from the
+# profile with the pinned Kconfig interpreter (installed on first use); none for
+# a package whose manifest states its own.
+kconfig_provisioned=0
+feature_args_of() {
+    local package="$1" features
+    FEATURE_ARGS=()
+    local listed
+    listed="$(python3 "$seeds_py" --resolved-packages)"
+    grep -qxF -- "$package" <<<"$listed" || return 0
+    if ((!kconfig_provisioned)); then
+        bash "$repo_root/scripts/provision-kconfiglib.sh"
+        kconfig_provisioned=1
+    fi
+    features="$(python3 "$seeds_py" --features-of "$package")" ||
+        { echo "fuzz.sh: the features of $package did not resolve" >&2; exit 1; }
+    [[ -n "$features" ]] || { echo "fuzz.sh: $package resolved to no feature" >&2; exit 1; }
+    FEATURE_ARGS=(--features "$features")
+}
+
 build() {
     command -v cargo >/dev/null || { echo "fuzz.sh: no cargo on PATH" >&2; exit 2; }
     command -v rustup >/dev/null || { echo "fuzz.sh: no rustup on PATH (the targets need its pinned nightly)" >&2; exit 2; }
@@ -120,35 +152,15 @@ build() {
         [[ -n "$package" ]] || { echo "fuzz.sh: no target '$target'" >&2; exit 2; }
         bins_of[$package]+=" --bin $target"
     done
-    # A package whose features are the release build's resolves them from the
-    # profile (`fuzz_seeds.py --features-of`), which needs the pinned Kconfig
-    # interpreter; the others state theirs in their manifests.
-    local -A resolved=()
-    while read -r package; do
-        if [[ -n "$package" ]]; then
-            resolved[$package]=1
-        fi
-    done < <(python3 "$seeds_py" --resolved-packages)
-    local provisioned=0 features
     # From inside the fuzz directory, so its rust-toolchain.toml picks the
     # compiler and not the product workspace's stable. `--target` keeps the
     # flags off build scripts and proc macros, as cargo-fuzz does.
     for package in "${!bins_of[@]}"; do
-        local -a feature_args=()
-        if [[ -n "${resolved[$package]:-}" ]]; then
-            if ((!provisioned)); then
-                bash "$repo_root/scripts/provision-kconfiglib.sh"
-                provisioned=1
-            fi
-            features="$(python3 "$seeds_py" --features-of "$package")" ||
-                { echo "fuzz.sh: the features of $package did not resolve" >&2; exit 1; }
-            [[ -n "$features" ]] || { echo "fuzz.sh: $package resolved to no feature" >&2; exit 1; }
-            feature_args=(--features "$features")
-        fi
+        feature_args_of "$package"
         # shellcheck disable=SC2086 # each `--bin NAME` pair is two words
         (cd "$fuzz_dir" && RUSTFLAGS="${fuzz_rustflags[*]}" \
             cargo build --release --locked --target "$triple" --target-dir "$build_dir" \
-            -p "$package" "${feature_args[@]}" ${bins_of[$package]})
+            -p "$package" "${FEATURE_ARGS[@]}" ${bins_of[$package]})
     done
 }
 
@@ -161,6 +173,35 @@ seed_dir() {
     rm -rf "$dir"
     python3 "$seeds_py" "$1" "$dir" >/dev/null
     echo "$dir"
+}
+
+# Every member of the fuzz workspace, one cargo invocation each as `build` makes
+# them (features unify within one), through clippy with all its targets and
+# every warning denied. Run from the repository root, so the product
+# workspace's rust-toolchain.toml picks the compiler, and into a target
+# directory of its own beside the instrumented build's.
+lint() {
+    command -v cargo >/dev/null || { echo "fuzz.sh: no cargo on PATH" >&2; exit 2; }
+    local members fail=0 package
+    local -a listed
+    members="$(cd "$repo_root" && cargo metadata --manifest-path "$fuzz_dir/Cargo.toml" --locked \
+        --no-deps --format-version 1 |
+        python3 -c 'import json, sys; print("\n".join(p["name"] for p in json.load(sys.stdin)["packages"]))')" ||
+        { echo "fuzz.sh: the fuzz workspace's members did not read" >&2; exit 1; }
+    [[ -n "$members" ]] || { echo "fuzz.sh: the fuzz workspace has no member" >&2; exit 1; }
+    mapfile -t listed <<<"$members"
+    for package in "${listed[@]}"; do
+        feature_args_of "$package"
+        if (cd "$repo_root" && cargo clippy --manifest-path "$fuzz_dir/Cargo.toml" --locked \
+            --target-dir "$fuzz_home/lint" -p "$package" "${FEATURE_ARGS[@]}" --all-targets \
+            --keep-going -- -D warnings); then
+            echo "fuzz.sh: pass lint $package"
+        else
+            echo "fuzz.sh: FAIL lint $package" >&2
+            fail=1
+        fi
+    done
+    return "$fail"
 }
 
 regress() {
@@ -302,6 +343,7 @@ sweep() {
 
 case "${1:-}" in
     build) shift; build "$@" ;;
+    lint) shift; (($# == 0)) || usage; lint ;;
     regress) shift; regress "$@" ;;
     run) shift; (($# >= 2)) || usage; run "$@" ;;
     sweep) shift; (($# >= 1)) || usage; sweep "$@" ;;
