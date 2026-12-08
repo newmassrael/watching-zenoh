@@ -251,6 +251,8 @@ typedef struct zext_entity_links_row_t {
   zext_link_set_t links;
 } zext_entity_links_row_t;
 
+/* Lend config the table of count rows at rows, as stated above: a count of 0
+ * takes the table back, a second call replaces the first. */
 #if defined(ZEXT_FEATURE_ENTITY_LINK_TABLE) && ZEXT_FEATURE_ENTITY_LINK_TABLE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_entity_links(z_loaned_config_t *config,
