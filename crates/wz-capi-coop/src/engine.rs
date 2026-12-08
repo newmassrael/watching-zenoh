@@ -10736,7 +10736,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// subscriber on the aggregate, a publisher aggregate's as the Interest about its
     /// subscribers, under the id it takes as it is made. Refused as the tables refuse the row, or
     /// as a client's one link refuses its announcement, the declaration then taken back whole.
-    /// The row of the declaration made now, `None` where the holder joined one that stood.
+    /// The row of the declaration made now and the entity id it took, `None` where the holder
+    /// joined one that stood.
     #[cfg(feature = "open-plan")]
     fn stand_on_aggregate(
         &mut self,
@@ -10744,7 +10745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         aggregate: &str,
         holder: DeclaredRow,
         legs: &mut Legs<'_, C, L, Abi>,
-    ) -> Result<Option<DeclaredRow>, Declined> {
+    ) -> Result<Option<(DeclaredRow, EntityId)>, Declined> {
         if self.engine.aggregation.join(side, aggregate, holder) {
             return Ok(None);
         }
@@ -10787,7 +10788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine
             .aggregation
             .hold(side, aggregate, declared.row, holder);
-        Ok(Some(declared.row))
+        Ok(Some((declared.row, declared.id)))
     }
 
     /// Take back the row `row` names, a declaration that failed whole: an entity's as
@@ -18201,7 +18202,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "router", not(feature = "open-plan")))]
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        let mut host_aggregate: Option<(DeclaredRow, String)> = None;
+        let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
             |core, legs| -> Result<Declared<EntityRow>, DeclareRefusal> {
                 // Taken once: the declaration runs once.
@@ -18467,7 +18468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         }
                     }
                 }
-                made = Some(row);
+                made = Some((row, declared.id));
                 #[cfg(feature = "liveliness-to-self")]
                 if row.table == DeclaredTable::Tokens
                     && core.engine.config.liveliness_to_self.is_some()
@@ -18500,7 +18501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // refused under the lock does, taken back as an undeclaration, which tells each destination
         // the decision told it, a group among them, its retraction, and lets its callback go. The
         // key the declaration declared went first, and goes with the row that holds it.
-        if let (true, Some(row)) = (refused_at_write, made) {
+        if let (true, Some((row, _))) = (refused_at_write, made) {
             self.undeclare_row(row);
             return Err(if stepped.made {
                 DeclareRefusal::Key(Declined::ExceedsCapacity)
@@ -18509,15 +18510,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
         }
         #[cfg(feature = "router")]
-        if let (Some((origin, kind)), Some(row), false) = (hosted, made, untold_holder) {
-            self.host_in_router(row, keyexpr, origin, kind);
+        if let (Some((origin, kind)), Some((row, id)), false) = (hosted, made, untold_holder) {
+            self.host_in_router(row, id, keyexpr, origin, kind);
         }
         // Hosted for every subscriber on it, each of which hears what its key reaches of what the
         // router hands it (`Self::hand_routed_sample`).
         #[cfg(all(feature = "router", feature = "open-plan"))]
-        if let Some((row, aggregate)) = host_aggregate {
+        if let Some(((row, id), aggregate)) = host_aggregate {
             self.host_in_router(
                 row,
+                id,
                 &aggregate,
                 Locality::Any,
                 router_role::HostAs::Subscriber,

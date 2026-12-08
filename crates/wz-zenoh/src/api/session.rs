@@ -23,8 +23,6 @@
 // so the tables are not copied, and the entities that read them (publishers, subscribers, queries,
 // liveliness and matching) arrive with slices Z2 to Z6, and the three other channel sizes with Z3.
 
-#[cfg(feature = "engine-tokio")]
-use std::sync::atomic::AtomicU64;
 use std::{
     fmt,
     sync::{
@@ -545,7 +543,9 @@ struct RouterEngine {
     /// Counted, so that a query a queryable of the node keeps is answered through the node as the
     /// port's engine, which it holds weakly.
     node: Arc<wz_capi_core::drive::RouterState>,
-    ids: AtomicU64,
+    /// The liveliness subscribers of the session, by the entity id each was declared under, each
+    /// with the id the node's own face subscribes it under.
+    liveliness: std::sync::Mutex<std::collections::HashMap<Id, u64>>,
     /// The key expressions declared on the session, by the id each was given and the number of
     /// holders. A node names every key whole on the wire, so a declaration costs it nothing and
     /// is kept only so that `Session::undeclare` finds what `Session::declare_keyexpr` made, as
@@ -705,17 +705,12 @@ pub(crate) struct RouterAdminViews {
 
 #[cfg(feature = "engine-tokio")]
 impl RouterEngine {
-    /// The mark of the id of a liveliness subscriber among the ids the engine undeclares as
-    /// subscribers: the hosted subscribers of a router count up from one and never reach it.
-    const LIVELINESS_ID: Id = 1 << 31;
-
-    /// A number for a declaration that holds nothing in the router: a publisher or a querier,
-    /// whose matching is read from the tables the router holds.
+    /// The entity id of a declaration of the session: the node's one count, which the node's data
+    /// plane holds what it hosts under too, as upstream's runtime numbers every entity from one
+    /// counter (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`).
     fn entity_id(&self) -> ZResult<Id> {
-        let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
-        Id::try_from(id).map_err(|_| {
-            zerror!("the router numbered an entity {id}, more than an id holds").into()
-        })
+        wz_capi_port::SessionApi::next_entity_id(&*self.node)
+            .ok_or_else(|| zerror!("the router has no entity id left").into())
     }
 
     /// Refuse an entity that is limited to some links: the router forwards by the tables it
@@ -946,7 +941,7 @@ impl Engine {
                 .map_err(|error| tokio_engine::open_error(error, scope))?;
             let engine = Engine::Router(Box::new(RouterEngine {
                 node: Arc::new(node),
-                ids: AtomicU64::new(0),
+                liveliness: std::sync::Mutex::default(),
                 keys: std::sync::Mutex::new(RouterKeys::default()),
             }));
             return Ok((engine, zid));
@@ -1231,10 +1226,17 @@ impl Engine {
 
         match self {
             Engine::Router(router) => {
+                let Ok(id) = router.entity_id() else {
+                    tracing::error!("Unable to serve the admin space: no entity id is left");
+                    return;
+                };
                 router.node.forwarder().register_local_queryable(
+                    id,
                     key,
                     ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| handler(view, out)),
+                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _: Id| {
+                        handler(view, out)
+                    }),
                 );
             }
             Engine::Tokio(state) => {
@@ -1391,15 +1393,14 @@ impl Engine {
                     #[cfg(feature = "unstable")]
                     timestamps,
                 );
-                let id = router.node.forwarder().host_subscriber_from(
+                let id = router.entity_id()?;
+                router.node.forwarder().host_subscriber_from(
+                    id,
                     key,
                     port_glue::engine_locality(origin),
                     Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a subscriber {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let Subscription {
@@ -1451,13 +1452,18 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                if id & RouterEngine::LIVELINESS_ID != 0 {
-                    router
-                        .node
-                        .liveliness()
-                        .unsubscribe(u64::from(id & !RouterEngine::LIVELINESS_ID));
-                } else {
-                    router.node.forwarder().unhost_subscriber(u64::from(id));
+                let face = router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
+                match face {
+                    Some(face) => {
+                        router.node.liveliness().unsubscribe(face);
+                    }
+                    None => {
+                        router.node.forwarder().unhost_subscriber(id);
+                    }
                 }
             }
         }
@@ -1550,7 +1556,7 @@ impl Engine {
                     ..
                 } = queryable;
                 RouterEngine::refuse_links(links)?;
-                let eid = router.entity_id()?;
+                let id = router.entity_id()?;
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
@@ -1573,17 +1579,15 @@ impl Engine {
                 );
                 // The node hands each query to the one sink with the row of its call, which the
                 // sink keeps the query by.
-                let handler = router.node.query_handler(sink, eid);
-                let id = router.node.forwarder().host_queryable_from(
+                let handler = router.node.query_handler(sink);
+                router.node.forwarder().host_queryable_from(
+                    id,
                     key,
                     complete,
                     port_glue::engine_locality(origin),
                     handler,
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a queryable {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let QueryableDeclaration {
@@ -1651,7 +1655,7 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                router.node.forwarder().unhost_queryable(u64::from(id));
+                router.node.forwarder().unhost_queryable(id);
             }
         }
     }
@@ -1858,11 +1862,9 @@ impl Engine {
         match self {
             Engine::Router(router) => {
                 RouterEngine::refuse_links(links)?;
-                let id = router.node.declare_token(key);
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a token {id}, which is more than an id holds")
-                        .into()
-                })
+                let id = router.entity_id()?;
+                router.node.declare_token(id, key);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let wire = port_glue::wire_key_of(scope, suffix);
@@ -1889,7 +1891,7 @@ impl Engine {
     /// Retract the liveliness token `id`, which tells the peers it is gone.
     fn undeclare_liveliness_token(&self, id: Id) {
         match self {
-            Engine::Router(router) => router.node.undeclare_token(u64::from(id)),
+            Engine::Router(router) => router.node.undeclare_token(id),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
@@ -1916,25 +1918,20 @@ impl Engine {
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
+                let id = router.entity_id()?;
                 let leg = port_glue::liveliness_legs(callback, notifier)();
-                let id = router.node.liveliness().subscribe(
+                let face = router.node.liveliness().subscribe(
                     key,
                     history,
                     Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
                 );
-                // The ids of a router's subscribers and of its liveliness subscribers are
-                // undeclared through the same call, so the second are marked.
-                u32::try_from(id)
-                    .ok()
-                    .filter(|id| id & RouterEngine::LIVELINESS_ID == 0)
-                    .map(|id| id | RouterEngine::LIVELINESS_ID)
-                    .ok_or_else(|| {
-                        zerror!(
-                            "the router numbered a liveliness subscriber {id}, which is more \
-                             than an id holds"
-                        )
-                        .into()
-                    })
+                // Undeclared through the subscribers' call, which finds it here by its id.
+                router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, face);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let LivelinessSubscription {
@@ -10467,6 +10464,40 @@ mod tests {
                 assert_eq!(reply.replier_id(), Some(queryable.id()));
             }
             drop(queryable);
+        }
+
+        /// A node's queryable is hosted under the id the program is given, from the node's one
+        /// count: the query the node hands it names it by that id, which its replies carry, and
+        /// its undeclaration retracts what the node hosts under that id.
+        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
+        #[cfg(all(feature = "engine-tokio", feature = "unstable"))]
+        #[test]
+        fn a_nodes_queryable_is_hosted_and_named_under_the_id_the_program_is_given() {
+            let session = with_the_node(|| open(peer("a1b2fe41")).wait().expect("opens"));
+            let Engine::Router(router) = &*session.0.engine else {
+                panic!("a peer that listens and does not scout is a node");
+            };
+            let queryable = session
+                .declare_queryable("demo/one/id")
+                .callback(|query| {
+                    query.reply("demo/one/id", "v").wait().expect("replies");
+                })
+                .wait()
+                .expect("declares");
+            let id = queryable.id().eid();
+            let replies = session.get("demo/one/id").wait().expect("asks");
+            let all = answers(&replies);
+            assert_eq!(all.len(), 1, "the one queryable answers");
+            assert_eq!(
+                all[0].replier_id(),
+                Some(queryable.id()),
+                "the reply names the queryable by the id the program was given"
+            );
+            queryable.undeclare().wait().expect("undeclares");
+            assert!(
+                !router.node.forwarder().unhost_queryable(id),
+                "the undeclaration retracted what the node hosted under the program's id"
+            );
         }
 
         #[test]

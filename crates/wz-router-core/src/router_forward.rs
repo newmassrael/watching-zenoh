@@ -392,6 +392,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::wire_id::peer_key;
+use wz_session_core::wire_id::EntityId;
 #[cfg(test)]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core::wireexpr_resolve::{
@@ -3595,8 +3596,14 @@ struct LocalNamespace<L: RouterLocks> {
 
 /// The handler of a queryable a host registered on the router: the shape the session's own
 /// `declare_queryable` takes (`Send`, so that a router shared between threads can run it from any
-/// of them).
-pub(crate) type HostedQueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
+/// of them), handed with each query the id the queryable is hosted under, as upstream's dispatch
+/// hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
+pub(crate) type HostedQueryHandler =
+    Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut, EntityId) + Send>;
+
+/// A queryable the node hosts that a query reached: whether it is complete, the id its host gave
+/// it, which its handler is handed, and the handler.
+type MatchedQueryable<L> = (bool, EntityId, Arc<Hosted<HostedQueryHandler, L>>);
 
 /// The handler of a subscriber a host registered on the router (see [`HostedQueryHandler`]).
 pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&SampleRef<'_>) + Send>;
@@ -3648,6 +3655,8 @@ pub struct HeldRecord {
 /// the tables the route held are let go.
 struct QueryJob<L: RouterLocks> {
     handler: Arc<Hosted<HostedQueryHandler, L>>,
+    /// The id the queryable is hosted under, which its handler is handed with the query.
+    queryable: EntityId,
     /// What the queryable is shown of the query, read while it was routed: a value that went
     /// through shared memory is read from the chunk the route held, which is let go before the
     /// job runs.
@@ -3866,7 +3875,7 @@ impl<H, L: RouterLocks> Hosted<H, L> {
 /// A clone shares the handler: the tables are versioned, the callback is not.
 #[derive(Clone)]
 struct HostedQueryable<L: RouterLocks> {
-    id: u64,
+    id: EntityId,
     keyexpr: String,
     complete: bool,
     /// Whether the queryable is the node's own session's, whose keys are relative to the
@@ -3884,7 +3893,7 @@ struct HostedQueryable<L: RouterLocks> {
 /// declaration holds in the `Local` hat (see [`HostedQueryable`]).
 #[derive(Clone)]
 struct HostedSubscriber<L: RouterLocks> {
-    id: u64,
+    id: EntityId,
     keyexpr: String,
     /// Whether the subscriber is the node's own session's (see [`HostedQueryable::namespaced`]):
     /// the samples it is handed carry the key without the namespace.
@@ -4776,34 +4785,48 @@ router_entry_points! { on_tables_mut:
     fn set_gossip_multihop(&self, enabled: bool);
     fn set_peer_region_full_linkstate(&self, enabled: bool);
     fn update_router_link_weights(&self, link_weights: LinkWeights) -> bool;
-    fn register_local_queryable(&self, keyexpr: &str, complete: bool, handler: HostedQueryHandler);
-    fn register_local_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler);
-    fn host_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64;
+    fn register_local_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        complete: bool,
+        handler: HostedQueryHandler,
+    );
+    fn register_local_subscriber(&self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler);
+    fn host_subscriber(&self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler);
     fn host_subscriber_from(
         &self,
+        id: EntityId,
         keyexpr: &str,
         origin: wz_session_core::locality::Locality,
         handler: HostedSubscriberHandler,
-    ) -> u64;
-    fn host_queryable(&self, keyexpr: &str, complete: bool, handler: HostedQueryHandler) -> u64;
+    );
+    fn host_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        complete: bool,
+        handler: HostedQueryHandler,
+    );
     fn host_queryable_from(
         &self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         origin: wz_session_core::locality::Locality,
         handler: HostedQueryHandler,
-    ) -> u64;
-    fn unhost_subscriber(&self, id: u64) -> bool;
-    fn unhost_queryable(&self, id: u64) -> bool;
+    );
+    fn unhost_subscriber(&self, id: EntityId) -> bool;
+    fn unhost_queryable(&self, id: EntityId) -> bool;
     fn attach_local_face(&self, sink: LocalFaceSink);
     #[cfg(feature = "routing-token-tables")]
     fn ask_local_tokens(&self, interest_id: u64, keyexpr: &str, current: bool, history: bool);
     #[cfg(feature = "routing-token-tables")]
     fn forget_local_tokens(&self, interest_id: u64) -> bool;
     #[cfg(feature = "routing-token-tables")]
-    fn host_token(&self, keyexpr: &str) -> u64;
+    fn host_token(&self, id: EntityId, keyexpr: &str);
     #[cfg(feature = "routing-token-tables")]
-    fn unhost_token(&self, id: u64) -> bool;
+    fn unhost_token(&self, id: EntityId) -> bool;
     fn unregister_local_queryable(&self, keyexpr: &str) -> bool;
     fn unregister_local_subscriber(&self, keyexpr: &str) -> bool;
     fn set_self_locators(&self, locators: Vec<String>);
@@ -4995,6 +5018,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn run_query_job(&self, job: QueryJob<L>) {
         let QueryJob {
             handler,
+            queryable,
             query: full,
             keyexpr,
             record,
@@ -5051,7 +5075,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let previous = HOSTED_QUERY.with(|current| current.replace(Some(record.clone())));
             // A handler that is already running on this thread (it asks a query its own
             // pattern answers) is not called again: it would wait for itself.
-            let _ = handler.call(|h| h(&view, &mut responder));
+            let _ = handler.call(|h| h(&view, &mut responder, queryable));
             HOSTED_QUERY.with(|current| *current.borrow_mut() = previous);
         }
         // The handler has returned: its hold is let go, and the branch ends with the last.
@@ -5730,7 +5754,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     joined_links: Arc::new(HashMap::new()),
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
-                    next_hosted_id: 1,
                     #[cfg(feature = "routing-token-tables")]
                     advertised_tokens: PersistentMap::with_hasher(keys),
                     future_subs: Arc::new(FutureSubStore::new(keys)),
@@ -12103,6 +12126,7 @@ impl<
     /// `@/<zid>/router/**` subtree).
     pub fn register_local_queryable(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
@@ -12110,6 +12134,7 @@ impl<
         T: std::ops::DerefMut,
     {
         self.host_queryable_in(
+            id,
             keyexpr,
             complete,
             handler,
@@ -12119,19 +12144,20 @@ impl<
     }
 
     /// [`register_local_queryable`](Self::register_local_queryable) for the node's own session,
-    /// answering the id the queryable holds in the `Local` hat, which
-    /// [`unhost_queryable`](Self::unhost_queryable) takes back. `keyexpr` is the session's: under
-    /// its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
+    /// held in the `Local` hat under `id`, which [`unhost_queryable`](Self::unhost_queryable)
+    /// takes back. `keyexpr` is the session's: under its namespace, if it has one
+    /// ([`FaceRouter::with_local_namespace`]).
     pub fn host_queryable(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         self.host_queryable_from(
+            id,
             keyexpr,
             complete,
             wz_session_core::locality::Locality::Any,
@@ -12143,38 +12169,47 @@ impl<
     /// node's own session, those of the other faces, or both.
     pub fn host_queryable_from(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         origin: wz_session_core::locality::Locality,
         handler: HostedQueryHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let keyexpr = self.fwd.wire_key(keyexpr);
-        self.host_queryable_in(&keyexpr, complete, handler, true, origin)
+        self.host_queryable_in(id, &keyexpr, complete, handler, true, origin);
     }
 
+    /// Hold a queryable of the node in the `Local` hat under `id`, the host's number for it: the
+    /// router numbers no entity of its own, as upstream's routing core holds each declaration of
+    /// the session's face under the id the session's runtime gave it
+    /// (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`), so the id a program
+    /// names the queryable by, the one its declaration holds and the one each query hands it are
+    /// one. A host hands each entity it hosts an id no other of them holds.
     fn host_queryable_in(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
         namespaced: bool,
         origin: wz_session_core::locality::Locality,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<QablPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         // The declaration is the node's own face's, in the `Local` hat, as a client's is in its
         // region's (item 751, step 6e); the callback is the session's.
         self.tables
             .owner_broker_mut(Region::Local)
             .qabls_mut()
-            .insert(LOCAL_FACE, id, keyexpr, QueryableInfo::local(complete));
+            .insert(
+                LOCAL_FACE,
+                u64::from(id),
+                keyexpr,
+                QueryableInfo::local(complete),
+            );
         self.tables.local_queryables_mut().push(HostedQueryable {
             id,
             keyexpr: keyexpr.to_string(),
@@ -12187,7 +12222,6 @@ impl<
         // The faces that asked to be told of queryables like this one are told, as for a
         // queryable a client declared.
         self.push_future_queryable(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// R2393 (§5.21) — register a subscriber HOSTED BY THIS ROUTER: the Push-plane
@@ -12210,11 +12244,16 @@ impl<
     /// Unlike the peer twin this returns no reach count: the router floods into two
     /// meshes rather than one tree, so a single number would have to fold two
     /// answers into one and could not say which mesh a zero came from.
-    pub fn register_local_subscriber(&mut self, keyexpr: &str, handler: HostedSubscriberHandler)
-    where
+    pub fn register_local_subscriber(
+        &mut self,
+        id: EntityId,
+        keyexpr: &str,
+        handler: HostedSubscriberHandler,
+    ) where
         T: std::ops::DerefMut,
     {
         self.host_subscriber_in(
+            id,
             keyexpr,
             handler,
             false,
@@ -12223,15 +12262,20 @@ impl<
     }
 
     /// [`register_local_subscriber`](Self::register_local_subscriber) for the node's own session,
-    /// answering the id the subscriber holds in the `Local` hat, which
-    /// [`unhost_subscriber`](Self::unhost_subscriber) takes back: a program that declares several
-    /// subscribers on one key and undeclares one of them cannot name it by its key. `keyexpr` is
-    /// the session's: under its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
-    pub fn host_subscriber(&mut self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64
+    /// held in the `Local` hat under `id`, which [`unhost_subscriber`](Self::unhost_subscriber)
+    /// takes back: a program that declares several subscribers on one key and undeclares one of
+    /// them cannot name it by its key. `keyexpr` is the session's: under its namespace, if it has
+    /// one ([`FaceRouter::with_local_namespace`]).
+    pub fn host_subscriber(&mut self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler)
     where
         T: std::ops::DerefMut,
     {
-        self.host_subscriber_from(keyexpr, wz_session_core::locality::Locality::Any, handler)
+        self.host_subscriber_from(
+            id,
+            keyexpr,
+            wz_session_core::locality::Locality::Any,
+            handler,
+        );
     }
 
     /// Record that the node's own session publishes on `keyexpr` (`queryables` false) or asks
@@ -12355,34 +12399,34 @@ impl<
     /// the node's own session, those of the other faces, or both.
     pub fn host_subscriber_from(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         origin: wz_session_core::locality::Locality,
         handler: HostedSubscriberHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let keyexpr = self.fwd.wire_key(keyexpr);
-        self.host_subscriber_in(&keyexpr, handler, true, origin)
+        self.host_subscriber_in(id, &keyexpr, handler, true, origin);
     }
 
+    /// Hold a subscriber of the node in the `Local` hat under `id`, the host's number for it, as
+    /// [`Self::host_queryable_in`] holds a queryable.
     fn host_subscriber_in(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         handler: HostedSubscriberHandler,
         namespaced: bool,
         origin: wz_session_core::locality::Locality,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<SubPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         self.tables
             .owner_broker_mut(Region::Local)
             .subs_mut()
-            .insert(LOCAL_FACE, id, keyexpr, ());
+            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
         self.tables.local_subscribers_mut().push(HostedSubscriber {
             id,
             keyexpr: keyexpr.to_string(),
@@ -12394,12 +12438,11 @@ impl<
         // The faces that asked to be told of subscribers like this one are told, as for a
         // subscriber a client declared.
         self.push_future_subscription(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// Withdraw the one hosted subscriber `id`, and no other on its key. `false` for an id the
     /// router does not hold.
-    pub fn unhost_subscriber(&mut self, id: u64) -> bool
+    pub fn unhost_subscriber(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -12418,7 +12461,7 @@ impl<
         self.tables
             .owner_broker_mut(Region::Local)
             .subs_mut()
-            .remove_id(LOCAL_FACE, id);
+            .remove_id(LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_subs(&keyexpr);
@@ -12427,7 +12470,7 @@ impl<
 
     /// Withdraw the one hosted queryable `id`, and no other on its key. `false` for an id the
     /// router does not hold.
-    pub fn unhost_queryable(&mut self, id: u64) -> bool
+    pub fn unhost_queryable(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -12445,7 +12488,7 @@ impl<
         self.tables
             .owner_broker_mut(Region::Local)
             .qabls_mut()
-            .remove_id(LOCAL_FACE, id);
+            .remove_id(LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_qabls(&keyexpr);
@@ -12462,7 +12505,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<SubPlane>(keyexpr);
-        let mut withdrawn: Vec<u64> = Vec::new();
+        let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_subscribers_mut().retain(|sub| {
             if sub.keyexpr != keyexpr {
                 return true;
@@ -12473,7 +12516,7 @@ impl<
         });
         let hat = self.tables.owner_broker_mut(Region::Local);
         for id in &withdrawn {
-            hat.subs_mut().remove_id(LOCAL_FACE, *id);
+            hat.subs_mut().remove_id(LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_subs(keyexpr);
@@ -12490,7 +12533,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<QablPlane>(keyexpr);
-        let mut withdrawn: Vec<u64> = Vec::new();
+        let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_queryables_mut().retain(|qabl| {
             if qabl.keyexpr != keyexpr {
                 return true;
@@ -12500,7 +12543,7 @@ impl<
         });
         let store = self.tables.owner_broker_mut(Region::Local).qabls_mut();
         for id in &withdrawn {
-            store.remove_id(LOCAL_FACE, *id);
+            store.remove_id(LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_qabls(keyexpr);
@@ -12585,34 +12628,32 @@ impl<
             .remove_interest(LOCAL_FACE, interest_id)
     }
 
-    /// Declare a liveliness token of the router itself, as its `Local` face does: the router
-    /// holds it as a client's, and tells the nodes that asked. The id answered takes it back
-    /// ([`unhost_token`](Self::unhost_token)).
+    /// Declare a liveliness token of the router itself under `id`, the host's number for it, as
+    /// its `Local` face does: the router holds it as a client's, and tells the nodes that asked.
+    /// The same id takes it back ([`unhost_token`](Self::unhost_token)).
     #[cfg(feature = "routing-token-tables")]
-    pub fn host_token(&mut self, keyexpr: &str) -> u64
+    pub fn host_token(&mut self, id: EntityId, keyexpr: &str)
     where
         T: std::ops::DerefMut,
     {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
         let snapshot = self.snapshot::<TokenPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         self.tables
             .owner_broker_mut(Region::Local)
             .tokens_mut()
-            .insert(LOCAL_FACE, id, keyexpr, ());
+            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
         self.repropagate(snapshot);
         self.push_future_token(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// Retract the token `id` the router declared. `false` for an id it does not hold.
     #[cfg(feature = "routing-token-tables")]
-    pub fn unhost_token(&mut self, id: u64) -> bool
+    pub fn unhost_token(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
+        let id = u64::from(id);
         let Some(keyexpr) = self
             .tables
             .owner_broker(Region::Local)
@@ -13425,7 +13466,7 @@ impl<
         // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
         // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
         let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
-        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler, L>>)> = {
+        let matched: Vec<MatchedQueryable<L>> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
@@ -13439,7 +13480,7 @@ impl<
                         lq.origin.allows_remote()
                     }
                 })
-                .map(|lq| (lq.namespaced, Arc::clone(&lq.handler)))
+                .map(|lq| (lq.namespaced, lq.id, Arc::clone(&lq.handler)))
                 .collect()
         };
         // The session of the node is a face the query is handed to like any other: the routing
@@ -13520,7 +13561,7 @@ impl<
             .faces
             .get(&inbound)
             .and_then(|face| face.runtime.actions.verified_peer_zid());
-        for (namespaced, handler) in &matched {
+        for (namespaced, queryable, handler) in &matched {
             let view = if *namespaced {
                 match &relative_view {
                     Some(relative) => relative,
@@ -13548,6 +13589,7 @@ impl<
             // so the final of the query is sent by the last branch to end.
             calls.owe_query(Box::new(QueryJob {
                 handler: Arc::clone(handler),
+                queryable: *queryable,
                 query: whole.clone(),
                 keyexpr: keyexpr.to_owned(),
                 record,
@@ -17042,6 +17084,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     }
 }
 
+/// A fresh id for an entity a test hosts on a router: one no other entity of the process's tests
+/// holds, as a host hands each entity it hosts an id of its own.
+#[cfg(test)]
+pub(crate) fn test_entity_id() -> EntityId {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Route `messages` as one frame face `face` received on the `reliable` channel and `priority`
 /// band: each record lent where the frame lies, through the face's read (`read_unit`), as the
 /// face's receive lends a frame's records. What the router's tests hand it.
@@ -19448,7 +19498,12 @@ mod tests {
         // The router's OWN hosted queryable is the declaration of its own face, a
         // client of the `Local` region: it is named among the clients under the
         // router's zid, and, as a south region sourced it, among the routers too.
-        fwd.register_local_queryable("wz/self/hosted", true, Box::new(|_, _| {}));
+        fwd.register_local_queryable(
+            test_entity_id(),
+            "wz/self/hosted",
+            true,
+            Box::new(|_, _, _| {}),
+        );
         assert!(
             flatten(fwd.admin_queryables()).contains(&(
                 String::from("wz/self/hosted"),
@@ -19939,6 +19994,7 @@ mod tests {
             let hits = Arc::clone(&hits);
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
+                test_entity_id(),
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
@@ -20020,6 +20076,7 @@ mod tests {
         {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
+                test_entity_id(),
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     seen.lock().unwrap().push((s.kind, s.payload.to_vec()));
@@ -20085,7 +20142,7 @@ mod tests {
             );
         }
 
-        fwd.register_local_subscriber(ke, Box::new(move |_s: &SampleRef<'_>| {}));
+        fwd.register_local_subscriber(test_entity_id(), ke, Box::new(move |_s: &SampleRef<'_>| {}));
 
         // The set now carries it, in BOTH meshes — this is what a late joiner reads.
         for tier in [NORTH_REGION, PEERS_REGION] {
@@ -24805,6 +24862,7 @@ mod tests {
         let heard = Arc::new(std::sync::Mutex::new(0usize));
         let counted = heard.clone();
         fwd.host_subscriber_from(
+            test_entity_id(),
             "demo/pub",
             wz_session_core::locality::Locality::Any,
             Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
@@ -24856,6 +24914,7 @@ mod tests {
             let heard = Arc::new(std::sync::Mutex::new(0usize));
             let counted = heard.clone();
             fwd.host_subscriber_from(
+                test_entity_id(),
                 "demo/pub",
                 origin,
                 Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
@@ -25011,6 +25070,7 @@ mod tests {
         let heard: Arc<std::sync::Mutex<Vec<Heard>>> = Arc::default();
         let kept = heard.clone();
         fwd.host_subscriber_from(
+            test_entity_id(),
             "demo/pub",
             wz_session_core::locality::Locality::Any,
             Box::new(move |sample: &SampleRef<'_>| {
@@ -25091,6 +25151,7 @@ mod tests {
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = heard.clone();
         fwd.host_subscriber(
+            test_entity_id(),
             "zenoh/**",
             Box::new(move |view: &SampleRef<'_>| {
                 kept.lock().unwrap().push(view.keyexpr.to_owned());
@@ -25118,12 +25179,15 @@ mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         fwd.host_queryable(
+            test_entity_id(),
             "zenoh/q",
             true,
-            Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr.to_owned());
-                let _ = out.send(AnswerParts::put(b"answer"));
-            }),
+            Box::new(
+                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
+                    let _ = out.send(AnswerParts::put(b"answer"));
+                },
+            ),
         );
         sink.reset();
         forward_one(&fwd, FaceId(0), request_best(5, "ext/ns/zenoh/q"));
@@ -25173,11 +25237,14 @@ mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         fwd.register_local_queryable(
+            test_entity_id(),
             "ext/ns/admin/**",
             true,
-            Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr.to_owned());
-            }),
+            Box::new(
+                move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
+                },
+            ),
         );
         forward_one(&fwd, FaceId(0), request_best(8, "ext/ns/admin/x"));
         assert_eq!(*asked.lock().unwrap(), ["ext/ns/admin/x"]);
@@ -25433,7 +25500,7 @@ mod tests {
                 )),
             );
         }
-        fwd.host_token("demo/t/own");
+        fwd.host_token(test_entity_id(), "demo/t/own");
         assert_eq!(fwd.local_tokens_alive("demo/t/*"), ["demo/t/a", "demo/t/b"]);
     }
 
@@ -26241,7 +26308,11 @@ mod tests {
         fwd.register(FaceId(1), &p);
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
-        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &SampleRef<'_>| {}));
+        fwd.register_local_subscriber(
+            test_entity_id(),
+            "demo/host/**",
+            Box::new(|_s: &SampleRef<'_>| {}),
+        );
         forward_one(&fwd, FaceId(0), declare_sub("demo/host/k"));
         sink_p.reset();
         forward_one(&fwd, FaceId(0), undeclare_sub("demo/host/k"));
@@ -26278,7 +26349,11 @@ mod tests {
             fwd.tick();
             sink_p.reset();
             let host = |fwd: &RouterForwarder| {
-                fwd.register_local_subscriber("demo/k", Box::new(|_s: &SampleRef<'_>| {}));
+                fwd.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/k",
+                    Box::new(|_s: &SampleRef<'_>| {}),
+                );
             };
             if host_first {
                 host(&fwd);
@@ -28198,9 +28273,14 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
+            test_entity_id(),
             "demo/outer/**",
             Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
+                inner.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/inner/**",
+                    Box::new(|_: &SampleRef<'_>| {}),
+                );
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -28225,12 +28305,19 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/q",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
-                let _ = done.lock().unwrap().send(());
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    inner.register_local_subscriber(
+                        test_entity_id(),
+                        "demo/inner/**",
+                        Box::new(|_: &SampleRef<'_>| {}),
+                    );
+                    let _ = done.lock().unwrap().send(());
+                },
+            ),
         );
         let asking = Arc::clone(&fwd);
         let asked = std::thread::spawn(move || {
@@ -28266,34 +28353,42 @@ mod tests {
         let (inner_called, inner_heard) = std::sync::mpsc::channel::<()>();
         let inner_called = std::sync::Mutex::new(inner_called);
         let declaring = Arc::clone(&fwd);
-        let inner = fwd.host_queryable(
+        let inner = test_entity_id();
+        fwd.host_queryable(
+            inner,
             "demo/inner",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                declaring.register_local_subscriber(
-                    "demo/declared/**",
-                    Box::new(|_: &SampleRef<'_>| {}),
-                );
-                let _ = inner_called.lock().unwrap().send(());
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    declaring.register_local_subscriber(
+                        test_entity_id(),
+                        "demo/declared/**",
+                        Box::new(|_: &SampleRef<'_>| {}),
+                    );
+                    let _ = inner_called.lock().unwrap().send(());
+                },
+            ),
         );
         let (outer_done, outer_finished) = std::sync::mpsc::channel::<bool>();
         let outer_done = std::sync::Mutex::new(outer_done);
         let asking = Arc::clone(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/outer",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let request = wz_session_core::request_build::build_request_query(
-                    2,
-                    wz_session_core::wire_key::WireKey::literal("demo/inner")
-                        .expect("a literal key"),
-                )
-                .expect("build request");
-                asking.local_get(&request);
-                let undeclared = asking.unhost_queryable(inner);
-                let _ = outer_done.lock().unwrap().send(undeclared);
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let request = wz_session_core::request_build::build_request_query(
+                        2,
+                        wz_session_core::wire_key::WireKey::literal("demo/inner")
+                            .expect("a literal key"),
+                    )
+                    .expect("build request");
+                    asking.local_get(&request);
+                    let undeclared = asking.unhost_queryable(inner);
+                    let _ = outer_done.lock().unwrap().send(undeclared);
+                },
+            ),
         );
         let queryables = fwd.on_tables().tables.local_queryables.len();
         let subscribers = fwd.on_tables().tables.local_subscribers.len();
@@ -28345,15 +28440,19 @@ mod tests {
             let done = std::sync::Mutex::new(done.clone());
             let inner = Arc::clone(&fwd);
             fwd.host_queryable(
+                test_entity_id(),
                 key,
                 false,
-                Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                    inner.register_local_subscriber(
-                        "demo/declared/**",
-                        Box::new(|_: &SampleRef<'_>| {}),
-                    );
-                    let _ = done.lock().unwrap().send(());
-                }),
+                Box::new(
+                    move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        inner.register_local_subscriber(
+                            test_entity_id(),
+                            "demo/declared/**",
+                            Box::new(|_: &SampleRef<'_>| {}),
+                        );
+                        let _ = done.lock().unwrap().send(());
+                    },
+                ),
             );
         }
         let askers: Vec<_> = [(1u32, "demo/a"), (2, "demo/b")]
@@ -28394,9 +28493,14 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
+            test_entity_id(),
             "demo/outer/**",
             Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
+                inner.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/inner/**",
+                    Box::new(|_: &SampleRef<'_>| {}),
+                );
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -31617,13 +31721,16 @@ mod tests {
         ] {
             let kept = asked.clone();
             fwd.host_queryable_from(
+                test_entity_id(),
                 keyexpr,
                 true,
                 origin,
-                Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                    kept.lock().unwrap().push(view.keyexpr.to_owned());
-                    let _ = out.send(AnswerParts::put(b"answer"));
-                }),
+                Box::new(
+                    move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        kept.lock().unwrap().push(view.keyexpr.to_owned());
+                        let _ = out.send(AnswerParts::put(b"answer"));
+                    },
+                ),
             );
         }
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -32623,11 +32730,14 @@ mod tests {
         fwd.register(FaceId(0), &querier);
         fwd.tick();
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let _ = out.send(AnswerParts::put(b"now"));
-            }),
+            Box::new(
+                |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let _ = out.send(AnswerParts::put(b"now"));
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
@@ -32648,12 +32758,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(42, "demo/h"));
@@ -32681,6 +32794,68 @@ mod tests {
         );
     }
 
+    /// The router numbers nothing it hosts: each entity is held under the id its host gave, the
+    /// query handed to a queryable names that id, and that id alone retracts the entity, once.
+    #[test]
+    fn a_hosted_entity_is_held_handed_and_retracted_under_the_id_its_host_gave() {
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
+        let (querier, sink_querier) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.tick();
+        let (queryable, subscriber): (EntityId, EntityId) = (70_001, 70_002);
+        let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = handed.clone();
+        fwd.host_queryable(
+            queryable,
+            "demo/id",
+            true,
+            Box::new(
+                move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, id: EntityId| {
+                    seen.lock().unwrap().push(id);
+                    let _ = out.send(AnswerParts::put(b"x"));
+                },
+            ),
+        );
+        fwd.host_subscriber(subscriber, "demo/id", Box::new(|_: &SampleRef<'_>| {}));
+        sink_querier.reset();
+        forward_one(&fwd, FaceId(0), request_best(43, "demo/id"));
+        assert_eq!(responses_sent(&sink_querier), ["Reply 43", "Final 43"]);
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [queryable],
+            "the query names the queryable by the id its host declared it under"
+        );
+
+        assert!(
+            !fwd.unhost_queryable(subscriber),
+            "the subscriber's id names no queryable"
+        );
+        assert!(fwd.unhost_queryable(queryable), "retracted by its own id");
+        assert!(!fwd.unhost_queryable(queryable), "and only once");
+        assert!(fwd.unhost_subscriber(subscriber), "retracted by its own id");
+        assert!(!fwd.unhost_subscriber(subscriber), "and only once");
+        sink_querier.reset();
+        forward_one(&fwd, FaceId(0), request_best(44, "demo/id"));
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [queryable],
+            "nothing hosts the key now"
+        );
+    }
+
+    /// A token the router hosts is held under the id its host gave, and that id alone retracts
+    /// it, once.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_hosted_token_is_retracted_under_the_id_its_host_gave() {
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
+        let (token, other): (EntityId, EntityId) = (70_003, 70_004);
+        fwd.host_token(token, "demo/id");
+        assert!(!fwd.unhost_token(other), "another id names no token");
+        assert!(fwd.unhost_token(token), "retracted by its own id");
+        assert!(!fwd.unhost_token(token), "and only once");
+    }
+
     /// A query of the node's own session that a queryable the node hosts keeps past the query's
     /// deadline is told the timeout and then its end when the sweep reaps the branch, as any
     /// querier is: the branch is the session's own face's, and the node names it.
@@ -32695,12 +32870,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let told = heard.clone();
@@ -32762,13 +32940,16 @@ mod tests {
         fwd.register(FaceId(0), &querier);
         fwd.tick();
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                for _ in 0..10 {
-                    let _ = out.send(AnswerParts::put(b"now"));
-                }
-            }),
+            Box::new(
+                |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    for _ in 0..10 {
+                        let _ = out.send(AnswerParts::put(b"now"));
+                    }
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(43, "demo/h"));
@@ -32791,12 +32972,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(44, "demo/h"));
@@ -32876,9 +33060,10 @@ mod tests {
         );
 
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {}),
+            Box::new(|_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {}),
         );
         assert!(fwd.matching(queryables, "demo/h", Locality::SessionLocal));
         assert!(!fwd.matching(queryables, "demo/h", Locality::Remote));
@@ -34294,8 +34479,9 @@ mod tests {
                 .derived_cross_tier_qabl_info(tier, key)
                 .is_none());
         }
-        let handler: HostedQueryHandler = Box::new(|_v: &QueryRef<'_>, _o: &mut dyn ReplyOut| {});
-        fwd.register_local_queryable(key, true, handler);
+        let handler: HostedQueryHandler =
+            Box::new(|_v: &QueryRef<'_>, _o: &mut dyn ReplyOut, _queryable: EntityId| {});
+        fwd.register_local_queryable(test_entity_id(), key, true, handler);
         // After: BOTH meshes carry it in the re-advertise SSOT + the merged info
         // (the fold; without it a startup-registered admin qabl is unreachable by a
         // late joiner).
@@ -36115,12 +36301,15 @@ mod tests {
             let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
             let handler_seen = Arc::clone(&seen);
             fwd.host_queryable(
+                test_entity_id(),
                 "demo/q",
                 false,
-                Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                    let stack = view.ts_stack.expect("a stack");
-                    handler_seen.lock().unwrap().push(points(stack));
-                }),
+                Box::new(
+                    move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        let stack = view.ts_stack.expect("a stack");
+                        handler_seen.lock().unwrap().push(points(stack));
+                    },
+                ),
             );
             let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
             fwd.register(FaceId(0), &client);
