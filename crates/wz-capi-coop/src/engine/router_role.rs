@@ -55,7 +55,7 @@ use wz_session_core::session_actions::{Unsent, UnsentShared};
 use wz_session_core::tx_deadline::TxExpiry;
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::bounded::PinRoom;
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
@@ -210,34 +210,32 @@ struct LocalFace {
 }
 
 impl LocalFace {
-    fn owed(&self) -> std::sync::MutexGuard<'_, VecDeque<(DeclaredRow, Sample)>> {
-        self.owed.lock().unwrap_or_else(PoisonError::into_inner)
+    fn owed(&self) -> MutexGuard<'_, VecDeque<(DeclaredRow, Sample)>> {
+        self.owed.lock()
     }
 
-    fn hosted(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Hosted)>> {
-        self.hosted.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    #[cfg(feature = "queryable")]
-    fn queries(&self) -> std::sync::MutexGuard<'_, VecDeque<RoutedQuery>> {
-        self.queries.lock().unwrap_or_else(PoisonError::into_inner)
+    fn hosted(&self) -> MutexGuard<'_, Vec<(u64, Hosted)>> {
+        self.hosted.lock()
     }
 
     #[cfg(feature = "queryable")]
-    fn answering(&self) -> std::sync::MutexGuard<'_, Vec<RoutedAnswer>> {
-        self.answering
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn queries(&self) -> MutexGuard<'_, VecDeque<RoutedQuery>> {
+        self.queries.lock()
+    }
+
+    #[cfg(feature = "queryable")]
+    fn answering(&self) -> MutexGuard<'_, Vec<RoutedAnswer>> {
+        self.answering.lock()
     }
 
     #[cfg(any(feature = "query", feature = "liveliness"))]
-    fn told(&self) -> std::sync::MutexGuard<'_, VecDeque<LocalFaceEvent>> {
-        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    fn told(&self) -> MutexGuard<'_, VecDeque<LocalFaceEvent>> {
+        self.told.lock()
     }
 
     #[cfg(feature = "liveliness")]
-    fn tokens(&self) -> std::sync::MutexGuard<'_, RoutedTokens> {
-        self.tokens.lock().unwrap_or_else(PoisonError::into_inner)
+    fn tokens(&self) -> MutexGuard<'_, RoutedTokens> {
+        self.tokens.lock()
     }
 
     /// The id of an interest the session asks the router for tokens under: never zero.
@@ -249,8 +247,8 @@ impl LocalFace {
     }
 
     #[cfg(feature = "query")]
-    fn replies(&self) -> std::sync::MutexGuard<'_, wz_session_core::reply::ReplyReceive> {
-        self.replies.lock().unwrap_or_else(PoisonError::into_inner)
+    fn replies(&self) -> MutexGuard<'_, wz_session_core::reply::ReplyReceive> {
+        self.replies.lock()
     }
 }
 
@@ -550,7 +548,7 @@ struct RoutedAnswer {
 /// by its handles, which the session closes as it drops, so the role lets go of it before.
 struct RouterOwed {
     woken: AtomicBool,
-    reader: std::sync::Mutex<Option<core::task::Waker>>,
+    reader: Mutex<Option<core::task::Waker>>,
 }
 
 /// What the router declares of the other nodes for each key a write filter of the session counts,
@@ -590,7 +588,6 @@ impl RoutedMatches {
         let answered = self
             .answers
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .find(|(of, at, to, _)| {
                 *of == plane && at == key && to.as_ref().map(SessionZid::as_slice) == node
@@ -609,7 +606,7 @@ impl RoutedMatches {
 
     /// Keep `answers` in place of the last: whether any answer moved.
     fn answer(&self, answers: Vec<RoutedAnswerOf>) -> bool {
-        let mut held = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.answers.lock();
         let moved = *held != answers;
         *held = answers;
         moved
@@ -631,10 +628,7 @@ fn match_plane(plane: Plane) -> MatchPlane {
 impl RouterOwed {
     fn rouse(&self) {
         self.woken.store(true, Ordering::Release);
-        let reader = self
-            .reader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reader = self.reader.lock();
         if let Some(reader) = reader.as_ref() {
             reader.wake_by_ref();
         }
@@ -650,7 +644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
         let loop_wake = RouterInbound::wake_signal(&*router);
         let owed = Arc::new(RouterOwed {
             woken: AtomicBool::new(false),
-            reader: std::sync::Mutex::new(reader),
+            reader: Mutex::new(reader),
         });
         let rouse = Arc::clone(&owed);
         // The wake is the router's, made with it, and told by nothing else.
@@ -732,11 +726,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
     for RouterRole<L, C, Abi>
 {
     fn drop(&mut self) {
-        *self
-            .owed
-            .reader
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self.owed.reader.lock() = None;
         // A query the router handed and the session did not hand out, or one a program still
         // keeps, holds the router: let go of here, they would hold it for good through the
         // handlers the router keeps of the local face.
@@ -2294,10 +2284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }) else {
             return;
         };
-        let mut advertised = role
-            .advertised
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut advertised = role.advertised.lock();
         if *advertised != listening {
             router.set_self_locators(listening.clone());
             *advertised = listening;
@@ -2315,7 +2302,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let named: Vec<wz_router_core::gossip::GossipDial> = dials
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .try_iter()
             .map(|HostDial { zid, locators }| wz_router_core::gossip::GossipDial { zid, locators })
             .collect();

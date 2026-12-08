@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use quinn_proto::{
     Transmit, VarInt, WriteError,
 };
 use rustls::pki_types::CertificateDer;
+use wz_host_sync::{Mutex, MutexGuard};
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
@@ -665,7 +666,7 @@ struct Shared<U> {
 
 impl<U: DatagramSocket> Shared<U> {
     fn wire(&self) -> MutexGuard<'_, Wire> {
-        self.wire.lock().unwrap_or_else(PoisonError::into_inner)
+        self.wire.lock()
     }
 
     /// The endpoint, driven now, in a call that reads the connection `reading` when it is one.

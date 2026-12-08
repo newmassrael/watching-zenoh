@@ -20,12 +20,13 @@
 //! (`CoopEngine::watch_lease`), and the turn is owed at once.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::EngineCallbacks;
+use wz_host_sync::{Condvar, Mutex};
 use wz_platform::caller_span::CallerSpan;
 use wz_runtime_coop::ClockSource;
 
@@ -64,7 +65,7 @@ impl Told {
         if !self.batch_owed.swap(true, Ordering::AcqRel) {
             // Rung under the lock the thread reads the flag under before it waits, so the ring is
             // not lost between its read and its wait.
-            let _held = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+            let _held = self.stopped.lock();
             self.woken.notify_one();
         }
     }
@@ -79,7 +80,7 @@ impl Wake for Told {
     /// thread reads the flag under before it waits.
     fn wake_by_ref(self: &Arc<Self>) {
         if !self.lease_owed.swap(true, Ordering::AcqRel) {
-            let _held = self.stopped.lock().unwrap_or_else(PoisonError::into_inner);
+            let _held = self.stopped.lock();
             self.woken.notify_one();
         }
     }
@@ -211,26 +212,18 @@ impl TurnsHost for ThreadHost {
     fn wait(&self, at_us: u64, wakes: bool) -> bool {
         // An instant past the clock's reach is never come to: the wait is told or stopped.
         let until = self.started.checked_add(Duration::from_micros(at_us));
-        let held = self
-            .told
-            .stopped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let (held, _) = self
-            .told
-            .woken
-            .wait_timeout_while(
-                held,
-                until.map_or(Duration::MAX, |until| {
-                    until.saturating_duration_since(Instant::now())
-                }),
-                |stopped| {
-                    !*stopped
-                        && !self.told.lease_owed.load(Ordering::Acquire)
-                        && !(wakes && self.batch_owed())
-                },
-            )
-            .unwrap_or_else(PoisonError::into_inner);
+        let held = self.told.stopped.lock();
+        let (held, _) = self.told.woken.wait_timeout_while(
+            held,
+            until.map_or(Duration::MAX, |until| {
+                until.saturating_duration_since(Instant::now())
+            }),
+            |stopped| {
+                !*stopped
+                    && !self.told.lease_owed.load(Ordering::Acquire)
+                    && !(wakes && self.batch_owed())
+            },
+        );
         *held
     }
 
@@ -287,17 +280,9 @@ impl LeaseTask {
     /// End the turns and wait for the thread to have ended, so no keep-alive is sent once this
     /// returns, and what the paced windows held is written. Stopping a stopped task is nothing.
     pub fn stop(&self) {
-        *self
-            .told
-            .stopped
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = true;
+        *self.told.stopped.lock() = true;
         self.told.woken.notify_all();
-        let thread = self
-            .thread
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let thread = self.thread.lock().take();
         if let Some(thread) = thread {
             let _ = thread.join();
         }
