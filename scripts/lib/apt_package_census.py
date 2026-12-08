@@ -748,6 +748,23 @@ _add("clang", "the compiler driver bindgen's clang-sys resolves against; paired 
      "libclang-dev for the `ap-demo` bundle Layer C1ob builds.", ["offline-build"])
 _add("pkg-config", "kept on every job per R311y865 (see the row above); the sandbox Layer C1ob "
      "builds in does not put it on PATH, so no bundle depends on it.", ["offline-build"])
+# Layers Vasan and Vtsan play zenoh-pico's own tests against the C library built as the release is,
+# under each sanitizer (scripts/verify.sh upstream, scripts/lib/pico_upstream_programs.py): each
+# scenario in a namespace sandbox of its own, the ports and the groups its programs fix being its
+# alone, and the pico headers of the C programs built through zenoh-pico-sys, whose bindgen loads
+# libclang.
+_add("bubblewrap", "Layers Vasan and Vtsan play each scenario of zenoh-pico's tests in a user and "
+     "network namespace of its own (scripts/lib/netns-sandbox.sh), as the ports and groups its "
+     "programs fix need (scripts/lib/pico_upstream_programs.py linux_network).",
+     ["verify-asan", "verify-tsan"])
+_add("libclang-dev", "bindgen over pico's headers, reached through zenoh-pico-sys, which the C "
+     "programs and zenoh-pico's tests of Layers Vasan and Vtsan build against.",
+     ["verify-asan", "verify-tsan"])
+_add("clang", "the compiler driver bindgen's clang-sys resolves against; paired with "
+     "libclang-dev for zenoh-pico-sys in Layers Vasan and Vtsan.", ["verify-asan", "verify-tsan"])
+_add("pkg-config", "kept on every job per R311y865 (see the row above); pico's Mbed TLS cmake arm, "
+     "which zenoh-pico's control of the tls/ link builds over in Layers Vasan and Vtsan, reads "
+     "`.pc` files with it.", ["verify-asan", "verify-tsan"])
 # R2104 (open-debt item 522) — the package this file was carrying a hole for.
 # `libxml`'s build script probes pkg-config for `libxml-2.0` and PANICS when it
 # is absent.

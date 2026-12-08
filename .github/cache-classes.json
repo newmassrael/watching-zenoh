@@ -156,6 +156,8 @@
         "nightly.yml:dissect",
         "nightly.yml:offline-build",
         "nightly.yml:pico-upstream-linux",
+        "nightly.yml:verify-tsan",
+        "nightly.yml:verify-asan",
         "ci.yml:footprint",
         "ci.yml:interop",
         "ci.yml:cross-mcu",

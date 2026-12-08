@@ -1568,7 +1568,10 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-tsan')) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    # zenoh-pico's tests against the release's library under the sanitizer build the router at its
+    # pin, zenoh-pico and Mbed TLS besides the units and the C programs; not yet timed on a hosted
+    # runner, so the first runs are the reading to take.
+    timeout-minutes: 180
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1578,6 +1581,34 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `verdict-legs` copy for the measurement and for why RESTORE
+        # and SAVE are split. Keyed per job.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        run: |
+          # `bubblewrap` is the sandbox zenoh-pico's tests play in under ThreadSanitizer: each
+          # scenario in a user and network namespace of its own, as the ports and the
+          # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
+          # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
+          # pico's headers. `pkg-config` is on every job (apt_package_census.py,
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
@@ -1618,7 +1649,8 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-asan')) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    # As verify-tsan's: zenoh-pico's tests and what they build over; not yet timed hosted.
+    timeout-minutes: 180
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1628,6 +1660,34 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           submodules: recursive
+
+      - name: Restore apt archives (R311y882 — keep the mirror off the path)
+        # See the `verdict-legs` copy for the measurement and for why RESTORE
+        # and SAVE are split. Keyed per job.
+        id: apt-archives
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
+          restore-keys: |
+            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
+
+      - name: Install system dependencies
+        run: |
+          # `bubblewrap` is the sandbox zenoh-pico's tests play in under AddressSanitizer: each
+          # scenario in a user and network namespace of its own, as the ports and the
+          # groups its programs fix need (scripts/lib/pico_upstream_programs.py).
+          # `clang` and `libclang-dev` are bindgen's, which zenoh-pico-sys runs over
+          # pico's headers. `pkg-config` is on every job (apt_package_census.py,
+          # R311y865); pico's Mbed TLS cmake arm reads `.pc` files with it.
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Save apt archives
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-apt
+          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
