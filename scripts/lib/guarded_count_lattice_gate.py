@@ -149,6 +149,10 @@ class Call(typing.NamedTuple):
     package: str | None
     target: str | None
     filter: str | None
+    # What else of the command narrows or widens libtest's pick: each `--skip` with its
+    # pattern, and `--exact`, `--ignored` and `--include-ignored`. Two calls that differ
+    # here select different cases under one filter.
+    narrowing: frozenset[str]
     features: frozenset[str]
     no_default: bool
     # The whole invocation, whitespace-collapsed, INCLUDING any environment
@@ -193,8 +197,10 @@ def cut_shell_tail(cmd: str) -> str:
     return cmd.strip()
 
 
-def parse_cargo(cmd: str) -> tuple[str | None, str | None, str | None, frozenset[str], bool]:
-    """`-p`, the target selector, the test-name filter, the features, the posture.
+def parse_cargo(
+    cmd: str,
+) -> tuple[str | None, str | None, str | None, frozenset[str], frozenset[str], bool]:
+    """`-p`, the target selector, the test-name filter, the narrowing, the features, the posture.
 
     The filter is the first bare positional, and it is looked for on BOTH sides
     of `--`. That is not defensive: MEASURED on this tree, seven guarded calls
@@ -212,14 +218,24 @@ def parse_cargo(cmd: str) -> tuple[str | None, str | None, str | None, frozenset
     `--test-threads=1` is why the flag skip has to handle `--flag=value` as one
     token, and `--exact` is why it cannot assume every long flag takes a
     separate value argument.
+
+    libtest's own flags that take the next token are skipped with it, and the ones
+    that change the pick are kept as the narrowing: a `--skip` pattern read as the
+    filter made `-- --skip datainfo::` the same selection as `datainfo::`, its
+    complement. libtest runs a case that matches ANY of its filters, so every
+    filter is kept, sorted, joined by a space.
     """
     toks = cmd.split()
-    package = target = test_filter = None
+    package = target = None
+    filters: set[str] = set()
+    narrowing: set[str] = set()
     features: set[str] = set()
     no_default = False
-    # Flags that consume the FOLLOWING token as their value. Everything else
-    # beginning with `-` stands alone (or carries its value after `=`).
-    takes_value = {"-p", "--package", "--features", "--test", "--bench", "--example", "--bin"}
+    # Flags that consume the FOLLOWING token as their value, cargo's and libtest's.
+    # Everything else beginning with `-` stands alone (or carries its value after `=`).
+    takes_value = {"-p", "--package", "--features", "--test", "--bench", "--example", "--bin",
+                   "--test-threads", "--logfile", "--format", "--color", "--shuffle-seed", "-Z"}
+    picks = {"--exact", "--ignored", "--include-ignored"}
     j = 0
     while j < len(toks):
         tok = toks[j]
@@ -245,15 +261,24 @@ def parse_cargo(cmd: str) -> tuple[str | None, str | None, str | None, frozenset
         elif tok == "--lib":
             target = "--lib"
             j += 1
+        elif tok == "--skip":
+            narrowing.add(f"--skip={nxt}")
+            j += 2
+        elif tok.startswith("--skip="):
+            narrowing.add(tok)
+            j += 1
+        elif tok in picks:
+            narrowing.add(tok)
+            j += 1
         elif tok in takes_value:
             j += 2
         elif tok.startswith("-"):
             j += 1
         else:
-            if test_filter is None:
-                test_filter = tok
+            filters.add(tok)
             j += 1
-    return package, target, test_filter, frozenset(features), no_default
+    test_filter = " ".join(sorted(filters)) if filters else None
+    return package, target, test_filter, frozenset(narrowing), frozenset(features), no_default
 
 
 def read_calls(root: pathlib.Path) -> list[Call]:
@@ -274,7 +299,7 @@ def read_calls(root: pathlib.Path) -> list[Call]:
         cmd = cut_shell_tail(match.group(4))
         if not cmd.startswith("cargo test"):
             continue
-        package, target, test_filter, features, no_default = parse_cargo(cmd)
+        package, target, test_filter, narrowing, features, no_default = parse_cargo(cmd)
         # The env prefix sits BEFORE `_runci_guarded_test`, so it is on the
         # line but outside the match. Take it from the line's own head.
         prefix = line[: line.index("_runci_guarded_test")].strip()
@@ -286,6 +311,7 @@ def read_calls(root: pathlib.Path) -> list[Call]:
                 package=package,
                 target=target,
                 filter=test_filter,
+                narrowing=narrowing,
                 features=features,
                 no_default=no_default,
                 normalized=" ".join(f"{prefix} {cmd}".split()),
@@ -294,8 +320,12 @@ def read_calls(root: pathlib.Path) -> list[Call]:
     return calls
 
 
+def narrowed(narrowing: frozenset[str]) -> str:
+    return f" narrowing={sorted(narrowing)}" if narrowing else ""
+
+
 def group(calls: list[Call]) -> dict[tuple, list[Call]]:
-    """By (package, target, filter) — what SELECTS the tests, features aside.
+    """By (package, target, filter, narrowing) — what SELECTS the tests, features aside.
 
     Features are deliberately NOT part of the key: varying them is the whole
     point, and folding them in would put every call in its own group and leave
@@ -303,7 +333,7 @@ def group(calls: list[Call]) -> dict[tuple, list[Call]]:
     """
     out: dict[tuple, list[Call]] = collections.defaultdict(list)
     for call in calls:
-        out[(call.package, call.target, call.filter)].append(call)
+        out[(call.package, call.target, call.filter, call.narrowing)].append(call)
     return out
 
 
@@ -326,7 +356,7 @@ def run(root: pathlib.Path) -> int:
             if int(left.expect) > int(right.expect):
                 fail.append(
                     f"  guarded-count-lattice: MONOTONE  {key[0]} {key[1]} "
-                    f"filter={key[2]!r}\n"
+                    f"filter={key[2]!r}{narrowed(key[3])}\n"
                     f"    subset   {left.where()} features={sorted(left.features)} "
                     f"asserts {left.expect}\n"
                     f"    superset {right.where()} features={sorted(right.features)} "
@@ -356,7 +386,7 @@ def run(root: pathlib.Path) -> int:
     by_selection: dict[tuple, list[Call]] = collections.defaultdict(list)
     for call in calls:
         if call.expect != "+":
-            key = (call.package, call.target, call.filter, call.features, call.no_default)
+            key = (call.package, call.target, call.filter, call.narrowing, call.features, call.no_default)
             by_selection[key].append(call)
     for key, members in sorted(by_selection.items(), key=lambda kv: str(kv[0])):
         if len(members) < 2:
@@ -366,13 +396,13 @@ def run(root: pathlib.Path) -> int:
             if int(left.expect) != int(right.expect):
                 fail.append(
                     f"  guarded-count-lattice: AGREE     {key[0]} {key[1]} "
-                    f"filter={key[2]!r} features={sorted(key[3])}\n"
+                    f"filter={key[2]!r}{narrowed(key[3])} features={sorted(key[4])}\n"
                     f"    {left.where()} asserts {left.expect}\n"
                     f"      {left.normalized}\n"
                     f"    {right.where()} asserts {right.expect}\n"
                     f"      {right.normalized}\n"
                     f"    These select the SAME cases — same package, target, filter, "
-                    f"features and default-features posture. Only the environment can "
+                    f"narrowing, features and default-features posture. Only the environment can "
                     f"differ between them, and an env var cannot change what libtest "
                     f"picks, so one of the two numbers is stale."
                 )
@@ -470,6 +500,24 @@ def selftest() -> int:
     if drive(disagree) != 1:
         failures.append("two identical commands asserting different counts were not caught")
 
+    # A `--skip` pattern is no filter: the complement of a filter is another selection, so
+    # its count may differ (the shape of C1bg's filesystem_storage and filesystem_datainfo).
+    complement = base("23", "26").replace(
+        "}\n",
+        "    _runci_guarded_test S 36 cargo test -p wz-storage-filesystem --lib --quiet "
+        "-- --skip datainfo:: --skip keypath:: || return 1\n"
+        "    _runci_guarded_test T 10 cargo test -p wz-storage-filesystem --lib datainfo:: "
+        "--quiet || return 1\n"
+        "}\n",
+    )
+    if drive(complement) != 0:
+        failures.append("a skip pattern was read as the filter it excludes")
+    # CONTROL: the same skips asserting two counts are still one selection.
+    if drive(complement.replace("--quiet || return 1\n}", "--quiet || return 1\n"
+                                "    _runci_guarded_test U 35 cargo test -p wz-storage-filesystem "
+                                "--lib --quiet -- --skip keypath:: --skip datainfo:: || return 1\n}")) != 1:
+        failures.append("two calls with the same skips asserting different counts were not caught")
+
     # The derivation's own two hazards, each as a fixture that must still be READ.
     # A continuation-only call (the C1AX shape) is already in `base`; a reader
     # that did not join lines would drop it and lose the monotone pair, which
@@ -518,7 +566,7 @@ def selftest() -> int:
         return 1
     print(
         "  guarded-count-lattice: selftest passed "
-        "(R311y772's real miss caught, 2 clean shapes, AGREE, shell-tail, 2 population-zero)"
+        "(R311y772's real miss caught, 2 clean shapes, AGREE, skip, shell-tail, 2 population-zero)"
     )
     return 0
 
