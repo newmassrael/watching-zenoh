@@ -584,6 +584,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `routing-peer`, since the `routing_forward` module it gated was
             # retired with the `RouteTable` engine.
             "routing-routes",
+            # `storage-backend-filesystem` is a forward: the filesystem volume is
+            # `wz-storage-filesystem`'s, and this package gates only its tests on it.
+            "storage-backend-filesystem",
             "storage-history",
             "storage-mgr-complete-flag",
             "storage-mgr-strip-prefix",
