@@ -202,10 +202,7 @@ fn holds_and_declarations_past_the_arena_leave_it_as_they_found_it() {
                     &key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: sink(&dropped),
-                    },
+                    wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
                 )
                 .expect("the room given back takes the subscriber")
                 .id;
@@ -326,10 +323,7 @@ fn a_record_takes_over_the_hold_its_key_hands_of_its_own_declaration() {
                 "demo/handed/**",
                 WireKey::literal().handing_own(&handed),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -374,10 +368,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/a",
                 WireKey::aliased_tail(id, "/a".len()),
                 Some(RetractionKey::declared(id, "/a")),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -386,10 +377,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/b",
                 WireKey::literal(),
                 Some(RetractionKey::declared(id, "/b")),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -398,10 +386,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/o",
                 WireKey::literal().with_own(KeyexprRef::by_id(id)),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -439,10 +424,7 @@ fn a_declaration_outlives_the_program_key_until_the_last_row_naming_it_goes() {
                 "demo/holds/c",
                 WireKey::aliased_tail(again, "/c".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared");
         SessionDrive::close(&*engine);
@@ -477,10 +459,7 @@ fn a_subscribers_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() 
                 "demo/named/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: sink(&dropped),
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(&dropped)),
             )
             .expect("declared")
             .id;
@@ -531,10 +510,10 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
                 "demo/alive/**",
                 WireKey::aliased_tail(id, "/**".len()),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                ),
             )
             .expect("the engine has liveliness")
             .id;
@@ -595,12 +574,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     &format!("demo/named{rest}"),
                     WireKey::aliased_tail(id, rest.len()),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Any,
-                        sink: sink(),
-                    },
+                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink()),
                 )
                 .map(|declared| declared.id)
         };
@@ -837,10 +811,7 @@ fn subscriber_request<'a>(
         announced_on: Some(WireKey::literal()),
         retracts_naming_key: true,
         links: wz_session_core::link_restriction::LinkRestriction::Any,
-        order: EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: sink(dropped),
-        },
+        order: EntityOrder::subscriber(Locality::Any, sink(dropped)),
     }
 }
 
@@ -1152,7 +1123,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 announced_on: None,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::Token,
+                order: EntityOrder::token(),
             })
             .expect("the engine has liveliness");
         assert!(token.key.is_absent(), "a token answers no key");
@@ -1164,10 +1135,10 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
                 announced_on: None,
                 retracts_naming_key: false,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
-                },
+                order: EntityOrder::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(|_: LivelinessSample<'_>| {}),
+                ),
             })
             .expect("the engine has liveliness");
         let texts: Vec<String> = engine
@@ -1211,16 +1182,16 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 announced_on: None,
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
+                order: EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(
                         |_query: &QueryRef<'_>,
                          _row: wz_capi_port::QueryRow,
                          _queryable: wz_capi_port::QblId| {},
                     ),
-                },
+                ),
             })
             .expect("the engine has queryables");
         let texts: Vec<String> = engine

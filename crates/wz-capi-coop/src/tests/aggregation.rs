@@ -58,12 +58,12 @@ fn subscribe(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber")
         .id;

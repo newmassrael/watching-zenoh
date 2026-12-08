@@ -90,12 +90,12 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
             "demo/heap/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::Relaxed);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     let mut counts = [0; 5];

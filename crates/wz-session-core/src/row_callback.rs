@@ -589,6 +589,66 @@ pub enum Listener<
     Aggregate,
 }
 
+/// The callback a declaration of an entity hands its row, its kind the variant: the kinds of
+/// [`Listener`] an entity is declared as. A kind a build declares none of names its type
+/// [`core::convert::Infallible`], so its variant cannot be made and every arm that reads it is
+/// left out of the build.
+#[derive(Debug)]
+pub enum EntityCallback<S, L, T, Q> {
+    /// A subscriber's.
+    Samples(S),
+    /// A liveliness subscriber's.
+    Tokens(L),
+    /// What stands for the session's own liveliness token, which calls nothing.
+    Token(T),
+    /// A queryable's.
+    Queries(Q),
+}
+
+impl<S, L, T, Q> EntityCallback<S, L, T, Q> {
+    /// The callback as a row of the one table of entities keeps it, a token's made by `token`:
+    /// a token `token` refuses is handed back as it was.
+    pub fn into_listener<T2, M>(
+        self,
+        token: impl FnOnce(T) -> Result<T2, T>,
+    ) -> Result<Listener<S, L, T2, Q, M>, Self> {
+        Ok(match self {
+            Self::Samples(callback) => Listener::Samples(callback),
+            Self::Tokens(callback) => Listener::Tokens(callback),
+            Self::Token(stands) => Listener::Token(token(stands).map_err(Self::Token)?),
+            Self::Queries(callback) => Listener::Queries(callback),
+        })
+    }
+
+    /// The callback made into another by its kind's maker, handed `with`: what a declaration's
+    /// engine makes of the callback the door handed, as the row keeps it. A maker that refuses
+    /// hands back `with` and the callback, and the whole is handed back as it was.
+    #[allow(clippy::type_complexity)]
+    pub fn try_make<W, S2, L2, T2, Q2>(
+        self,
+        with: W,
+        samples: impl FnOnce(W, S) -> Result<S2, (W, S)>,
+        tokens: impl FnOnce(W, L) -> Result<L2, (W, L)>,
+        token: impl FnOnce(W, T) -> Result<T2, (W, T)>,
+        queries: impl FnOnce(W, Q) -> Result<Q2, (W, Q)>,
+    ) -> Result<EntityCallback<S2, L2, T2, Q2>, (W, Self)> {
+        match self {
+            Self::Samples(callback) => samples(with, callback)
+                .map(EntityCallback::Samples)
+                .map_err(|(with, callback)| (with, Self::Samples(callback))),
+            Self::Tokens(callback) => tokens(with, callback)
+                .map(EntityCallback::Tokens)
+                .map_err(|(with, callback)| (with, Self::Tokens(callback))),
+            Self::Token(stands) => token(with, stands)
+                .map(EntityCallback::Token)
+                .map_err(|(with, stands)| (with, Self::Token(stands))),
+            Self::Queries(callback) => queries(with, callback)
+                .map(EntityCallback::Queries)
+                .map_err(|(with, callback)| (with, Self::Queries(callback))),
+        }
+    }
+}
+
 /// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenerKind {

@@ -2817,12 +2817,12 @@ mod stalled_link {
                             "own/**",
                             WireKey::literal(),
                             None,
-                            EntityOrder::Subscriber {
-                                allowed_origin: Locality::Any,
-                                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            EntityOrder::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                     into.fetch_add(1, Ordering::SeqCst);
                                 }),
-                            },
+                            ),
                         )
                         .expect("a session with ids left declares");
                     assert!(

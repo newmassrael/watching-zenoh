@@ -108,13 +108,13 @@ fn listener_on(
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             sized.store(sample.payload.len(), Ordering::SeqCst);
                             counted.fetch_add(1, Ordering::SeqCst);
                         }),
-                    },
+                    ),
                 )
                 .expect("the listener declares the subscriber");
             (count, size)
@@ -237,12 +237,12 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     let dialler = Stepped::new(

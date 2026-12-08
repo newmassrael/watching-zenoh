@@ -126,12 +126,12 @@ fn declare(engine: &Engine) -> Ping {
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
             links: LinkRestriction::Any,
-            order: EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            order: EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         })
         .expect("the subscriber is declared");
     let pong = engine
@@ -387,9 +387,9 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
             announced_on: Some(WireKey::literal()),
             retracts_naming_key: false,
             links: LinkRestriction::Any,
-            order: EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            order: EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     if counted.fetch_add(1, Ordering::SeqCst) >= count {
                         return;
                     }
@@ -401,7 +401,7 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
                         _ => failed.fetch_add(1, Ordering::SeqCst),
                     };
                 }),
-            },
+            ),
         })
         .expect("the subscriber is declared");
     let ping = engine

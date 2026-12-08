@@ -228,7 +228,7 @@ pub(crate) unsafe fn declare_token_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Token,
+            EntityOrder::token(),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
@@ -433,7 +433,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::LivelinessSubscriber { history, sink },
+            EntityOrder::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,
