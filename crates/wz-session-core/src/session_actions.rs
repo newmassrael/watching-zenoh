@@ -8443,8 +8443,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // lend: the interfaces are read where they lie, with no copy of the names.
             Some(whatami) => self.with_link_subject(|subject| {
                 let interfaces: Vec<&str> = subject
-                    .and_then(|subject| subject.interfaces.as_deref())
-                    .map(|names| names.iter().map(String::as_str).collect())
+                    .and_then(|subject| subject.interfaces.as_ref())
+                    .map(|names| names.iter().collect())
                     .unwrap_or_default();
                 let facts = crate::region_partition::RemoteFacts {
                     zid: zid.as_deref().unwrap_or(&[]),

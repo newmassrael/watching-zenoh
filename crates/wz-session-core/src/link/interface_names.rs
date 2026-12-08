@@ -100,6 +100,24 @@ impl InterfaceNames {
         self.iter().any(|held| held == name)
     }
 
+    /// Whether `bounds` hold it: no more interfaces than they count, none named longer.
+    pub fn within(&self, bounds: InterfaceBounds) -> bool {
+        let longest = self.iter().map(str::len).max().unwrap_or(0);
+        bounds.holds(self.len(), longest)
+    }
+
+    /// The names `listed`, each once, within `bounds`, as [`Self::collect`] keeps what a stack
+    /// names: `None` past them.
+    pub fn listed<'a>(
+        bounds: InterfaceBounds,
+        listed: impl IntoIterator<Item = &'a str>,
+    ) -> Option<Self> {
+        Self::collect(bounds, |each| {
+            listed.into_iter().for_each(each);
+            true
+        })
+    }
+
     /// The names, in the order they were first named.
     pub fn iter(&self) -> impl Iterator<Item = &str> {
         self.names.iter().map(|name| name.as_str())
@@ -218,6 +236,35 @@ mod tests {
             Some(1)
         );
         assert_eq!(InterfaceNames::one(bounds, "ttyUSB0"), None);
+    }
+
+    /// A set is within the bounds that hold its count and its longest name, and a subject held to
+    /// lower bounds no longer tells a set past them, while an empty set stays a definite answer.
+    #[test]
+    fn a_set_held_to_lower_bounds_is_no_longer_told() {
+        use crate::link::{LinkKind, LinkSubject};
+        let Some(bounds) = two_short() else { return };
+        let names = InterfaceNames::listed(bounds, ["eth0", "lo"]).expect("inside the bounds");
+        assert!(names.within(bounds));
+        let one = InterfaceBounds { count: 1, ..bounds };
+        assert!(!names.within(one), "one interface past the count");
+        let short = InterfaceBounds {
+            name_bytes: 3,
+            ..bounds
+        };
+        assert!(!names.within(short), "one name past the bytes");
+        let mut subject = LinkSubject::ip(LinkKind::Tcp, Some(names.clone()));
+        subject.hold_interfaces_to(bounds);
+        assert_eq!(subject.interfaces, Some(names));
+        subject.hold_interfaces_to(one);
+        assert_eq!(subject.interfaces, None);
+        let nothing = InterfaceBounds {
+            count: 0,
+            name_bytes: 0,
+        };
+        let mut piped = LinkSubject::addressless(LinkKind::Unixpipe, InterfaceNames::NONE);
+        piped.hold_interfaces_to(nothing);
+        assert_eq!(piped.interfaces, Some(InterfaceNames::NONE));
     }
 
     /// A copy names what the original names, in its order.

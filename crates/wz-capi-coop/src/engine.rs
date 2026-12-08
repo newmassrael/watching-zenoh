@@ -13059,6 +13059,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]
         links.dial_in_flight(policy.dial_in_flight());
+        // A link keeps no more of the interfaces its stack names than the process's runtime
+        // lends, told before the session dials.
+        #[cfg(feature = "link-interfaces")]
+        links.hold_interfaces_to(wz_session_core::link::InterfaceBounds::of(
+            &config.process_rows,
+        ));
         // A dial reads the address its endpoint writes with wz's reader only under the session's
         // `dial-address-reader` policy, and hands the resolver every host otherwise.
         #[cfg(feature = "dial-address-reader")]

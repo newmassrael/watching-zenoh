@@ -6364,8 +6364,13 @@ mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(feature = "threads")]
 mod routed_ping;
-// What a session tells its links of the policies of its links.
-#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
+// What a session tells its links of the policies of its links, and of the interfaces its process
+// lends a link.
+#[cfg(any(
+    feature = "dial-in-flight",
+    feature = "dial-address-reader",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose

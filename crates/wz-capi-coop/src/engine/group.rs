@@ -1558,6 +1558,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 .set(super::ingress::GroupPeer::of(
                     &link,
                     plan.locator(),
+                    wz_session_core::link::InterfaceBounds::of(&self.engine.config.process_rows),
                     self.engine.config.link_traffic_policy(),
                 ));
         }

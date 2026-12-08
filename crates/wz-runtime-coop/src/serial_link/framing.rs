@@ -161,15 +161,20 @@ impl SerialFraming {
     /// The NICs a link over the line states it sits on, as upstream's serial link names them
     /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs`
     /// @ `match z_serial::get_available_port_names()`): its device's name, none for pins.
+    /// Held to the build's bounds, which a stack lowers to the runtime's
+    /// (`StreamFlow::hold_interfaces_to`); `None` for a device name past them.
     #[cfg(feature = "link-interfaces")]
-    pub(crate) fn interfaces(&self) -> alloc::vec::Vec<alloc::string::String> {
-        wz_session_core::link::LinkSubject::serial_device_names(match &self.at.line {
-            SerialLine::Device(path) => Some(path.as_str()),
-            SerialLine::Pins { .. } => None,
-        })
+    pub(crate) fn interfaces(&self) -> Option<wz_session_core::link::InterfaceNames> {
+        wz_session_core::link::LinkSubject::serial_device_names(
+            wz_session_core::link::InterfaceBounds::BUILD,
+            match &self.at.line {
+                SerialLine::Device(path) => Some(path.as_str()),
+                SerialLine::Pins { .. } => None,
+            },
+        )
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::LinkSubject;
         static SERIAL: LinkSubject = LinkSubject {

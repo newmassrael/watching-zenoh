@@ -627,7 +627,10 @@ mod tests {
     fn on(kind: LinkKind, nic: &str) -> LinkSubject {
         LinkSubject {
             kind: Some(kind),
-            interfaces: Some(vec![nic.to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                nic,
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         }
@@ -674,7 +677,10 @@ mod tests {
         }]);
         let nic_only = LinkSubject {
             kind: None,
-            interfaces: Some(vec!["eth0".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         };
@@ -739,7 +745,7 @@ mod tests {
                 "no NIC at all",
                 LinkSubject {
                     kind: Some(LinkKind::UnixsockStream),
-                    interfaces: Some(Vec::new()),
+                    interfaces: Some(wz_session_core::link::InterfaceNames::NONE),
                     cert_common_name: None,
                     cert_credential_zid: None,
                 },

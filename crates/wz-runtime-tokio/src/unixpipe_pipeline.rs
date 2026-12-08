@@ -920,7 +920,10 @@ pub fn wire_unixpipe_stream(
             // R2548 — EMPTY, matching upstream:
             // `io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `vec![]`,
             // whose `get_interface_names` logs "not supported" and returns none.
-            addressless_link_subject(LinkKind::Unixpipe, Vec::new()),
+            addressless_link_subject(
+                LinkKind::Unixpipe,
+                Some(wz_session_core::link::InterfaceNames::NONE),
+            ),
             endpoints,
         )
         .settling_rx(inbound.rx_settler()),

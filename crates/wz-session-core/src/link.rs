@@ -1374,7 +1374,6 @@ pub trait BoxedLinkDriver {
     /// Read here, on the link driver, because it is the only object that knows
     /// its own scheme and its own local address — deriving it from a dial
     /// locator instead would be wrong for an ACCEPTED link, which never had one.
-    #[cfg(feature = "alloc")]
     fn link_subject(&self) -> Option<&LinkSubject> {
         None
     }
@@ -1951,10 +1950,10 @@ impl<T: BoxedLinkDriver + ?Sized> LinkEndsText for T {
 /// Every field is an [`Option`], and the distinction is load-bearing — see
 /// [`interfaces`](Self::interfaces).
 ///
-/// Heap profile only: the interface names and the certificate's common name are
-/// owned text, and what reads them is the §5.16 rule engine, which is the heap
-/// profile's.
-#[cfg(feature = "alloc")]
+/// Every storage profile keeps one: the interface names are held as the profile
+/// holds a bounded list ([`InterfaceNames`]). The certificate's common name is
+/// owned text, read by the §5.16 rule engine, which is the heap profile's, so it
+/// is the heap profile's alone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinkSubject {
     /// What KIND of link the transport is, or `None` when the driver cannot say
@@ -1980,8 +1979,9 @@ pub struct LinkSubject {
     /// zenoh cannot express that difference: it maps a failed lookup to the same
     /// `vec![]` it uses for "no NICs"
     /// (`io/zenoh-link-commons/src/unicast.rs:112-118`), so upstream silently
-    /// reads a broken syscall as a definite negative.
-    pub interfaces: Option<Vec<String>>,
+    /// reads a broken syscall as a definite negative. A set past the bounds the
+    /// runtime lends ([`InterfaceBounds`]) is not determined either.
+    pub interfaces: Option<InterfaceNames>,
     /// R2698 — the COMMON NAME on the peer's leaf certificate, for a link that
     /// presents one:
     ///
@@ -2001,6 +2001,7 @@ pub struct LinkSubject {
     /// only ever been able to ask "is this peer named X". Splitting it here
     /// would invent a distinction no rule can express and no upstream document
     /// can request.
+    #[cfg(feature = "alloc")]
     pub cert_common_name: Option<String>,
     /// The zid the public key of the peer's LEAF certificate names
     /// ([`crate::credential_identity::zid_from_spki_der`] over its
@@ -2017,7 +2018,6 @@ pub struct LinkSubject {
     pub cert_credential_zid: Option<[u8; crate::credential_identity::CREDENTIAL_ZID_BYTES]>,
 }
 
-#[cfg(feature = "alloc")]
 impl LinkSubject {
     /// A subject nothing is known about — every axis indeterminate. What a
     /// driver with no transport identity reports, and the value a
@@ -2025,6 +2025,7 @@ impl LinkSubject {
     pub const UNKNOWN: Self = Self {
         kind: None,
         interfaces: None,
+        #[cfg(feature = "alloc")]
         cert_common_name: None,
         cert_credential_zid: None,
     };
@@ -2033,7 +2034,7 @@ impl LinkSubject {
     /// address resolved to when the link was made, `None` where that address could not be read
     /// or resolved, which leaves the set indeterminate rather than empty. A link that presents a
     /// certificate adds it afterwards ([`Self::with_cert_common_name`]).
-    pub fn ip(kind: LinkKind, interfaces: Option<Vec<String>>) -> Self {
+    pub fn ip(kind: LinkKind, interfaces: Option<InterfaceNames>) -> Self {
         Self {
             kind: Some(kind),
             interfaces,
@@ -2043,19 +2044,20 @@ impl LinkSubject {
 
     /// The subject of a group link of `kind` joined on `iface`, its locator's `#iface=`. A group
     /// socket is bound to the group's address, which no NIC holds, so the NIC is the one the
-    /// membership was installed on: a name is that NIC as written, an address the NICs
-    /// `resolve` finds holding it, and no `#iface=` leaves the choice to the kernel's default
-    /// route, which nothing here reads, so the set is indeterminate.
+    /// membership was installed on: a name is that NIC as written, held to `bounds`, an
+    /// address the NICs `resolve` finds holding it, and no `#iface=` leaves the choice to the
+    /// kernel's default route, which nothing here reads, so the set is indeterminate.
     pub fn group(
         kind: LinkKind,
         iface: Option<&str>,
-        resolve: impl FnOnce(core::net::IpAddr) -> Option<Vec<String>>,
+        bounds: InterfaceBounds,
+        resolve: impl FnOnce(core::net::IpAddr) -> Option<InterfaceNames>,
     ) -> Self {
         let interfaces = match iface {
             None => None,
             Some(selector) => match selector.parse::<core::net::IpAddr>() {
                 Ok(address) => resolve(address),
-                Err(_) => Some(alloc::vec![String::from(selector)]),
+                Err(_) => InterfaceNames::one(bounds, selector),
             },
         };
         Self::ip(kind, interfaces)
@@ -2065,17 +2067,33 @@ impl LinkSubject {
     /// line, a vsock channel), on the NICs its family states: a definite set, never
     /// indeterminate, so a rule narrowed by `interfaces` is answered rather than applied blind.
     /// Each family states upstream's answer for its link, which differs between them.
-    pub fn addressless(kind: LinkKind, interfaces: Vec<String>) -> Self {
+    pub fn addressless(kind: LinkKind, interfaces: InterfaceNames) -> Self {
         Self::ip(kind, Some(interfaces))
     }
 
     /// The NICs a serial link on the device at `path` states: the device's name, its path's
     /// last component, as a NIC names its link; none for a link on pins, which has no device,
-    /// or a path that names nothing.
-    pub fn serial_device_names(path: Option<&str>) -> Vec<String> {
+    /// or a path that names nothing. `None` for a name longer than `bounds` hold.
+    pub fn serial_device_names(
+        bounds: InterfaceBounds,
+        path: Option<&str>,
+    ) -> Option<InterfaceNames> {
         match path.and_then(|path| path.rsplit('/').next()) {
-            Some(name) if !name.is_empty() => alloc::vec![String::from(name)],
-            _ => Vec::new(),
+            Some(name) if !name.is_empty() => InterfaceNames::one(bounds, name),
+            _ => Some(InterfaceNames::NONE),
+        }
+    }
+
+    /// This subject with its interfaces held to `bounds`: a set past them is no longer told, as
+    /// one a stack named past them is not (`InterfaceNames::collect`). What a stack does to the
+    /// link it makes when the runtime lends less than the build holds.
+    pub fn hold_interfaces_to(&mut self, bounds: InterfaceBounds) {
+        if self
+            .interfaces
+            .as_ref()
+            .is_some_and(|names| !names.within(bounds))
+        {
+            self.interfaces = None;
         }
     }
 
@@ -2096,6 +2114,7 @@ impl LinkSubject {
     /// never sees a certificate. Threading an `Option<String>` through that
     /// helper would put a TLS-only parameter on the tcp, vsock, serial and
     /// unixsock paths, where the only honest argument is `None`.
+    #[cfg(feature = "alloc")]
     #[must_use]
     pub fn with_cert_common_name(mut self, cert_common_name: Option<String>) -> Self {
         self.cert_common_name = cert_common_name;
@@ -2146,9 +2165,10 @@ impl LinkSubject {
     /// `interfaces` axis (`downsampling.rs:92-96` returns early unless EVERY link
     /// of the transport has a listed interface), a second inconsistency between
     /// the two axes that wz does not reproduce.
+    #[cfg(feature = "alloc")]
     pub fn matches_interfaces(&self, interfaces: &[String]) -> bool {
         match &self.interfaces {
-            Some(names) => names.iter().any(|n| interfaces.contains(n)),
+            Some(names) => names.iter().any(|n| interfaces.iter().any(|i| i == n)),
             None => true,
         }
     }
@@ -2169,6 +2189,7 @@ impl LinkSubject {
 
     /// [`matches_interfaces`](Self::matches_interfaces) over an OPTIONAL subject.
     /// See [`opt_matches_protocols`](Self::opt_matches_protocols).
+    #[cfg(feature = "alloc")]
     pub fn opt_matches_interfaces(subject: Option<&Self>, interfaces: &[String]) -> bool {
         interfaces.is_empty() || subject.is_none_or(|s| s.matches_interfaces(interfaces))
     }
@@ -3309,24 +3330,26 @@ mod tests {
     #[cfg(feature = "alloc")]
     #[test]
     fn a_link_subjects_shapes_keep_an_unread_set_apart_from_an_empty_one() {
-        let lo = || alloc::vec![String::from("lo")];
-        let ip = LinkSubject::ip(LinkKind::Tcp, Some(lo()));
-        assert_eq!((ip.kind, ip.interfaces), (Some(LinkKind::Tcp), Some(lo())));
+        let bounds = InterfaceBounds::BUILD;
+        let lo = || InterfaceNames::one(bounds, "lo");
+        let ip = LinkSubject::ip(LinkKind::Tcp, lo());
+        assert_eq!((ip.kind, ip.interfaces), (Some(LinkKind::Tcp), lo()));
         assert_eq!(LinkSubject::ip(LinkKind::Udp, None).interfaces, None);
         assert!(LinkSubject::ip(LinkKind::Udp, None).matches_interfaces(&[String::from("x")]));
+        assert!(LinkSubject::ip(LinkKind::Tcp, lo()).matches_interfaces(&[String::from("lo")]));
 
-        let piped = LinkSubject::addressless(LinkKind::Unixpipe, Vec::new());
-        assert_eq!(piped.interfaces, Some(Vec::new()));
+        let piped = LinkSubject::addressless(LinkKind::Unixpipe, InterfaceNames::NONE);
+        assert_eq!(piped.interfaces, Some(InterfaceNames::NONE));
         assert!(!piped.matches_interfaces(&[String::from("lo")]));
 
-        let named = LinkSubject::group(LinkKind::Udp, Some("eth7"), |_| unreachable!());
-        assert_eq!(named.interfaces, Some(alloc::vec![String::from("eth7")]));
-        let by_address = LinkSubject::group(LinkKind::Udp, Some("127.0.0.1"), |address| {
+        let named = LinkSubject::group(LinkKind::Udp, Some("eth7"), bounds, |_| unreachable!());
+        assert_eq!(named.interfaces, InterfaceNames::one(bounds, "eth7"));
+        let by_address = LinkSubject::group(LinkKind::Udp, Some("127.0.0.1"), bounds, |address| {
             assert_eq!(address, core::net::IpAddr::from([127, 0, 0, 1]));
-            Some(lo())
+            lo()
         });
-        assert_eq!(by_address.interfaces, Some(lo()));
-        let unpinned = LinkSubject::group(LinkKind::Udp, None, |_| unreachable!());
+        assert_eq!(by_address.interfaces, lo());
+        let unpinned = LinkSubject::group(LinkKind::Udp, None, bounds, |_| unreachable!());
         assert_eq!(
             (unpinned.kind, unpinned.interfaces),
             (Some(LinkKind::Udp), None)
@@ -3336,19 +3359,26 @@ mod tests {
     /// A serial link states its device's name, the last component of its path, and nothing for
     /// a link on pins or a path that ends in a separator. Turned red by a name that keeps the
     /// directory, which no NIC list carries.
-    #[cfg(feature = "alloc")]
     #[test]
     fn a_serial_link_states_its_devices_name() {
+        let bounds = InterfaceBounds::BUILD;
+        let named = |path| LinkSubject::serial_device_names(bounds, Some(path));
+        assert!(named("/dev/ttyUSB0").is_some_and(|names| names.iter().eq(["ttyUSB0"])));
+        assert!(named("COM3").is_some_and(|names| names.iter().eq(["COM3"])));
+        assert_eq!(named("/dev/"), Some(InterfaceNames::NONE));
         assert_eq!(
-            LinkSubject::serial_device_names(Some("/dev/ttyUSB0")),
-            alloc::vec![String::from("ttyUSB0")]
+            LinkSubject::serial_device_names(bounds, None),
+            Some(InterfaceNames::NONE)
         );
+        let short = InterfaceBounds {
+            name_bytes: 3,
+            ..bounds
+        };
         assert_eq!(
-            LinkSubject::serial_device_names(Some("COM3")),
-            alloc::vec![String::from("COM3")]
+            LinkSubject::serial_device_names(short, Some("/dev/ttyUSB0")),
+            None,
+            "a device name past the bytes is not told"
         );
-        assert!(LinkSubject::serial_device_names(Some("/dev/")).is_empty());
-        assert!(LinkSubject::serial_device_names(None).is_empty());
     }
 
     /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever

@@ -67,6 +67,10 @@ pub type WsDriverOf<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 struct WsPlace<N: CountKind> {
     cells: N::Cells,
     owner_waits: bool,
+    /// The most every link keeps of the interfaces its stack names
+    /// ([`SessionLinks::hold_interfaces_to`]).
+    #[cfg(feature = "link-interfaces")]
+    interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived: a derive would ask `N: Clone` and `N: Default` of a kind of count.
@@ -83,6 +87,8 @@ impl<N: CountKind> Default for WsPlace<N> {
         Self {
             cells: Default::default(),
             owner_waits: false,
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -145,6 +151,8 @@ impl<N: CountKind> WsPlace<N> {
         T: PlacesStream<N>,
     {
         let owner_waits = self.owner_waits;
+        #[cfg(feature = "link-interfaces")]
+        let interfaces = self.interfaces;
         let fits = stream_ends_fit(&stream);
         let placed = T::place(&self.cells, fits, |place| {
             let framing = StreamFraming::Ws(framing);
@@ -152,6 +160,8 @@ impl<N: CountKind> WsPlace<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "link-interfaces")]
+            link.hold_interfaces_to(interfaces);
             link
         })?;
         Ok(T::opened(placed))
@@ -476,6 +486,8 @@ impl<S, O: WsOpen, N: CountKind> WsLinks<S, O, N> {
                 place: WsPlace {
                     cells: Default::default(),
                     owner_waits: self.shape.place.owner_waits,
+                    #[cfg(feature = "link-interfaces")]
+                    interfaces: self.shape.place.interfaces,
                 },
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
@@ -618,6 +630,13 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.links.dial_in_flight(in_flight);
+    }
+
+    // The stack's own links and the IP links it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.place.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
     }
 
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
