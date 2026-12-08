@@ -53,12 +53,23 @@ command, a libtest summary matched for a number of passed tests in a script or w
 four retired gates. It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
+## Timings
+
+A lane that times its pieces prints `test-sets timed: <layer> <key> <stamp> <seconds>` (a key
+holds no space; the stamp is ISO 8601 UTC to the second). `--pend` writes them beside the grown
+names (`pending/times/`), `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
+and `--timed <layer>` prints the record and its pending files folded, `<key> <seconds rounded
+up>` a line, for a planner that weighs the keys. The fold keeps every key and, of two values, the
+larger, which is the later reading: as with the names, order and repetition do not change it.
+
 Usage:
     test_sets.py argv list|run -- ARGV...
     test_sets.py verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
     test_sets.py close --layer Y --sets DIR
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
+    test_sets.py --timed LAYER
+    test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check
     test_sets.py --selftest
 """
@@ -67,6 +78,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import pathlib
 import re
 import shlex
@@ -98,6 +110,15 @@ REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: 
                   "# (scripts/lib/test_sets.py, close).")
 SEP = " :: "
 GROWN = "test-sets grown"
+TIMED = "test-sets timed"
+# What a leg of a layer took, the latest reading a key: a row "<key>" = "<stamp> <seconds>", the
+# stamp ISO 8601 UTC to the second, so the larger value of two is the later reading.
+TIMES_DIR = RECORD_DIR / "times"
+TIMES_HEADER = ("# How long each keyed piece of one layer of scripts/run-ci.sh took, the latest reading:",
+                "# \"<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\" (scripts/lib/test_sets.py).",
+                "# Filed by the landing queue's test-sets action; read by test_sets.py --timed.")
+_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+_SECONDS = re.compile(r"^\d+(?:\.\d+)?$")
 # The modules of the gates the record retires; a script of one of these names under scripts/lib
 # is refused.
 RETIRED = ("count_guard_lint", "guarded_count_gate", "guarded_count_lattice_gate", "guarded_count_shell")
@@ -425,6 +446,82 @@ def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[p
     return written
 
 
+def time_value(value: str) -> bool:
+    """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
+    stamp, _, seconds = value.partition(" ")
+    return bool(_STAMP.match(stamp) and _SECONDS.match(seconds))
+
+
+def timed_lines(layer: str, rows: dict[str, str]) -> str:
+    return "".join(f"{TIMED}: {layer} {key} {value}\n" for key, value in sorted(rows.items()))
+
+
+def times_from_log(text: str) -> dict[str, dict[str, str]]:
+    """The timing rows of each layer a run's log printed (`timed_lines`), folded."""
+    out: dict[str, dict[str, str]] = {}
+    prefix = f"{TIMED}: "
+    for line in text.splitlines():
+        at = line.find(prefix)
+        if at < 0:
+            continue
+        layer, _, rest = line[at + len(prefix):].rstrip().partition(" ")
+        words = rest.rsplit(" ", 2)
+        if not layer or len(words) != 3 or not words[0]:
+            continue
+        value = f"{words[1]} {words[2]}"
+        if time_value(value):
+            out[layer] = fold_times(out.get(layer, {}), {words[0]: value})
+    return out
+
+
+def fold_times(*tables: dict[str, str]) -> dict[str, str]:
+    """The keys of every table, each with its largest value: the latest reading. A union and a
+    maximum, so the order and the number of tables folded give the same answer."""
+    out: dict[str, str] = {}
+    for table in tables:
+        for key, value in table.items():
+            if key not in out or value > out[key]:
+                out[key] = value
+    return out
+
+
+def times_rows(text: str | None) -> dict[str, str]:
+    return {} if text is None else row_table.parse(text).values()
+
+
+def render_times(rows: dict[str, str]) -> str:
+    return row_table.render(row_table.Table(TIMES_HEADER, tuple(row_table.Row(k, rows[k])
+                                                                  for k in sorted(rows))))
+
+
+def write_times_pending(directory: pathlib.Path,
+                        timed: dict[str, dict[str, str]]) -> list[pathlib.Path]:
+    """One pending file a layer under `directory`, named by its rows (`write_pending`)."""
+    written = []
+    for layer, rows in sorted(timed.items()):
+        if not rows:
+            continue
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / pending_name(layer, {f"{k}={v}" for k, v in rows.items()})
+        path.write_text(render_times(rows), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def timed(records: pathlib.Path, layer: str) -> dict[str, float]:
+    """The seconds of each key of a layer: its times record and pending files, folded."""
+    texts = [records / "times" / f"{layer}.txt",
+             *sorted((records / "pending" / "times").glob(f"{layer}.*.txt"))]
+    rows = fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file()))
+    return {key: float(value.partition(" ")[2]) for key, value in rows.items()}
+
+
+def timed_report(records: pathlib.Path, layer: str) -> str:
+    """`--timed`: a line a key, `<key> <whole seconds, rounded up>`, in key order."""
+    return "".join(f"{key} {math.ceil(seconds)}\n"
+                   for key, seconds in sorted(timed(records, layer).items()))
+
+
 def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
     """File every pending file into its layer's record and delete it. A union, so the order the
     files are filed in, and how many landings they came in, give the same record."""
@@ -439,6 +536,17 @@ def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
         target.write_text(render_record(new), encoding="utf-8")
         path.unlink()
         said.append(f"{layer}: {len(new) - len(old)} name(s) filed from {path.name}")
+    times = pending / "times"
+    for path in sorted(times.glob("*.txt")) if times.is_dir() else []:
+        layer = path.name.rsplit(".", 2)[0]
+        target = records / "times" / f"{layer}.txt"
+        old_times = times_rows(target.read_text(encoding="utf-8")) if target.is_file() else {}
+        folded = fold_times(old_times, times_rows(path.read_text(encoding="utf-8")))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(render_times(folded), encoding="utf-8")
+        path.unlink()
+        said.append(f"{layer}: {sum(old_times.get(k) != v for k, v in folded.items())} timing(s) "
+                    f"filed from times/{path.name}")
     return said
 
 
@@ -603,6 +711,16 @@ def _table_findings(root: pathlib.Path, path: pathlib.Path, removed: bool) -> li
     return out
 
 
+def _times_findings(root: pathlib.Path, path: pathlib.Path) -> list[str]:
+    rel = path.relative_to(root).as_posix()
+    try:
+        table = row_table.parse(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        return [f"{rel}: {err}"]
+    return [f"{rel}: the row {row.key!r} is not \"<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\""
+            for row in table.rows if " " in row.key.strip() or not time_value(row.value)]
+
+
 def check(root: pathlib.Path = ROOT) -> list[str]:
     findings = []
     me = pathlib.Path(__file__).name
@@ -619,6 +737,9 @@ def check(root: pathlib.Path = ROOT) -> list[str]:
     for directory in (records, records / "pending"):
         for path in sorted(directory.glob("*.txt")) if directory.is_dir() else []:
             findings += _table_findings(root, path, False)
+    for directory in (records / "times", records / "pending" / "times"):
+        for path in sorted(directory.glob("*.txt")) if directory.is_dir() else []:
+            findings += _times_findings(root, path)
     if (records / "removed.toml").is_file():
         findings += _table_findings(root, records / "removed.toml", True)
     return findings
@@ -867,6 +988,39 @@ def selftest() -> int:
         expect("two runs that grew alike write one pending file",
                len({p.name for p in write_pending(same, one) + write_pending(same, one)}) == 1)
 
+    log = ("x test-sets timed: C1cn wz-a:population 2026-12-08T10:00:00Z 41.5\n"
+           f"{TIMED}: C1cn leg-b 2026-12-08T09:00:00Z 7\n"
+           f"{TIMED}: C1cn leg-b 2026-12-08T11:00:00Z 9\n"
+           f"{TIMED}: C1cn leg-c yesterday 3\n")
+    expect("timed lines are read from a log, the latest reading a key, a malformed one dropped",
+           times_from_log(log) == {"C1cn": {"wz-a:population": "2026-12-08T10:00:00Z 41.5",
+                                            "leg-b": "2026-12-08T11:00:00Z 9"}}, times_from_log(log))
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        early = {"C1cn": {"k": "2026-12-08T09:00:00Z 5", "j": "2026-12-08T09:00:00Z 2"}}
+        late = {"C1cn": {"k": "2026-12-08T10:00:00Z 3", "m": "2026-12-08T10:00:00Z 1.2"}}
+        filed = []
+        for n, order in enumerate(((early, late), (late, early), None)):
+            records = base / f"t{n}"
+            if order is None:
+                pend = base / f"tp{n}"
+                write_times_pending(pend / "times", early)
+                write_times_pending(pend / "times", late)
+                file_pending(pend, records)
+            else:
+                for m, rows in enumerate(order):
+                    pend = base / f"tp{n}-{m}"
+                    write_times_pending(pend / "times", rows)
+                    file_pending(pend, records)
+            filed.append((records / "times" / "C1cn.txt").read_text(encoding="utf-8"))
+        expect("timings filed in either order, or in one landing, keep the latest reading a key",
+               filed[0] == filed[1] == filed[2]
+               and times_rows(filed[0]) == {"j": "2026-12-08T09:00:00Z 2", "k": "2026-12-08T10:00:00Z 3",
+                                            "m": "2026-12-08T10:00:00Z 1.2"}, filed)
+        write_times_pending(base / "t0" / "pending" / "times", {"C1cn": {"j": "2026-12-08T12:00:00Z 8"}})
+        expect("a layer's timings are its record and its pending files folded, rounded up when told",
+               timed_report(base / "t0", "C1cn") == "j 8\nk 3\nm 2\n", timed_report(base / "t0", "C1cn"))
+
     count = "_runci_guarded_test"
     shell = (f'    {count} "C1ay x" 395 \\\n'
              "        cargo test -p a\n"
@@ -900,6 +1054,13 @@ def selftest() -> int:
         found = check(root)
         expect("a retired gate back and a removed row without a reason are refused",
                len(found) == 2 and RETIRED[1] in found[0] and "no reason" in found[1], found)
+        (root / "deploy" / "test-sets" / "times").mkdir()
+        (root / "deploy" / "test-sets" / "times" / "C1cn.txt").write_text(
+            render_times({"k": "2026-12-08T10:00:00Z 3", "a key": "2026-12-08T10:00:00Z 1",
+                          "m": "yesterday 4"}))
+        found = [f for f in check(root) if f.startswith("deploy/test-sets/times/")]
+        expect("a timing row whose key holds a space or whose value is not a stamp and seconds "
+               "is refused", len(found) == 2 and "'a key'" in found[0] and "'m'" in found[1], found)
 
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
@@ -989,6 +1150,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pend", action="store_true")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
+    mode.add_argument("--timed", metavar="LAYER",
+                      help="print each timed key of LAYER and its seconds, rounded up, in key order")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
     p.add_argument("--plan", action="store_true",
@@ -1003,11 +1166,19 @@ def main(argv: list[str]) -> int:
             print("test-sets: --pend takes --log FILE (one or more) and --pending DIR", file=sys.stderr)
             return 2
         grown: dict[str, set[str]] = {}
+        times: dict[str, dict[str, str]] = {}
         for log in args.log:
-            for layer, rows in pend_from_log(log.read_text(encoding="utf-8", errors="replace")).items():
+            text = log.read_text(encoding="utf-8", errors="replace")
+            for layer, rows in pend_from_log(text).items():
                 grown.setdefault(layer, set()).update(rows)
-        for path in write_pending(args.pending, grown):
+            for layer, table in times_from_log(text).items():
+                times[layer] = fold_times(times.get(layer, {}), table)
+        for path in write_pending(args.pending, grown) + write_times_pending(args.pending / "times",
+                                                                              times):
             print(f"test-sets: pending {path}")
+        return 0
+    if args.timed:
+        sys.stdout.write(timed_report(RECORD_DIR, args.timed))
         return 0
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
