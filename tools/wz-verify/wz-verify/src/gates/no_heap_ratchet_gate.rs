@@ -1655,6 +1655,12 @@ impl Gate for NoHeapRatchet {
         true
     }
 
+    /// The release form the no-heap lane resolves before it measures.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--release-form", "--features os-host"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--declared"]
     }

@@ -821,6 +821,12 @@ impl Gate for HomePathRangeGate {
         true
     }
 
+    /// The range of commits a push publishes, under the home directory the shell passes.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--term", "/nonexistent-home", "--range", "HEAD~1..HEAD"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }

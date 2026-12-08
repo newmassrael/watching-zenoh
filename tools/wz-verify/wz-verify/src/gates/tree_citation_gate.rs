@@ -542,6 +542,12 @@ impl Gate for TreeCitation {
         true
     }
 
+    /// A round's prose, which the round files append; any prose file stands for it.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--prose", "tools/wz-verify/README.md"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
         self.main(cx, &["--check".to_string()])
     }

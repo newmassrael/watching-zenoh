@@ -1754,6 +1754,12 @@ impl Gate for ZenohCArchiveArm {
         true
     }
 
+    /// The archive arm the zenoh-c oracle lane derives and requires.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--derive", "--require"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let mut report = Report::default();
         match cmd_check(cx, &mut report) {

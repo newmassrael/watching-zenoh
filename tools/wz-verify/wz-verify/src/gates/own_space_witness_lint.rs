@@ -209,6 +209,12 @@ impl Gate for OwnSpaceWitnessLint {
         true
     }
 
+    /// The cargo test log the witness lane names; any file stands for it.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--executed", "tools/wz-verify/README.md"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }

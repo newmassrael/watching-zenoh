@@ -178,6 +178,12 @@ impl Gate for RoundProseShape {
         true
     }
 
+    /// A round's bullet files, which the round files append; any file stands for them.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--bullets", "tools/wz-verify/README.md"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }

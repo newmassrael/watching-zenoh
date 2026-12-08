@@ -2638,6 +2638,13 @@ impl Gate for UpstreamCitationAnchor {
         true
     }
 
+    /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from
+    /// the working directory: in a test, the crate's own.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--check", "--resolve"], &["--prose", "../README.md"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
         main_report(cx, &["--check".to_string()])
     }
