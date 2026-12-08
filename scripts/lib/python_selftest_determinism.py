@@ -141,12 +141,32 @@ def _holds_flag(node: ast.AST) -> bool:
     return isinstance(node, (ast.List, ast.Tuple, ast.Set)) and any(_flag(e) for e in node.elts)
 
 
+def _adds_argument(node: ast.AST, reads: Callable[[ast.AST], bool]) -> bool:
+    """An `add_argument` call one of whose positional arguments `reads` holds."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument" and any(reads(a) for a in node.args))
+
+
+def _adds_each_flag(node: ast.AST) -> bool:
+    """A loop over a literal holding the constant whose body adds its variable as an argument
+    (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`): the same reading
+    as an `add_argument` per flag, written once."""
+    if not (isinstance(node, ast.For) and isinstance(node.target, ast.Name)
+            and _holds_flag(node.iter)):
+        return False
+    name = node.target.id
+
+    def is_target(arg: ast.AST) -> bool:
+        return isinstance(arg, ast.Name) and arg.id == name
+
+    return any(_adds_argument(inner, is_target) for stmt in node.body for inner in ast.walk(stmt))
+
+
 def arms_in(tree: ast.AST) -> set:
     """The shapes of `ARMS` in which a tree reads the constant."""
     found = set()
     for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "add_argument" and any(_flag(a) for a in node.args)):
+        if _adds_argument(node, _flag) or _adds_each_flag(node):
             found.add("argparse")
         elif isinstance(node, ast.Compare) and any(
                 _holds_flag(side) for side in [node.left, *node.comparators]):
@@ -459,6 +479,10 @@ def selftest() -> int:
 
     sources = {
         "scripts/lib/a_argparse.py": 'p.add_argument("--selftest", action="store_true")\n',
+        "scripts/lib/a_loop.py": ('for flag in ("--selftest", "--check"):\n'
+                                  '    p.add_argument(flag, action="store_true")\n'),
+        "scripts/lib/a_loop_other.py": ('for flag in ("--selftest", "--check"):\n'
+                                        '    p.add_argument(other, action="store_true")\n'),
         "scripts/lib/a_in.py": 'import sys\nif "--selftest" in sys.argv:\n    pass\n',
         "scripts/lib/a_list.py": 'import sys\nif sys.argv[1:] == ["--selftest"]:\n    pass\n',
         "scripts/lib/a_dispatch.py": 'modes = {"--check": 1, "--selftest": 2}\n',
@@ -473,14 +497,17 @@ def selftest() -> int:
     expect("each shape that reads the constant is a member, and a file that does not parse",
            members(sources)[0],
            ["scripts/lib/a_argparse.py", "scripts/lib/a_broken.py", "scripts/lib/a_dispatch.py",
-            "scripts/lib/a_in.py", "scripts/lib/a_list.py", "scripts/lib/a_match.py"])
-    expect("the constant in no shape this reads is a finding, never skipped",
-           members(sources)[1], ["scripts/lib/a_passes.py"])
+            "scripts/lib/a_in.py", "scripts/lib/a_list.py", "scripts/lib/a_loop.py",
+            "scripts/lib/a_match.py"])
+    expect("the constant in no shape this reads is a finding, never skipped, and a loop over it "
+           "that adds another name reads no flag",
+           members(sources)[1], ["scripts/lib/a_loop_other.py", "scripts/lib/a_passes.py"])
     expect("the shapes are named", [arm_of(sources[p]) for p in (
-        "scripts/lib/a_argparse.py", "scripts/lib/a_in.py", "scripts/lib/a_list.py",
+        "scripts/lib/a_argparse.py", "scripts/lib/a_loop.py", "scripts/lib/a_in.py",
+        "scripts/lib/a_list.py",
         "scripts/lib/a_dispatch.py", "scripts/lib/a_match.py", "scripts/lib/a_comment.py",
         "scripts/lib/a_broken.py")],
-        ["argparse", "compare", "compare", "dispatch", "match", None, UNPARSED])
+        ["argparse", "argparse", "compare", "compare", "dispatch", "match", None, UNPARSED])
 
     expect("a temporary path is one token, its entries named by first appearance",
            normalize(["/t/A/tmpq1/f /t/A/tmpz9 /t/A/tmpq1", "/t/A"], "/t/A"),

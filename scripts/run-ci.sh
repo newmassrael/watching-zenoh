@@ -1437,6 +1437,7 @@ _runci_legs_selftest() {
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 2 || exit 9
         _runci_leg first -- printf '<%s>' 'a b' '*' ''
+        # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
         _runci_leg second -- printf '<%s>\n' '$HOME' "two  blanks"
         _runci_legs_close
     } 2>&1 )"
@@ -5479,7 +5480,10 @@ layer_c0s_test_lane_discipline() {
 layer_c0det_python_selftest_determinism() {
     _runci_legs_open C0det || return 1
     _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    # Every selftest runs here with the tools its own lane provisions: the C ABI baseline gate's
+    # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- python3 scripts/lib/python_selftest_determinism.py --check
     _runci_legs_close
 }
 
@@ -5504,14 +5508,16 @@ layer_fm_formal_models() {
         2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    local bin manifest rc failed=0 shard=()
+    # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
+    # it hold their part number in a string named shard.
+    local bin manifest rc failed=0 fm_shard_args=()
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
         "$bin" formal install --tool tlc || return 1
         "$bin" formal install --tool apalache || return 1
     fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
-        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+        fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
     fi
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
     # with the TLC the judge installed (formal_tools.py reads the same cache), once: on the first
@@ -5531,7 +5537,7 @@ layer_fm_formal_models() {
         esac
     fi
     for manifest in docs/formal/models.json docs/formal/*/models.json; do
-        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}"
         rc=$?
         case $rc in
             0) ;;
@@ -18185,8 +18191,10 @@ layer_c1bzr_reduced_docs_resolve() {
     _runci_legs_open C1bzr || return 1
     _runci_leg doc_feature_sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
     _runci_leg reduced_docs_gate.selftest -- bash scripts/wz-verify.sh reduced_docs_gate --selftest
+    # The measurement builds docs, a driver's work the port refuses, so it runs the script, which
+    # stays for it; the settling is the port's.
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
-        bash scripts/wz-verify.sh reduced_docs_gate measure --out "$out" \
+        python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
         --shard "$shard" --shards "$shards" "${only[@]}"
     if [[ "$shards" != 1 || ${#only[@]} -gt 0 ]]; then
         _runci_legs_close || return 1
