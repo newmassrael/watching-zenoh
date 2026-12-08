@@ -93,6 +93,10 @@ pub enum CloseTurn {
         /// When the link's close gives up, unless its stack takes bytes first.
         due_us: u64,
     },
+    /// The link's place is held by another thread now, so this turn reached nothing of it: a
+    /// later turn may, and the place's holder closes it whole as it lets go if none does. A link
+    /// itself never answers it; a view of a face's place does (`crate::faces::SiteWire`).
+    Held,
 }
 
 /// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
