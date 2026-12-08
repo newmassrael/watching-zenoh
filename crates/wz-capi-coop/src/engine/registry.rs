@@ -3754,9 +3754,9 @@ mod tests {
     /// in the session's pools, and a face that goes gives back exactly its rows. A subscriber each
     /// face's peer declares is held and matched, its key a block of the one arena, nothing refused.
     /// Each face's key is a text of its own: the arena keeps one block for each text, whichever
-    /// faces declare it.
-    /// Turned red by a set whose key arena names no pool of the session's or by a face
-    /// whose rows stay in the pool after it went.
+    /// faces declare it, so a text another face's peer declared takes no block of its own.
+    /// Turned red by a set whose key arena names no pool of the session's, by a face
+    /// whose rows stay in the pool after it went, or by a key text kept twice in the arena.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[test]
     fn every_face_keeps_what_its_peer_declares_and_gives_back_its_rows_as_it_goes() {
@@ -3812,6 +3812,17 @@ mod tests {
             held.state.keys.counts().used,
             2 * block,
             "the face that went gave back the block of its key alone"
+        );
+        declare_on(&mut held.state.app, faces.of(6), 2, keys[0].1);
+        assert!(faces
+            .of(6)
+            .peer
+            .remote_subscribers()
+            .has_matching(keys[0].1));
+        assert_eq!(
+            held.state.keys.counts().used,
+            2 * block,
+            "a key text another face's peer declared takes no block of its own"
         );
         drop(faces);
         assert_eq!(used(held.state.faces.maker()), 0);
