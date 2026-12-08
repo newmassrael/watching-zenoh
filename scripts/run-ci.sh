@@ -4278,6 +4278,9 @@ layer_c0_test_discipline() {
     # synthetic input: its matcher, its budget arithmetic and the control that every plane it
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
+    # The rule of a row of the pico ceiling that the gate above and the Windows package job share:
+    # a lock is held by the compiler that judges it.
+    _runci_leg pico_host_ceiling.selftest -- python3 scripts/lib/pico_host_ceiling.py --selftest
     # The size ledger (docs/c-abi-architecture.md P9), which reads one case of the gate above by
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
