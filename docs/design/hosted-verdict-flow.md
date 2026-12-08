@@ -56,9 +56,13 @@ step (`cache_prune.py --saver-spec`, read only by that job) goes with it.
 
 ### 2.2 The stalled-run watch goes on, and does not wait for its schedule
 
-A run that the ordinary cancel refuses is force-cancelled (`POST .../actions/runs/{id}/force-cancel`,
-GitHub's documented way for a run stuck in a state the cancel does not take); a run neither takes is
-named, the watch goes on to the next run, and it exits 1 naming each one. The watch is also started
+A run that the ordinary cancel refuses is one GitHub's `force-cancel` is documented for
+(`POST .../actions/runs/{id}/force-cancel`). Until the owner decides it (2026-12-08), the watch only
+prints a line proposing it and asks for it with `--force-cancel`, which the workflow does not pass;
+a run not taken is named, the watch goes on to the next run, and it exits 1 naming each one. A
+stall is aged from the run's last change of state (`updated_at`), and the watch also fails on a job
+of a CI push run that has been ready past a bound with no runner (section 4; the bounds and their
+measurements are in `scripts/lib/stalled_run_watch.py`). The watch is also started
 by `workflow_run` `requested` of CI, Nightly and Platform on `main`: a stall holds a group only
 while a later run of it waits, and a later run being requested is that moment, an event GitHub does
 not drop the way it drops a schedule. The schedule stays as the net.
