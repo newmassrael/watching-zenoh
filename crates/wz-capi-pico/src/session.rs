@@ -4377,6 +4377,13 @@ unsafe fn open_on_coop(
     // The scouted node's locators, as views of the window's row, read once: a scout runs only for
     // a config that states no endpoint, so they are the dial's whole list when there are any.
     let scouted = request.scouted;
+    // The node the scout found, for which its locators are dialled, as pico opens to the node
+    // that answered (`vendor/zenoh-pico/src/net/session.c` @
+    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`).
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    let found_node = scouted.as_ref().and_then(crate::scout::FirstHello::node);
+    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
+    let found_node: Option<[u8; 16]> = None;
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     let mut found_views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
@@ -4696,7 +4703,7 @@ unsafe fn open_on_coop(
                 // (`vendor/zenoh-pico/src/net/session.c` @
                 // `return _z_fut_fn_result_wake_up_after(1000);`).
                 redial_ms: Some(1000),
-                dial_for: None,
+                dial_for: found_node,
                 looks_up: false,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
