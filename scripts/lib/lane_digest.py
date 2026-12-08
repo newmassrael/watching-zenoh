@@ -6232,6 +6232,20 @@ def selftest() -> int:
                [n for n, _ in guarded.values()] == [0, 1, 1] and "moves O, which reads no Rust source:\nO: selected"
                in guarded["moved"][1] and "moves G" not in guarded["moved"][1] and "has none" in guarded["none"][1],
                guarded)
+        recorded = {}
+        for name, readers, opaque_ in (("held", ("G",), ("O",)), ("read", ("C",), ("O",)),
+                                       ("blind", ("C", "G"), ("O",))):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                recorded[name] = (_guard_records(fx3.root, context(fx3.root, noted), paths=("docs/notes/a.md",),
+                                                 readers=readers, any_path="zz-any-change", opaque=opaque_,
+                                                 tables=tables), said.getvalue())
+        # Red if the record guard finds nothing where a unit that is not a reader moves, or where
+        # its first reader does not move, or finds something where only the readers and the
+        # opaque lanes move.
+        expect("the record guard holds every unit but the records' readers unmoved by a record change",
+               [n for n, _ in recorded.values()] == [0, 2, 1] and "moves G, and no lane may read them"
+               in recorded["read"][1] and "does not move C" in recorded["read"][1]
+               and "does not move C" in recorded["blind"][1], recorded)
         opaque3 = record(fx3.root, noted, "O", env_reader=reader)
         # Red if an opaque record's whole tree is read again for each unit, or its bytes, encoded
         # once, differ from the record's own encoding.
@@ -6707,6 +6721,7 @@ def check(root: Path) -> int:
         print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
         failed += 1
     failed += _guard_selection(root, ctx)
+    failed += _guard_records(root, ctx, opaque=tuple(opaque))
     failed += _guard_programs(root, ctx, env_reader=fixed)
     if failed:
         return 1
@@ -6737,6 +6752,51 @@ _GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/w
 #: key of the tree holds.
 _GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready", "scripts/lib/wz_config.py --pico-config-h query")
 _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
+
+
+#: The test records (`scripts/lib/test_sets.py`): a verification run commits pending files there and
+#: every landing folds them, so a lane that read them would run again after each, for nothing; the
+#: layers print what they ran and the judgement against the records is made outside the lanes. The
+#: change `--check` plans writes a record, a removal, a pending file of each kind and a timing.
+_GUARD_RECORDS = ("deploy/test-sets/C1ay.txt", "deploy/test-sets/removed.toml",
+                  "deploy/test-sets/pending/C1ay.000000000000.txt",
+                  "deploy/test-sets/pending/gone/C1ay.000000000000.txt",
+                  "deploy/test-sets/times/C1cn.txt", "deploy/test-sets/pending/times/C1cn.000000000000.txt")
+#: The units that read the records on purpose: the static legs that hold the tables' form and the
+#: completeness criterion that counts a suite's recorded tests. The first must move, or the change
+#: is not one the planner sees and the guard holds nothing.
+_GUARD_RECORD_READERS = ("C0:test_sets", "C0:test_sets.selftest", "C0:completeness_gate",
+                         "C0:completeness_gate.selftest")
+#: A file no unit names: the units its addition moves read the whole tree, and move for any change.
+_GUARD_ANY = ".lane-digest-guard-any-change"
+
+
+def _guard_records(root: Path, ctx: Ctx, *, paths: tuple[str, ...] = _GUARD_RECORDS,
+                   readers: tuple[str, ...] = _GUARD_RECORD_READERS, any_path: str = _GUARD_ANY,
+                   opaque: tuple[str, ...] = (), tables: dict | None = None) -> int:
+    """Plans a change of `paths` at ctx's commit; the number of findings: a unit it moves that is
+    not one of `readers`, is not an opaque lane, and is not moved by adding `any_path` alone (a
+    reader of the whole tree), each explained; and the first of `readers` not moved."""
+    try:
+        changed = _paths_changed(root, ctx.tree.commit, list(paths))
+        moved, _ = _plan_changed(root, ctx.tree.commit, changed, tables=tables)
+        anything, _ = _plan_changed(root, ctx.tree.commit, _paths_changed(root, ctx.tree.commit, [any_path]),
+                                    tables=tables)
+    except (DigestError, lane_graph.GraphError, GitError) as err:
+        print(f"lane_digest: FAIL -- the record guard could not plan: {err}", file=sys.stderr)
+        return 1
+    findings = []
+    if readers and readers[0] not in moved:
+        findings.append(f"it does not move {readers[0]}, which reads them, so the guard holds nothing")
+    for unit in sorted(set(moved) - set(anything) - set(readers)):
+        if unit.partition(":")[0] in opaque:
+            continue
+        said = explain(root, ctx.tree.commit, changed, unit, env_reader=_one_machine)
+        findings.append(f"it moves {unit}, and no lane may read them:\n{said}")
+    for finding in findings:
+        print(f"lane_digest: FAIL -- a change of the test records ({len(paths)} file(s) under "
+              f"deploy/test-sets): {finding}", file=sys.stderr)
+    return len(findings)
 
 
 def _guard_argv(command: str) -> tuple[str, list[str]]:
