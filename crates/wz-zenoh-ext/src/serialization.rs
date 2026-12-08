@@ -33,9 +33,10 @@ use std::{
     mem::MaybeUninit,
 };
 
+pub use wz_session_core::serde_codec::ZSerializeError;
 use wz_session_core::serde_format::{
-    bool_byte, bool_of, past_the_quota, put_fixed, put_run, put_varint, take_fixed, take_run,
-    take_varint, Measure, Quota, QuotaExceeded, Sink, Source,
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Measure,
+    Quota, QuotaExceeded, Sink, Source,
 };
 use zenoh::bytes::{ZBytes, ZBytesReader, ZBytesWriter};
 
@@ -101,31 +102,17 @@ impl Source for Reader<'_, '_> {
     }
 }
 
-/// A value a serializer refused whole, nothing of it written: its encoding passes the process's
-/// quota of the bytes a serializer takes (`SERIALIZE_QUOTA_BYTES`). wz's own: upstream's serializer
-/// refuses nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ZSerializeError {
-    quota: usize,
+/// What upstream's serializer, whose signature refuses nothing, does with a value past the
+/// process's quota: it panics, naming the limit, its value and the form that answers the refusal
+/// instead, as `Vec::push` aborts where `Vec::try_reserve` answers.
+#[cold]
+#[track_caller]
+fn past_the_quota(quota: usize) -> ! {
+    panic!(
+        "a value passes SERIALIZE_QUOTA_BYTES, the process's quota of {quota} bytes a serializer \
+         takes: ZSerializer::try_serialize answers it as an error"
+    )
 }
-
-impl ZSerializeError {
-    /// The quota the value passes, in bytes.
-    pub fn quota(&self) -> usize {
-        self.quota
-    }
-}
-
-impl fmt::Display for ZSerializeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "the value passes the serialization quota of {} bytes",
-            self.quota
-        )
-    }
-}
-impl std::error::Error for ZSerializeError {}
 
 /// Error occurring in deserialization.
 #[derive(Debug)]
@@ -314,7 +301,7 @@ impl ZSerializer {
     /// [`Self::try_serialize`] answers as an error.
     pub fn serialize<T: Serialize>(&mut self, t: T) {
         if let Err(refused) = self.try_serialize(t) {
-            past_the_quota(refused.quota, "ZSerializer::try_serialize");
+            past_the_quota(refused.quota());
         }
     }
 
@@ -330,7 +317,7 @@ impl ZSerializer {
             t.serialize(self);
             let measured = self.measuring.take().map_or(0, |count| count.bytes());
             if measured > room {
-                return Err(ZSerializeError { quota });
+                return Err(QuotaExceeded::<Infallible>::Past { quota }.into());
             }
             self.admitted = true;
             t.serialize(self);
@@ -351,9 +338,7 @@ impl ZSerializer {
         }
         match self.payload.put(bytes) {
             Ok(()) => Ok(()),
-            Err(QuotaExceeded::Past { quota }) => {
-                past_the_quota(quota, "ZSerializer::try_serialize")
-            }
+            Err(QuotaExceeded::Past { quota }) => past_the_quota(quota),
             Err(QuotaExceeded::Inner(refused)) => Err(refused),
         }
     }
@@ -370,7 +355,7 @@ impl ZSerializer {
             Ok::<(), Infallible>(())
         });
         if let Err(QuotaExceeded::Past { quota }) = appended {
-            past_the_quota(quota, "ZSerializer::try_serialize");
+            past_the_quota(quota);
         }
     }
 

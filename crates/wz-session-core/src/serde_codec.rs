@@ -69,6 +69,11 @@
 //!   `Deserialize::deserialize_n` subsumes both upstream methods. (Plain
 //!   code, not an intra-doc link: both hooks are `#[doc(hidden)]`, so a link
 //!   to one is unresolvable and would spend a Layer C1bz doc-link budget.)
+//! - **A serializer is held to the process's quota of serialized bytes**
+//!   (`SERIALIZE_QUOTA_BYTES`, stated by no preset): `ZSerializer::serialize`,
+//!   `ZSerializer::serialize_iter` and `z_serialize` answer a value past it
+//!   with [`ZSerializeError`], the value refused whole, where upstream's
+//!   refuse nothing. A limit a door could write past would be no limit.
 //!
 //! ## The two varints, and why this module carries its own
 //!
@@ -108,8 +113,8 @@ use core::convert::Infallible;
 
 use crate::counter::Counter;
 use crate::serde_format::{
-    bool_byte, bool_of, past_the_quota, put_fixed, put_run, put_varint, take_fixed, take_run,
-    take_varint, FixedWidth, Measure, Quota, QuotaExceeded, Sink, Source,
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint,
+    FixedWidth, Measure, Quota, QuotaExceeded, Sink, Source,
 };
 
 /// Error returned when deserialization fails (truncated input, an
@@ -121,6 +126,43 @@ pub struct ZDeserializeError;
 impl core::fmt::Display for ZDeserializeError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("deserialization error")
+    }
+}
+
+/// A value a serializer refused whole, nothing of it written: its encoding passes the process's
+/// quota of the bytes a serializer takes (`SERIALIZE_QUOTA_BYTES`). wz's own: upstream's
+/// serializer refuses nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZSerializeError {
+    quota: usize,
+}
+
+impl ZSerializeError {
+    /// The quota the value passes, in bytes.
+    pub fn quota(&self) -> usize {
+        self.quota
+    }
+}
+
+impl core::fmt::Display for ZSerializeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "the value passes the serialization quota of {} bytes",
+            self.quota
+        )
+    }
+}
+
+impl core::error::Error for ZSerializeError {}
+
+/// What storage that refuses nothing under a quota refuses is a value past the quota.
+impl From<QuotaExceeded<Infallible>> for ZSerializeError {
+    fn from(refused: QuotaExceeded<Infallible>) -> Self {
+        match refused {
+            QuotaExceeded::Past { quota } => Self { quota },
+            QuotaExceeded::Inner(never) => match never {},
+        }
     }
 }
 
@@ -203,8 +245,7 @@ pub trait Deserialize: Sized {
 
 /// Serializer accumulating bytes into a `Vec<u8>` (the wz analogue of
 /// zenoh-ext's `ZSerializer(ZBytesWriter)`), under the process's quota ([`Quota::of_process`]): a
-/// value past it is refused whole by [`Self::try_serialize`], and [`Self::serialize`], whose
-/// signature is upstream's and refuses nothing, panics naming it.
+/// value past it is refused whole ([`ZSerializeError`]).
 #[derive(Debug)]
 pub struct ZSerializer(Quota<Vec<u8>>);
 
@@ -220,37 +261,31 @@ impl ZSerializer {
         Self::default()
     }
 
-    /// Serialize one object into the buffer.
-    ///
-    /// # Panics
-    /// Where its encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`), which
-    /// [`Self::try_serialize`] answers as an error.
-    pub fn serialize<T: Serialize>(&mut self, t: T) {
-        if let Err(QuotaExceeded::Past { quota }) = self.try_serialize(t) {
-            past_the_quota(quota, "ZSerializer::try_serialize");
-        }
-    }
-
     /// Serialize one object into the buffer, or refuse it whole, writing nothing of it, where its
-    /// encoding passes the process's quota ([`serialize_into`]).
-    pub fn try_serialize<T: Serialize>(&mut self, t: T) -> Result<(), QuotaExceeded<Infallible>> {
-        serialize_into(&t, &mut self.0)
+    /// encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`, [`serialize_into`]).
+    pub fn serialize<T: Serialize>(&mut self, t: T) -> Result<(), ZSerializeError> {
+        serialize_into(&t, &mut self.0).map_err(ZSerializeError::from)
     }
 
     /// Serialize an exact-size iterator as a `VarInt` count followed by
     /// each element — the format `BTreeSet` / `BTreeMap` use, and the
-    /// twin of zenoh-ext `ZSerializer::serialize_iter`.
-    ///
-    /// # Panics
-    /// Where the run passes the process's quota (`SERIALIZE_QUOTA_BYTES`): an iterator is read
-    /// once, so it is not measured before it is written.
-    pub fn serialize_iter<T: Serialize, I: IntoIterator<Item = T>>(&mut self, iter: I)
+    /// twin of zenoh-ext `ZSerializer::serialize_iter`, or refuse the run whole where it passes
+    /// the process's quota (`SERIALIZE_QUOTA_BYTES`): an iterator is read once, so it is not
+    /// measured before it is written, and what was written of it is let go.
+    pub fn serialize_iter<T: Serialize, I: IntoIterator<Item = T>>(
+        &mut self,
+        iter: I,
+    ) -> Result<(), ZSerializeError>
     where
         I::IntoIter: ExactSizeIterator,
     {
-        if let Err(QuotaExceeded::Past { quota }) = serialize_iter(&mut self.0, iter) {
-            past_the_quota(quota, "ZSerializer::try_serialize of a collection");
-        }
+        let before = self.0.get_ref().len();
+        serialize_iter(&mut self.0, iter).map_err(|past| {
+            self.0.truncate(before);
+            let past = ZSerializeError::from(past);
+            refused(past.quota);
+            past
+        })
     }
 
     /// Finish serialization, returning the accumulated bytes.
@@ -390,23 +425,20 @@ impl<T: Deserialize> Drop for ZReadIter<'_, '_, T> {
 }
 
 /// Serialize `t` into a fresh `Vec<u8>` per the Zenoh Serialization
-/// Format. Byte-identical to zenoh-ext `z_serialize(t).to_bytes()`.
-///
-/// # Panics
-/// Where its encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`), which
-/// [`ZSerializer::try_serialize`] answers as an error.
-pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Vec<u8> {
+/// Format. Byte-identical to zenoh-ext `z_serialize(t).to_bytes()`, or refused where its
+/// encoding passes the process's quota (`SERIALIZE_QUOTA_BYTES`, [`ZSerializer::serialize`]).
+pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Result<Vec<u8>, ZSerializeError> {
     let mut serializer = ZSerializer::new();
-    serializer.serialize(t);
-    serializer.finish()
+    serializer.serialize(t)?;
+    Ok(serializer.finish())
 }
 
 /// Serialize `t` onto the end of `sink`, refused whole when its encoding would pass the quota
 /// the storage is held to: the value is measured under the quota before a byte of it is written, so
 /// a refusal ([`QuotaExceeded::Past`]) leaves the storage as it was, and it is counted
 /// ([`serialize_refusals`]). What the storage under the quota refuses is answered as its own
-/// ([`QuotaExceeded::Inner`]). The process's quota is [`Quota::held_to`]; [`z_serialize`]
-/// writes into storage that refuses nothing, so it has no refusal to answer.
+/// ([`QuotaExceeded::Inner`]). The process's quota is [`Quota::of_process`], which
+/// [`ZSerializer`] and [`z_serialize`] are held to.
 pub fn serialize_into<T: Serialize + ?Sized, W: Sink>(
     t: &T,
     sink: &mut Quota<W>,
@@ -440,10 +472,10 @@ fn refused(quota: usize) {
     }
 }
 
-/// The values [`serialize_into`] refused in this process.
+/// The values [`serialize_into`] and [`ZSerializer::serialize_iter`] refused in this process.
 static SERIALIZE_REFUSALS: Counter = Counter::new();
 
-/// How many values [`serialize_into`] has refused in this process, because their encoding would
+/// How many values a serializer has refused in this process, because their encoding would
 /// pass the build's quota: what tells an operator the quota was reached. Only rises.
 pub fn serialize_refusals() -> usize {
     SERIALIZE_REFUSALS.get()
@@ -736,6 +768,11 @@ impl_tuple!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `t` as [`z_serialize`] writes it, under no quota as every test runs.
+    fn serialized<T: Serialize + ?Sized>(t: &T) -> Vec<u8> {
+        z_serialize(t).expect("a test runs under no serialization quota")
+    }
     use alloc::{string::ToString, vec};
 
     /// Canonical LEB128 written by hand, the encoder the documents replaced: kept as the tests'
@@ -774,19 +811,19 @@ mod tests {
     #[test]
     fn binary_format_matches_zenoh_golden_vectors() {
         let i1: i32 = 1234566;
-        assert_eq!(z_serialize(&i1), vec![134, 214, 18, 0]);
+        assert_eq!(serialized(&i1), vec![134, 214, 18, 0]);
         let i2: i32 = -49245;
-        assert_eq!(z_serialize(&i2), vec![163, 63, 255, 255]);
+        assert_eq!(serialized(&i2), vec![163, 63, 255, 255]);
         let s: &str = "test";
-        assert_eq!(z_serialize(s), vec![4, 116, 101, 115, 116]);
+        assert_eq!(serialized(s), vec![4, 116, 101, 115, 116]);
         let t: (u16, f32, &str) = (500, 1234.0, "test");
         assert_eq!(
-            z_serialize(&t),
+            serialized(&t),
             vec![244, 1, 0, 64, 154, 68, 4, 116, 101, 115, 116]
         );
         let v: Vec<i64> = vec![-100, 500, 100000, -20000000];
         assert_eq!(
-            z_serialize(&v),
+            serialized(&v),
             vec![
                 4, 156, 255, 255, 255, 255, 255, 255, 255, 244, 1, 0, 0, 0, 0, 0, 0, 160, 134, 1,
                 0, 0, 0, 0, 0, 0, 211, 206, 254, 255, 255, 255, 255
@@ -794,7 +831,7 @@ mod tests {
         );
         let vp: Vec<(&str, i16)> = vec![("s1", 10), ("s2", -10000)];
         assert_eq!(
-            z_serialize(&vp),
+            serialized(&vp),
             vec![2, 2, 115, 49, 10, 0, 2, 115, 50, 240, 216]
         );
     }
@@ -806,33 +843,33 @@ mod tests {
     #[test]
     fn heartbeat_u32_roundtrips_as_4_le_bytes() {
         let last_sn: u32 = 0x4000;
-        let bytes = z_serialize(&last_sn);
+        let bytes = serialized(&last_sn);
         assert_eq!(bytes, vec![0x00, 0x40, 0x00, 0x00]);
         assert_eq!(z_deserialize::<u32>(&bytes).unwrap(), 0x4000);
         assert_eq!(
-            z_deserialize::<u32>(&z_serialize(&u32::MAX)).unwrap(),
+            z_deserialize::<u32>(&serialized(&u32::MAX)).unwrap(),
             u32::MAX
         );
-        assert_eq!(z_deserialize::<u32>(&z_serialize(&0u32)).unwrap(), 0);
+        assert_eq!(z_deserialize::<u32>(&serialized(&0u32)).unwrap(), 0);
     }
 
     #[test]
     fn scalar_and_collection_roundtrips() {
-        assert!(z_deserialize::<bool>(&z_serialize(&true)).unwrap());
-        assert!(!z_deserialize::<bool>(&z_serialize(&false)).unwrap());
+        assert!(z_deserialize::<bool>(&serialized(&true)).unwrap());
+        assert!(!z_deserialize::<bool>(&serialized(&false)).unwrap());
         assert_eq!(
-            z_deserialize::<i128>(&z_serialize(&i128::MIN)).unwrap(),
+            z_deserialize::<i128>(&serialized(&i128::MIN)).unwrap(),
             i128::MIN
         );
         assert_eq!(
-            z_deserialize::<String>(&z_serialize(&"héllo".to_string())).unwrap(),
+            z_deserialize::<String>(&serialized(&"héllo".to_string())).unwrap(),
             "héllo"
         );
         let v: Vec<u32> = vec![1, 2, 3, 100000];
-        assert_eq!(z_deserialize::<Vec<u32>>(&z_serialize(&v)).unwrap(), v);
+        assert_eq!(z_deserialize::<Vec<u32>>(&serialized(&v)).unwrap(), v);
         let tup: (u8, String, bool) = (7, "x".to_string(), true);
         assert_eq!(
-            z_deserialize::<(u8, String, bool)>(&z_serialize(&tup)).unwrap(),
+            z_deserialize::<(u8, String, bool)>(&serialized(&tup)).unwrap(),
             tup
         );
     }
@@ -844,14 +881,14 @@ mod tests {
         let mut map = BTreeMap::new();
         map.insert(2u32, "two".to_string());
         map.insert(1u32, "one".to_string());
-        let bytes = z_serialize(&map);
+        let bytes = serialized(&map);
         // VarInt(2) then ascending keys (BTreeMap order): 1, "one", 2, "two".
         assert_eq!(bytes[0], 2);
         assert_eq!(z_deserialize::<BTreeMap<u32, String>>(&bytes).unwrap(), map);
 
         let set: BTreeSet<u16> = [5u16, 1, 3].into_iter().collect();
         assert_eq!(
-            z_deserialize::<BTreeSet<u16>>(&z_serialize(&set)).unwrap(),
+            z_deserialize::<BTreeSet<u16>>(&serialized(&set)).unwrap(),
             set
         );
     }
@@ -859,7 +896,7 @@ mod tests {
     #[test]
     fn varint_roundtrips_to_usize_max() {
         for v in [0usize, 1, 127, 128, 16384, usize::MAX] {
-            let bytes = z_serialize(&VarInt(v));
+            let bytes = serialized(&VarInt(v));
             assert_eq!(z_deserialize::<VarInt<usize>>(&bytes).unwrap(), VarInt(v));
         }
     }
@@ -890,7 +927,7 @@ mod tests {
             "u64::MAX is ten LEB128 bytes; the protocol VLE would emit nine",
         );
         // The public type at its largest value on this host.
-        let widest = z_serialize(&VarInt(usize::MAX));
+        let widest = serialized(&VarInt(usize::MAX));
         match usize::BITS {
             64 => assert_eq!(widest, ten, "VarInt(usize::MAX) is u64::MAX here"),
             32 => assert_eq!(
@@ -927,7 +964,7 @@ mod tests {
             write_leb128(&mut leb, v);
             assert_eq!(leb, vle, "value {v}");
             if let Ok(n) = usize::try_from(v) {
-                assert_eq!(z_serialize(&VarInt(n)), vle, "VarInt({v})");
+                assert_eq!(serialized(&VarInt(n)), vle, "VarInt({v})");
             }
         }
 
@@ -957,13 +994,13 @@ mod tests {
         // into scope (`serde_json::Value`), and the narrower single-feature
         // build this test was first run under could not see that.
         let empty: Vec<u8> = Vec::new();
-        assert_eq!(z_serialize(&()), empty);
+        assert_eq!(serialized(&()), empty);
         assert_eq!(z_deserialize::<()>(&[]).unwrap(), ());
 
         type Nine = (u8, u8, u8, u8, u8, u8, u8, u8, u8);
         let nine: Nine = (1, 2, 3, 4, 5, 6, 7, 8, 9);
-        assert_eq!(z_serialize(&nine), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        assert_eq!(z_deserialize::<Nine>(&z_serialize(&nine)).unwrap(), nine);
+        assert_eq!(serialized(&nine), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(z_deserialize::<Nine>(&serialized(&nine)).unwrap(), nine);
 
         #[rustfmt::skip]
         type Sixteen = (
@@ -972,17 +1009,17 @@ mod tests {
         );
         let sixteen: Sixteen = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0x0102);
         assert_eq!(
-            z_serialize(&sixteen),
+            serialized(&sixteen),
             vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0x02, 0x01],
             "tuple fields concatenate with no framing, the last one little-endian",
         );
         // `core` stops implementing `Debug` / `PartialEq` for tuples at
         // arity twelve, so the read back is compared by re-serializing it
         // rather than by `assert_eq!` on the tuple itself.
-        let Ok(back) = z_deserialize::<Sixteen>(&z_serialize(&sixteen)) else {
+        let Ok(back) = z_deserialize::<Sixteen>(&serialized(&sixteen)) else {
             panic!("a sixteen-field tuple must deserialize");
         };
-        assert_eq!(z_serialize(&back), z_serialize(&sixteen));
+        assert_eq!(serialized(&back), serialized(&sixteen));
     }
 
     /// R2362 — the four sequence carriers upstream serializes and wz did
@@ -993,28 +1030,28 @@ mod tests {
     fn array_box_and_cow_carriers_share_the_vec_framing() {
         let arr: [u16; 3] = [1, 2, 3];
         let as_vec: Vec<u16> = vec![1, 2, 3];
-        assert_eq!(z_serialize(&arr), z_serialize(&as_vec));
-        assert_eq!(z_deserialize::<[u16; 3]>(&z_serialize(&arr)).unwrap(), arr);
+        assert_eq!(serialized(&arr), serialized(&as_vec));
+        assert_eq!(z_deserialize::<[u16; 3]>(&serialized(&arr)).unwrap(), arr);
         // A length prefix that does not name N is refused before any
         // element is read (upstream's own N-mismatch reject).
-        assert!(z_deserialize::<[u16; 4]>(&z_serialize(&arr)).is_err());
-        assert!(z_deserialize::<[u16; 2]>(&z_serialize(&arr)).is_err());
+        assert!(z_deserialize::<[u16; 4]>(&serialized(&arr)).is_err());
+        assert!(z_deserialize::<[u16; 2]>(&serialized(&arr)).is_err());
 
         let boxed: Box<[u16]> = as_vec.clone().into_boxed_slice();
-        assert_eq!(z_serialize(&boxed), z_serialize(&as_vec));
+        assert_eq!(serialized(&boxed), serialized(&as_vec));
         assert_eq!(
-            z_deserialize::<Box<[u16]>>(&z_serialize(&boxed)).unwrap(),
+            z_deserialize::<Box<[u16]>>(&serialized(&boxed)).unwrap(),
             boxed
         );
 
         let borrowed: Cow<'_, [u16]> = Cow::Borrowed(&as_vec);
         let owned: Cow<'_, [u16]> = Cow::Owned(as_vec.clone());
-        assert_eq!(z_serialize(&borrowed), z_serialize(&as_vec));
-        assert_eq!(z_serialize(&owned), z_serialize(&as_vec));
+        assert_eq!(serialized(&borrowed), serialized(&as_vec));
+        assert_eq!(serialized(&owned), serialized(&as_vec));
 
         let cow_str: Cow<'_, str> = Cow::Borrowed("test");
-        assert_eq!(z_serialize(&cow_str), vec![4, 116, 101, 115, 116]);
-        assert_eq!(z_serialize(&cow_str), z_serialize(&"test".to_string()));
+        assert_eq!(serialized(&cow_str), vec![4, 116, 101, 115, 116]);
+        assert_eq!(serialized(&cow_str), serialized(&"test".to_string()));
     }
 
     /// R2362 — the hash containers. wz's are `hashbrown`'s (this crate is
@@ -1027,9 +1064,9 @@ mod tests {
         let mut hset: HashSet<u16> = HashSet::new();
         hset.insert(7);
         let bset: BTreeSet<u16> = [7u16].into_iter().collect();
-        assert_eq!(z_serialize(&hset), z_serialize(&bset));
+        assert_eq!(serialized(&hset), serialized(&bset));
         assert_eq!(
-            z_deserialize::<HashSet<u16>>(&z_serialize(&hset)).unwrap(),
+            z_deserialize::<HashSet<u16>>(&serialized(&hset)).unwrap(),
             hset
         );
 
@@ -1037,9 +1074,9 @@ mod tests {
         hmap.insert(1, "one".to_string());
         let mut bmap: BTreeMap<u16, String> = BTreeMap::new();
         bmap.insert(1, "one".to_string());
-        assert_eq!(z_serialize(&hmap), z_serialize(&bmap));
+        assert_eq!(serialized(&hmap), serialized(&bmap));
         assert_eq!(
-            z_deserialize::<HashMap<u16, String>>(&z_serialize(&hmap)).unwrap(),
+            z_deserialize::<HashMap<u16, String>>(&serialized(&hmap)).unwrap(),
             hmap
         );
 
@@ -1047,7 +1084,7 @@ mod tests {
         // is the round trip rather than the bytes.
         let many: HashMap<u32, u32> = (0u32..8).map(|k| (k, k * 3)).collect();
         assert_eq!(
-            z_deserialize::<HashMap<u32, u32>>(&z_serialize(&many)).unwrap(),
+            z_deserialize::<HashMap<u32, u32>>(&serialized(&many)).unwrap(),
             many
         );
     }
@@ -1058,8 +1095,10 @@ mod tests {
     #[test]
     fn deserialize_iter_streams_and_drains_on_drop() {
         let mut s = ZSerializer::new();
-        s.serialize_iter([10u16, 20, 30]);
-        s.serialize(0xabcdu16);
+        s.serialize_iter([10u16, 20, 30])
+            .expect("a test runs under no serialization quota");
+        s.serialize(0xabcdu16)
+            .expect("a test runs under no serialization quota");
         let bytes = s.finish();
 
         let mut d = ZDeserializer::new(&bytes);
@@ -1133,10 +1172,10 @@ mod tests {
         let v = vec![Marked(1), Marked(2)];
         // VarInt(2), the BULK marker, then the two bare bytes. A plain
         // per-element loop would have written 0xa0 twice instead.
-        assert_eq!(z_serialize(&v), vec![2, 0xb0, 1, 2]);
-        assert_eq!(z_deserialize::<Vec<Marked>>(&z_serialize(&v)).unwrap(), v);
+        assert_eq!(serialized(&v), vec![2, 0xb0, 1, 2]);
+        assert_eq!(z_deserialize::<Vec<Marked>>(&serialized(&v)).unwrap(), v);
         // The single-value path is still reachable and still tagged 0xA0.
-        assert_eq!(z_serialize(&Marked(9)), vec![0xa0, 9]);
+        assert_eq!(serialized(&Marked(9)), vec![0xa0, 9]);
     }
 
     /// R2362 — the numeric bulk read is bounds-checked over the WHOLE run
@@ -1151,7 +1190,7 @@ mod tests {
         assert!(z_deserialize::<Vec<u64>>(&bytes).is_err());
         // The honest form still round-trips through the same path.
         let v: Vec<u64> = vec![1, 2, u64::MAX];
-        assert_eq!(z_deserialize::<Vec<u64>>(&z_serialize(&v)).unwrap(), v);
+        assert_eq!(z_deserialize::<Vec<u64>>(&serialized(&v)).unwrap(), v);
     }
 
     /// R2362 — wz has no `ZBytes`, and that is a CONTAINER rename rather
@@ -1164,9 +1203,9 @@ mod tests {
         let mut expected = alloc::vec::Vec::new();
         write_leb128(&mut expected, payload.len() as u64);
         expected.extend_from_slice(&payload);
-        assert_eq!(z_serialize(&payload), expected);
+        assert_eq!(serialized(&payload), expected);
         assert_eq!(
-            z_deserialize::<Vec<u8>>(&z_serialize(&payload)).unwrap(),
+            z_deserialize::<Vec<u8>>(&serialized(&payload)).unwrap(),
             payload
         );
     }
@@ -1191,24 +1230,24 @@ mod tests {
         macro_rules! edges {
             ($($ty:ty),*) => {$(
                 for v in [<$ty>::MIN, <$ty>::MAX, <$ty>::default()] {
-                    let bytes = z_serialize(&v);
+                    let bytes = serialized(&v);
                     assert_eq!(bytes, v.to_le_bytes().to_vec(), "{} {v}", stringify!($ty));
                     assert_eq!(z_deserialize::<$ty>(&bytes).unwrap(), v, "{}", stringify!($ty));
                 }
             )*};
         }
         edges!(u8, u16, u32, u64, i8, i16, i32, i64, f32, f64);
-        assert_eq!(z_serialize(&0x0201u16), vec![0x01, 0x02]);
-        assert_eq!(z_serialize(&-2i16), vec![0xfe, 0xff]);
-        assert_eq!(z_serialize(&1.0f32), vec![0x00, 0x00, 0x80, 0x3f]);
-        assert_eq!(z_serialize(&-0.0f64), vec![0, 0, 0, 0, 0, 0, 0, 0x80]);
+        assert_eq!(serialized(&0x0201u16), vec![0x01, 0x02]);
+        assert_eq!(serialized(&-2i16), vec![0xfe, 0xff]);
+        assert_eq!(serialized(&1.0f32), vec![0x00, 0x00, 0x80, 0x3f]);
+        assert_eq!(serialized(&-0.0f64), vec![0, 0, 0, 0, 0, 0, 0, 0x80]);
         // A NaN keeps its payload: the bits are written, not the value.
         let nan = f64::from_bits(0x7ff8_0000_0000_0001);
-        let read = z_deserialize::<f64>(&z_serialize(&nan)).unwrap();
+        let read = z_deserialize::<f64>(&serialized(&nan)).unwrap();
         assert_eq!(read.to_bits(), nan.to_bits());
         // The bulk paths go through the same instances.
         let run: Vec<i16> = vec![-2, 0x0201, i16::MIN];
-        let bytes = z_serialize(&run);
+        let bytes = serialized(&run);
         assert_eq!(bytes, vec![3, 0xfe, 0xff, 0x01, 0x02, 0x00, 0x80]);
         assert_eq!(z_deserialize::<Vec<i16>>(&bytes).unwrap(), run);
     }
@@ -1282,7 +1321,7 @@ mod tests {
                 let written: Vec<u8> = (0..n).map(|k| byte(value, k)).collect();
                 assert_eq!(written, expected, "bytes of {value}");
                 if let Ok(as_usize) = usize::try_from(value) {
-                    let bytes = z_serialize(&VarInt(as_usize));
+                    let bytes = serialized(&VarInt(as_usize));
                     assert_eq!(bytes, expected, "VarInt({value})");
                     assert_eq!(
                         z_deserialize::<VarInt<usize>>(&bytes).unwrap(),
@@ -1321,8 +1360,8 @@ mod tests {
     /// A `bool` is one byte, 1 or 0, by the documents; any other byte is refused.
     #[test]
     fn document_bool_is_one_byte_of_one_or_zero() {
-        assert_eq!(z_serialize(&true), vec![1]);
-        assert_eq!(z_serialize(&false), vec![0]);
+        assert_eq!(serialized(&true), vec![1]);
+        assert_eq!(serialized(&false), vec![0]);
         assert!(z_deserialize::<bool>(&[1]).unwrap());
         assert!(!z_deserialize::<bool>(&[0]).unwrap());
         for refused in [2u8, 0x80, 0xff] {
@@ -1355,7 +1394,7 @@ mod tests {
     fn quota_refuses_a_value_past_it_whole_and_counts_it() {
         let value: Vec<u32> = vec![1, 2, 3];
         // A count byte and twelve.
-        let encoded = z_serialize(&value);
+        let encoded = serialized(&value);
         assert_eq!(encoded.len(), 13);
         let mut sink = Quota::new(Vec::<u8>::new(), 13);
         assert_eq!(serialize_into(&7u8, &mut sink), Ok(()));
@@ -1387,32 +1426,37 @@ mod tests {
         assert_eq!(door.into_inner(), encoded);
     }
 
-    /// A serializer under a quota refuses a value past it whole through `try_serialize`, the
-    /// bytes before it kept, and one made with nothing stated is under none. Turned red by a
-    /// `try_serialize` that writes into the storage without its quota.
+    /// A serializer under a quota refuses a value past it whole, the bytes before it kept, and a
+    /// run of a collection past it whole as well, what it wrote of the run let go and its quota
+    /// given back, and counts both; one made with nothing stated is under none. Turned red by a
+    /// `serialize` that writes past the quota, or a `serialize_iter` that keeps part of a run.
     #[test]
     fn a_serializer_refuses_a_value_past_its_quota_whole() {
-        let mut serializer = ZSerializer(Quota::new(Vec::new(), 5));
-        assert_eq!(serializer.try_serialize(1u32), Ok(()));
+        let mut serializer = ZSerializer(Quota::new(Vec::new(), 7));
+        assert_eq!(serializer.serialize(1u32), Ok(()));
+        let before = serialize_refusals();
         assert_eq!(
-            serializer.try_serialize(1u16),
-            Err(QuotaExceeded::Past { quota: 5 })
+            serializer.serialize((1u8, 2u16, 3u8)),
+            Err(ZSerializeError { quota: 7 }),
+            "four bytes in the three left"
         );
-        serializer.serialize(7u8);
-        assert_eq!(serializer.finish(), [1, 0, 0, 0, 7]);
+        assert_eq!(
+            serializer
+                .serialize_iter([1u8, 2, 3])
+                .map_err(|refused| refused.quota()),
+            Err(7),
+            "a count and three bytes in the three left"
+        );
+        assert!(serialize_refusals() >= before + 2);
+        assert_eq!(serializer.serialize_iter([5u8, 6]), Ok(()));
+        assert_eq!(serializer.serialize(()), Ok(()), "nothing fits in nothing");
+        assert_eq!(serializer.serialize(7u8), Err(ZSerializeError { quota: 7 }));
+        assert_eq!(serializer.finish(), [1, 0, 0, 0, 2, 5, 6]);
         assert_eq!(
             ZSerializer::new().0.quota(),
             None,
             "every preset states no quota"
         );
-    }
-
-    /// `serialize`, whose signature refuses nothing, panics on a value past the quota, naming it.
-    #[test]
-    #[should_panic(expected = "SERIALIZE_QUOTA_BYTES, the process's quota of 1 bytes")]
-    fn serialize_past_the_quota_panics_naming_it() {
-        let mut serializer = ZSerializer(Quota::new(Vec::new(), 1));
-        serializer.serialize(1u32);
     }
 
     /// A value within the quota that the storage under it refuses is answered as that storage's

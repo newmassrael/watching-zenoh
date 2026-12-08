@@ -206,7 +206,8 @@ fn the_session_cores_codec_writes_the_same_bytes() {
             let value = $value;
             assert_eq!(
                 bytes_of(&value),
-                serde_codec::z_serialize(&value),
+                serde_codec::z_serialize(&value)
+                    .expect("a test runs under no serialization quota"),
                 "{}",
                 stringify!($value)
             );
@@ -376,8 +377,10 @@ fn a_serializer_refuses_a_value_past_its_quota_whole() {
     let mut serializer = under(7);
     assert_eq!(serializer.try_serialize(1u32), Ok(()));
     assert_eq!(
-        serializer.try_serialize((1u8, 2u16, 3u8)),
-        Err(ZSerializeError { quota: 7 }),
+        serializer
+            .try_serialize((1u8, 2u16, 3u8))
+            .map_err(|refused| refused.quota()),
+        Err(7),
         "four bytes in the three left"
     );
     assert_eq!(serializer.try_serialize(ZBytes::from(vec![9u8])), Ok(()));

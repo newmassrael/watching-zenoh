@@ -286,6 +286,19 @@ impl<S> Quota<S> {
     }
 }
 
+/// Growable storage held to a quota.
+#[cfg(any(feature = "alloc", test))]
+impl Quota<Vec<u8>> {
+    /// Let go of what was written after the storage was `len` bytes long, the quota it took given
+    /// back: how a write that cannot be measured before it is made, an iterator read once, is
+    /// refused whole.
+    pub fn truncate(&mut self, len: usize) {
+        let let_go = self.inner.len().saturating_sub(len);
+        self.inner.truncate(len);
+        self.taken = self.taken.saturating_sub(let_go);
+    }
+}
+
 impl<S: Sink> Sink for Quota<S> {
     type Refusal = QuotaExceeded<S::Refusal>;
 
@@ -300,19 +313,6 @@ impl<S: Sink> Sink for Quota<S> {
         self.inner
             .reserve(self.room().map_or(n, |room| n.min(room)));
     }
-}
-
-/// What a serializer whose signature refuses nothing, upstream's, does with a value past the
-/// process's quota: it panics, naming the limit, its value and the form of the serializer that
-/// answers the refusal instead (`fallible`), as `Vec::push` aborts where `Vec::try_reserve`
-/// answers.
-#[cold]
-#[track_caller]
-pub fn past_the_quota(quota: usize, fallible: &str) -> ! {
-    panic!(
-        "a value passes SERIALIZE_QUOTA_BYTES, the process's quota of {quota} bytes a serializer \
-         takes: {fallible} answers it as an error"
-    )
 }
 
 /// Where the format's bytes are read from.
