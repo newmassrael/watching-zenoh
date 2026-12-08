@@ -1091,7 +1091,7 @@ pub struct HeapKey(HeapBytes);
 impl HeapKey {
     /// The key's text.
     pub fn as_str(&self) -> &str {
-        // SAFETY: a key's bytes are those of the `str` it was made from (`KeyBacking::of_text`).
+        // SAFETY: a key's bytes are those of the `str` it was made from (`BudgetKeys::key`).
         unsafe { core::str::from_utf8_unchecked(self.0.as_bytes()) }
     }
 
@@ -1115,10 +1115,6 @@ impl KeyBacking for HeapKey {
 
     fn as_str(&self) -> &str {
         HeapKey::as_str(self)
-    }
-
-    unsafe fn of_text(bytes: HeapBytes) -> Self {
-        Self(bytes)
     }
 }
 
@@ -1226,6 +1222,10 @@ impl KeyMaker<HeapKey> for BudgetKeys {
             return Err(KeyUnkept::NoRoom);
         };
         HeapBytes::make(budget, bytes)
+    }
+
+    fn key(&self, text: &str) -> Result<HeapKey, KeyUnkept> {
+        self.bytes(text.as_bytes()).map(HeapKey)
     }
 }
 

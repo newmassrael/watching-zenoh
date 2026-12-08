@@ -761,12 +761,6 @@ pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> {
     /// The key's text.
     fn as_str(&self) -> &str;
 
-    /// The key whose text `bytes` are.
-    ///
-    /// # Safety
-    /// `bytes` hold a whole `str`: the policy made them from one.
-    unsafe fn of_text(bytes: Self::Bytes) -> Self;
-
     /// The key of the session's key arena this is, when the policy keeps its keys there: what a
     /// holder that reads the key past the call may hold a count of
     /// ([`KeyRef::hold_apart`](crate::key_arena::KeyRef::hold_apart)). `None`, the provided
@@ -789,25 +783,16 @@ pub enum KeyUnkept {
 
 /// Where a table of a [`Storage`] policy makes the keys its rows keep ([`Storage::Keys`]).
 pub trait KeyMaker<K: KeyBacking>: Clone + Default + fmt::Debug {
-    /// `bytes` as a row keeps them, or why they are not kept: nothing is ever cut short. The one
-    /// entry of what the policy keeps: a key is its text's bytes so kept ([`Self::key`]), and
-    /// bytes no one reads as text are kept as they are, under the same bounds.
+    /// `bytes` no one reads as text (a schema) as a row keeps them, or why they are not kept:
+    /// nothing is ever cut short. Never a key: a key is made by [`Self::key`] alone, under the
+    /// same bounds.
     fn bytes(&self, bytes: &[u8]) -> Result<K::Bytes, KeyUnkept>;
 
-    /// `text` as a row keeps it as a key, or why it is not kept: its bytes, kept as
-    /// [`Self::bytes`] keeps them, read as the text they were made from.
-    fn key(&self, text: &str) -> Result<K, KeyUnkept> {
-        let bytes = self.bytes(text.as_bytes())?;
-        // SAFETY: the bytes are `text`'s, a whole `str`.
-        Ok(unsafe { K::of_text(bytes) })
-    }
-
-    /// [`Self::key`], sharing the key a holder of the same text keeps already where the policy's
-    /// keys are shared ones: a row of the session's own declarations takes no second block for a
-    /// text its session holds. The policies whose key is its own text keep it again.
-    fn shared(&self, text: &str) -> Result<K, KeyUnkept> {
-        self.key(text)
-    }
+    /// `text` as a row keeps it as a key, or why it is not kept, under the bounds
+    /// [`Self::bytes`] keeps bytes under. Each policy makes its keys itself: where its keys are
+    /// shared ones, a text it keeps already is that one key, whoever holds it, so a key is never
+    /// made of bytes kept for something else.
+    fn key(&self, text: &str) -> Result<K, KeyUnkept>;
 }
 
 /// The keys of the policies whose key is its own text (`Heap`, [`Static`]): nothing to hand a
@@ -835,11 +820,6 @@ impl KeyBacking for String {
     fn as_str(&self) -> &str {
         String::as_str(self)
     }
-
-    unsafe fn of_text(bytes: Vec<u8>) -> Self {
-        // SAFETY: the caller's: the bytes are a whole `str`'s.
-        unsafe { String::from_utf8_unchecked(bytes) }
-    }
 }
 
 impl<const N: usize> KeyBacking for heapless::String<N> {
@@ -848,11 +828,6 @@ impl<const N: usize> KeyBacking for heapless::String<N> {
     fn as_str(&self) -> &str {
         heapless::String::as_str(self)
     }
-
-    unsafe fn of_text(bytes: heapless::Vec<u8, N>) -> Self {
-        // SAFETY: the caller's: the bytes are a whole `str`'s.
-        unsafe { heapless::String::from_utf8_unchecked(bytes) }
-    }
 }
 
 #[cfg(feature = "alloc")]
@@ -860,12 +835,22 @@ impl KeyMaker<String> for InlineKeys {
     fn bytes(&self, bytes: &[u8]) -> Result<Vec<u8>, KeyUnkept> {
         Ok(bytes.to_vec())
     }
+
+    fn key(&self, text: &str) -> Result<String, KeyUnkept> {
+        Ok(String::from(text))
+    }
 }
 
 impl<const N: usize> KeyMaker<heapless::String<N>> for InlineKeys {
     fn bytes(&self, bytes: &[u8]) -> Result<heapless::Vec<u8, N>, KeyUnkept> {
         let mut held = heapless::Vec::new();
         push_bytes(&mut held, bytes).map_err(|_| KeyUnkept::TooLong)?;
+        Ok(held)
+    }
+
+    fn key(&self, text: &str) -> Result<heapless::String<N>, KeyUnkept> {
+        let mut held = heapless::String::new();
+        held.push_str(text).map_err(|_| KeyUnkept::TooLong)?;
         Ok(held)
     }
 }

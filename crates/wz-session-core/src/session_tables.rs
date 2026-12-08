@@ -4041,7 +4041,7 @@ fn admit_key<'a, P: Storage>(
             }
             _ => None,
         });
-    let key = KeyMaker::shared(keys, text).map_err(unkept)?;
+    let key = KeyMaker::key(keys, text).map_err(unkept)?;
     if next_entity.is_some_and(|ids| ids.next().is_none()) {
         return Err(RegisterError::IdsExhausted);
     }
@@ -4718,7 +4718,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = KeyMaker::shared(&self.keys, key).map_err(unkept)?;
+        let kept = KeyMaker::key(&self.keys, key).map_err(unkept)?;
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let (handle, row) = self
@@ -6239,7 +6239,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let gate = match accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
-                match KeyMaker::shared(&self.keys, key) {
+                match KeyMaker::key(&self.keys, key) {
                     Ok(key) => Some(key),
                     Err(why) => return Err(Refused::new(unkept(why), callback)),
                 }
