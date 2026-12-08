@@ -17,7 +17,8 @@
 use sce_forge_runtime::codec::CodecError;
 use wz_codecs::ext_entry::ExtEntryOwnedVariant;
 use wz_codecs::wire_const::PROTOCOL_VERSION;
-use wz_runtime_tokio::session_glue::{parse_inbound, InboundFrame, InboundParseError};
+use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::parse_error::InboundParseError;
 use zenoh_pico_sys::{
     _z_delete_context_t, _z_id_t, _z_init_encode, _z_msg_ext_encode, _z_msg_ext_make_unit,
     _z_msg_ext_make_zbuf, _z_msg_ext_make_zint, _z_slice_t, _z_t_msg_init_t, _z_wbuf_clear,
