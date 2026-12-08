@@ -1856,6 +1856,22 @@ impl Digester {
         Ok(digest_of(&self.record(rev, lane_id, reader, decls_from)?))
     }
 
+    /// `digests`: each unit of G(rev) and its D(L, t), in G's order.
+    pub fn digests(
+        &mut self,
+        rev: &str,
+        reader: Option<EnvReader>,
+        tables: &Tables,
+    ) -> Result<Vec<(String, String)>, Error> {
+        let units = self.lanes(rev, tables, None, true)?;
+        let mut out = Vec::with_capacity(units.len());
+        for unit in &units {
+            let id = unit.get("id").and_then(J::as_str).unwrap_or_default();
+            out.push((id.to_string(), self.digest(rev, id, reader, None)?));
+        }
+        Ok(out)
+    }
+
     /// `lanes`: G(t), one dict per unit, in the dispatch table's order. `judged` is the tree a
     /// verdict is asked of, refused when a parted lane's function never reads its key; a tree
     /// only compared with it (a base) is planned by the parting its own script supports

@@ -1634,6 +1634,36 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
 }
 
 #[test]
+fn digest_digests_gives_each_unit_its_digest_in_the_order_of_the_units() {
+    let (fx, first) = first_commit();
+    let tables = empty_tables();
+    let mut dg = Digester::new(fx.root());
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let listed = dg
+        .digests(&first, Some(reader), &tables)
+        .expect("the digests");
+    let units = ids(&dg.lanes(&first, &tables, None, true).expect("units"));
+    let each: Vec<(String, String)> = units
+        .iter()
+        .map(|id| {
+            let value = dg.digest(&first, id, Some(reader), None).expect("a digest");
+            (id.clone(), value)
+        })
+        .collect();
+    // Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+    // than `digest`: the parity with the Python would compare other digests than the plan's.
+    assert_eq!(listed, each);
+    let distinct: BTreeSet<&String> = listed.iter().map(|(_, value)| value).collect();
+    assert!(distinct.len() > 1, "{listed:?}");
+}
+
+#[test]
 fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
     let (fx, first) = first_commit();
     let dg = Digester::new(fx.root());

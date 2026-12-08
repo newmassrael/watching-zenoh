@@ -24,15 +24,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use crate::gate::{Context, Gate, Origin};
+use wz_corpus::parity::{compare, Run};
 
-/// What one side printed, and its exit code (none when a signal ended it).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Run {
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub code: Option<i32>,
-}
+use crate::gate::{Context, Gate, Origin};
 
 /// The script `script` (relative to `root`) as the wiring runs it: `python3 <script>` in `root`.
 #[expect(
@@ -47,18 +41,7 @@ pub fn python(root: &Path, script: &str, args: &[String]) -> Run {
         .current_dir(root)
         .stdin(Stdio::null())
         .output();
-    match done {
-        Ok(out) => Run {
-            stdout: out.stdout,
-            stderr: out.stderr,
-            code: out.status.code(),
-        },
-        Err(e) => Run {
-            stdout: Vec::new(),
-            stderr: format!("wz-verify parity: python3 could not be started: {e}\n").into_bytes(),
-            code: None,
-        },
-    }
+    Run::of(done, "wz-verify parity: python3")
 }
 
 /// The gate's `main` over `args`, in this process, held to what its port declares it reads as
@@ -70,70 +53,6 @@ pub fn rust(gate: &dyn Gate, cx: &Context, args: &[String]) -> Run {
         stderr: report.stderr.into_bytes(),
         code: Some(i32::from(report.code)),
     }
-}
-
-/// One side's line at a difference, its end of line kept; none where that side has ended.
-pub type Line<'a> = Option<&'a [u8]>;
-
-/// The first line where `a` and `b` differ: its 1-based number and each side's line; none
-/// when the bytes are equal.
-pub fn first_difference<'a>(a: &'a [u8], b: &'a [u8]) -> Option<(usize, Line<'a>, Line<'a>)> {
-    if a == b {
-        return None;
-    }
-    let mut left = a.split_inclusive(|&byte| byte == b'\n');
-    let mut right = b.split_inclusive(|&byte| byte == b'\n');
-    let mut line = 1;
-    loop {
-        let (x, y) = (left.next(), right.next());
-        if x != y {
-            return Some((line, x, y));
-        }
-        line += 1;
-    }
-}
-
-/// The verdict on one pair, as `parity` prints it: whether they agree, and the lines that say
-/// where they do not.
-pub fn compare(label: &str, python: &Run, rust: &Run) -> (bool, String) {
-    let mut out = String::new();
-    let streams = [
-        ("stdout", &python.stdout, &rust.stdout),
-        ("stderr", &python.stderr, &rust.stderr),
-    ];
-    let mut equal = python.code == rust.code;
-    for (_, a, b) in streams {
-        equal &= a == b;
-    }
-    let _ = writeln!(out, "{label}: {}", if equal { "equal" } else { "differs" });
-    for (name, a, b) in streams {
-        if let Some((line, x, y)) = first_difference(a, b) {
-            let _ = writeln!(out, "  {name} line {line}:");
-            let _ = writeln!(out, "    python: {}", shown(x));
-            let _ = writeln!(out, "    rust:   {}", shown(y));
-        }
-    }
-    if python.code != rust.code {
-        let _ = writeln!(
-            out,
-            "  exit: python {}, rust {}",
-            code(python.code),
-            code(rust.code)
-        );
-    }
-    (equal, out)
-}
-
-/// A line as `parity` shows it: quoted, so a space or an end of line that differs is seen.
-fn shown(line: Option<&[u8]>) -> String {
-    match line {
-        Some(line) => format!("{:?}", String::from_utf8_lossy(line)),
-        None => "(no more output)".to_string(),
-    }
-}
-
-fn code(code: Option<i32>) -> String {
-    code.map_or_else(|| "(a signal)".to_string(), |code| code.to_string())
 }
 
 /// Gates, each with the script it is compared with and the arguments both are run with.
@@ -230,7 +149,7 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
         } else {
             format!("{} {}", gate.name(), args.join(" "))
         };
-        let (equal, text) = compare(&label, &script, gate_run);
+        let (equal, text) = compare(&label, &script, gate_run, true);
         agree += usize::from(equal);
         out.push_str(&text);
     }
@@ -244,7 +163,7 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
 
 #[cfg(test)]
 mod tests {
-    use super::{compare, first_difference, pairs, python, Run};
+    use super::{pairs, python};
     use crate::gate::{Context, Gate, Origin, Report};
 
     struct Named(Origin, bool);
@@ -274,51 +193,8 @@ mod tests {
         &Named(Origin::Script("scripts/lib/w_gate.py"), true),
     ];
 
-    fn run(stdout: &str, stderr: &str, code: i32) -> Run {
-        Run {
-            stdout: stdout.as_bytes().to_vec(),
-            stderr: stderr.as_bytes().to_vec(),
-            code: Some(code),
-        }
-    }
-
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
-    }
-
-    #[test]
-    fn the_first_difference_is_the_first_line_that_differs_or_ends() {
-        assert_eq!(first_difference(b"a\nb\n", b"a\nb\n"), None);
-        assert_eq!(
-            first_difference(b"a\nb\nc\n", b"a\nx\nc\n"),
-            Some((2, Some(&b"b\n"[..]), Some(&b"x\n"[..])))
-        );
-        assert_eq!(
-            first_difference(b"a\nb\n", b"a\n"),
-            Some((2, Some(&b"b\n"[..]), None))
-        );
-        assert_eq!(
-            first_difference(b"a\nb", b"a\nb\n"),
-            Some((2, Some(&b"b"[..]), Some(&b"b\n"[..])))
-        );
-    }
-
-    #[test]
-    fn a_pair_agrees_only_on_both_streams_and_the_exit_code() {
-        let same = compare("a_gate --check", &run("x\n", "", 0), &run("x\n", "", 0));
-        assert_eq!(same, (true, "a_gate --check: equal\n".to_string()));
-        let (equal, text) = compare("a_gate", &run("x\ny\n", "e\n", 1), &run("x\nz\n", "e\n", 0));
-        assert!(!equal);
-        assert_eq!(
-            text,
-            "a_gate: differs\n  stdout line 2:\n    python: \"y\\n\"\n    rust:   \"z\\n\"\n  exit: python 1, rust 0\n"
-        );
-        let signal = Run {
-            code: None,
-            ..run("", "", 0)
-        };
-        let (equal, text) = compare("a_gate", &signal, &run("", "", 0));
-        assert!(!equal && text.ends_with("  exit: python (a signal), rust 0\n"));
     }
 
     #[test]

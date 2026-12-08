@@ -14,6 +14,9 @@
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
+    digests(root, rev, *, env_reader=None, tables=None) -> list[tuple[str, str]]
+        each unit of G(rev) and its digest, in G's order: with `lanes`, what `wz-plan parity`
+        compares with the Rust port's.
     record(root, rev, lane_id, *, env_reader=None, decls_from=None) -> dict
         what the digest hashes, so an auditor recomputes it from the record alone with
         `digest_of(record)`: {"schema", "lane", "opaque", "spec", "env", "inputs"}.
@@ -53,6 +56,7 @@
 
     python3 scripts/lib/lane_digest.py --lanes   [--rev R]                JSON lines of lanes()
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R]
+    python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
                                        why the unit moves or not: its key's parts that differ,
@@ -3544,6 +3548,12 @@ def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
 
 
+def digests(root: Path, rev: str, *, env_reader: EnvReader | None = None,
+            tables: dict | None = None) -> list[tuple[str, str]]:
+    """Each unit of G(rev) and its D(L, t), in G's order."""
+    return [(u["id"], digest(root, rev, u["id"], env_reader=env_reader)) for u in lanes(root, rev, tables=tables)]
+
+
 #: The digests of each checkout and reader this process asked for (`digest`).
 _DIGESTS: dict[tuple[str, EnvReader], "_Digests"] = {}
 
@@ -4671,6 +4681,11 @@ def selftest() -> int:
         # one whose package is computed is not, or if the computed build of a module G's script
         # imports and never calls makes G opaque (`_lib_reached`).
         expect("only the lanes whose packages are computed are opaque", [u["id"] for u in got if u["opaque"]] == ["O", "P"], got)
+        listed = digests(root, first, env_reader=reader, tables=tables)
+        # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+        # than `digest`: the parity of the Rust port would compare other digests than the plan's.
+        expect("digests gives each unit of G(t) its digest, in G's order",
+               listed == [(u["id"], d(first, u["id"])) for u in got] and len(set(v for _, v in listed)) > 1, listed)
         # Red if `_resolve_call` stops normalising the crates/-relative manifest it tries.
         ctx = context(root, first)
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
@@ -6094,6 +6109,7 @@ def main() -> int:
     group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
     group.add_argument("--digest", metavar="ID")
+    group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
@@ -6102,7 +6118,8 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not args.explain and any(
-            (args.selftest, args.check, args.lanes, args.digest, args.record, args.select, args.plan_for_paths)):
+            (args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.select,
+             args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone or with --explain")
     if args.selftest:
         return selftest()
@@ -6111,10 +6128,10 @@ def main() -> int:
             return check(args.root)
         finally:
             print(report(), file=sys.stderr)
-    if not any((args.selftest, args.check, args.lanes, args.digest, args.record, args.explain, args.select,
-                args.plan_for_paths, args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --check, --lanes, --digest, --record, --explain, --select, "
-                 "--plan-for-paths or --plan-for-diff")
+    if not any((args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.explain,
+                args.select, args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --check, --lanes, --digest, --digests, --record, --explain, "
+                 "--select, --plan-for-paths or --plan-for-diff")
     if (args.explain and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain and --select compare two trees: give --base (or --plan-for-diff with --explain)")
     if args.source and not args.plan_for_paths:
@@ -6125,6 +6142,9 @@ def main() -> int:
                 print(json.dumps(u, sort_keys=True, separators=(",", ":")))
         elif args.digest:
             print(digest(args.root, args.rev, args.digest))
+        elif args.digests:
+            for lane_id, value in digests(args.root, args.rev):
+                print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
         elif args.explain and args.plan_for_diff:
