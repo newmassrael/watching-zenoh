@@ -535,12 +535,12 @@ pub fn hold_over_this_repository(gate: &'static dyn Gate) {
 
 /// How long one run of a hold over this repository may take before the hold fails and leaves it
 /// running. A run that never ends would otherwise hold the whole test run, and with it every
-/// other hold's result, until whatever runs it gives up. Ten minutes is over twice the longest
-/// run of any gate over this repository measured for it (the time each hold writes,
-/// [`hold_over_this_repository`]), and under the fifteen minutes a run on a machine of the fleet
-/// may hold it alone (`alone_quiet_within` in bx.toml).
+/// other hold's result, until whatever runs it gives up. Twelve minutes is over twice the
+/// longest run of a gate that ends, as each hold writes it: 348 s, `prose_named_identifier_gate
+/// --check` in a debug build with eight holds at once. It is under the fifteen minutes a run on
+/// a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
 #[cfg(test)]
-pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
 /// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
