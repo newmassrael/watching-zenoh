@@ -1765,8 +1765,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
 /// each other group is an unnamed row), an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
-/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
-/// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
+/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys, or the heap the door lists them in,
+/// have no room for are refused with `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
 /// without the capability, `zext/entity-links` in a build without the doors, a member stated
@@ -1838,7 +1838,17 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         Ok(rows) => candidate.document.listened_groups = rows,
         Err(code) => return code,
     }
-    let code = state.insert_each(written.values());
+    // The all-or-none write walks the values several times, and each walk of `written.values()`
+    // lexes the document's locator lists again, its code a copy in this body per walk: they are
+    // read once here and walked as a list.
+    let mut values = alloc::vec::Vec::new();
+    for value in written.values() {
+        if values.try_reserve(1).is_err() {
+            return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
+        }
+        values.push(value);
+    }
+    let code = state.insert_each(values.iter().copied());
     if code == Z_OK {
         state.policies = candidate;
     }
