@@ -1915,7 +1915,7 @@ fn a_placed_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     assert_eq!(map.slots(), 2);
 
     let vacant = map.vacant().expect("a third slot is added");
-    assert_eq!(vacant.handle.place(), 2);
+    assert_eq!(vacant.raw.handle.place(), 2);
     drop(vacant);
     assert!(!map.is_full(), "a slot dropped unwritten is free again");
     let d = map.insert([4; 4]).unwrap();

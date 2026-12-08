@@ -1842,25 +1842,26 @@ unsafe fn grow_region_slot(
     true
 }
 
-/// What the one body that adds a slot to every on-use table (`add_free_first_use_slot`) reads of
-/// its rows' type: one constant for each type ([`NoneRow::of`]), so a table hands it one address.
-#[cfg(feature = "alloc")]
+/// What the bodies that add or take a slot for every table of a shape (`take_span_slot`,
+/// `add_free_first_use_slot`) read of its rows' type: one constant for each type ([`NoneRow::of`]),
+/// so a table hands them one address.
 struct NoneRow {
     /// The bytes of a row, an `Option<T>`, which are also the stride between two.
     size: usize,
-    /// The alignment of a row.
+    /// The alignment of a row, which a column of the on-use policy takes its rows at.
+    #[cfg(feature = "alloc")]
     align: usize,
     /// The writer of a row's `None`.
     write_none: unsafe fn(NonNull<u8>),
 }
 
-#[cfg(feature = "alloc")]
 impl NoneRow {
     /// The facts of rows of `Option<T>`.
     const fn of<T>() -> &'static Self {
         const {
             &Self {
                 size: core::mem::size_of::<Option<T>>(),
+                #[cfg(feature = "alloc")]
                 align: core::mem::align_of::<Option<T>>(),
                 write_none: write_none::<T>,
             }
@@ -1914,12 +1915,14 @@ unsafe fn add_free_first_use_slot(
     core.adopt(meta, at);
 }
 
-/// A slot one of the bodies that take a slot for every table of a shape made live for a row
-/// ([`take_span_slot`], [`take_first_use_slot`]): where the table's slots' metadata lies and how
-/// many slots it made, the slot's handle and the place of its row, which holds `None`.
-struct TakenSlot {
-    meta: NonNull<Meta>,
-    slots: usize,
+/// A slot of a table taken for one row, apart from the rows' type: the metadata of the slots made,
+/// the table's core, the slot's handle and the place of its row, which holds `None`. What
+/// [`Vacant`] holds, so the bodies that take a slot for every table of a shape
+/// ([`take_span_slot`], [`take_first_use_slot`]) hand back the table's `Vacant` but for its
+/// type, which its typed face only names.
+struct RawVacant<'a> {
+    meta: &'a mut [Meta],
+    core: &'a mut Core,
     handle: RawHandle,
     place: NonNull<u8>,
 }
@@ -1930,19 +1933,19 @@ struct TakenSlot {
 /// `at` names a table's columns, of rows of `stride` bytes, which nothing else reaches during the
 /// call; `core` is the table's.
 #[inline(always)]
-unsafe fn take_at(core: &mut Core, at: SlotsAt, stride: usize) -> Option<TakenSlot> {
+unsafe fn take_at<'a>(core: &'a mut Core, at: SlotsAt, stride: usize) -> Option<RawVacant<'a>> {
     // SAFETY: the caller's contract.
     let meta = unsafe { core::slice::from_raw_parts_mut(at.meta.as_ptr(), at.slots) };
     let (handle, place) = RawSlots {
-        meta,
-        core,
+        meta: &mut *meta,
+        core: &mut *core,
         rows: at.rows,
         stride,
     }
     .take()?;
-    Some(TakenSlot {
-        meta: at.meta,
-        slots: at.slots,
+    Some(RawVacant {
+        meta,
+        core,
         handle,
         place,
     })
@@ -1954,22 +1957,22 @@ unsafe fn take_at(core: &mut Core, at: SlotsAt, stride: usize) -> Option<TakenSl
 /// no slot to add.
 ///
 /// # Safety
-/// As [`add_free_span_slot`]'s.
+/// As [`add_free_span_slot`]'s, its rows those `row` describes; the slot handed back borrows the
+/// columns' rows for `'a`, as `core` is borrowed.
 #[inline(never)]
-unsafe fn take_span_slot(
-    core: &mut Core,
+unsafe fn take_span_slot<'a>(
+    core: &'a mut Core,
     cols: &mut SpanCols,
     handle: SetHandle,
-    stride: usize,
-    write_none: unsafe fn(NonNull<u8>),
-) -> Option<TakenSlot> {
+    row: &NoneRow,
+) -> Option<RawVacant<'a>> {
     if core.free == NIL {
         // SAFETY: the caller's contract.
-        unsafe { add_free_span_slot(core, cols, handle, stride, write_none) };
+        unsafe { add_free_span_slot(core, cols, handle, row.size, row.write_none) };
     }
-    // SAFETY: the columns the set lends from `handle`, of rows of `stride` bytes, which the
+    // SAFETY: the columns the set lends from `handle`, of rows of `row.size` bytes, which the
     // table's mutable borrow reaches alone.
-    unsafe { take_at(core, cols.place(handle), stride) }
+    unsafe { take_at(core, cols.place(handle), row.size) }
 }
 
 /// Take a free slot for a row of a table of the on-use policy, one added first where none is free
@@ -1977,15 +1980,16 @@ unsafe fn take_span_slot(
 /// [`take_span_slot`] is for the tables whose set lends them their rows.
 ///
 /// # Safety
-/// As [`add_free_first_use_slot`]'s, of the columns' `n`.
+/// As [`add_free_first_use_slot`]'s, of the columns' `n`; the slot handed back borrows the
+/// columns for `'a`, as `core` is borrowed.
 #[cfg(feature = "alloc")]
 #[inline(never)]
-unsafe fn take_first_use_slot(
-    core: &mut Core,
+unsafe fn take_first_use_slot<'a>(
+    core: &'a mut Core,
     cols: [NonNull<u8>; 2],
     n: usize,
     row: &NoneRow,
-) -> Option<TakenSlot> {
+) -> Option<RawVacant<'a>> {
     use crate::on_use::first_erased;
     let [meta, rows] = cols;
     if core.free == NIL {
@@ -2214,51 +2218,28 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// [`take_first_use_slot`]): a body for each table type was the take's glue again, for tables
     /// one caller inserts into.
     pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
-        let Some(taken) = self.take_untyped(lend) else {
+        let raw = if let Some((cols, handle)) = self.cols.spans(lend) {
+            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
+            // which `NoneRow::of::<T>` describes.
+            unsafe { take_span_slot(&mut self.core, cols, handle, NoneRow::of::<T>()) }
+        } else {
+            #[cfg(feature = "alloc")]
+            if let Some(cols) = self.cols.first_use() {
+                // SAFETY: the table's columns, of the bound `N`; its rows are `Option<T>`s, which
+                // `NoneRow::of::<T>` describes.
+                let raw =
+                    unsafe { take_first_use_slot(&mut self.core, cols, N, NoneRow::of::<T>()) };
+                return Some(Vacant {
+                    raw: raw?,
+                    kind: PhantomData,
+                });
+            }
             return self.lend_for_insert(lend).into_vacant();
         };
-        let TakenSlot {
-            meta,
-            slots,
-            handle,
-            place,
-        } = taken?;
         Some(Vacant {
-            // SAFETY: the metadata of the slots made, the one just taken among them, which the
-            // table's mutable borrow reaches through this slot alone while it stands.
-            meta: unsafe { core::slice::from_raw_parts_mut(meta.as_ptr(), slots) },
-            core: &mut self.core,
-            handle,
-            place,
+            raw: raw?,
             kind: PhantomData,
         })
-    }
-
-    /// A slot taken by the body that takes it for every table of the columns' shape: `None` for
-    /// columns of neither shape, which [`Self::vacant_in`] takes a slot of by their own type.
-    fn take_untyped(&mut self, lend: SlotsLend<T, N, P>) -> Option<Option<TakenSlot>> {
-        if let Some((cols, handle)) = self.cols.spans(lend) {
-            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
-            // which `write_none::<T>` writes a `None` of.
-            return Some(unsafe {
-                take_span_slot(
-                    &mut self.core,
-                    cols,
-                    handle,
-                    core::mem::size_of::<Option<T>>(),
-                    write_none::<T>,
-                )
-            });
-        }
-        #[cfg(feature = "alloc")]
-        if let Some(cols) = self.cols.first_use() {
-            // SAFETY: the table's columns, of the bound `N`; its rows are `Option<T>`s, which
-            // `NoneRow::of::<T>` describes.
-            return Some(unsafe {
-                take_first_use_slot(&mut self.core, cols, N, NoneRow::of::<T>())
-            });
-        }
-        None
     }
 
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
@@ -2807,10 +2788,12 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
         }
         .take()?;
         Some(Vacant {
-            meta: self.meta,
-            core: self.core,
-            handle,
-            place,
+            raw: RawVacant {
+                meta: self.meta,
+                core: self.core,
+                handle,
+                place,
+            },
             kind: PhantomData,
         })
     }
@@ -2963,10 +2946,7 @@ impl<K, T> Entry<'_, K, T> {
 /// there ([`SlotsMut::vacant`]). While it stands it borrows the table, so no walk of the table meets
 /// the slot without its row. Dropped unwritten, the slot is free again, at its next generation.
 pub struct Vacant<'a, K, T> {
-    meta: &'a mut [Meta],
-    core: &'a mut Core,
-    handle: RawHandle,
-    place: NonNull<u8>,
+    raw: RawVacant<'a>,
     kind: LendOf<K, &'a mut T>,
 }
 
@@ -2975,13 +2955,13 @@ impl<'a, K, T> Vacant<'a, K, T> {
     pub fn insert(self, row: T) -> (Handle<K>, &'a T) {
         // Written, the slot is the row's: it is not freed as an unwritten one is.
         let taken = core::mem::ManuallyDrop::new(self);
-        let place = taken.place.cast::<Option<T>>().as_ptr();
+        let place = taken.raw.place.cast::<Option<T>>().as_ptr();
         // SAFETY: `place` is the row's place in the slot `SlotsMut::vacant` took, which holds
         // `None` and which nothing else reaches while the table is borrowed for `'a`: the row is
         // written once, with nothing dropped under it, and the answer borrows the table for `'a`.
         unsafe {
             place.write(Some(row));
-            (taken.handle.tag(), (*place).as_ref().unwrap_unchecked())
+            (taken.raw.handle.tag(), (*place).as_ref().unwrap_unchecked())
         }
     }
 }
@@ -2989,7 +2969,7 @@ impl<'a, K, T> Vacant<'a, K, T> {
 impl<K, T> Drop for Vacant<'_, K, T> {
     fn drop(&mut self) {
         // Never written: the place still holds `None`, so the slot is freed with nothing dropped.
-        self.core.free(self.meta, self.handle.place());
+        self.raw.core.free(self.raw.meta, self.raw.handle.place());
     }
 }
 
