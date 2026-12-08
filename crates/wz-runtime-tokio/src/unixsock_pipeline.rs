@@ -355,7 +355,10 @@ pub fn wire_unixsock_stream(
             // R2548 — EMPTY, matching upstream, which says so in its own words:
             // `io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @ `vec![]`, under
             // a "not supported for now" debug line.
-            addressless_link_subject(LinkKind::UnixsockStream, Vec::new()),
+            addressless_link_subject(
+                LinkKind::UnixsockStream,
+                Some(wz_session_core::link::InterfaceNames::NONE),
+            ),
             endpoints,
         )
         .settling_rx(inbound.rx_settler()),

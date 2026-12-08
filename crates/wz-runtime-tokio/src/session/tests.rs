@@ -16385,7 +16385,10 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
     assert!(
         session.set_group_link_subject(wz_session_core::link::LinkSubject {
             kind: Some(wz_session_core::link::LinkKind::Udp),
-            interfaces: Some(vec!["eth0".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         })

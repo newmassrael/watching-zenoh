@@ -489,7 +489,7 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 /// disturbed. Once that handshake is let go at its bound, the waiting connection is taken, and let
 /// go at its own bound in turn; a client that dials then is taken after them. CONTROL: the first
 /// connection is inside the bound and is kept. Turned red by a listener that takes a connection
-/// past its handshakes and closes it unread (`Core::hold_ports_while_handshaking`), or that does
+/// past its handshakes and closes it unread (`AddedFaces::hold_ports_while_handshaking`), or that does
 /// not take it once the handshake under way ends. Run under each seed of `SEEDS`: the world does
 /// not rest while a connection waits on a port, so the waiting one is read after a run of turns,
 /// and the bounds pass on a clock moved 10 ms a turn.
@@ -543,7 +543,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
 /// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`Core::hold_ports_while_handshaking`).
+/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
     each_seed(|seed| {
@@ -581,7 +581,7 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
 /// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
 /// the handshake under way is kept either way. CONTROL: the first connection is inside the bound
 /// and is kept. Turned red by a hold of the ports that does not read the policy
-/// (`Core::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
+/// (`AddedFaces::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
 #[cfg(feature = "accept-pending-close")]
 #[test]
 fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
@@ -857,11 +857,11 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 
 /// A listener's read reads the face that holds its client's link, turned whole or stepped with no
 /// look, and passes over the dial role's face, which dials nothing and holds no link: a look at it
-/// would move nothing, and the session's own bookkeeping is its own entry's (`CoopEngine::end_pass`),
+/// would move nothing, and the session's own bookkeeping is its own entry's (`Session::end_pass`),
 /// not a face's look. With no client, the read turns no face at all. The listener is read on the
 /// test's thread, the client handed to the world. CONTROL: the read's walk reached the dial role's
 /// row. Turned red by a read that turns a face at rest (`FaceMarks::rests` in
-/// `CoopEngine::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
+/// `Session::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
 /// under each seed of `SEEDS`.
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {
@@ -951,7 +951,7 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
 /// by a try of its own place, one at a time, which finds it free, and no place is held after.
 /// With two clients, neither face is reached through a held wire, both places are free inside
 /// the operation, and none is held after it. Turned red by an operation that takes a face's place
-/// before the session's lock (`CoopEngine::live_on_link` holding every face, or a decision into a
+/// before the session's lock (`Session::live_on_link` holding every face, or a decision into a
 /// plan holding a row's place), which a send then reaches through its held wire and a try finds
 /// held. Run under each seed of `SEEDS`, every session handed to the world, so nothing but the
 /// operation could hold a place while it runs and after.
@@ -985,7 +985,7 @@ fn an_operation_holds_no_face_place_and_tries_each_as_it_sends() {
 
 /// A put of a listener with two clients takes the session once, to answer it and read the faces
 /// it goes to, and sends each face its leg with that face's send place alone held
-/// (`CoopEngine::put_on_faces`): a droppable put that finds one face's place held by another
+/// (`Session::put_on_faces`): a droppable put that finds one face's place held by another
 /// sender is dropped on that face alone and its caller told, under the pico profile the tests'
 /// sessions open with, as pico's put fails when its try of that peer's transmit lock finds it held,
 /// and the other face is sent it once. With the place free, a blocking put takes the session once
@@ -1070,12 +1070,12 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
 /// In the one-lock form, a droppable put made on another thread while a send on one client's face
 /// holds the session is dropped on that face alone and its caller told, under the pico profile the
 /// tests' sessions open with, and kept for the other face (`held-publish-drop = held-faces`,
-/// `CoopEngine::hand_off`): the listener's next read sends it there, though no publish came since.
+/// `Session::hand_off`): the listener's next read sends it there, though no publish came since.
 /// The CONTROL opens the listener under `every-face`, where the same put is dropped on both faces
 /// and nothing is kept. Turned red by a held put dropped on every face under `held-faces` (the
-/// `DropSet::Face` arm of `CoopEngine::live_to_publish`), by a kept put no read sends
-/// (`CoopEngine::send_handed_owed` in the read's pass), or by one kept under `every-face`
-/// (`CoopEngine::handed_limits`). Run under each seed of `SEEDS`, every session handed to the
+/// `DropSet::Face` arm of `Session::live_to_publish`), by a kept put no read sends
+/// (`Session::send_handed_owed` in the read's pass), or by one kept under `every-face`
+/// (`Session::handed_limits`). Run under each seed of `SEEDS`, every session handed to the
 /// world.
 #[cfg(all(feature = "std", wz_one_lock))]
 #[test]
@@ -1166,7 +1166,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
 
 /// The take that decides a publisher's first bare put with no plan plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
-/// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face
+/// place, as it holds the session's lock and no face's place (`Session::keep_plan`). A face
 /// whose place another sender holds is not asked: the take may not wait for a place under the
 /// lock, so it keeps no plan, and the put still reaches the other face. Once the place is free the
 /// next bare put asks again and keeps the plan, and the put after it is written from the plan.
@@ -1274,7 +1274,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
 /// A batch step of a listener with two clients takes the session once, to read which faces are
 /// up, and steps each face's window under a hold of that face's send place alone
-/// (`CoopEngine::on_face_legs`), so a step waits behind no send on another face; the dial role's
+/// (`Session::on_face_legs`), so a step waits behind no send on another face; the dial role's
 /// row, which holds no link, is passed over with its place untried. Counted at the start and at
 /// the stop of a window: the takes of the session and the places tried. Turned red by a step that
 /// steps every face under the session's lock, which tries no place alone, or one that takes the
@@ -1313,8 +1313,8 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
 /// dialled in, is held in the client's link until the window is flushed, as zenoh-pico's window
 /// holds what its transport sends to a peer it takes later: the window is the session's, and a link
 /// brought up while it is open opens its own. CONTROL: `a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched`.
-/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `Core::bring_up`) or a
-/// window step that records nothing (`CoopEngine::batch_all`). Run under each seed of `SEEDS`.
+/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `FaceLinks::bring_up_with`) or a
+/// window step that records nothing (`Session::batch_all`). Run under each seed of `SEEDS`.
 #[test]
 fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
     each_seed(|seed| {
@@ -1369,7 +1369,7 @@ fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
 
 /// An operation on a closed listener runs nothing, and leaves no face's place held. CONTROL: the
 /// open listener runs it. Turned red by an operation's take that runs on a closed session
-/// (`CoopEngine::live_on_link` or `CoopEngine::begin_plan` without `CoopEngine::live`), or
+/// (`Session::live_on_link` or `Session::begin_plan` without `Session::live`), or
 /// that keeps a place it took. Run under each seed of `SEEDS`, every session handed to the world.
 // Each face's place a lock of its own: the one-lock form holds the session's lock alone.
 #[cfg(wz_face_places)]
@@ -1427,7 +1427,7 @@ fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
 /// by its own look, and so is each of two beside each other: what one face is decides nothing of
 /// another's mark, a read stepping with no look every face found quiet. Once one client has gone
 /// the other is quiet still. CONTROL: a listener with no client has no quiet face. Turned red by a
-/// look that leaves its face's life armed (`CoopEngine::arm_life`), or one that holds a face
+/// look that leaves its face's life armed (`Session::arm_life`), or one that holds a face
 /// unquiet for another that does not rest. Run under each seed of `SEEDS`, every session handed
 /// to the world, the clock moved 10 ms a turn while a face is waited to be found quiet, so what
 /// the bookkeeping owes after a face comes up falls due and is served.
@@ -1524,7 +1524,7 @@ fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
 
 /// A key a peer names by its declaration and a suffix one byte past the row the listener composes
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
-/// (`CoopEngine::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
+/// (`Session::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
 /// it is composed there, heard, and counted nowhere. Turned red by a face whose counts the session
 /// does not read (`registry::in_place_fallbacks` folding no face). Run under each seed of `SEEDS`,
 /// every session handed to the world.
@@ -1647,7 +1647,7 @@ fn beside_a_keeping_client(
 }
 
 /// `beside_a_keeping_client`, the listener read as its read task reads it
-/// (`CoopEngine::read_as_task`) until its face was found quiet.
+/// (`Session::read_as_task`) until its face was found quiet.
 fn quiet_beside_a_keeping_client(
     sim: &Sim,
 ) -> (
@@ -2141,11 +2141,11 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Core::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
+/// now (`Timing::quiet_due_ms`), and the pass's end reads the word (`Session::end_pass`). The
 /// client declares a subscriber while the listener is quiet, which lands in the listener's link at
 /// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back
-/// (`CoopEngine::end_pass`'s `came`), which leaves the count to a whole pass at the session's
+/// (`Session::end_pass`'s `came`), which leaves the count to a whole pass at the session's
 /// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
 #[test]
 fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
@@ -2185,7 +2185,7 @@ fn looks_of(session: &IpEngine) -> usize {
 /// session's bound of 10 s with nothing found and nothing due by then, as zenoh-pico's read returns
 /// at its socket's timeout, with no look at the face: the read task's body reads again. CONTROL:
 /// the face found quiet, its life's entry at no time. Turned red by a pass that goes on past the
-/// bound (`CoopEngine::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
+/// bound (`Session::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
 /// world. Run under each seed of `SEEDS`.
 #[test]
 fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {

@@ -835,7 +835,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// build whose face's lend never waits cannot hang either. CONTROL: with the place free the same
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
 /// Turned red by a droppable leg that waits for the place as a blocking one does
-/// (`CoopEngine::on_faces`). Run in the simulated world under each seed of its list.
+/// (`Session::on_faces`). Run in the simulated world under each seed of its list.
 #[cfg(all(
     feature = "threads",
     feature = "std",
@@ -1134,8 +1134,8 @@ mod stalled_link {
     }
 
     /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
-    /// where each face's legs are sent apart (`CoopEngine::retry_on_faces`) and where every face
-    /// is sent under the session's lock (`CoopEngine::retry_on_links`): offered to the faces
+    /// where each face's legs are sent apart (`Session::retry_on_faces`) and where every face
+    /// is sent under the session's lock (`Session::retry_on_links`): offered to the faces
     /// without a wait for room, and again after a pause to those that had none.
     #[cfg(all(feature = "admission-retry", feature = "listen"))]
     mod retried {
@@ -1275,8 +1275,8 @@ mod stalled_link {
         /// face, with success and the session open, where a blocking publish without a retry
         /// would wait out its bound and close it. The stream takes the first frame or owes it, so
         /// the publishes are made until one finds no room ([`FILL_AT_MOST`]) (CONTROL: one does).
-        /// Turned red by a retry that waits for room (`CoopEngine::put_on_faces` not passing the
-        /// faces by `CoopEngine::retry_on_faces`), one that stops before its passes are spent, or
+        /// Turned red by a retry that waits for room (`Session::put_on_faces` not passing the
+        /// faces by `Session::retry_on_faces`), one that stops before its passes are spent, or
         /// one that closes the session.
         #[test]
         fn a_retried_publish_on_a_full_link_spends_its_passes_and_keeps_the_session() {
@@ -1379,7 +1379,7 @@ mod stalled_link {
         /// find the message past its limit, end the put and pause once. The CONTROL is a second
         /// publish of the key, which the rule refuses on its first pass: no pause. The stream is
         /// filled with publishes of a key no rule names ([`FILL_AT_MOST`]). Turned red by a pass
-        /// after the first that asks the gate whole (`CoopEngine::retry_on_faces`,
+        /// after the first that asks the gate whole (`Session::retry_on_faces`,
         /// `LinkLeg::offer_to`, `SessionLinkActions::offer_push_qos`).
         #[cfg(feature = "access-downsampling")]
         #[test]
@@ -1543,7 +1543,7 @@ mod stalled_link {
 
         /// A session whose `publisher-admission-retry` is off refuses a retried publish by name
         /// and pauses for nothing. Turned red by a refusal that reads the build alone and not the
-        /// session's policy (`CoopEngine::refuses_retry`).
+        /// session's policy (`Session::refuses_retry`).
         #[test]
         fn a_session_whose_policy_is_off_refuses_a_retry_by_name() {
             each_seed(|seed| {
@@ -1564,7 +1564,7 @@ mod stalled_link {
     }
 
     /// A publish of the all-or-none form (policy `multi-route-atomic-tx`), in whichever form the
-    /// build's locks take (`CoopEngine::atomic_on_faces`, `CoopEngine::atomic_on_links`): its
+    /// build's locks take (`Session::atomic_on_faces`, `Session::atomic_on_links`): its
     /// faces are asked for room without a wait, and a face short of it sends the publish to none.
     #[cfg(wz_atomic_tx)]
     mod all_or_none {
@@ -1603,8 +1603,8 @@ mod stalled_link {
         /// publish after it finds its one face short of room and is sent to none, where a blocking
         /// publish that states nothing waits out its bound and closes the session (CONTROL: the
         /// blocking publishes after them do). Turned red by a publish of the form sent as a
-        /// blocking one is (`CoopEngine::put_leg` not passing it to
-        /// `CoopEngine::atomic_on_links`), which waits for the room and closes the session.
+        /// blocking one is (`Session::put_leg` not passing it to
+        /// `Session::atomic_on_links`), which waits for the room and closes the session.
         #[test]
         fn an_all_or_none_publish_on_a_full_link_waits_for_no_room_and_keeps_the_session() {
             let atomic = publish(CongestionControl::Block).with_atomic_tx();
@@ -1847,7 +1847,7 @@ mod stalled_link {
     /// is written and the link has room again the declaration is written within its own wait, the
     /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
     /// heard with no declaration beside it. Turned red by a plan's leg, or an operation of the
-    /// one-lock form (`CoopEngine::behind_waiting_sends`), that writes over a waiting send (the
+    /// one-lock form (`Session::behind_waiting_sends`), that writes over a waiting send (the
     /// publish unheard), or a declaration and a put that wait on each other (the declaration
     /// never returns).
     #[test]
@@ -1928,7 +1928,7 @@ mod stalled_link {
     /// pass it makes from a tick short of its deadline, as a clock of the world moves while it
     /// sleeps. CONTROL: the link is full (a blocking publish expired on it), and the publish stood
     /// back. Turned red by a send whose wait is spent waiting on for the line ahead of it to move
-    /// (`CoopEngine::until_room`: it returns only once the line ahead is let go of, ticks past its
+    /// (`Session::until_room`: it returns only once the line ahead is let go of, ticks past its
     /// deadline), or one left counted in the line.
     #[test]
     fn a_blocking_publish_behind_a_line_that_does_not_move_expires_at_its_deadline() {
@@ -2037,7 +2037,7 @@ mod stalled_link {
     /// it is where a send's pass kept its chain and another send, refused room behind that chain,
     /// joined the line before the keeper did. CONTROL: the send ahead is served, and a send
     /// behind it whose chain the link does not keep is passed over. Turned red by a pass that
-    /// stands a keeper back behind the line (`CoopEngine::passes_over` not asking
+    /// stands a keeper back behind the line (`Session::passes_over` not asking
     /// `keeps_chain`).
     #[test]
     fn a_send_whose_chain_the_link_keeps_is_not_passed_over_by_the_line_ahead() {
@@ -2171,7 +2171,7 @@ mod stalled_link {
     /// publish succeeds and the session stays open. CONTROL: the same chain on a link with room
     /// throughout is rejoined once, and the publish found no room at first and waited for it.
     /// Turned red by a droppable publish dropped at the link's first want of room
-    /// (`CoopEngine::on_dial_unheld` and `CoopEngine::legs_unheld` sending it once), or its
+    /// (`Session::on_dial_unheld` and `Session::legs_unheld` sending it once), or its
     /// chain cut where its sender would come back for it (`PushDeadline::keeps_chain`).
     #[test]
     fn a_droppable_chain_leaves_whole_once_room_returns_within_its_wait() {
@@ -2694,7 +2694,7 @@ mod stalled_link {
     /// its filter holds back is answered `Z_OK` whether or not the lock is held, and only one it
     /// lets through is dropped and told (`Z_ERR_TRANSPORT_TX_FAILED`). CONTROL: the filter on a
     /// key no peer declares holds back, the one under the peer's `demo/**` does not. Turned red by
-    /// a dropped put answered before its filter's word is read (`CoopEngine::way_of`), which
+    /// a dropped put answered before its filter's word is read (`Session::way_of`), which
     /// answers the held-back put `HeldConduit` and counts it as a drop.
     #[test]
     fn under_the_pico_profile_a_declared_put_is_answered_as_picos_held_or_free() {
@@ -2741,7 +2741,7 @@ mod stalled_link {
     /// key opens it, so the dropped put is let through and told; the same subscriber undeclared
     /// again closes it, so the dropped put is held back. Each transition is a step of the session
     /// made before the blocking put takes it, and the put reads what that step's hold published as
-    /// it let the session go (`Core::publish_verdicts`). Turned red by a verdict published at a
+    /// it let the session go (`Declarations::publish_verdicts`). Turned red by a verdict published at a
     /// filter's declaration alone, or one not published again when the peers' tables move.
     #[test]
     fn a_dropped_put_reads_the_verdict_its_filters_last_transition_published() {

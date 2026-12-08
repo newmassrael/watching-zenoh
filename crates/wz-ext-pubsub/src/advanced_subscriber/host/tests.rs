@@ -222,7 +222,7 @@ impl Script {
                 return;
             }
             match row.sink.column_route() {
-                Some(route) => script.walk_column(route.row, Entry::Side(route.side, &*sample)),
+                Some(route) => script.walk_column(route.row, Entry::Side(route.side, sample)),
                 None => row.sink.call(sample),
             }
         })

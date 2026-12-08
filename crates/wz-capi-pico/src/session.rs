@@ -1007,15 +1007,16 @@ crate::abi::impl_type_facts!(
 
 /// The cooperative engine is reached as its own type, every call to it resolved when the build is
 /// made: no table of its functions is made, so the operations the build never calls are not linked.
-pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, Callbacks>;
+pub(crate) type Engine = wz_capi_coop::Session<PicoLinks, SessionClockOf, Callbacks>;
 
 /// The cooperative engine lies in its session's arena, counted there by its holders.
 pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
-/// there (`advanced` and `admin-space` bring `queryable`).
-#[cfg(feature = "queryable")]
+/// there (`advanced` and `admin-space` bring `queryable`), and a link value its texts' unused
+/// words (`link-accessors`).
+#[cfg(any(feature = "queryable", feature = "link-accessors"))]
 pub(crate) type EngineHandle = wz_capi_coop::EngineHandle<Engine>;
 
 /// The engine behind a session handle as the session holds it, for the length of one call: a door
@@ -3173,7 +3174,7 @@ fn unicast_endpoints<'a>(
 // One walk: the open reads its stated dials here alone, each read checked as pico's open reads it.
 fn stated_dials<'v, 'a>(
     stated: impl Iterator<Item = &'a str>,
-    views: &'v mut [&'a str; REGION_DIALS],
+    views: &'v mut DialViews<'a>,
 ) -> (&'v [&'a str], wz_capi_coop::open_source::Counted) {
     let mut written: usize = 0;
     let counted = wz_capi_coop::open_source::Counted::of(stated.inspect(|&text| {
@@ -3265,7 +3266,16 @@ mod unicast_endpoint_tests {
 /// region the build lays out when it is compiled holds a text row for, so a session of the
 /// region's shape that dials fewer leaves rows unwritten and one that dials more is refused at its
 /// open by that limit.
-const REGION_DIALS: usize = wz_session_core::caps::MAX_STATIC_CONNECT;
+const REGION_DIALS: usize = dial_rows(core::marker::PhantomData::<DialViews<'static>>);
+
+/// The views of the endpoints a session dials, as the open reads them: one for each endpoint the
+/// build dials at most.
+type DialViews<'a> = [&'a str; wz_session_core::caps::MAX_STATIC_CONNECT];
+
+/// The rows an array holds, read off its type.
+const fn dial_rows<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
+    N
+}
 
 /// The shape of the dial role's session: one that dials at most the endpoints its region holds
 /// (`REGION_DIALS`), advertising the preset's batch and admitting no face besides its dial,
@@ -4286,7 +4296,7 @@ unsafe fn open_on_coop(
     // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
     // rows, as many as the region holds, and the count of every one.
-    let mut dial_views = [""; REGION_DIALS];
+    let mut dial_views: DialViews<'_> = [""; REGION_DIALS];
     let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
     let dials_stated = stated_count.count != 0;
     #[cfg(feature = "admin-space")]
@@ -4536,7 +4546,7 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multi-thread"))]
     let idle_wait_ms = pico_socket_timeout(&limits);
-    let assembled = wz_capi_coop::CoopEngine::assemble(
+    let assembled = wz_capi_coop::Session::assemble(
         links,
         clock,
         crate::coop_host::entropy(),
@@ -4588,6 +4598,9 @@ unsafe fn open_on_coop(
                 node_clock,
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
+                // The process's snapshot, which `zext_runtime_limits_apply_document` states before
+                // the first machine and this open takes.
+                process_rows: wz_session_core::process_limits::snapshot::take(),
                 // A peer this session meets as a peer is told the Final of the initial interest
                 // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
@@ -4681,10 +4694,10 @@ unsafe fn open_on_coop(
             if held_back {
                 Ok(engine)
             } else {
-                wz_capi_coop::CoopEngine::open_assembled_until(engine, until)
+                wz_capi_coop::Session::open_assembled_until(engine, until)
             }
         })
-        .map(wz_capi_coop::CoopEngine::into_drive);
+        .map(wz_capi_coop::Session::into_drive);
     let drive = match opened {
         Ok(drive) => drive,
         Err(refused) => return coop_open_refusal(&refused),
@@ -7232,11 +7245,11 @@ mod static_dispatch_tests {
     fn a_build_of_one_engine_reaches_it_as_its_own_type() {
         assert_eq!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf, PicoCallbacks>>()
+            TypeId::of::<wz_capi_coop::Session<PicoLinks, SessionClockOf, PicoCallbacks>>()
         );
         assert_ne!(
             TypeId::of::<Engine>(),
-            TypeId::of::<wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>>(),
+            TypeId::of::<wz_capi_coop::Session<PicoLinks, SessionClockOf>>(),
             "the port's set is not the engine's"
         );
         assert_ne!(

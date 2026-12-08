@@ -121,7 +121,7 @@ impl AppLinkKind {
     pub const fn longest_locator(self) -> usize {
         match self {
             Self::Group => crate::caps::MAX_GROUP_ENDPOINT_LEN,
-            _ => crate::caps::MAX_LOCATOR_LEN,
+            _ => crate::locator_directory::LOCATOR_TEXT_BYTES,
         }
     }
 

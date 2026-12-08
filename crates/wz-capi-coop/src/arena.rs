@@ -109,7 +109,7 @@
 //!
 //! A session holds the dial role's face, a face for each group it joins and as many faces besides
 //! as `max_faces` admits, each a link it attaches or accepts, one still in its handshake among them
-//! (`Core::accept_face` counts it against `max_faces`): the plan lends a set of a face's tables for
+//! (`AddedFaces::take_face` counts it against `max_faces`): the plan lends a set of a face's tables for
 //! each of those and no more. The dial role's face is lent its set and its link's buffers only
 //! when the session dials (`dials`): one that only listens or only joins groups never gives that
 //! face a link or a peer, so the face holds a set of no rows and the session one link fewer. One
@@ -624,7 +624,7 @@ impl Default for HeldPlaces {
 }
 
 /// Where an open's arena comes from and where its rows come from
-/// ([`CoopEngine::open_made_in`](crate::CoopEngine::open_made_in)), the regions it may open by
+/// ([`Session::open_made_in`](crate::Session::open_made_in)), the regions it may open by
 /// of type `S` ([`PlanFrom`]).
 pub struct OpenStorage<S: ?Sized + 'static = OpenRegions> {
     /// The memory the session's one block is reserved from: its arena, after the region where the
@@ -896,7 +896,7 @@ impl ShapeRegion {
 
 /// The region an open by it lays out nothing for, and the limits it was laid out under: a region
 /// of one shape ([`ShapeRegion`]), made by the engine that opens by it
-/// ([`CoopEngine::open_region`](crate::CoopEngine::open_region)) from the rows of its tables
+/// ([`Session::open_region`](crate::Session::open_region)) from the rows of its tables
 /// ([`ArenaRegion`]). Each place is the size of a type of the engine or a constant of the ABI, so
 /// a build that states its region as a constant has every row laid out when it is compiled; an
 /// open by it compares the config with the region ([`Self::admit`]) and takes the plan whole.
@@ -973,7 +973,7 @@ impl OpenRegion {
 /// the limits once, so a build of several shapes holds one copy of them. A shape whose region its
 /// limits or the engine's places refuse keeps that refusal in its place, which an open of a config
 /// of that shape is refused under. Made by the engine that opens by them
-/// ([`CoopEngine::open_regions`](crate::CoopEngine::open_regions)); an open by them takes the first
+/// ([`Session::open_regions`](crate::Session::open_regions)); an open by them takes the first
 /// region that admits its config ([`RegionSet::admitted`]).
 #[derive(Debug)]
 pub struct OpenRegions<R: ?Sized = [Result<ShapeRegion, ArenaRefused>]> {
@@ -3505,7 +3505,7 @@ const fn hold_under<const CEILING: usize>(
 
 /// Whether a session `config` opens gives its dial role's face a link: it does when it lists an
 /// endpoint to dial, and when it lists none and has neither a port to listen on nor a group to
-/// join, whose open then fails for want of an endpoint (`CoopEngine::open_links`, which asks
+/// join, whose open then fails for want of an endpoint (`Session::open_links`, which asks
 /// this). A session that only listens or only joins groups never dials from that face: a face it
 /// attaches later is one of `max_faces`.
 pub(crate) fn dials(config: &CoopConfig<impl EndpointList>) -> bool {

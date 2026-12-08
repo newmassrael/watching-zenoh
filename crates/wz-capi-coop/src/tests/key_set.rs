@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A session's closed key set as its open resolved its `key-set` policy: the catalogue the ABI
-//! holds for it before the open (`CoopEngine::hold_key_set`) is the gate a local declaration is
+//! holds for it before the open (`Session::hold_key_set`) is the gate a local declaration is
 //! asked of once the open has installed it, a closed session holding none admits no key, and an
 //! open one admits every key whatever it holds. The keys are synthetic.
 
@@ -13,7 +13,7 @@ use wz_session_core::policy::{KeySet, SessionPolicy};
 
 use super::sim::{Sim, SimEngine};
 use crate::EngineHold;
-use crate::{CoopEngine, OpenKeyIds, OpenUntil};
+use crate::{OpenKeyIds, OpenUntil, Session};
 
 // Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes ('o' before 'p'): a publisher on the
 // second, and no entity on the first, a key of the set all the same.
@@ -49,7 +49,7 @@ fn opened(
     };
     (move || config)
         .open_with(|input| {
-            CoopEngine::assemble(
+            Session::assemble(
                 sim.links(),
                 sim.clock(),
                 sim.entropy(),
@@ -71,7 +71,7 @@ fn opened(
                 );
             }
         })
-        .and_then(|engine| CoopEngine::open_assembled_until(engine, OpenUntil::DialBegun))
+        .and_then(|engine| Session::open_assembled_until(engine, OpenUntil::DialBegun))
         .expect("the session opens")
 }
 
@@ -83,7 +83,7 @@ fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal>
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
 /// on its key, refuses a key outside it as outside and a role it does not declare as that role,
 /// and keeps the first catalogue it was handed. Turned red by an open that installs no gate
-/// (`Core::install_key_gates`), a gate over the build's policy in place of the session's, or a
+/// (`Declarations::install_key_gates`), a gate over the build's policy in place of the session's, or a
 /// second catalogue that replaces the first.
 #[test]
 fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {

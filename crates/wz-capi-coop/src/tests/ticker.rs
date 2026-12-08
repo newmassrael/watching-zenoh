@@ -81,7 +81,7 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// (`threads` with `listen` or `group`: `KeptWaits`), a read on a quiet world
 /// waits on that set and takes nothing; where one thread makes every call (no `threads`, with
 /// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
-/// (`CoopEngine::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
+/// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
 /// is a read that runs a due job: two takes more than the pass that found it due, one to take the
 /// job and one to put it back and look for the next. On the kept set that pass is one gathered
 /// whole, the session's due having come: its wait under one take and its entry under one more.
@@ -127,11 +127,11 @@ fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     engine.stop_ticker(id);
 }
 
-/// A job's time bounds what a read waits for, read with the session's own due (`Core::dues`):
+/// A job's time bounds what a read waits for, read with the session's own due (`Timing::dues`):
 /// a job started ends the session's dues at its time, the clock moved on brings that time nearer,
 /// and a job stopped bounds them no longer. CONTROL: before any job nothing is due as soon. Turned
 /// red by dues that leave the jobs out (the wait runs past the job's time), or by a due kept from
-/// before the job stopped (`Core::left_dues` reading a stale timers' due).
+/// before the job stopped (`Timing::left_dues` reading a stale timers' due).
 #[test]
 fn the_sessions_dues_end_at_the_next_jobs_time() {
     const PERIOD_MS: u32 = 50;

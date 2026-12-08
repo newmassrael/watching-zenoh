@@ -660,7 +660,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 /// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
 /// back holds the next. A get so refused is told it was refused, not cancelled.
 /// The CONTROL is the first get, whose query a queryable keeps in the one row. Turned red by the
-/// row of a get refused for want of a Final's row told its cancel (`CoopEngine::ask_legs`).
+/// row of a get refused for want of a Final's row told its cancel (`Session::ask_legs`).
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
@@ -1062,7 +1062,7 @@ fn a_close_waits_for_a_queryables_call_its_own_get_makes_on_another_thread() {
 /// must) ends the get at once, through the engine its link names from the get's first hold: the
 /// get's callback is let go of before the call returns, the router's Final is not waited for, and
 /// the reply the queryable makes after its cancel reaches nothing.
-/// Turned red by a cancel that ends nothing while the get is being issued (`CoopEngine::cancel_get`
+/// Turned red by a cancel that ends nothing while the get is being issued (`Session::cancel_get`
 /// not reached through the link in the get's row), which leaves the get to its deadline, or by a
 /// get that takes a reply after its cancel.
 #[test]
@@ -1123,7 +1123,8 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
-    let kept: Arc<Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>> = Arc::default();
+    type Kept = Vec<(Option<Vec<u8>>, Option<RxBytes>)>;
+    let kept: Arc<Mutex<Kept>> = Arc::default();
     let into = kept.clone();
     declare(
         &engine,
@@ -1142,7 +1143,7 @@ fn a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer() {
     let mut opts = QueryOptions::get();
     opts.allowed_destination = Locality::SessionLocal;
     opts.timeout_ms = 60_000;
-    let heard = |kept: &Mutex<Vec<(Option<Vec<u8>>, Option<RxBytes>)>>| -> Vec<Option<Vec<u8>>> {
+    let heard = |kept: &Mutex<Kept>| -> Vec<Option<Vec<u8>>> {
         kept.lock()
             .unwrap()
             .iter()

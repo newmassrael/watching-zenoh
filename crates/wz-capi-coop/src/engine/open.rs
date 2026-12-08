@@ -95,52 +95,51 @@ pub(in crate::engine) struct OpenHold<
     /// arena the place holds last.
     beside: core::mem::ManuallyDrop<LentBeside>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.
-    claim: SharedClaim<CoopEngine<L, C, Abi>>,
+    claim: SharedClaim<Session<L, C, Abi>>,
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     OpenHold<L, C, Abi>
 {
     /// The engine's place, which the claim holds.
-    fn engine_at(&self) -> *mut CoopEngine<L, C, Abi> {
+    fn engine_at(&self) -> *mut Session<L, C, Abi> {
         self.claim.value().as_ptr()
     }
 
     /// The place of the engine's state, beside its lock, which is not made yet.
-    fn core_at(&self) -> *mut Core<L, C, Abi> {
+    fn state_at(&self) -> *mut EngineState<L, C, Abi> {
         // SAFETY: the claim's place is valid for writes of an engine, aligned for it, so the place
         // of its lock lies inside it and is not null.
-        unsafe { CoopEngine::core_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
+        unsafe { Session::state_place(NonNull::new_unchecked(self.engine_at())) }.as_ptr()
     }
 
     /// The lookup of the dial walk, where the session looks its node up.
     #[cfg(feature = "lookup-walk")]
     pub(in crate::engine) fn lookup(&mut self) -> Option<&mut crate::look_up::Lookup> {
         // SAFETY: as `Self::endpoints`.
-        unsafe { (*self.core_at()).engine.lookup.as_mut() }
+        unsafe { (*self.state_at()).engine.lookup.as_mut() }
     }
 
     /// The rows of the endpoints' texts, written where the transport keeps them.
     pub(in crate::engine) fn endpoints(&mut self) -> &mut EndpointTexts<crate::StatePolicy> {
         // SAFETY: the lend wrote the field whole (`lend_session`), and the hold, borrowed mutably,
         // is the one way to it.
-        unsafe { &mut (*self.core_at()).engine.transport.endpoints }
+        unsafe { &mut (*self.state_at()).engine.transport.endpoints }
     }
 
     /// The state the places of the session's own values lie in.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) fn state(&self) -> &StateHold<FaceRec<C, L, Abi>, Abi> {
         // SAFETY: as `Self::endpoints`.
-        unsafe { &(*self.core_at())._state }
+        unsafe { &(*self.state_at()).holds._state }
     }
 
     /// What the lend lent beside the engine's place, read before the hold is given up where the
     /// open makes a part of the engine of a count the lend handed back.
     #[cfg(any(
-        feature = "listen",
-        feature = "group",
         feature = "link-admission",
-        wz_gossip_rows
+        wz_gossip_rows,
+        all(wz_leaders, any(feature = "listen", feature = "group"))
     ))]
     pub(in crate::engine) fn beside(&mut self) -> &mut LentBeside {
         &mut self.beside
@@ -148,7 +147,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, its parts the
     /// lend wrote there now the open's to finish, and what was lent beside it.
-    pub(in crate::engine) fn let_go(self) -> (SharedClaim<CoopEngine<L, C, Abi>>, LentBeside) {
+    pub(in crate::engine) fn let_go(self) -> (SharedClaim<Session<L, C, Abi>>, LentBeside) {
         let this = core::mem::ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so each field is read out of it once, here.
         unsafe {
@@ -165,7 +164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn drop(&mut self) {
         let engine = self.engine_at();
-        let core = self.core_at();
+        let core = self.state_at();
         // SAFETY: the hold holds what the lend lent beside the place and each part it wrote at the
         // place (`lend_session`), each whole and dropped by nothing else; each is let go of once,
         // here, where it lies: what was lent beside the place first, the transport's parts before
@@ -175,32 +174,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         unsafe {
             core::mem::ManuallyDrop::drop(&mut self.beside);
             let transport = addr_of_mut!((*core).engine.transport);
-            let session = addr_of_mut!((*core).session);
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.face_chains));
             core::ptr::drop_in_place(addr_of_mut!((*transport).endpoints));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             core::ptr::drop_in_place(addr_of_mut!((*engine).handed));
-            core::ptr::drop_in_place(addr_of_mut!((*session).keys));
-            core::ptr::drop_in_place(addr_of_mut!((*session).faces));
-            core::ptr::drop_in_place(addr_of_mut!((*session).app));
-            core::ptr::drop_in_place(addr_of_mut!((*session).departed));
-            core::ptr::drop_in_place(addr_of_mut!((*session).decl_watches));
-            core::ptr::drop_in_place(addr_of_mut!((*session).delivery));
-            core::ptr::drop_in_place(addr_of_mut!((*session).gets));
+            core::ptr::drop_in_place(addr_of_mut!((*core).keys));
+            core::ptr::drop_in_place(addr_of_mut!((*core).faces));
+            core::ptr::drop_in_place(addr_of_mut!((*core).app));
+            core::ptr::drop_in_place(addr_of_mut!((*core).departed));
+            core::ptr::drop_in_place(addr_of_mut!((*core).decl_watches));
+            core::ptr::drop_in_place(addr_of_mut!((*core).delivery));
+            core::ptr::drop_in_place(addr_of_mut!((*core).gets));
             #[cfg(feature = "queryable")]
-            core::ptr::drop_in_place(addr_of_mut!((*session).plane));
+            core::ptr::drop_in_place(addr_of_mut!((*core).plane));
             core::ptr::drop_in_place(addr_of_mut!((*engine).handle_place));
             #[cfg(wz_on_use)]
-            core::ptr::drop_in_place(addr_of_mut!((*core)._handle));
+            core::ptr::drop_in_place(addr_of_mut!((*core).holds._handle));
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.places));
             core::ptr::drop_in_place(addr_of_mut!((*engine).abi_value));
             #[cfg(feature = "lookup-walk")]
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "advanced-cache")]
             core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
-            core::ptr::drop_in_place(addr_of_mut!((*core)._state));
+            core::ptr::drop_in_place(addr_of_mut!((*core).holds._state));
             #[cfg(not(wz_on_use))]
-            core::ptr::drop_in_place(addr_of_mut!((*core).arena));
+            core::ptr::drop_in_place(addr_of_mut!((*core).holds.arena));
         }
     }
 }

@@ -4,12 +4,12 @@
 //! The transport's part of a session is the runtime's (`wz_runtime_coop::transport`), over this
 //! engine's records of a face and of a group: what each names of them is here. What a link coming
 //! up or going does to the session's tables, its replay and its watchers is the session's to carry
-//! out ([`Core`]).
+//! out (the engine's state, `EngineState`).
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
-/// The transport's part of [`Core`]: the session's links and what their handshakes and
+/// The transport's part of the engine's state (`EngineHalf::transport`): the session's links and what their handshakes and
 /// receives are handed, over this engine's faces and groups.
 pub(super) type TransportState<L, C, Abi> =
     wz_runtime_coop::transport::TransportState<Face<C, L, Abi>>;
@@ -38,7 +38,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Tra
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// The bytes of one place of the session's table of faces: the face's row, its told column and
     /// this engine's record of the face beside them, as the open lays the places out in the

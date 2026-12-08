@@ -23,7 +23,7 @@ use wz_capi_port::EngineCallbacks;
 use wz_session_core::declare::liveliness_get::token_reply;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Hand `reply`, read under `held` for face `face`, to the get it answers: admitted to the
     /// get's row under the lock, and handed to its callback by the call that admission began once
@@ -38,7 +38,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // hand it out at the get's end, with what it held.
         #[cfg(feature = "link-peer")]
         let linked = ReplyRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..*reply
         };
         #[cfg(feature = "link-peer")]
@@ -93,7 +93,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reply = token_reply(interest_id, keyexpr);
         #[cfg(feature = "link-peer")]
         let reply = ReplyRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
         let call = held.0.hand().admit_token(face, interest_id, &reply);

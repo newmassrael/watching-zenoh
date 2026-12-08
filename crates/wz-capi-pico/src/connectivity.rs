@@ -54,8 +54,15 @@
 //!   negotiates neither on unicast, and this ABI offers neither either.
 //! - `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
 //!   `z_link_priorities` and `z_link_reliability` are stubs in pico (empty
-//!   string, empty array, `false`). They are the same here, for the same reason
-//!   the reference gives: there is nothing behind them.
+//!   string, empty array, `false`). In the pico preset they are the same here.
+//!   With `link-accessors` (off by default) three answer what the link said:
+//!   `z_link_interfaces` the NICs its stack named as it came up, asked back of
+//!   the session by where the link's row names them while that link stands, and
+//!   the null array once it went or another link took its place; `z_link_group`
+//!   a member's group; `z_link_reliability` a unicast link's. The link value
+//!   keeps no block for them, only the words its texts leave unused
+//!   (`LinkReach`). `z_link_auth_identifier` and `z_link_priorities` stay
+//!   stubs: no link of the engine states either.
 //!
 //! ## Undeclaring waits for the callback, as pico does
 //!
@@ -227,6 +234,23 @@ impl ConnText {
 
     fn is_null(&self) -> bool {
         self.start.is_null()
+    }
+
+    /// The two words the text leaves unused, pico's deleter and its context: where a link keeps
+    /// what reaches the session it was read from (`LinkReach`), no part of the text's block.
+    #[cfg(feature = "link-accessors")]
+    fn words(&self) -> [usize; 2] {
+        [self._deleter, self._context]
+    }
+
+    /// This text with `words` in its two unused words.
+    #[cfg(feature = "link-accessors")]
+    fn with_words(self, [deleter, context]: [usize; 2]) -> Self {
+        Self {
+            _deleter: deleter,
+            _context: context,
+            ..self
+        }
     }
 
     fn as_bytes(&self) -> &[u8] {
@@ -570,6 +594,101 @@ fn link_of_row(row: &FaceLinkRow, texts: &LinkTexts) -> Result<z_loaned_link_t, 
     })
 }
 
+/// The place word of a group member's link, which names no face of the session: a member is a peer
+/// its group's face holds, and what a program reads of it is its value's own.
+#[cfg(feature = "link-accessors")]
+const MEMBER_PLACE: usize = usize::MAX;
+
+/// What a link value keeps of where it was read (`link-accessors`), in the two words each of its
+/// texts leaves unused, so the value holds no block and no count beyond zenoh-pico's link: in its
+/// `src`'s, the engine of the session that handed it out (`EngineHandle::at`); in its `dst`'s,
+/// where that engine keeps what the link said as it came up (`FaceLinkRow::said`), or, for a
+/// member of a group, the member's place word and no generation. A clone copies it, a drop lets
+/// nothing go for it, and the null link's names no engine and no link.
+#[cfg(feature = "link-accessors")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LinkReach {
+    engine: wz_capi_port::cancellation::EngineAt,
+    said: wz_session_core::face::SaidAt,
+}
+
+#[cfg(feature = "link-accessors")]
+impl LinkReach {
+    /// Where the link of `row` was read: of the engine `engine` reaches.
+    fn of_row(engine: &crate::session::EngineHandle, row: &FaceLinkRow) -> Self {
+        let said = if row.group.is_some() {
+            wz_session_core::face::SaidAt {
+                place: MEMBER_PLACE,
+                generation: 0,
+            }
+        } else {
+            row.said
+        };
+        Self {
+            engine: engine.at(),
+            said,
+        }
+    }
+
+    /// What `link` keeps of where it was read.
+    fn of(link: &z_loaned_link_t) -> Self {
+        let [row, generation] = link.src.words();
+        let [place, said] = link.dst.words();
+        Self {
+            engine: wz_capi_port::cancellation::EngineAt {
+                row,
+                // Written from a `u32` (`Self::kept_in`), so the word holds no more.
+                generation: generation as u32,
+            },
+            said: wz_session_core::face::SaidAt {
+                place,
+                generation: said,
+            },
+        }
+    }
+
+    /// `link`, keeping this.
+    fn kept_in(self, link: z_loaned_link_t) -> z_loaned_link_t {
+        z_loaned_link_t {
+            src: link
+                .src
+                .with_words([self.engine.row, self.engine.generation as usize]),
+            dst: link.dst.with_words([self.said.place, self.said.generation]),
+            ..link
+        }
+    }
+
+    /// Whether the link is a member of a group.
+    fn is_member(&self) -> bool {
+        self.said.generation == 0 && self.said.place == MEMBER_PLACE
+    }
+
+    /// The NICs the link sits on, as its stack named them when it came up, asked back of the
+    /// session that handed the link out while that link stands: an array of them, empty where the
+    /// stack named none. The null array, as zenoh-pico's stub answers, where the stack could not
+    /// say, for a member of a group, once the link went or another link came up at its place, once
+    /// the session closed, and when the heap refuses the array.
+    fn interfaces(&self) -> z_owned_string_array_t {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| {
+                engine.with_said_interfaces(self.said, |names| {
+                    names.map(|names| {
+                        z_owned_string_array_t::of_copies(
+                            names.len(),
+                            names.iter().map(str::as_bytes),
+                        )
+                    })
+                })
+            })
+            .flatten()
+            .unwrap_or_else(z_owned_string_array_t::null_value)
+    }
+}
+
 /// What `engine` says of the link `link` reports, read as the link stands now: the facts beside
 /// the row whose link, written as `z_info_links` writes it, has `link`'s peer and both its ends.
 /// `None` when no link of the session is it: gone since the program was handed it, or a value
@@ -655,6 +774,23 @@ enum ConnEvent {
         #[cfg_attr(not(feature = "link-event-cause"), allow(dead_code))]
         wz_session_core::link::LinkCause,
     ),
+}
+
+#[cfg(feature = "link-accessors")]
+impl ConnEvent {
+    /// This event, a link's keeping where it was read: of `engine`, from `row` (`LinkReach`).
+    fn reached(self, engine: &crate::session::EngineHandle, row: &FaceLinkRow) -> Self {
+        match self {
+            Self::Link(event, cause) => Self::Link(
+                z_loaned_link_event_t {
+                    link: LinkReach::of_row(engine, row).kept_in(event.link),
+                    ..event
+                },
+                cause,
+            ),
+            transport => transport,
+        }
+    }
 }
 
 impl ConnEvent {
@@ -1236,12 +1372,36 @@ impl ListenerRow {
     }
 }
 
-/// The storage of a hub's rows: one for each listener the build's limits of the two planes admit
-/// together. A session makes as many of them as its own limits admit (`Table::write_in`).
-const ROWS: usize = wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-    + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS;
+/// How the rows of a hub are shared between its two planes: `TRANSPORTS` rows the transport
+/// listeners' and `LINKS` the link listeners', each plane held to its own share whatever its
+/// session's limits leave unbounded.
+struct PlaneShares<const TRANSPORTS: usize, const LINKS: usize>;
 
-type ListenerRows = PlacedRows<ListenerRow, ROWS>;
+impl<const TRANSPORTS: usize, const LINKS: usize> PlaneShares<TRANSPORTS, LINKS> {
+    /// The rows of both shares.
+    const ROWS: usize = TRANSPORTS + LINKS;
+
+    /// The share of `plane`.
+    const fn of(plane: ListenerPlane) -> usize {
+        match plane {
+            ListenerPlane::Transports => TRANSPORTS,
+            ListenerPlane::Links => LINKS,
+        }
+    }
+}
+
+/// The shares of a hub's rows: the build's listeners of each plane.
+type HubShares = PlaneShares<
+    { wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS },
+    { wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS },
+>;
+
+/// The storage of a hub's rows: both planes' shares ([`HubShares`]). A session makes as many of
+/// them as its own limits admit (`Table::write_in`).
+type ListenerRows = PlacedRows<ListenerRow, { HubShares::ROWS }>;
+
+/// The rows of a hub ([`ListenerRows`]).
+const ROWS: usize = ListenerRows::ROWS;
 
 /// A hub's listeners: one table of rows, each naming the plane of the listener that holds it, the
 /// most listeners of each plane its session holds, and the id the next listener of either plane is
@@ -1249,22 +1409,26 @@ type ListenerRows = PlacedRows<ListenerRow, ROWS>;
 struct Table {
     rows: ListenerRows,
     /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
-    /// build's.
+    /// plane's share of the rows.
     transports: Quota,
-    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the build's.
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the plane's
+    /// share of the rows.
     links: Quota,
     last_id: u64,
 }
 
 impl Table {
     /// The table of a session that holds at most `transports` transport listeners and `links`
-    /// link listeners, made in `place` and lent back: a row made for each, as many as the build's
-    /// storage holds, and no listener.
+    /// link listeners, each within its plane's share of the rows, made in `place` and lent back: a
+    /// row made for each, and no listener.
     fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
         transports: Quota,
         links: Quota,
     ) -> &mut Self {
+        let transports =
+            transports.tighter(Quota::at_most(HubShares::of(ListenerPlane::Transports)));
+        let links = links.tighter(Quota::at_most(HubShares::of(ListenerPlane::Links)));
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a table, borrowed through `place`; each field is
         // written once through a pointer to it, the rows whole once `init_at` has made them, so the
@@ -1400,6 +1564,10 @@ pub(crate) struct Connectivity {
     listeners: Mutex<Table>,
     /// The listener of each row of the table, by the row's index.
     kept: [KeptListener; ROWS],
+    /// The engine that keeps the hub, which each link it tells keeps (`LinkReach`): a handle,
+    /// which keeps nothing of the engine standing.
+    #[cfg(feature = "link-accessors")]
+    engine: crate::session::EngineHandle,
 }
 
 impl Connectivity {
@@ -1425,6 +1593,12 @@ impl Connectivity {
         // SAFETY: the place is the engine's, valid and aligned for one hub, holding none, never
         // moved while the engine stands.
         unsafe { Self::init_at(place, limits) };
+        #[cfg(feature = "link-accessors")]
+        // SAFETY: the hub's place, as above; the field is written once, before the hub is read.
+        unsafe {
+            addr_of_mut!((*place.as_ptr()).engine)
+                .write(crate::session::EngineHold::downgrade(engine));
+        }
         // SAFETY: made just above; it stands while the engine `engine` holds does.
         Some(unsafe { place.as_ref() })
     }
@@ -1437,17 +1611,9 @@ impl Connectivity {
     /// the hub stands.
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
-        // The rows are sized by the build's listeners of each plane, so a plane holds no more than
-        // those, which a session whose limits a heap build leaves unbounded would pass.
         let (transports, links) = (
-            limits
-                .max_transport_events_listeners()
-                .tighter(Quota::at_most(
-                    wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS,
-                )),
-            limits.max_link_events_listeners().tighter(Quota::at_most(
-                wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS,
-            )),
+            limits.max_transport_events_listeners(),
+            limits.max_link_events_listeners(),
         );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
         // inside the place, and its table is made where it stays.
@@ -1628,6 +1794,8 @@ impl Connectivity {
             let listener = call.listener();
             if listener.wants(row) {
                 if let Some(event) = event_of_row(plane, kind, row, &told.texts) {
+                    #[cfg(feature = "link-accessors")]
+                    let event = event.reached(&self.engine, row);
                     listener.delivery.call(event);
                 }
             }
@@ -1675,6 +1843,8 @@ impl Connectivity {
                 at = at.saturating_add(1);
                 if listener.hears(&row) {
                     if let Some(event) = event_of_row(plane, Z_SAMPLE_KIND_PUT, &row, &texts) {
+                        #[cfg(feature = "link-accessors")]
+                        let event = event.reached(&hub.engine, &row);
                         listener.delivery.call(event);
                     }
                 }
@@ -1708,7 +1878,9 @@ impl Connectivity {
 // never closed among them, are ended where they lie, which lets their closures go.
 impl Drop for Connectivity {
     fn drop(&mut self) {
-        let Self { listeners, kept } = self;
+        let Self {
+            listeners, kept, ..
+        } = self;
         for (row, kept) in listeners.get_mut().rows.iter().zip(kept.iter()) {
             if row.standing != Standing::Free {
                 // SAFETY: a row not free holds its listener, which nothing reaches as the hub goes.
@@ -2046,6 +2218,11 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
         for k in 0..LINK_TEXTS {
             let text = texts.add(k);
             match (*text).duplicate() {
+                // What the link keeps in the words its texts leave unused reaches the session and
+                // owns nothing, so the copy keeps it as the source does.
+                #[cfg(feature = "link-accessors")]
+                Ok(copy) => text.write(copy.with_words((*text).words())),
+                #[cfg(not(feature = "link-accessors"))]
                 Ok(copy) => text.write(copy),
                 Err(no_room) => {
                     // The texts before this one are the copy's own; this one and those after it
@@ -2301,20 +2478,32 @@ pub unsafe extern "C" fn z_link_is_reliable(link: *const z_loaned_link_t) -> boo
     !link.is_null() && (*link).is_reliable
 }
 
-/// The link's multicast group (pico `z_link_group`): the null string, as pico's
-/// stub answers.
+/// The link's multicast group (pico `z_link_group`). With `link-accessors`, a member's group,
+/// written as pico writes the endpoint it was joined by (the member's `src`), and the null string
+/// for a unicast link, which is of no group, and when the heap refuses the copy. Without it the
+/// null string, as pico's stub answers. A null `str_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_group(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !str_out.is_null() {
-        *str_out = z_owned_string_t::null_value();
+    if str_out.is_null() {
+        return;
     }
+    *str_out = z_owned_string_t::null_value();
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref() {
+        if LinkReach::of(link).is_member() {
+            // A refused copy leaves the null string written above, a call with no result's answer.
+            let _ = copy_text(&link.src, str_out);
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = link;
 }
 
-/// The link's authenticated identity (pico `z_link_auth_identifier`): the null
-/// string, as pico's stub answers.
+/// The link's authenticated identity (pico `z_link_auth_identifier`): the null string, as
+/// pico's stub answers, with `link-accessors` too: no link of the engine states one.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_auth_identifier(
     _link: *const z_loaned_link_t,
@@ -2325,20 +2514,35 @@ pub unsafe extern "C" fn z_link_auth_identifier(
     }
 }
 
-/// The network interfaces the link uses (pico `z_link_interfaces`): the null
-/// array, as pico's stub answers.
+/// The network interfaces the link uses (pico `z_link_interfaces`). With `link-accessors`, the
+/// NICs the link's stack named for its own end as it came up, asked back of the session that
+/// handed the link out while that link stands (`LinkReach::interfaces`); the null array once the
+/// link went, or another link came up at its place, and where nothing names them. Without it the
+/// null array, as pico's stub answers. A null `interfaces_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_interfaces(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     interfaces_out: *mut z_owned_string_array_t,
 ) {
-    if !interfaces_out.is_null() {
-        *interfaces_out = z_owned_string_array_t::null_value();
+    if interfaces_out.is_null() {
+        return;
     }
+    #[cfg(feature = "link-accessors")]
+    let interfaces = link
+        .as_ref()
+        .map_or_else(z_owned_string_array_t::null_value, |link| {
+            LinkReach::of(link).interfaces()
+        });
+    #[cfg(not(feature = "link-accessors"))]
+    let interfaces = {
+        let _ = link;
+        z_owned_string_array_t::null_value()
+    };
+    *interfaces_out = interfaces;
 }
 
-/// The link's priority range (pico `z_link_priorities`): `false`, as pico's
-/// stub answers.
+/// The link's priority range (pico `z_link_priorities`): `false`, as pico's stub answers, with
+/// `link-accessors` too: no link of the engine states a range of its own.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_priorities(
     _link: *const z_loaned_link_t,
@@ -2348,13 +2552,30 @@ pub unsafe extern "C" fn z_link_priorities(
     false
 }
 
-/// The link's reliability (pico `z_link_reliability`): `false`, as pico's stub
-/// answers.
+/// The link's reliability (pico `z_link_reliability`). With `link-accessors`, a unicast link's,
+/// as `z_link_is_reliable` reads it, written to `reliability_out` with `true`; `false`, nothing
+/// written, for a member of a group, which states none of its own, a null link and a null
+/// `reliability_out`. Without it `false`, as pico's stub answers.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_reliability(
-    _link: *const z_loaned_link_t,
-    _reliability_out: *mut c_int,
+    link: *const z_loaned_link_t,
+    reliability_out: *mut c_int,
 ) -> bool {
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref().filter(|_| !reliability_out.is_null()) {
+        if zid_is_set(&link.zid) && !LinkReach::of(link).is_member() {
+            let reliability = if link.is_reliable {
+                crate::pubsub::Z_RELIABILITY_RELIABLE
+            } else {
+                crate::pubsub::Z_RELIABILITY_BEST_EFFORT
+            };
+            // Both values are small, and the C enum is an `int` wide.
+            *reliability_out = reliability as c_int;
+            return true;
+        }
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = (link, reliability_out);
     false
 }
 
@@ -2529,6 +2750,8 @@ pub unsafe extern "C" fn z_info_links(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
+        #[cfg(feature = "link-accessors")]
+        let engine = crate::session::EngineHold::downgrade(crate::session::engine_held(handle));
         for (row, texts) in rows(engine_ref(handle)) {
             if let Some((zid, multicast)) = filter {
                 if zid != row.zid || multicast != row.is_multicast {
@@ -2542,6 +2765,8 @@ pub unsafe extern "C" fn z_info_links(
                 Ok(link) => link,
                 Err(no_room) => return no_room.code(),
             };
+            #[cfg(feature = "link-accessors")]
+            let link = LinkReach::of_row(&engine, &row).kept_in(link);
             let mut held = HeldLink(link);
             if let Some(call) = closure.call {
                 call(&mut held.0, closure.context.0);
@@ -3315,6 +3540,184 @@ mod told_tests {
         }
     }
 
+    /// The bytes of the string `write` writes, `None` for the null string; the string is dropped.
+    ///
+    /// # Safety
+    /// `write` writes an owned string of this library, or the null one, through its argument.
+    unsafe fn string_out(write: impl FnOnce(*mut z_owned_string_t)) -> Option<Vec<u8>> {
+        use crate::bytes::{
+            z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
+            z_string_move,
+        };
+        let mut out = MaybeUninit::<z_owned_string_t>::uninit();
+        write(out.as_mut_ptr());
+        let mut out = out.assume_init();
+        let bytes = z_internal_string_check(&out).then(|| {
+            let loaned = z_string_loan(&out);
+            let len = z_string_len(loaned);
+            if len == 0 {
+                Vec::new()
+            } else {
+                core::slice::from_raw_parts(z_string_data(loaned).cast::<u8>(), len).to_vec()
+            }
+        });
+        z_string_drop(z_string_move(&mut out));
+        bytes
+    }
+
+    /// The strings of the array `write` writes, `None` for the null array; the array is dropped.
+    ///
+    /// # Safety
+    /// `write` writes an owned array of this library, or the null one, through its argument.
+    unsafe fn array_out(write: impl FnOnce(*mut z_owned_string_array_t)) -> Option<Vec<Vec<u8>>> {
+        use crate::bytes::{z_string_data, z_string_len};
+        use crate::string_array::{
+            z_internal_string_array_check, z_string_array_drop, z_string_array_get,
+            z_string_array_len, z_string_array_loan, z_string_array_move,
+        };
+        let mut out = MaybeUninit::<z_owned_string_array_t>::uninit();
+        write(out.as_mut_ptr());
+        let mut out = out.assume_init();
+        let strings = z_internal_string_array_check(&out).then(|| {
+            let loaned = z_string_array_loan(&out);
+            (0..z_string_array_len(loaned))
+                .map(|k| {
+                    let string = z_string_array_get(loaned, k);
+                    let len = z_string_len(string);
+                    if len == 0 {
+                        Vec::new()
+                    } else {
+                        core::slice::from_raw_parts(z_string_data(string).cast::<u8>(), len)
+                            .to_vec()
+                    }
+                })
+                .collect()
+        });
+        z_string_array_drop(z_string_array_move(&mut out));
+        strings
+    }
+
+    /// In the pico preset the five accessors zenoh-pico leaves as stubs answer as its stubs do, for
+    /// a unicast link and a member's alike: the null string, the null array and `false`, nothing
+    /// written. Turned red by an accessor that answers a fact without `link-accessors`.
+    #[cfg(not(feature = "link-accessors"))]
+    #[test]
+    fn the_preset_answers_the_link_accessors_as_picos_stubs() {
+        for (told, texts) in [
+            row(3, "tcp/127.0.0.1:7447"),
+            member_of("udp/224.0.0.224:7447"),
+        ] {
+            let held = HeldLink(link_of_row(&told, &texts).expect("the test's heap"));
+            // SAFETY: the link is the test's, and every out a local.
+            unsafe {
+                assert_eq!(string_out(|out| z_link_group(&held.0, out)), None);
+                assert_eq!(string_out(|out| z_link_auth_identifier(&held.0, out)), None);
+                assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
+                let (mut min, mut max) = (7, 7);
+                assert!(!z_link_priorities(&held.0, &mut min, &mut max));
+                assert_eq!((min, max), (7, 7), "nothing written");
+                let mut reliability: c_int = 7;
+                assert!(!z_link_reliability(&held.0, &mut reliability));
+                assert_eq!(reliability, 7, "nothing written");
+            }
+        }
+    }
+
+    /// `row`'s link as `z_info_links` hands it out of an engine that no session holds.
+    #[cfg(feature = "link-accessors")]
+    fn reached_link(row: &FaceLinkRow, texts: &LinkTexts) -> HeldLink {
+        let link = link_of_row(row, texts).expect("the test's heap");
+        HeldLink(LinkReach::of_row(&crate::session::EngineHandle::vacant(), row).kept_in(link))
+    }
+
+    /// A member's link names its group as pico writes the endpoint it was joined by, and states
+    /// neither NICs nor a reliability of its own. Turned red by a member read as a unicast link
+    /// (its group the null string, a reliability written), or by a group read from another text.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_members_link_names_its_group_and_no_nic_or_reliability() {
+        let (member, texts) = member_of("udp/224.0.0.224:7447#iface=lo");
+        let held = reached_link(&member, &texts);
+        // SAFETY: the link is the test's, and every out a local.
+        unsafe {
+            assert_eq!(
+                string_out(|out| z_link_group(&held.0, out)).as_deref(),
+                Some(&b"udp/224.0.0.224:7447iface=lo"[..])
+            );
+            assert_eq!(array_out(|out| z_link_interfaces(&held.0, out)), None);
+            let mut reliability: c_int = 7;
+            assert!(!z_link_reliability(&held.0, &mut reliability));
+            assert_eq!(reliability, 7, "nothing written");
+            assert_eq!(string_out(|out| z_link_auth_identifier(&held.0, out)), None);
+            assert!(!z_link_priorities(&held.0, &mut 0, &mut 0));
+        }
+    }
+
+    /// A unicast link is of no group and states its reliability as `z_link_is_reliable` reads it;
+    /// what it keeps of where it was read is the row's, a clone keeps it and a drop leaves the null
+    /// link's; a link of no session names no NIC. A null link and a null out answer nothing. Turned
+    /// red by a clone that writes its texts' unused words anew (the clone then reaches nothing), by
+    /// a reach read from other words than it was written to, or by a reliability not written.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_unicast_link_states_its_reliability_and_a_clone_keeps_its_reach() {
+        let (mut unicast, texts) = row(3, "tcp/127.0.0.1:7447");
+        unicast.kind = Some(wz_session_core::link::LinkKind::Tcp);
+        unicast.said = wz_session_core::face::SaidAt {
+            place: 2,
+            generation: 9,
+        };
+        let held = reached_link(&unicast, &texts);
+        assert!(held.0.is_reliable, "CONTROL: a TCP link delivers reliably");
+        assert_eq!(
+            LinkReach::of(&held.0),
+            LinkReach {
+                engine: crate::session::EngineHandle::vacant().at(),
+                said: unicast.said,
+            }
+        );
+        // SAFETY: the links are the test's, and every out a local.
+        unsafe {
+            assert_eq!(
+                string_out(|out| z_link_group(&held.0, out)),
+                None,
+                "a unicast link is of no group"
+            );
+            let mut reliability: c_int = 7;
+            assert!(z_link_reliability(&held.0, &mut reliability));
+            assert_eq!(reliability, crate::pubsub::Z_RELIABILITY_RELIABLE as c_int);
+            assert_eq!(
+                array_out(|out| z_link_interfaces(&held.0, out)),
+                None,
+                "a link of no session names no NIC"
+            );
+
+            let mut copy = MaybeUninit::<z_owned_link_t>::uninit();
+            assert_eq!(z_link_clone(copy.as_mut_ptr(), &held.0), Z_OK);
+            let mut copy = copy.assume_init();
+            assert_eq!(LinkReach::of(&copy._val), LinkReach::of(&held.0));
+            z_link_drop(z_link_move(&mut copy));
+            assert_eq!(
+                LinkReach::of(&copy._val),
+                LinkReach::of(&z_loaned_link_t::null())
+            );
+
+            let null = z_loaned_link_t::null();
+            let mut reliability: c_int = 7;
+            assert!(!z_link_reliability(&null, &mut reliability));
+            assert!(!z_link_reliability(core::ptr::null(), &mut reliability));
+            assert!(!z_link_reliability(&held.0, core::ptr::null_mut()));
+            assert_eq!(reliability, 7, "nothing written");
+            assert_eq!(
+                array_out(|out| z_link_interfaces(core::ptr::null(), out)),
+                None
+            );
+            assert_eq!(string_out(|out| z_link_group(core::ptr::null(), out)), None);
+            z_link_interfaces(&held.0, core::ptr::null_mut());
+            z_link_group(&held.0, core::ptr::null_mut());
+        }
+    }
+
     /// The row of a member at `192.0.2.9:7447` of the group joined by `joined`, with the texts it
     /// names: the group's endpoint.
     fn member_of(joined: &str) -> (FaceLinkRow, LinkTexts) {
@@ -3347,6 +3750,7 @@ mod told_tests {
             mtu: 0,
             group,
             closed_whole: false,
+            said: wz_session_core::face::SaidAt::NONE,
         };
         (row, texts)
     }
@@ -4170,6 +4574,54 @@ mod history_tests {
     }
 }
 
+/// A hub's rows are shared between its planes by its storage's type.
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    /// A plane whose session's limits leave it unbounded, as a heap build's do, holds its own
+    /// share of the rows and no more, the other plane's share left free for it. Turned red by a
+    /// table that holds a plane to the rows of both shares.
+    #[test]
+    fn a_plane_is_held_to_its_share_of_the_rows() {
+        let mut place = core::mem::MaybeUninit::<Table>::uninit();
+        let table = Table::write_in(&mut place, Quota::UNBOUNDED, Quota::UNBOUNDED);
+        let share = HubShares::of(ListenerPlane::Transports);
+        assert_eq!(
+            table.limit(ListenerPlane::Transports),
+            Quota::at_most(share)
+        );
+        assert_eq!(
+            table.limit(ListenerPlane::Links),
+            Quota::at_most(HubShares::of(ListenerPlane::Links))
+        );
+        for id in 0..share {
+            let at = table
+                .free_row(ListenerPlane::Transports)
+                .expect("a row of the transports' share");
+            let row = table.rows.get_mut(at).expect("a free row is a row");
+            *row = ListenerRow {
+                standing: Standing::Told {
+                    id: id as u64,
+                    plane: ListenerPlane::Transports,
+                },
+                since: 0,
+                calls: 0,
+            };
+        }
+        assert_eq!(
+            table.free_row(ListenerPlane::Transports),
+            None,
+            "past its share"
+        );
+        assert_eq!(
+            table.free_row(ListenerPlane::Links).is_some(),
+            HubShares::of(ListenerPlane::Links) > 0,
+            "the other plane's share is its own"
+        );
+    }
+}
+
 /// The listener doors are rows of the one declaration body, keyless.
 #[cfg(test)]
 mod listener_door_tests {
@@ -4273,6 +4725,115 @@ mod listener_door_tests {
                 z_undeclare_transport_events_listener(core::ptr::null_mut()),
                 Z_OK
             );
+        }
+    }
+}
+
+/// A link value handed out by `z_info_links` over the simulated world (`crate::sim_world`) reaches
+/// the record of its link in the session that handed it out, while that link stands and no longer.
+#[cfg(all(
+    test,
+    feature = "link-accessors",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+mod accessor_tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    use crate::sim_world::{Node, World};
+    use crate::z_session_loan;
+
+    unsafe extern "C" fn keep_link(link: *mut z_loaned_link_t, context: *mut c_void) {
+        // SAFETY: the context is the walk's `StdMutex`, standing for the walk, and the link the
+        // walk's for the call, copied into a value of the test's own.
+        unsafe {
+            let kept = &*context.cast::<StdMutex<Vec<z_owned_link_t>>>();
+            let mut copy = MaybeUninit::<z_owned_link_t>::uninit();
+            assert_eq!(z_link_clone(copy.as_mut_ptr(), link), Z_OK);
+            kept.lock()
+                .expect("an unpoisoned lock")
+                .push(copy.assume_init());
+        }
+    }
+
+    /// A copy of each link `node`'s session hands out, read with `z_info_links` as a program does.
+    fn links_of(node: &Node) -> Vec<z_owned_link_t> {
+        let kept = StdMutex::new(Vec::new());
+        // SAFETY: a zeroed closure is the null one, which the constructor overwrites; its context
+        // outlives the walk, which consumes it.
+        unsafe {
+            let mut closure: z_owned_closure_link_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_link(
+                    &mut closure,
+                    Some(keep_link),
+                    None,
+                    core::ptr::from_ref(&kept).cast_mut().cast()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                z_info_links(
+                    z_session_loan(node.place()),
+                    z_closure_link_move(&mut closure),
+                    core::ptr::null_mut()
+                ),
+                Z_OK
+            );
+        }
+        kept.into_inner().expect("an unpoisoned lock")
+    }
+
+    /// How many links `node`'s session hands out now.
+    fn count_links(node: &Node) -> usize {
+        let mut links = links_of(node);
+        let count = links.len();
+        for link in &mut links {
+            // SAFETY: a copy of the test's own, dropped once.
+            unsafe { z_link_drop(z_link_move(link)) };
+        }
+        count
+    }
+
+    /// Whether the session `link` was read from still keeps the record its value names.
+    fn reaches_its_record(link: &z_owned_link_t) -> bool {
+        let reach = LinkReach::of(&link._val);
+        // SAFETY: the words were written by `z_info_links` from a handle of this process's engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(reach.engine) };
+        handle
+            .upgrade()
+            .and_then(|engine| engine.with_said_interfaces(reach.said, |_| ()))
+            .is_some()
+    }
+
+    /// The dialler's link value names the record of its link while the link stands, and nothing
+    /// once the listener closed and the link went, the value itself unchanged. Turned red by a
+    /// value that keeps no reach of its session (the first read fails), or by a record read past
+    /// its link.
+    #[test]
+    fn a_link_reaches_its_record_while_it_stands_and_nothing_once_it_went() {
+        let world = World::new();
+        let mut listener = world.listening();
+        let dialler = world.dialling();
+        world.turns_until("the dialler's link to stand", || count_links(&dialler) == 1);
+        let mut kept = links_of(&dialler);
+        assert_eq!(kept.len(), 1, "one link on the dialler");
+        assert_ne!(
+            LinkReach::of(&kept[0]._val).said.generation,
+            0,
+            "the value names its link's record"
+        );
+        assert!(reaches_its_record(&kept[0]), "the link stands");
+
+        assert_eq!(world.close(&mut listener), Z_OK);
+        world.turns_until("the dialler's link to go", || count_links(&dialler) == 0);
+        assert!(!reaches_its_record(&kept[0]), "the link went");
+        for link in &mut kept {
+            // SAFETY: a copy of the test's own, dropped once.
+            unsafe { z_link_drop(z_link_move(link)) };
         }
     }
 }

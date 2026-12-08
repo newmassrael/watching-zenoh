@@ -387,6 +387,9 @@ impl PlannedOpen {
             #[cfg(not(feature = "timestamping"))]
             node_clock: None,
             limits: plan.session_limits,
+            // The open takes the process's snapshot, which the plan's statement of it was held to
+            // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
+            process_rows: wz_session_core::process_limits::snapshot::take(),
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
@@ -839,7 +842,7 @@ mod tests {
 
     /// A node's plan that states the aggregation of the session's declarations opens as a node
     /// that keeps it, as a peer's does: its router hosts each aggregate as one subscriber
-    /// (`CoopEngine::set_declaration_aggregation`). The CONTROL is the same document for a peer,
+    /// (`Session::set_declaration_aggregation`). The CONTROL is the same document for a peer,
     /// which is no node. Turned red by `uncarried_on_node` refusing the aggregation
     /// (`NotOnNode`), or a factory that drops it for a node.
     #[cfg(feature = "router")]

@@ -327,6 +327,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/joins_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/key_set.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/lease_turn.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/link_accessors.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/link_accessors_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_facts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_facts_host.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/link_interest.rs` | excluded: test | Test-only file by its name. |
@@ -1230,6 +1232,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/limits.rs` | S10 | |
 | `crates/wz-session-core/src/limits_generated.rs` | S10 | |
 | `crates/wz-session-core/src/link.rs` | S1 | |
+| `crates/wz-session-core/src/link/interface_names.rs` | S1 | |
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |

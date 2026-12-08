@@ -26,7 +26,7 @@ use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, SetClock, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// What the callbacks of a get's legs saw: each reply as its kind, key and payload, and whether
 /// every callback has been dropped, which is when the get is over.
@@ -75,7 +75,7 @@ type Inside = Arc<dyn Fn() + Send + Sync>;
 /// Ask a get on `keyexpr` with `opts` of `engine`, under `token` when there is one, its legs
 /// recorded in what is returned.
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
     token: Option<TokenRef>,
@@ -92,13 +92,13 @@ pub(super) fn under(token: &Strong<CancellationToken>) -> Option<TokenRef> {
 /// lock is free.
 #[cfg(feature = "local-queryable")]
 pub(super) fn ask_stepping<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
-    step: EngineHold<CoopEngine<L, C>>,
+    step: EngineHold<Session<L, C>>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>)
 where
-    EngineHold<CoopEngine<L, C>>: Send + Sync,
+    EngineHold<Session<L, C>>: Send + Sync,
 {
     let inside: Inside = Arc::new(move || {
         let _ = SessionDrive::read(&*step, false);
@@ -108,7 +108,7 @@ where
 
 /// [`ask`], each reply callback running `inside` from inside itself first, when there is one.
 fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
     token: Option<TokenRef>,
@@ -143,7 +143,7 @@ fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 pub(super) fn settle<L: CoopLinks + 'static>(
     sim: &Sim,
     router: &StandIn,
-    engine: &CoopEngine<L, SetClock>,
+    engine: &Session<L, SetClock>,
     command: Command,
 ) {
     router.send(command);
@@ -734,7 +734,7 @@ fn a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel() {
 /// One token cancels each get registered on it, each link naming its own get's row, and no get of
 /// another token: two gets under one token both end with its cancel, and a third under another
 /// token stands until that token's. The CONTROL is the third get, open after the first cancel.
-/// Turned red by a link that names a row other than its own get's (`CoopEngine::hold_leg`),
+/// Turned red by a link that names a row other than its own get's (`Session::hold_leg`),
 /// which leaves one of the token's gets open or ends the other token's.
 #[test]
 fn a_token_ends_each_get_its_fans_name_and_no_other() {
@@ -932,7 +932,7 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 
 /// Ask a get on `keyexpr` of `owner`'s, tagged `tag`.
 fn ask_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     owner: &'static Owner,
     tag: u64,
@@ -1008,7 +1008,7 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
 /// The close ends the gets of every owner, each once, by the walk an owner's cancellation ends
 /// its own by, and a cancellation after the close finds none of them left. The CONTROL is each
 /// owner's get before the close, standing. Turned red by a close whose walk picks gets by an
-/// owner (`GetsEnder::Close` in `CoopEngine::retire_gets_by`), or one made under the hold an
+/// owner (`GetsEnder::Close` in `Session::retire_gets_by`), or one made under the hold an
 /// owner's cancellation takes, which finds nothing once the close let go of the session: either
 /// leaves the gets standing and their tags unhanded.
 #[test]
@@ -1444,7 +1444,7 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
 /// the get answered and the ended gets are handed out between that hold and the call's return,
 /// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
 /// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
-/// (`refuse_get_in` in `CoopEngine::ask_legs`'s walk of the links, or in its hold of the legs
+/// (`refuse_get_in` in `Session::ask_legs`'s walk of the links, or in its hold of the legs
 /// no link took): the hand-out tells the get answered.
 #[test]
 fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_between() {
@@ -1484,7 +1484,7 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
 /// ended gets are handed out between that hold and the call's return
 /// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
 /// the asker's end after the groups' walk not refusing a get the call answers an error for
-/// (`CoopEngine::ask_legs`): the hand-out tells the get answered.
+/// (`Session::ask_legs`): the hand-out tells the get answered.
 #[cfg(feature = "group")]
 #[test]
 fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
@@ -1520,7 +1520,7 @@ fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
 /// A get under a token, whose one leg its link refused, is refused and told so in the hold that
 /// ends that leg, as a get of no token is: its callback is told it was refused and handed nothing.
 /// The CONTROL is the first get, issued and open. Turned red by a refusal not marked in the hold
-/// whose forget ended the get (`refuse_get_in` in `CoopEngine::ask_legs`): the hand-out after it
+/// whose forget ended the get (`refuse_get_in` in `Session::ask_legs`): the hand-out after it
 /// tells the get answered.
 #[test]
 fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
@@ -1591,7 +1591,7 @@ fn a_peer_passes_over_a_face_whose_link_ended_and_a_client_is_refused() {
 
 /// A get's leg whose send a link refuses takes that link's face out of the view at the refusal,
 /// before the get returns, in every form of the session: sent under the session's lock
-/// (`Core::exclude_refused_now`) as written from a plan after it (`CoopEngine::leg_refused`),
+/// (`Replays::exclude_refused_now`) as written from a plan after it (`Session::leg_refused`),
 /// so how the session takes its locks does not decide what a later operation finds. The link's
 /// writer is lost (`Sim::lose_writes_to`): the first get's write is dropped, which closes the
 /// face's gate, and the second get's leg is refused at it, a client's as the link's refusal and
@@ -1721,7 +1721,7 @@ unsafe fn told_drop(context: *mut core::ffi::c_void) {
 
 /// Ask a get on `keyexpr` with `opts` whose callback is told its end, under `token`.
 pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
-    engine: &CoopEngine<L, C>,
+    engine: &Session<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,
     token: Option<TokenRef>,
@@ -1812,8 +1812,8 @@ fn a_get_is_told_how_it_ended_before_its_callback_is_dropped() {
 /// refused is told it was refused, its refusal being the call's answer. The CONTROLs are the get
 /// that asked nobody, answered `Ok(0)`, and the refused get's callback, dropped in the call all
 /// the same. Turned red by the issue dropping a callback its cancelled token never let stand
-/// without noting it (`CoopEngine::hold_leg`), by a get that reached nobody let go of with no
-/// end noted (`CoopEngine::ask_legs`), or by a refusal told as an end the get never had.
+/// without noting it (`Session::hold_leg`), by a get that reached nobody let go of with no
+/// end noted (`Session::ask_legs`), or by a refusal told as an end the get never had.
 #[test]
 fn a_get_cancelled_before_it_is_asked_is_told_so_and_a_refused_one_refused() {
     each_seed(|seed| {

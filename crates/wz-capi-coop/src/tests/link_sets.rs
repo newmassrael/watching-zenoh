@@ -353,7 +353,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
 /// sees only after what was sent before it on the one link. Turned red by a key step that declares
 /// on every link (`declare_request::declare_filtered`), a filter's row that keeps no set from its
 /// declaration (`SessionTables::declare_entity_on`), a `links_of` that answers every link for it
-/// (`Core::announce_row`), or an Interest's end told to every face (`Core::end_interest`).
+/// (`Replays::announce`), or an Interest's end told to every face (`Replays::end_interest`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
@@ -627,7 +627,7 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
-/// (`Core::up_wires_on`, `CoopEngine::mark_faces_up`).
+/// (`FaceWires::up_wires_on`, `Session::mark_faces_up`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
@@ -661,7 +661,7 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
 
 /// A get on a set asks the dial role's face only when the set names slot 0: on a set of no face
 /// the session holds it asks nobody. The CONTROL is the get on slot 0, asked of the router. Turned
-/// red by a walk of the faces that reads no set (`Core::next_face_on`).
+/// red by a walk of the faces that reads no set (`FaceWires::next_face_on`).
 #[cfg(all(feature = "link-sets", feature = "query"))]
 #[test]
 fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
@@ -695,7 +695,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
 /// A session opened with `entity-link-restriction` on carries a set where one with it off refuses
 /// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry,
 /// its `publisher-admission-retry` off, and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
-/// session's policy (`CoopEngine::refuses_links`).
+/// session's policy (`Session::refuses_links`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
@@ -890,7 +890,7 @@ mod world {
     /// A get limited to the slot of a node's first port asks the peer that port took alone: one
     /// leg, and that peer's answer alone. The CONTROL is the same get on every link, two legs
     /// and both answers. Run under each seed of `SEEDS`. Turned red by a walk of the faces that
-    /// reads no set (`Core::next_face_on`).
+    /// reads no set (`FaceWires::next_face_on`).
     #[test]
     fn a_get_on_one_ports_slot_asks_the_peer_behind_that_port_alone() {
         each_seed(|seed| {

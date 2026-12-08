@@ -49,6 +49,8 @@ use core::ffi::c_int;
 use core::fmt::Debug;
 use core::mem::MaybeUninit;
 use core::net::{IpAddr, SocketAddr};
+#[cfg(feature = "link-interfaces")]
+use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::vec;
@@ -696,7 +698,7 @@ impl SockFamily {
 
     /// What a link of the family reports of itself to a connectivity plane: its kind, on no
     /// interface this engine names.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::{LinkKind, LinkSubject};
         match self {
@@ -723,12 +725,12 @@ impl SockFamily {
     /// Unix socket, and upstream's pseudo-interface for a vsock
     /// (`io/zenoh-links/zenoh-link-vsock/src/unicast.rs` @ `vec!["vsock".to_string()]`).
     #[cfg(feature = "link-interfaces")]
-    fn interfaces(self) -> alloc::vec::Vec<alloc::string::String> {
+    fn interfaces(self) -> Option<InterfaceNames> {
         match self {
             #[cfg(feature = "unixsock-stream")]
-            Self::UnixsockStream => alloc::vec::Vec::new(),
+            Self::UnixsockStream => Some(InterfaceNames::NONE),
             #[cfg(feature = "vsock")]
-            Self::Vsock => alloc::vec::Vec::from([alloc::string::String::from("vsock")]),
+            Self::Vsock => InterfaceNames::one(InterfaceBounds::BUILD, "vsock"),
         }
     }
 }
@@ -830,7 +832,7 @@ impl<'a> StreamEnds<'a> {
                     .len()
                     .saturating_add(1)
                     .saturating_add(path.len())
-                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
             }),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
             Self::Socket {
@@ -843,7 +845,7 @@ impl<'a> StreamEnds<'a> {
                     .len()
                     .saturating_add(1)
                     .saturating_add(name.len())
-                    <= wz_session_core::caps::MAX_LOCATOR_LEN
+                    <= wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
             }),
             #[cfg(feature = "quic")]
             Self::Quic {
@@ -889,23 +891,27 @@ impl<'a> StreamEnds<'a> {
     }
 
     /// The NICs a link over the stream sits on: for ends with an address, what `ask` names of
-    /// this end's, `None` when it cannot say; for ends with none, what the family states.
+    /// this end's, `None` when it cannot say; for ends with none, what the family states. Held to
+    /// the build's bounds, which a stack lowers to the runtime's (`StreamFlow::hold_interfaces_to`).
     #[cfg(feature = "link-interfaces")]
     fn interfaces(
         self,
         ask: impl FnOnce(IpAddr, &mut dyn FnMut(&str)) -> bool,
-    ) -> Option<alloc::vec::Vec<alloc::string::String>> {
-        use crate::erased_socket::interface_names;
+    ) -> Option<InterfaceNames> {
         match self {
-            Self::Ip { local, .. } => interface_names(|each| ask(local.ip(), each)),
+            Self::Ip { local, .. } => {
+                InterfaceNames::collect(InterfaceBounds::BUILD, |each| ask(local.ip(), each))
+            }
             // Upstream's unixpipe link states no NIC
             // (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `vec![]`).
             #[cfg(feature = "unixpipe")]
-            Self::Unixpipe { .. } => Some(alloc::vec::Vec::new()),
+            Self::Unixpipe { .. } => Some(InterfaceNames::NONE),
             #[cfg(any(feature = "unixsock-stream", feature = "vsock"))]
-            Self::Socket { family, .. } => Some(family.interfaces()),
+            Self::Socket { family, .. } => family.interfaces(),
             #[cfg(feature = "quic")]
-            Self::Quic { local, .. } => interface_names(|each| ask(local.ip(), each)),
+            Self::Quic { local, .. } => {
+                InterfaceNames::collect(InterfaceBounds::BUILD, |each| ask(local.ip(), each))
+            }
             #[cfg(not(any(feature = "unixpipe", feature = "unixsock-stream", feature = "vsock")))]
             Self::Never(never, _) => match never {},
         }
@@ -913,7 +919,7 @@ impl<'a> StreamEnds<'a> {
 
     /// What a link over the stream reports of itself to a connectivity plane: its kind, which
     /// says whether it is streamed and how reliable.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         match self {
             Self::Ip { proto, .. } => proto.subject(),
@@ -1246,7 +1252,7 @@ impl StreamFraming {
     }
 
     /// What such a link reports of itself ([`StreamEnds::subject`]).
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     fn subject(
         &self,
         ends: Option<StreamEnds<'_>>,
@@ -1275,7 +1281,7 @@ impl StreamFraming {
             #[cfg(feature = "ws")]
             Self::Ws(_) => ends.and_then(|ends| ends.interfaces(ask)),
             #[cfg(feature = "serial")]
-            Self::Serial(serial) => Some(serial.interfaces()),
+            Self::Serial(serial) => serial.interfaces(),
         };
         Some(wz_session_core::link::LinkSubject {
             interfaces,
@@ -2826,6 +2832,21 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.subject.as_ref()
     }
 
+    /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
+    /// its stack was told (`crate::session_drive::SessionLinks::hold_interfaces_to`): a set past
+    /// them is no longer told. A heap stack's alone: a fixed image binds the bounds at its build,
+    /// which a link holds from its making.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn hold_interfaces_to(&mut self, bounds: InterfaceBounds) {
+        if let Some(subject) = &mut self.subject {
+            subject.hold_interfaces_to(bounds);
+        }
+    }
+
     pub(crate) fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         self.socket.peer_credential_zid()
     }
@@ -3590,14 +3611,18 @@ mod tests {
     /// A stream link keeps the NICs its stack names for the stream's own end, each once, asked
     /// where the link was made and not again by a reader; a stack that says no NIC holds the end leaves a
     /// definite empty set. CONTROL: a stream whose stack cannot say leaves the set unread
-    /// (`None`), which a rule narrowed by `interfaces` reads as matching. Turned red by a link that
-    /// reports its kind's static subject (`StreamFlow::link_subject` lending
-    /// `StreamFraming::subject`), by `StreamEnds::interfaces` asking of the peer's address, or by
-    /// `interface_names` keeping a NIC the stack named twice twice.
-    #[cfg(all(feature = "link-interfaces", not(feature = "session-slot")))]
+    /// (`None`), which a rule narrowed by `interfaces` reads as matching, and a link held to bounds
+    /// that do not hold its set tells none. Turned red by a link that reports its kind's static
+    /// subject (`StreamFlow::link_subject` lending `StreamFraming::subject`), by
+    /// `StreamEnds::interfaces` asking of the peer's address, by `InterfaceNames::collect` keeping
+    /// a NIC the stack named twice twice, or by `StreamFlow::hold_interfaces_to` leaving the set.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
     #[test]
     fn a_stream_link_keeps_the_nics_its_stack_names_for_its_own_end() {
-        use std::string::String;
         use wz_session_core::link::LinkKind;
 
         /// The test's pipe, on a stack that names `lo` the NIC of 10.0.0.2 and no NIC of any
@@ -3645,10 +3670,12 @@ mod tests {
         );
         let subject = link.link_subject().expect("a stream link reports itself");
         assert_eq!(subject.kind, Some(LinkKind::Tcp));
-        assert_eq!(
-            subject.interfaces.as_deref(),
-            Some(&[String::from("lo")][..]),
-            "the NIC of the stream's own end"
+        assert!(
+            subject
+                .interfaces
+                .as_ref()
+                .is_some_and(|names| names.iter().eq(["lo"])),
+            "the NIC of the stream's own end: {subject:?}"
         );
         assert!(link.link_subject().is_some());
         assert_eq!(
@@ -3672,8 +3699,24 @@ mod tests {
         assert_eq!(
             link.link_subject()
                 .and_then(|subject| subject.interfaces.clone()),
-            Some(Vec::new()),
+            Some(InterfaceNames::NONE),
             "a stack that names no NIC of the end, the peer's NIC aside"
+        );
+
+        let mut held: StreamFlow = link_over(
+            OnNic(std::boxed::Box::new((Pipe::default(), Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        held.hold_interfaces_to(InterfaceBounds {
+            count: 0,
+            ..InterfaceBounds::BUILD
+        });
+        assert_eq!(
+            held.link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            None,
+            "a NIC past the bounds the link's stack was lent is not told"
         );
 
         let control: StreamFlow = link_over(Pipe::<false>::default(), buffer(), slots());
@@ -3697,9 +3740,7 @@ mod tests {
     ))]
     #[test]
     fn a_link_with_no_address_states_its_nics_and_asks_no_stack() {
-        use std::string::String;
-
-        fn stated(ends: StreamEnds<'_>) -> Option<Vec<String>> {
+        fn stated(ends: StreamEnds<'_>) -> Option<InterfaceNames> {
             StreamFraming::LengthPrefix
                 .made_subject(Some(ends), |_, _| {
                     panic!("a link with no address asks no stack")
@@ -3713,7 +3754,7 @@ mod tests {
                 local: "pipe-in",
                 peer: "pipe-out",
             }),
-            Some(Vec::new())
+            Some(InterfaceNames::NONE)
         );
         #[cfg(feature = "unixsock-stream")]
         assert_eq!(
@@ -3722,7 +3763,7 @@ mod tests {
                 local: "node.sock",
                 peer: "node.sock",
             }),
-            Some(Vec::new())
+            Some(InterfaceNames::NONE)
         );
         #[cfg(feature = "vsock")]
         assert_eq!(
@@ -3731,7 +3772,7 @@ mod tests {
                 local: "2:7447",
                 peer: "3:7447",
             }),
-            Some(Vec::from([String::from("vsock")]))
+            InterfaceNames::one(InterfaceBounds::BUILD, "vsock")
         );
     }
 

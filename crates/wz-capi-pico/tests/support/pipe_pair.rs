@@ -7,7 +7,8 @@
 //! The transport is an in-memory pipe (no socket), so every allocation a window counts is the
 //! library's or the test's own. The allocator counts every allocation made while a window is
 //! open, keeps the part the calling thread made apart, follows the blocks the window made until
-//! they are let go of, and can fail one of them on request. A
+//! they are let go of, and can fail one of them on request. It leaves out the process's main
+//! thread, the test harness's own (`on_the_harness_thread`). A
 //! test file includes this module and installs the allocator as its executable's own:
 //!
 //! ```text
@@ -79,6 +80,34 @@ thread_local! {
     /// `const` initialisation of a type with no destructor, so reading it inside the allocator
     /// does not itself allocate.
     static CALLING: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread is the process's main thread: 0 not read yet, 1 it is, 2 it is not.
+    /// A `const` initialisation with no destructor, as `CALLING`.
+    static PROCESS_MAIN: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Whether the allocating thread is the process's main thread, which in a test executable is the
+/// test harness's: it starts each test on a thread of its own and, once one has run for a minute,
+/// prints that it has, an allocation on the harness's clock that lands in whatever window is open
+/// then and is no allocation of the library's. Read once a thread from the operating system, so
+/// no allocation is made to read it; where the main thread cannot be told so, none is left out.
+pub(crate) fn on_the_harness_thread() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        PROCESS_MAIN.with(|main| {
+            if main.get() == 0 {
+                // SAFETY: two system calls that read the thread's and the process's ids.
+                let is_main = unsafe {
+                    libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid())
+                };
+                main.set(if is_main { 1 } else { 2 });
+            }
+            main.get() == 1
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// What the window makes of one allocation.
@@ -94,7 +123,7 @@ enum Counted {
 
 /// Count one allocation of `size` bytes.
 fn count_one(size: usize) -> Counted {
-    if !WINDOW_OPEN.load(Ordering::SeqCst) {
+    if !WINDOW_OPEN.load(Ordering::SeqCst) || on_the_harness_thread() {
         return Counted::Outside;
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1164,16 +1193,35 @@ impl Pair {
 /// The group both members join, a UDP group on an interface, which the program carries.
 pub(crate) const GROUP: &CStr = c"udp/239.7.7.7:7447#iface=lan7";
 
+/// A second group, which a member joins by a group row of its config (`session-groups`) rather
+/// than by its listen key. Synthetic.
+pub(crate) const ROW_GROUP: &CStr = c"udp/239.7.7.8:7448#iface=lan7";
+
+/// The groups the program carries, by their place in it.
+const GROUPS: [&CStr; 2] = [GROUP, ROW_GROUP];
+
+/// The member that puts; the other one hears.
+const SENDER: usize = 0;
+
 /// Where each member's datagrams come from, as the other member hears them. Synthetic.
 const MEMBER_SOURCES: [&CStr; 2] = [c"udp/192.0.2.10:7447", c"udp/192.0.2.11:7447"];
 
-/// The group as the program carries it: each member's transport and its link to the group.
+/// The group as the program carries it: each member's transport and its link to each group.
 #[derive(Default)]
 pub(crate) struct Group {
     /// Each member's owned transport, by member.
     transports: ProgramTransports,
-    /// Each member's group link, 0 while it has none.
-    links: [AtomicU64; 2],
+    /// Each member's link to each group of `GROUPS`, 0 while it has none.
+    links: [[AtomicU64; 2]; 2],
+    /// The datagrams carried on each group of `GROUPS`.
+    carried: [AtomicUsize; 2],
+    /// Whether the sending member's socket has no room, so that each datagram it is offered is
+    /// refused as one that would block.
+    full: AtomicBool,
+    /// The datagrams the full socket refused.
+    refused: AtomicUsize,
+    /// Those of them that carried a put's payload (`PAYLOAD`).
+    refused_puts: AtomicUsize,
 }
 
 struct MemberCtx {
@@ -1192,14 +1240,28 @@ unsafe extern "C" fn group_open(
     locator: *const c_char,
 ) -> zext_link_result_t {
     let ctx = member_ctx(context);
-    if kind != ZEXT_LINK_GROUP || CStr::from_ptr(locator) != GROUP {
+    let locator = CStr::from_ptr(locator);
+    let Some(place) = GROUPS.iter().position(|group| *group == locator) else {
+        return ZEXT_LINK_CLOSED;
+    };
+    if kind != ZEXT_LINK_GROUP {
         return ZEXT_LINK_CLOSED;
     }
-    ctx.group.links[ctx.member].store(link, Ordering::SeqCst);
+    ctx.group.links[ctx.member][place].store(link, Ordering::SeqCst);
     ZEXT_LINK_OK
 }
 
-/// A member's datagram is handed to the other member as one from the sender's address. Best
+/// Whether a datagram carries a put's payload: a run of its bytes no frame of the session's own
+/// holds.
+fn carries_payload(datagram: &[u8]) -> bool {
+    const RUN: usize = 16;
+    datagram
+        .windows(RUN)
+        .any(|run| run.iter().all(|byte| *byte == PAYLOAD[0]))
+}
+
+/// A member's datagram is handed to the other member's link to the same group as one from the
+/// sender's address, unless the sender's socket is full, which refuses it as would-block. Best
 /// effort, as a datagram on a group is: one the other member cannot take now is lost.
 unsafe extern "C" fn group_send(
     context: *mut c_void,
@@ -1209,11 +1271,22 @@ unsafe extern "C" fn group_send(
     written: *mut usize,
 ) -> zext_link_result_t {
     let ctx = member_ctx(context);
-    if ctx.group.links[ctx.member].load(Ordering::SeqCst) != link {
+    let Some(place) = ctx.group.links[ctx.member]
+        .iter()
+        .position(|held| link != 0 && held.load(Ordering::SeqCst) == link)
+    else {
         return ZEXT_LINK_CLOSED;
+    };
+    if ctx.member == SENDER && ctx.group.full.load(Ordering::SeqCst) {
+        ctx.group.refused.fetch_add(1, Ordering::SeqCst);
+        if carries_payload(std::slice::from_raw_parts(data, len)) {
+            ctx.group.refused_puts.fetch_add(1, Ordering::SeqCst);
+        }
+        *written = 0;
+        return ZEXT_LINK_WOULD_BLOCK;
     }
     let other = 1 - ctx.member;
-    let peer = ctx.group.links[other].load(Ordering::SeqCst);
+    let peer = ctx.group.links[other][place].load(Ordering::SeqCst);
     if peer != 0 {
         let _ = ctx.group.transports.call(other, |transport| {
             zext_transport_received(
@@ -1225,14 +1298,16 @@ unsafe extern "C" fn group_send(
             )
         });
     }
+    ctx.group.carried[place].fetch_add(1, Ordering::SeqCst);
     *written = len;
     ZEXT_LINK_OK
 }
 
 unsafe extern "C" fn group_close(context: *mut c_void, link: zext_link_t) {
     let ctx = member_ctx(context);
-    let _ =
-        ctx.group.links[ctx.member].compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+    for held in &ctx.group.links[ctx.member] {
+        let _ = held.compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
 }
 
 unsafe extern "C" fn group_drained(_context: *mut c_void, _link: zext_link_t) {}
@@ -1261,8 +1336,24 @@ fn make_member_transport(group: &Arc<Group>, member: usize) -> *mut zext_owned_t
     group.transports.make(member, &calls)
 }
 
-/// A peer session joined to the group over `transport`.
-unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session_t {
+/// How a member joins: the group its listen key names, if any, and what its config is given
+/// besides.
+pub(crate) struct Joining {
+    pub(crate) listen: Option<&'static CStr>,
+    pub(crate) shape: Shape,
+}
+
+/// A member that joins `GROUP` by its listen key and is given nothing else.
+pub(crate) const BY_LISTEN_KEY: Joining = Joining {
+    listen: Some(GROUP),
+    shape: unshaped,
+};
+
+/// A peer session over `transport`, joined as `joining` says.
+unsafe fn open_member(
+    transport: *mut zext_owned_transport_t,
+    joining: &Joining,
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -1273,18 +1364,21 @@ unsafe fn open_member(transport: *mut zext_owned_transport_t) -> z_owned_session
         ),
         Z_OK
     );
-    assert_eq!(
-        zp_config_insert(
-            z_config_loan_mut(&mut cfg),
-            Z_CONFIG_LISTEN_KEY,
-            GROUP.as_ptr()
-        ),
-        Z_OK
-    );
+    if let Some(listen) = joining.listen {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                Z_CONFIG_LISTEN_KEY,
+                listen.as_ptr()
+            ),
+            Z_OK
+        );
+    }
     assert_eq!(
         zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
         Z_OK
     );
+    (joining.shape)(&mut cfg);
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
@@ -1304,19 +1398,25 @@ pub(crate) struct GroupPair {
 }
 
 impl GroupPair {
-    /// Both members joined and the receiver's subscriber declared, opened until a put of the
-    /// sender's is heard: the receiver has admitted the sender by its JOIN.
+    /// Both members joined to `GROUP` by their listen keys and the receiver's subscriber
+    /// declared, opened until a put of the sender's is heard: the receiver has admitted the sender
+    /// by its JOIN.
     pub(crate) unsafe fn open() -> Self {
+        Self::open_joining(&BY_LISTEN_KEY, &BY_LISTEN_KEY)
+    }
+
+    /// As `open`, the receiver joined as `receiving` says and the sender as `sending` says.
+    pub(crate) unsafe fn open_joining(receiving: &Joining, sending: &Joining) -> Self {
         let group = Arc::new(Group::default());
         let counts = Arc::new(Counts::default());
-        let receiver = open_member(make_member_transport(&group, 1));
+        let receiver = open_member(make_member_transport(&group, 1 - SENDER), receiving);
         let mut closure = sample_closure(&counts);
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             declare_subscriber(&receiver, DATA_KEY, &mut closure, &mut subscriber),
             Z_OK
         );
-        let sender = open_member(make_member_transport(&group, 0));
+        let sender = open_member(make_member_transport(&group, SENDER), sending);
         let pair = Self {
             group,
             counts,
@@ -1340,6 +1440,39 @@ impl GroupPair {
 
     pub(crate) fn sender(&self) -> &z_owned_session_t {
         self.sender.as_ref().expect("the sending member is joined")
+    }
+
+    /// The datagrams carried on `ROW_GROUP`.
+    pub(crate) fn carried_on_row(&self) -> usize {
+        self.group.carried[1].load(Ordering::SeqCst)
+    }
+
+    /// Fill the sender's socket: every datagram it is offered is refused as would-block.
+    pub(crate) fn fill_senders_socket(&self) {
+        self.group.full.store(true, Ordering::SeqCst);
+    }
+
+    /// The datagrams the sender's full socket refused, and those of them that carried a put's
+    /// payload.
+    pub(crate) fn refused(&self) -> (usize, usize) {
+        (
+            self.group.refused.load(Ordering::SeqCst),
+            self.group.refused_puts.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Give the sender's socket room again and say so on each of its group links, as a program's
+    /// stack says a socket is writable.
+    pub(crate) unsafe fn free_senders_socket(&self) {
+        self.group.full.store(false, Ordering::SeqCst);
+        for held in &self.group.links[SENDER] {
+            let link = held.load(Ordering::SeqCst);
+            if link != 0 {
+                let _ = self.group.transports.call(SENDER, |transport| {
+                    zext_transport_event(transport, link, ZEXT_LINK_EVENT_WRITABLE)
+                });
+            }
+        }
     }
 }
 

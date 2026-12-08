@@ -63,7 +63,7 @@ use wz_session_core::row_callback::RowCallback;
 
 use crate::calls::CoopCalls;
 
-use super::CoopEngine;
+use super::Session;
 
 pub(super) mod answering;
 
@@ -178,14 +178,14 @@ impl<Q: QueryableCallback> QueryableCall<Q> {
 /// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`),
 /// so a query is answered with no buffer of its replies and as many replies as its queryable makes;
 /// the payload bound the session states (`MAX_REPLY_PAYLOAD_BYTES`) still refuses a longer one.
-/// The query's Final follows when its hold is let go of ([`CoopEngine::answer`]). The first reply
+/// The query's Final follows when its hold is let go of ([`Session::answer`]). The first reply
 /// holds the link's replies in that frame, through the record's `raised`, so the rest and the
 /// Final leave with it in one send at the end of the turn. The session core's one responder builds
 /// each reply and writes it through this ([`StagesReplies`]): the responder serves every engine,
 /// and the write is this engine's, over its links.
 struct Replying<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
-    engine: &'a CoopEngine<L, C, Abi>,
+    engine: &'a Session<L, C, Abi>,
     answer: &'a answering::Answer,
 }
 
@@ -197,7 +197,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// What the end of a turn of an answer lets go of ([`CoopEngine::answer`]).
+/// What the end of a turn of an answer lets go of ([`Session::answer`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Release {
     /// One hold of the query's Final: its callback returned.
@@ -311,7 +311,7 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]

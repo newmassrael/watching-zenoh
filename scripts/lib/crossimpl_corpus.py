@@ -430,6 +430,11 @@ def ignore_reason_at(raw: str, starts: list[int], idx: int) -> str | None:
     return unescape_rust_string(m.group("reason")) if m else None
 
 
+# A raw string's opening, matched in place: a match of the text's rest, sliced off at every
+# character, copies that rest each time and makes the scan quadratic in the file.
+RAW_STRING_START_RE = re.compile(r'(?:b?r)(#*)"')
+
+
 def strip_code(src: str) -> str:
     """Blank out comments, string literals and char literals, PRESERVING line structure.
 
@@ -478,11 +483,11 @@ def strip_code(src: str) -> str:
                 keep(src[i]); i += 1
             continue
         # raw string: r"..." / r#"..."# / br##"..."##
-        m = re.match(r'(?:b?r)(#*)"', src[i:])
+        m = RAW_STRING_START_RE.match(src, i)
         if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
             hashes = m.group(1)
             close = '"' + hashes
-            end = src.find(close, i + m.end())
+            end = src.find(close, m.end())
             end = n if end == -1 else end + len(close)
             while i < end:
                 keep(src[i]); i += 1

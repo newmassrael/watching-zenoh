@@ -21,7 +21,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
-use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
+use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The place of the host's sockets with a family's socket beside them.
 type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
@@ -29,7 +29,7 @@ type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
 /// The host's links placed in [`Place`], with `unixsock-stream/` links beside them.
 type Links = PosixUnixsockLinks<<HostLinks as ComposedLinks>::PlacedIn<Place>, crate::LinkCount>;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.

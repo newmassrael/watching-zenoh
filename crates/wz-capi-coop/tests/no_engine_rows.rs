@@ -5,7 +5,7 @@
 //! engines than the build's `ENGINE_ROWS` are made and held at once, on either storage policy, and
 //! each one's drop gives its arena back. On the fixed policy (`session-fixed-storage`) a build that
 //! keeps the table refuses the engine past its rows (`engine_rows.rs`). The engines are the open's
-//! first frame (`CoopEngine::assemble`), so nothing is dialled.
+//! first frame (`Session::assemble`), so nothing is dialled.
 #![cfg(not(feature = "engine-rows"))]
 
 use std::alloc::Layout;
@@ -17,7 +17,7 @@ use wz_capi_coop::arena::{
     OpenStorage, PlanFrom, PlanShape,
 };
 use wz_capi_coop::open_source::OpenSource;
-use wz_capi_coop::{CoopConfig, CoopEngine, EngineHold, OpenKeyIds};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
@@ -31,7 +31,7 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
 type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<HostLinks, host::Clock>;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -82,6 +82,7 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits,
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),

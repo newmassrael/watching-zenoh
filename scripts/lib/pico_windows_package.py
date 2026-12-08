@@ -1285,14 +1285,19 @@ def vcvars_line(vs: pathlib.Path, vcvars: str) -> str:
     return f'call "{vs}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {vcvars} -vcvars_ver={MSVC_TOOLSET} > nul\r\n'
 
 
-def cl_script(vs: pathlib.Path, vcvars: str, work: pathlib.Path, args: str) -> str:
+# The standard of zenoh-pico's Windows build, and of every C program compiled here.
+C_STD = "/std:c11"
+
+
+def cl_script(vs: pathlib.Path, vcvars: str, work: pathlib.Path, args: str, std: str = C_STD) -> str:
     """A batch file that runs MSVC's `cl` with `args` in `work`, in the environment
     `vcvars_line` sets up: the compiler, linker and libraries of that width. zenoh-pico's
-    Windows build is C11 with `ZENOH_WINDOWS`, and so is every program compiled here."""
+    Windows build is C11 with `ZENOH_WINDOWS`, and so is every C program compiled here; `std` is
+    the one standard of the source's language, as cl refuses a C and a C++ one together (D8016)."""
     return ("@echo off\r\n"
             + vcvars_line(vs, vcvars) +
             f'cd /d "{work}"\r\n'
-            f"cl /nologo /std:c11 /DZENOH_WINDOWS {args}\r\n")
+            f"cl /nologo {std} /DZENOH_WINDOWS {args}\r\n")
 
 
 def parse_tree(text: str) -> set[tuple[str, str]]:
@@ -4266,11 +4271,47 @@ def run_pair(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str],
     return "PASS", output
 
 
-def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str) -> bool:
-    """Whether `cl` with `args`, in the environment of `vcvars`, succeeded (`cl_script`)."""
+def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str, std: str = C_STD) -> bool:
+    """Whether `cl` with `args` in the standard `std`, in the environment of `vcvars`, succeeded
+    (`cl_script`)."""
+    return subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))]).returncode == 0
+
+
+def cl_bat(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str, std: str) -> pathlib.Path:
+    """The batch file of `cl_script`, written in `work` under `name`."""
     bat = work / f"cl-{name}.bat"
-    bat.write_text(cl_script(vs, vcvars, work, args), encoding="ascii")
-    return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
+    bat.write_text(cl_script(vs, vcvars, work, args, std), encoding="ascii")
+    return bat
+
+
+def run_cl_said(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str,
+                std: str = C_STD) -> tuple[bool, str]:
+    """`run_cl`, with what the batch printed (cmd's, vcvarsall's and cl's words, standard output and
+    error as one stream) handed back rather than passed through: for a caller that puts a failure's
+    own words under its verdict line."""
+    done = subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    return done.returncode == 0, done.stdout
+
+
+def cl_script_finds(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str:
+    """A batch file that asks, in the environment `vcvars_line` sets up, where `cl` is: it ends 1
+    where that environment has none on its PATH."""
+    return "@echo off\r\n" + vcvars_line(vs, vcvars) + f'cd /d "{work}"\r\nwhere cl\r\n'
+
+
+def cl_missing(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str | None:
+    """Why no `cl` runs in the environment `vcvars` sets up from `vs`, with what the batch printed;
+    None where one is found (`cl_script_finds`)."""
+    bat = work / "cl-where.bat"
+    bat.write_text(cl_script_finds(vs, vcvars, work), encoding="ascii")
+    done = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding="utf-8", errors="replace")
+    if done.returncode == 0:
+        return None
+    said = " / ".join(line.strip() for line in done.stdout.splitlines() if line.strip())
+    return (f"MSVC's cl is not on the PATH vcvarsall.bat {vcvars} sets up from {vs}"
+            + (f" ({said})" if said else ""))
 
 
 def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: pathlib.Path,
@@ -4737,6 +4778,9 @@ def selftest() -> int:
     expect("the compiler of the x86 width is set up by vcvarsall with its argument, of the pinned toolset",
            f'\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 -vcvars_ver={MSVC_TOOLSET} > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
+    script = cl_script(pathlib.Path("C:/VS"), "x64", pathlib.Path("C:/w"), "/c a.cpp", "/std:c++14")
+    expect("a source of another language is compiled in its standard alone, never beside C11's",
+           script.endswith("cl /nologo /std:c++14 /DZENOH_WINDOWS /c a.cpp\r\n") and C_STD not in script)
     pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
     vs22 = {"path": pathlib.Path("C:/VS22"), "version": "17.14.36717.8", "toolset": "14.44.35207"}
     vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": f"{MSVC_TOOLSET}.37029"}

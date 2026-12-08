@@ -289,7 +289,18 @@ jobs:
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C0mut — every verdict leg is load-bearing
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         # R311y726 (N14) — severs each `VerdictReason` leg in turn and requires
         # a test to redden, plus the y727 `widen` operator for the opposite
         # defect. The sufficient condition Layer C0's static
@@ -469,7 +480,18 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1cn — every crate compiles its non-default code
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         # R2133 — C1cf's mirror. That lane asks whether a crate survives its
         # defaults being OFF; nothing asked whether the code behind a feature
         # that is off BY DEFAULT reaches rustc at all. It does not: pre-push
@@ -544,7 +566,18 @@ jobs:
           path: census-units
           merge-multiple: true
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1cn — the census verdict over every shard's units
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1cn
 
       - name: Budget margin — this job's own clock
@@ -636,7 +669,18 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1cn — every crate compiles its non-default code
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1cn
 
       - name: Budget margin — this job's own clock
@@ -688,7 +732,18 @@ jobs:
             crates -> target
             vendor/sce -> target
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1pl — a pinning repository's C library, built by reference
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1pl
 
   # Layers C1pw and C1pd, in a job of their own: each release profile's library (the two arms of
@@ -731,13 +786,24 @@ jobs:
             crates -> target
             vendor/sce -> target
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1pw — each release profile's library compiles for x64 Windows
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1pw
 
       - name: Layer C1pd — each release profile's DLL links for x64 Windows and reads as packaged
         # `!cancelled()` rather than the default `success()`: a red compile of one profile must not
         # leave the other's link unjudged.
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1pd
 
   # Layer Z8, in a job of its own: upstream's integration tests (`zenoh/tests`, at the pin) run
@@ -802,6 +868,16 @@ jobs:
           cat /sys/fs/cgroup/memory.max 2>/dev/null || true
           ulimit -a
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       # THE CAUSE, read from the facts above (run 41140796607): a hosted runner's soft and hard
       # `RLIMIT_MEMLOCK` is 8192 KB, and a POSIX shm segment is `mlock`ed whole
       # (`wz-zenoh-shm/src/shm/unix.rs`, upstream's own call), so a pool of a session's size
@@ -809,6 +885,7 @@ jobs:
       # is the machine's memory. The runner lets root raise it, so the suite is run by a shell
       # whose limit has been.
       - name: Layer Z8 — upstream's own tests against the patched graph
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
@@ -972,7 +1049,18 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1bn — passive-dissection feature set, RUN (R311y579)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         # Created by R311y579, the round that closed the "no lane at all" debt
         # for this feature set; wired into CI by R311y581; moved here by R2165
         # for the budget reason above. The lane itself was unchanged until R3464,
@@ -1014,7 +1102,18 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer Vcov — each crate's coverage held to its floor
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Vcov
 
       # Every run and not only a red one: each function no test reached is a test to write.
@@ -1048,11 +1147,22 @@ jobs:
       - name: Address space randomisation the race detector's layout fits
         run: sudo sysctl -w vm.mmap_rnd_bits=28
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       # Soft until it reads green on two consecutive main runs, though the race its first runs found
       # (a key's reference count released by an undeclare outside the session lock while the read
       # task takes a declaration; see docs/verification.md) is repaired: a repair is promoted by
       # its green runs, not by its commit. deploy/soft_jobs.json holds the promise.
       - name: Layer Vtsan — the units' tests and the C programs under ThreadSanitizer
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
         run: bash scripts/run-ci.sh --layer Vtsan
 
@@ -1070,7 +1180,18 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer Vasan — the units' tests and the C programs under AddressSanitizer
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Vasan
 
   verify-miri:
@@ -1087,7 +1208,18 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer Vmiri — the units under the interpreter
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Vmiri
 
   # The consumer bundles' offline build entry (deploy/offline-build.json),
@@ -1146,10 +1278,21 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       # No cargo cache: the lane builds a staged copy into its own target
       # directory from its own vendored crates, and the cache budget
       # (.github/cache-classes.json) has no room for another rust-cache class.
       - name: Layer C1ob — the consumer bundles built offline from the declared inputs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1ob
 
       - name: Budget margin — this job's own clock
@@ -1319,12 +1462,23 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       # A leg that turns `shared-memory` on makes a session's provider, whose pool is a POSIX
       # segment `mlock`ed whole (`wz-zenoh-shm/src/shm/unix.rs`, upstream's own call). The
       # runner's `RLIMIT_MEMLOCK` is 8192 KB and the default pool 16 MiB, so the provider fails
       # here and not on a build host (run 42061671165, shard 1): the limit is raised as the Z8
       # job raises it, for the same reason.
       - name: Layer C1bnl — every leg of the non-default test table
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
           sudo prlimit --pid $$ --memlock=unlimited:unlimited
           ulimit -l
@@ -1469,7 +1623,18 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C1bzr — the docs resolve without each feature (this shard)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer C1bzr
 
       - name: Hand this shard's findings to the settle job
@@ -1614,7 +1779,18 @@ jobs:
           sudo install -m 0755 actionlint /usr/local/bin/actionlint
           actionlint --version
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer 0 — preflight lints (cargo fmt --check + actionlint)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         # R311y415 — Layer 0 existed in run-ci.sh but appeared in NO hosted
         # `--layer` set, and .githooks/pre-push stopped running it at
         # R311y386 (the fast-gate reversal, whose own header lists fmt among
@@ -1683,7 +1859,18 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer C0det — every Python selftest, run twice
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         # Armed as gate-provenance arms the reader of the build configuration: this job
         # provisions its interpreter, so an absent one is a FAIL and not a SKIP.
         env:
@@ -1748,7 +1935,18 @@ jobs:
       - name: Build sce-codegen (vendor/sce)
         run: bash scripts/build-sce.sh
 
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
       - name: Layer FM — every model of docs/formal, judged
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           WZ_FORMAL_INSTALL: "1"
           WZ_SCE_ORACLE_REQUIRE: "1"

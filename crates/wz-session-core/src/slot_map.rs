@@ -2223,6 +2223,11 @@ pub struct SlotRows<T, const N: usize> {
 // SAFETY: both columns are `MaybeUninit`, valid as any bytes, and hold no value until written.
 unsafe impl<T, const N: usize> ZeroEmpty for SlotRows<T, N> {}
 
+impl<T, const N: usize> SlotRows<T, N> {
+    /// The rows the table holds, read off its type: what a bound derived from the storage reads.
+    pub const ROWS: usize = N;
+}
+
 impl<K, T, const N: usize, P: Described> SlotMap<K, T, N, P> {
     /// The lines of a description ([`lend_seqs`]) of this table's two columns, the table at `at`:
     /// a plan lends each column its rows, `N` of each at the build's bound. The capacity is the

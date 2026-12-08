@@ -7,8 +7,8 @@
 //! the links, which are down; a query the program keeps is let go of there the same way. Each test
 //! ends its session by its link's end, which the session dials no more, and holds a CONTROL: what
 //! the ended session still holds before the undeclaration. Each is turned red by its kind's
-//! undeclaration reaching a live session alone (`CoopEngine::live` where
-//! `CoopEngine::unreleased` is taken), which leaves the row and the callback to the close.
+//! undeclaration reaching a live session alone (`Session::live` where
+//! `Session::unreleased` is taken), which leaves the row and the callback to the close.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router
 //! is the world's stand-in, and the session's reads bring the end of its link about.
@@ -294,8 +294,8 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
 
 /// A publisher's write filter, whose row holds the declaration of its key, undeclared once a step
 /// ended its session leaves its table and gives that declaration back with it, through the body a
-/// live session's undeclaration runs (`Core::unwatch_filter`). Turned red by that body's give-back
-/// of the filter's key (`Core::let_go_of_keyexpr`) left out, which leaves the declaration held.
+/// live session's undeclaration runs (`Declarations::unwatch_filter`). Turned red by that body's give-back
+/// of the filter's key (`Declarations::let_go_of_keyexpr`) left out, which leaves the declaration held.
 #[test]
 fn an_ended_sessions_filter_goes_with_its_key_given_back() {
     each_seed(|seed| {

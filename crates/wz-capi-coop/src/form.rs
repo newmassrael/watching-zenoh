@@ -305,22 +305,22 @@ impl<T> Drop for PlacedLock<T> {
 }
 
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
-/// (`CoopEngine::lock`), under which alone they are reached, so they take no lock of their own
+/// (`Session::lock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
 pub(crate) enum UnderCoreLock {}
 
 // SAFETY: the values a runtime of `Confined<UnderCoreLock>` lends are the state of the session's
-// links (their actions, link states and kernels), all owned by the `Core` inside a `Confined` and
+// links (their actions, link states and kernels), all owned by the engine's state inside a `Confined` and
 // reached by one thread at a time on the ground the engine's `Send` of `Confined` states: every
-// path to them holds the session's lock (`CoopEngine::lock`) (the read steps each link under it, in one thread
+// path to them holds the session's lock (`Session::lock`) (the read steps each link under it, in one thread
 // and in the one-lock form, `wz_one_lock`, and lets it go only while a record is handed out, with
 // no link's value reached), the engine's drop reaches them with the lock's value owned
-// (`CoopEngine::dropping`), and no handle of them is handed out of the lock. Their words alone are
+// (`Session::dropping`), and no handle of them is handed out of the lock. Their words alone are
 // read with the lock not held, by a read that works out its wait (a link's due, the bound over the
 // links' dues): where a read task runs beside the program's calls they are the target's atomic word
 // (`HeldUnderOneLock`), written under the lock and loaded from any thread, and without one the
 // read is the program's one thread. The session's runtime is reached under the lock the same way (the runtime's `single-context`, which a host build
-// selects): it and its local set are the `Core`'s.
+// selects): it and its local set are the engine's state's.
 unsafe impl ConfinedOwner for UnderCoreLock {
     // Every place of such a runtime is reached under the session's lock too, so its lock is the
     // flag of one holder at a time.

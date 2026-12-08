@@ -22,7 +22,7 @@ use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
 use crate::host_unixpipe::{with_unixpipe, PipePlace, WithUnixpipe};
-use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold, OpenError};
+use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
 
 /// The place of the host's sockets with a link's FIFOs beside them.
 type Place = PipePlace<<HostLinks as ComposedLinks>::Place>;
@@ -30,7 +30,7 @@ type Place = PipePlace<<HostLinks as ComposedLinks>::Place>;
 /// The host's links placed in [`Place`], with `unixpipe/` links beside them.
 type Links = WithUnixpipe<<HostLinks as ComposedLinks>::PlacedIn<Place>>;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -83,12 +83,11 @@ fn base_path() -> String {
     format!("/tmp/wzcu{}-{n}", std::process::id())
 }
 
-/// A peer that listens on `locator`, and the count and last size of what its subscriber of
-/// `keys` heard, one pair for each key.
-fn listener_on(
-    locator: String,
-    keys: &[&'static str],
-) -> (Stepped, Vec<(Arc<AtomicUsize>, Arc<AtomicUsize>)>) {
+/// The count and the last size of what a subscriber of one key heard.
+type Heard = (Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+/// A peer that listens on `locator`, and what its subscriber of each of `keys` heard.
+fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) {
     let listener = Stepped::new(
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,

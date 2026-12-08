@@ -15,7 +15,7 @@ use super::Engine;
 /// that face, from its take on, in its handshake; the handshakes admitted are two, so only the
 /// count of faces refuses the second. CONTROL: the first connection is kept, and with room for
 /// another face the second is too. The bound is the face table's count, which
-/// `Core::takes_a_face` asks before a link is given a face (`Core::faces_full`), and behind it
+/// `AddedFaces::takes_a_face` asks before a link is given a face (`AddedFaces::faces_full`), and behind it
 /// the index of the held faces, counted at the open to the sets the plan counts
 /// (`Sets::face_places`). Turned red by a take of a face that asks neither, which gives the
 /// second connection a face and keeps it open.

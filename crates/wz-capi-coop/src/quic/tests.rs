@@ -62,9 +62,7 @@ fn config(roots: Option<&Pem>, listen: Option<&Pem>) -> CapiTlsConfig {
 /// `pem` cut before its last end marker, as a PEM reader finds a section that does not end.
 fn cut(pem: &[u8]) -> Vec<u8> {
     let text = core::str::from_utf8(pem).expect("PEM text");
-    text[..text.rfind("-----END").expect("an end marker")]
-        .as_bytes()
-        .to_vec()
+    pem[..text.rfind("-----END").expect("an end marker")].to_vec()
 }
 
 fn host(config: &CapiTlsConfig) -> QuicHost<host::UdpSocket> {

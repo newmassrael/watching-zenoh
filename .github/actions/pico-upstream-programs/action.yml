@@ -11,7 +11,12 @@
 # without the control (that job says why). The caller checks the repository out with its
 # submodules first (a local action is read from the checkout). Composite steps take no
 # `timeout-minutes` and a soft site is declared on a workflow's step (deploy/soft_jobs.json), so
-# the caller's step carries both.
+# the caller's step carries both, and names its `timeout-minutes` again as `minutes`, which a
+# composite action cannot read: the run starts no scenario that could not end inside them, so the
+# step's limit never cuts a play and every scenario keeps its verdict line
+# (pico_upstream_programs.py --selftest holds the two equal on every call). A package that was not
+# built is the one thing the run needs and cannot provide: it is looked for before anything else,
+# and its absence is the step's verdict, with no scenario judged.
 name: zenoh-pico's programs on a Windows package
 description: Build the pinned router and run zenoh-pico's own programs on a Windows package of the pico C ABI library
 inputs:
@@ -25,9 +30,29 @@ inputs:
     description: "`true` runs each scenario first with zenoh-pico in the library's place; `false` runs the library alone (`--no-control`)"
     required: false
     default: "true"
+  minutes:
+    description: The calling step's `timeout-minutes`, counted from this action's first step
+    required: true
 runs:
   using: composite
   steps:
+    - name: Note when the step started, and find the package it runs on
+      shell: bash
+      env:
+        WZ_PACKAGE_ARCH: ${{ inputs.arch }}
+        WZ_PACKAGE_DIR: ${{ inputs.package }}
+        WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
+      run: |
+        echo "WZ_PROGRAMS_START=$(date +%s)" >> "$GITHUB_ENV"
+        [[ "$WZ_PROGRAMS_MINUTES" =~ ^[1-9][0-9]*$ ]] || { echo "::error::\`minutes\` is a whole number of minutes, not '$WZ_PROGRAMS_MINUTES'"; exit 1; }
+        set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
+        if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+          line="pico-upstream on Windows $WZ_PACKAGE_ARCH: no verdict, its prerequisite failed: $WZ_PACKAGE_DIR holds no single nostd package of this width"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        echo "WZ_PROGRAMS_ZIP=$1" >> "$GITHUB_ENV"
     - name: Install Rust toolchain (pinned by rust-toolchain.toml)
       shell: bash
       run: bash scripts/lib/rust-toolchain-pinned.sh
@@ -65,8 +90,8 @@ runs:
       shell: bash
       env:
         WZ_PACKAGE_ARCH: ${{ inputs.arch }}
-        WZ_PACKAGE_DIR: ${{ inputs.package }}
         WZ_PROGRAMS_CONTROL: ${{ inputs.control }}
+        WZ_PROGRAMS_MINUTES: ${{ inputs.minutes }}
       run: |
         temp="$(cygpath -u "$RUNNER_TEMP")"
         verdict() {
@@ -85,10 +110,7 @@ runs:
           verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
           exit 1
         fi
-        set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
-        if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-          verdict "$WZ_PACKAGE_DIR holds no single nostd package of this width: NOT-MEASURED"
-          exit 1
-        fi
-        python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
-          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}"
+        # The run's own end (its summary, its scratch directory) gets the last minute.
+        until=$(( WZ_PROGRAMS_START + WZ_PROGRAMS_MINUTES * 60 - 60 ))
+        python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$WZ_PROGRAMS_ZIP")" \
+          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}" --until "$until"

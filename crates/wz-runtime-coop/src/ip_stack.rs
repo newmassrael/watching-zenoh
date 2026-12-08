@@ -368,6 +368,8 @@ impl<N: CountKind> LinkShape<N> {
             place: LinkPlace {
                 owner_waits: self.place.owner_waits,
                 cells: Default::default(),
+                #[cfg(feature = "link-interfaces")]
+                interfaces: self.place.interfaces,
             },
             #[cfg(feature = "dial-in-flight")]
             dials_in_flight: self.dials_in_flight,
@@ -386,6 +388,10 @@ struct LinkPlace<N: CountKind> {
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the stack one, and none on the heap; on the heap otherwise.
     cells: N::Cells,
+    /// The most every link keeps of the interfaces its stack names
+    /// ([`SessionLinks::hold_interfaces_to`]).
+    #[cfg(feature = "link-interfaces")]
+    interfaces: wz_session_core::link::InterfaceBounds,
 }
 
 // Not derived, as `LinkShape`'s are not.
@@ -405,6 +411,8 @@ impl<N: CountKind> Default for LinkPlace<N> {
         Self {
             owner_waits: false,
             cells: Default::default(),
+            #[cfg(feature = "link-interfaces")]
+            interfaces: wz_session_core::link::InterfaceBounds::BUILD,
         }
     }
 }
@@ -433,6 +441,8 @@ impl<N: CountKind> LinkPlace<N> {
                 if self.owner_waits {
                     flow.wait_by_owner();
                 }
+                #[cfg(feature = "link-interfaces")]
+                flow.hold_interfaces_to(self.interfaces);
                 flow
             })
         })
@@ -466,6 +476,8 @@ impl<N: CountKind> LinkPlace<N> {
                 if self.owner_waits {
                     flow.wait_by_owner();
                 }
+                #[cfg(feature = "link-interfaces")]
+                flow.hold_interfaces_to(self.interfaces);
                 flow
             })
         })
@@ -495,6 +507,8 @@ impl<N: CountKind> LinkPlace<N> {
                 if self.owner_waits {
                     flow.wait_by_owner();
                 }
+                #[cfg(feature = "link-interfaces")]
+                flow.hold_interfaces_to(self.interfaces);
                 flow
             })
         })
@@ -919,6 +933,13 @@ where
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.shape.dials_in_flight = in_flight;
+    }
+
+    /// Every link these links make from now on, dialled or taken off a port, keeps no more of
+    /// the interfaces its stack names than `bounds` hold.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.place.interfaces = bounds;
     }
 
     /// Every dial over these links from now on reads the address its endpoint writes with wz's

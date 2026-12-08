@@ -149,7 +149,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
 /// role's at the place's first face: none at the open, one once a face is attached, which then
 /// comes up. Turned red by an open that makes every place's slot (`direct::count_face_rows` making
 /// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
-/// `CoopEngine::attach_face`): the attached face then has no slot a read turns and never comes
+/// `Session::attach_face`): the attached face then has no slot a read turns and never comes
 /// up.
 #[cfg(feature = "listen")]
 #[test]
@@ -210,6 +210,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
         &mut plan,
         &crate::engine::OpenHolds {
             held: &HeldPlaces::NONE,
+            #[cfg(feature = "lookup-walk")]
+            lookup: None,
         },
     )
     .expect("the holds lay out");

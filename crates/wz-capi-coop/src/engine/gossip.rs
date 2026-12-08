@@ -10,12 +10,12 @@
 //! The rules (what a new face is told, what a received list changes and passes on, which nodes
 //! are worth dialling) are `wz-router-core`'s, which the tokio engine runs too. What is this
 //! engine's is where the gossip is told and where its answers are carried out: a face is told up
-//! as its handshake completes (`Core::bring_up_with`), with the identity that handshake gave it,
-//! and down as its link is lost (`Core::lose_face_link`); an OAM a face reads is handed to the
+//! as its handshake completes (`FaceLinks::bring_up_with`), with the identity that handshake gave it,
+//! and down as its link is lost (`FaceLinks::lose_face_link`); an OAM a face reads is handed to the
 //! gossip as its records are dispatched, walked where its frame lies. What the gossip owes is
-//! carried out by the session's own turn once its lock is let go of (`CoopEngine::session_turn`):
+//! carried out by the session's own turn once its lock is let go of (`Session::session_turn`):
 //! each list sent on its face as a reliable OAM, each node it names dialled as a face of its own
-//! beside the dial role's, as `CoopEngine::attach_face` dials one.
+//! beside the dial role's, as `Session::attach_face` dials one.
 
 use super::*;
 use core::fmt::Display;
@@ -242,7 +242,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Carry out what the session's gossip answered, with the session's lock let go of and no
     /// face's slot held (`Self::session_turn`): each list sent on its face as a reliable OAM, and
@@ -323,7 +323,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// face that is not up.
     fn send_gossip_on(&self, face: FaceId, send: &dyn SendTo<C, SinkOf<L>>) {
         let _ = self.planned_with(Some(send), |core, legs| {
-            let up = core.session.faces.placed().find_map(|(at, place)| {
+            let up = core.faces.placed().find_map(|(at, place)| {
                 place
                     .face
                     .up_wire(place.row)
@@ -356,11 +356,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `core`.
     fn dial_gossip_node<'l>(
         &self,
-        core: &mut Core<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         zid: &[u8],
         locators: impl IntoIterator<Item = &'l str>,
     ) {
-        let faces = &core.session.faces;
+        let faces = &core.faces;
         let held = faces.placed().any(|(_, place)| {
             place
                 .face

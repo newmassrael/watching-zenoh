@@ -83,7 +83,7 @@ pub(super) struct Entry {
 
 /// What an operation decided to tell the faces, owned: its entries and the texts they name.
 /// Only its slot's holder writes it, under the session's lock; read by that holder as it writes
-/// the legs, and by a writer of another slot under the session's lock (`Core::leg_refused`).
+/// the legs, and by a writer of another slot under the session's lock (`Session::leg_refused`).
 pub(super) struct Plan {
     entries: [MaybeUninit<Entry>; PLAN_ENTRIES],
     len: usize,
@@ -207,7 +207,7 @@ pub(super) struct FaceLegs {
     /// The ticket whose writer writes the face now.
     turn: AtomicU64,
     /// How often the face's link changed: the decision keeps it with its leg, and a leg found at
-    /// its write on another link is the replay's of that link (`CoopEngine::write_leg`).
+    /// its write on another link is the replay's of that link (`Session::write_leg`).
     link: AtomicU64,
     /// For each slot: its ticket, the link it was decided on and the entries the face is told,
     /// none while the slot's plan has no leg to the face.

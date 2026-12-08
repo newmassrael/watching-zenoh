@@ -57,7 +57,7 @@ pub(super) trait QueryFace {
     fn release_answers(&self, raised: bool);
     /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
     /// stack, for the face's send place to keep once the session's lock is let go of
-    /// (`CoopEngine::keep_refused_final`).
+    /// (`Session::keep_refused_final`).
     #[cfg(wz_finals_kept)]
     fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal);
 }
@@ -99,7 +99,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
 
 /// The queries of a face as its dispatch tells of their Finals (`QueryPlane::arrivals`), with the
 /// one Request of the dispatch refused for want of a row kept beside them, and the QoS its Final
-/// carries, for the engine to answer once the dispatch is over (`CoopEngine::answer_refused`).
+/// carries, for the engine to answer once the dispatch is over (`Session::answer_refused`).
 pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
     arrivals: wz_session_core::query_plane::Arrivals<'a, crate::calls::CoopCalls<Abi>>,
     refused: Option<(wz_session_core::wire_id::RequestId, QosLevel)>,
@@ -138,7 +138,7 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Answer the Request `arriving` kept as refused for want of a row, if one was, with its Final
     /// alone: no callback runs for it, and its requester is told the query is over rather than
@@ -148,7 +148,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// difference this engine decides (`docs/upstream-parity.md` section 7). Where the build keeps Finals in
     /// their rows the Final is left to the read's step, which, once the session's lock is let go
     /// of, has the send place of the face it came by keep it with what the reader owes the face's
-    /// link (`CoopEngine::keep_refused_final`). Elsewhere it is sent as a Final no row holds is,
+    /// link (`Session::keep_refused_final`). Elsewhere it is sent as a Final no row holds is,
     /// at once.
     pub(super) fn answer_refused(&self, records: &dyn QueryFace, arriving: &Arriving<'_, Abi>) {
         let Some((rid, qos)) = arriving.refused else {
@@ -231,7 +231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let from = QueryFrom {
             generation: records.generation(),
             #[cfg(feature = "link-peer")]
-            link_peer: link_peer_of(&held.0.session.faces, records.face()),
+            link_peer: link_peer_of(&held.0.faces, records.face()),
         };
         let (rid, qos) = (query.rid(), query.qos());
         let mut walk = Walk::Query(query, from);

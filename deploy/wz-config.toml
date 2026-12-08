@@ -105,6 +105,12 @@
 # a build without the feature the generated `caps_generated.rs` does not compile a value the
 # environment states off the limit's default.
 #
+# `read_by_feature` names instead the cargo feature of that crate whose code alone reads a limit
+# read from the `snapshot`, where no capability turns that code on. The snapshot reads it and the
+# build refuses a value off its default without the feature, as for `read_by`; Kconfig has no symbol
+# of the feature for the limit's to depend on, so the build is where a configuration without it is
+# refused.
+#
 # `[limit.upstream]` names what the limit is in upstream zenoh. `zenoh` is the key of zenoh's
 # configuration that states the same number, as a path in its DEFAULT_CONFIG.json5, which
 # `wz_config.py` finds in wz-zenoh's byte copy of that file; `cite` is the upstream code that
@@ -1465,6 +1471,21 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "Which end opened each link and whether its declarations are synced (zext_link_get_facts, zext_session_get_links, wz-own doors)."
+
+# The link accessors zenoh-pico leaves as stubs (`z_link_interfaces`, `z_link_group`,
+# `z_link_reliability`) answer what the link said: its NICs asked back of the session while the
+# link stands, a member's group, a unicast link's reliability. Off in the pico preset, where each
+# answers as zenoh-pico's stub does; no door is added, and the link value keeps nothing beyond
+# zenoh-pico's layout.
+[[capability]]
+id = "link-accessors"
+kconfig = "WZ_CAP_LINK_ACCESSORS"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["connectivity"]
+help = "z_link_interfaces, z_link_group and z_link_reliability answer the link's facts in place of pico's stubs."
 
 # pico's admin space (`Z_FEATURE_ADMIN_SPACE`, off in upstream's default and in the reference
 # build): `zp_start_admin_space` / `zp_stop_admin_space`, a queryable answering pico's
@@ -5450,6 +5471,58 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds how many locators connect/endpoints lists; wz bounds it to size the locator table of a node."
 
 [[limit]]
+id = "LINK_INTERFACES"
+kconfig = "WZ_LIMIT_LINK_INTERFACES"
+kind = "bound"
+driven = "local"
+on_heap = "quota"
+default = 4
+storage = "both"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+wire = "none"
+help = '''
+The network interfaces one link names as the ones its local address sits on,
+read from the stack once when the link is made (link-interfaces). A fixed
+image holds this many names in each link; on the heap the list is refused
+past it. A link whose stack names more is reported as on interfaces it could
+not tell, never on a part of them.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the interfaces a link names: a link's facts hold them in a vector on the heap, filled from the host's interface table with no count of their own."
+cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
+
+[[limit]]
+id = "LINK_INTERFACE_NAME_BYTES"
+kconfig = "WZ_LIMIT_LINK_INTERFACE_NAME_BYTES"
+kind = "bound"
+driven = "local"
+on_heap = "quota"
+default = 40
+storage = "both"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+wire = "none"
+help = '''
+The longest network interface name, in bytes, a link keeps among the
+interfaces it names (link-interfaces). The default holds a Windows adapter's
+identifier, a GUID in braces of 38 bytes, and every Linux interface name. A
+link whose stack names a longer one is reported as on interfaces it could not
+tell, never with the name cut short.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds an interface name: a link's facts hold each name as an owned string of the length the host's interface table gives it."
+cite = ["`io/zenoh-link-commons/src/lib.rs` @ `pub interfaces: Vec<String>,`"]
+
+[[limit]]
 id = "MAX_PEER_NODES"
 kconfig = "WZ_LIMIT_MAX_PEER_NODES"
 kind = "bound"
@@ -6223,15 +6296,17 @@ storage = "quota"
 scope = "message"
 binding_heap = "open"
 binding_fixed = "none"
-read = "build"
+read = "snapshot"
+read_by_feature = "ext-pubsub-serde-codec"
 wire = "none"
 help = '''
 The most bytes the storage of one message's serialized values takes under the
-build's quota (`Quota::of_build`): a value written there by `serialize_into` whose
-encoding would pass what is left is refused whole, before a byte of it is
-written, and counted. 0 states no quota, so every write fits, as in upstream's
-codec, whose `z_serialize` fails on no value; every preset states none. A build
-that serializes values a peer or the program does not bound states one.
+quota its session's limits state (`Quota::held_to`): a value written there by
+`serialize_into` whose encoding would pass what is left is refused whole, before
+a byte of it is written, and counted. 0 states no quota, so every write fits, as
+in upstream's codec, whose `z_serialize` fails on no value; every preset states
+none. A build that serializes values a peer or the program does not bound states
+one.
 '''
 
 [limit.upstream]

@@ -120,7 +120,7 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
 /// of the router's yet: the filter is declared after C's subscriber, and the write is made before
 /// the session serves its own entry, which asks the router. That the filter still reads nothing
 /// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
-/// in the router role (`Core::publish_verdicts` without the router's case: C hears nothing), as
+/// in the router role (`Declarations::publish_verdicts` without the router's case: C hears nothing), as
 /// the router routes each write by its own tables.
 #[test]
 fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
@@ -170,10 +170,10 @@ const MATCHED: &str = "demo/matched/**";
 /// and as that one goes, as the router holds them, and the hub's matching status of the other
 /// nodes reads the same; a status of the session's own entities alone reads none of C's, nor does
 /// a listener of them. Turned red by filters read off the faces' peers once the router speaks for
-/// the session (`Peers::routed` in `Core::peers`: no peer of a face declares anything to the
+/// the session (`Peers::routed` in `Declarations::peers`: no peer of a face declares anything to the
 /// session), answers the router is not asked again for when its tables are written
-/// (`CoopEngine::match_in_router`), or a status read off the faces
-/// (`CoopEngine::routed_matching` in `CoopEngine::matching_status`).
+/// (`Session::match_in_router`), or a status read off the faces
+/// (`Session::routed_matching` in `Session::matching_status`).
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn the_routing_sessions_matching_listener_follows_what_the_router_holds() {
@@ -255,7 +255,7 @@ fn put_to(from: &IpEngine, key: &str, payload: &[u8], to: Locality) {
 /// router, sent through the face to C's send place, and heard by C's subscriber. Before the hub
 /// routes, what B puts on a key C declared reaches C not at all, which is the control. Turned red
 /// by a walk that hands a routed face's records to the session and not the router
-/// (`CoopEngine::walk`), or a look that hands the router no link (`CoopEngine::hold_in_router`).
+/// (`Session::walk`), or a look that hands the router no link (`Session::hold_in_router`).
 #[test]
 fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
     each_seed(|seed| {
@@ -292,7 +292,7 @@ fn a_put_one_face_reads_is_routed_to_the_face_that_declared_its_key() {
 /// its role: the router is made before any face comes up, so a put B sends reaches C with no call
 /// of `route_faces`, and the router holds both faces once they are up. The CONTROL is the test
 /// above, whose hub states no node and forwards nothing until it is told to route. Turned red by
-/// an open that makes no router for a node (`CoopEngine::open_links_until`: C hears nothing).
+/// an open that makes no router for a node (`Session::open_links_until`: C hears nothing).
 #[test]
 fn a_session_that_states_a_node_routes_from_its_open() {
     each_seed(|seed| {
@@ -431,12 +431,12 @@ fn router_messages(node: &IpEngine) -> Option<u64> {
 /// and one that takes the session's own puts alone is not hosted and hears nothing. Once the later
 /// one is undeclared, the router hosts it no more and the next put reaches the earlier one alone.
 /// That C hears each put is the control that the router routed it. Turned red by a router made
-/// without the subscribers the session holds (`CoopEngine::host_session_subscribers` in
-/// `CoopEngine::route_faces`), a declaration the router is not told of
-/// (`CoopEngine::host_in_router` in `CoopEngine::declare_row`), a hand-out of what the router
-/// handed that never runs (`CoopEngine::hand_routed` in `CoopEngine::carry_router`), a session
+/// without the subscribers the session holds (`Session::host_session_subscribers` in
+/// `Session::route_faces`), a declaration the router is not told of
+/// (`Session::host_in_router` in `Session::declare_row`), a hand-out of what the router
+/// handed that never runs (`Session::hand_routed` in `Session::carry_router`), a session
 /// subscriber hosted whatever its origin, or an undeclaration the router keeps hosting
-/// (`CoopEngine::unhost_in_router` in `CoopEngine::undeclare_row`).
+/// (`Session::unhost_in_router` in `Session::undeclare_row`).
 #[test]
 fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
     each_seed(|seed| {
@@ -506,9 +506,9 @@ fn a_put_a_face_sends_reaches_the_routing_sessions_own_subscribers() {
 /// The routing session's own put reaches a face through the router, and is not handed back to the
 /// session: C, which declared the key, hears the hub's put once, and the hub's subscriber of what
 /// other nodes put hears nothing of it. Turned red by a put the router is not handed
-/// (`CoopEngine::route_own_put` in `CoopEngine::put_on_links`: C hears nothing), or one the
+/// (`Session::route_own_put` in `Session::put_on_links`: C hears nothing), or one the
 /// router hands back to the session's subscribers as well as to the faces (`Locality::Remote`
-/// gone from both `CoopEngine::route_own_put` and `CoopEngine::host_in_router`).
+/// gone from both `Session::route_own_put` and `Session::host_in_router`).
 #[test]
 fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
     each_seed(|seed| {
@@ -539,9 +539,9 @@ fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
 /// The routing session's write filter reads what the faces' peers declare off the router, which
 /// they declare to: it matches nothing until C declares its key, and then C's subscriber. A write
 /// of its publisher goes to the router, and a write that brings nothing of its own is answered as
-/// the general publish's. Turned red by a filter read off the faces' peers (`Core::peers`: it
+/// the general publish's. Turned red by a filter read off the faces' peers (`Declarations::peers`: it
 /// never reads C's subscriber), or a plain write sent the plain way, which the router is never
-/// handed (`CoopEngine::put_on_links`).
+/// handed (`Session::put_on_links`).
 #[test]
 fn a_routing_sessions_filtered_write_goes_to_the_router() {
     each_seed(|seed| {
@@ -607,8 +607,8 @@ fn a_routing_sessions_filtered_write_goes_to_the_router() {
 /// nothing, reaches no one. A filter addressed to C reads C's subscriber off the router, and one
 /// addressed to D matches nothing. The CONTROL is the same put addressed to no node, which B and
 /// C both hear. Turned red by an addressed put the router routes by its key
-/// (`CoopEngine::route_own_put` without `FaceRouter::publish_to`: B hears C's), a publisher's
-/// node the router is not handed (`CoopEngine::row_node`: B hears the filter's write), or a
+/// (`Session::route_own_put` without `FaceRouter::publish_to`: B hears C's), a publisher's
+/// node the router is not handed (`Session::row_node`: B hears the filter's write), or a
 /// filter answered for the other nodes together (`RoutedMatches::declares_at`: the filter
 /// addressed to D matches B's and C's subscribers).
 #[cfg(feature = "publish-target")]
@@ -731,7 +731,7 @@ fn put_blocking(from: &IpEngine, key: &str, payload: &[u8]) {
 /// what the link owed, which owes the router the offer of what it holds. That C heard less than
 /// every put before it had room is the control. Turned red by a router whose legs wait for a
 /// face's room (D hears nothing past C's fill), or an engine that never offers the router's held
-/// messages again (`CoopEngine::carry_router`, `CoopEngine::owe_router_room`: C never hears
+/// messages again (`Session::carry_router`, `Session::owe_router_room`: C never hears
 /// the rest).
 #[test]
 fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
@@ -849,7 +849,7 @@ fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &
 /// carries is routed as that face's: B's first link lost, the hub's face to B goes on over the
 /// joined link, and B's put reaches C and C's put reaches B, routed both ways. That B's put
 /// reaches C while both links stand is the CONTROL. Turned red by a joined link the router does
-/// not read (`CoopEngine::hold_joined_in_router` handing the router nothing: C hears nothing
+/// not read (`Session::hold_joined_in_router` handing the router nothing: C hears nothing
 /// once the first link is lost).
 #[cfg(all(wz_face_joins, feature = "connectivity"))]
 #[test]
@@ -878,7 +878,7 @@ fn a_joined_link_is_routed_as_the_face_it_joined() {
 /// The joined link lost, the hub's router lets go of it and routes on over the face's own link:
 /// the router holds the two faces, and B's put reaches C and C's put reaches B. Turned red by a
 /// loss that takes the face the link joined out of the router (the face's id let go of in
-/// `CoopEngine::hold_joined_in_router`: C hears nothing).
+/// `Session::hold_joined_in_router`: C hears nothing).
 #[cfg(all(wz_face_joins, feature = "connectivity"))]
 #[test]
 fn a_joined_link_lost_leaves_the_router_routing_over_the_face() {
@@ -971,6 +971,97 @@ fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
                 "the router's tick ran while a reading waited for a face"
             );
         });
+    });
+}
+
+/// A leg of the router that finds a face's send place held by another thread is told as that
+/// thread lets go of it, through the waker the router's egress set on the face: the place, not the
+/// link, is what the leg waits for, and nothing else rings while it is held. Once rung the ask is
+/// spent, so a later hold and let go ring nothing; a face whose watch is let go of rings nothing.
+/// That the try finds no room while the place is held is the control. Turned red by a face whose
+/// watch is set on the link (`CoopFace::watch_link_room` reaching the link's actions, which tell no
+/// room on this engine: nothing rings), a held try that asks nothing (`CoopFace::ask_room` not
+/// called), or a place's let go that tells no ask (`FaceSite::let_go`).
+#[test]
+fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let c_zid = &c_zid[..];
+        let hub: &IpEngine = &hub;
+        let rang = Arc::new(AtomicUsize::new(0));
+        let ring = Arc::clone(&rang);
+        assert!(
+            hub.watch_room_of_peer(
+                c_zid,
+                Some(Arc::new(move || {
+                    ring.fetch_add(1, Ordering::SeqCst);
+                }))
+            ),
+            "CONTROL: the hub holds a face to C"
+        );
+        let leg = super::push_on_receivers_id(1, b"held");
+        // Hold the place of the hub's face to C on a thread of its own while `inside` runs here.
+        let held_while = |inside: &dyn Fn()| {
+            std::thread::scope(|threads| {
+                let (held, place_held) = channel();
+                let (release, released) = channel::<()>();
+                let holder = threads.spawn(move || {
+                    hub.with_place_of_peer(c_zid, move || {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                    })
+                });
+                place_held
+                    .recv_timeout(BOUND)
+                    .expect("CONTROL: the place of the face to C held");
+                inside();
+                let _ = release.send(());
+                assert!(holder.join().expect("the holder ends"), "a face to C");
+            });
+        };
+        held_while(&|| {
+            assert_eq!(
+                hub.router_try_send_to_peer(c_zid, &leg),
+                Some(false),
+                "CONTROL: a leg finds no room on a held place"
+            );
+            assert_eq!(
+                rang.load(Ordering::SeqCst),
+                0,
+                "nothing rings while it is held"
+            );
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "the let go rang the watcher once"
+        );
+        held_while(&|| {});
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a hold no leg asked of rings nothing"
+        );
+        assert!(hub.watch_room_of_peer(c_zid, None));
+        held_while(&|| {
+            assert_eq!(hub.router_try_send_to_peer(c_zid, &leg), Some(false));
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a watch let go of rings nothing"
+        );
     });
 }
 
@@ -1128,8 +1219,8 @@ impl Gated {
 /// held back, over more of the clock than B's own time at the hub takes to come due. Once C has
 /// room, the router sends what it held, reads B again, and C and D hear every put, in order.
 /// Turned red by an engine that reads a face the router does not read on
-/// (`CoopEngine::gate_face`, or `CoopEngine::walk` as B's time comes: D hears the puts sent while
-/// B is held back), or one that never reads it again (`CoopEngine::carry_router`: C and D never
+/// (`Session::gate_face`, or `Session::walk` as B's time comes: D hears the puts sent while
+/// B is held back), or one that never reads it again (`Session::carry_router`: C and D never
 /// hear the rest).
 #[test]
 fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
@@ -1169,7 +1260,7 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
 /// at the closed link takes C out of the router, and D hears every put B sent, in order. Turned
 /// red by a router that closes the face without letting go of the faces it held back
 /// (`FaceRouter::sweep_egress` without its `release_gates`: B is let go only once C is taken
-/// out), by a session whose due misses the router's next tick (`Core::due_inputs`), or a router
+/// out), by a session whose due misses the router's next tick (`Timing::due_inputs`), or a router
 /// whose deadlines run on the wall's clock (`router_clock`): C is never closed in time.
 #[test]
 fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
@@ -1309,12 +1400,12 @@ mod routed_queries {
     /// queries alone is not hosted and answers nothing. Once the later one is undeclared the
     /// router hosts it no more and the next query is answered by the earlier one alone. C's reply
     /// is the control that the router routed the query. Turned red by a router made without the
-    /// queryables the session holds (`CoopEngine::host_session_entities`), a queryable's
-    /// declaration the router is not told of (`HostAs::Queryable` in `CoopEngine::declare_row`),
-    /// a hand-out of what the router handed that never runs (`CoopEngine::hand_routed_query`), a
-    /// reply not written through the router's hold (`CoopEngine::reply_routed` in
-    /// `CoopEngine::reply_row`), a queryable hosted whatever its origin, or an undeclaration the
-    /// router keeps hosting (`Hosted::Queryable` in `CoopEngine::unhost_in_router`).
+    /// queryables the session holds (`Session::host_session_entities`), a queryable's
+    /// declaration the router is not told of (`HostAs::Queryable` in `Session::declare_row`),
+    /// a hand-out of what the router handed that never runs (`Session::hand_routed_query`), a
+    /// reply not written through the router's hold (`Session::reply_routed` in
+    /// `Session::reply_row`), a queryable hosted whatever its origin, or an undeclaration the
+    /// router keeps hosting (`Hosted::Queryable` in `Session::unhost_in_router`).
     #[test]
     fn a_query_a_face_asks_reaches_the_routing_sessions_own_queryables() {
         each_seed(|seed| {
@@ -1362,9 +1453,9 @@ mod routed_queries {
     /// reply made under the keep reaches the asker, and the router's Final follows the release.
     /// C's reply, heard while the kept query holds the get open, is the control that the router
     /// routed the query. Turned red by a keep the routed query does not take
-    /// (`CoopEngine::keep_routed` in `CoopEngine::keep_row`: the Final leaves with the callback),
-    /// a reply to a kept query refused (`CoopEngine::reply_routed`), or a release that does not
-    /// let the router's hold go (`CoopEngine::release_routed` in `CoopEngine::answer`: the get
+    /// (`Session::keep_routed` in `Session::keep_row`: the Final leaves with the callback),
+    /// a reply to a kept query refused (`Session::reply_routed`), or a release that does not
+    /// let the router's hold go (`Session::release_routed` in `Session::answer`: the get
     /// never ends).
     #[test]
     fn a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release() {
@@ -1426,10 +1517,10 @@ mod routed_queries {
 
     /// The routing session's get is asked of the faces by the router, and ends with the router's
     /// end of it: B's and C's queryables each answer it once, and a get no queryable answers still
-    /// ends, with nothing. Turned red by a get the router is not asked (`CoopEngine::route_get` in
-    /// `CoopEngine::ask_legs`: it ends at once with nothing), a reply the router routes back that
-    /// the get is not handed (`CoopEngine::hand_routed_reply`), or a leg the router's end does not
-    /// end (`CoopEngine::end_routed_leg`: the get never ends).
+    /// ends, with nothing. Turned red by a get the router is not asked (`Session::route_get` in
+    /// `Session::ask_legs`: it ends at once with nothing), a reply the router routes back that
+    /// the get is not handed (`Session::hand_routed_reply`), or a leg the router's end does not
+    /// end (`Session::end_routed_leg`: the get never ends).
     #[test]
     fn the_routing_sessions_get_is_asked_by_the_router_and_ended_by_it() {
         each_seed(|seed| {
@@ -1500,7 +1591,7 @@ mod routed_queries {
     /// hook: the reply carries the get's send, the router's two routings and B's send, and nothing
     /// the session added. Turned red by a router that records no routing (`wz-router-core`'s
     /// `pubsub-ts-stack` not turned on by this crate's), by a routed reply handed to the hook as
-    /// routed (`routed: false` in `CoopEngine::hand_routed_reply`: a second routing), or by a
+    /// routed (`routed: false` in `Session::hand_routed_reply`: a second routing), or by a
     /// hook not applied there (no receive).
     #[cfg(feature = "pubsub-ts-stack")]
     #[test]
@@ -1566,7 +1657,7 @@ mod routed_queries {
 
     /// A get of the routing session that asks its own queryables alone holds no leg on the
     /// router and asks no face: it ends with nothing though B and C answer its key. Turned red by
-    /// a router leg held whatever the get's destination (`remote` in `CoopEngine::ask_legs`).
+    /// a router leg held whatever the get's destination (`remote` in `Session::ask_legs`).
     #[test]
     fn the_routing_sessions_get_for_its_own_queryables_alone_asks_no_face() {
         each_seed(|seed| {
@@ -1601,8 +1692,8 @@ mod routed_queries {
     /// face alone: C answers it and B does not; one addressed to a node no face reaches ends with
     /// nothing and is not widened. The CONTROL is the same get addressed to no node, which both
     /// answer. Turned red by an addressed get the router routes as any other
-    /// (`FaceRouter::local_get_to` not taken in `CoopEngine::route_get`: B answers too), or one
-    /// that holds no leg on the router (`CoopEngine::ask_legs`: nobody answers).
+    /// (`FaceRouter::local_get_to` not taken in `Session::route_get`: B answers too), or one
+    /// that holds no leg on the router (`Session::ask_legs`: nobody answers).
     #[cfg(feature = "get-to-peer")]
     #[test]
     fn the_routing_sessions_get_addressed_to_one_node_asks_that_nodes_face_alone() {
@@ -1682,7 +1773,7 @@ mod routed_queries {
     /// without the router: one reply of each, the session's own answering once; once the session's
     /// queryable is undeclared the get finds C's alone. C's reply is the control that the router
     /// asked the face. Turned red by a get whose leg of the session's own queryables is dropped
-    /// once it holds one on the router (`CoopEngine::ask_legs`: "own" is missing), or a router
+    /// once it holds one on the router (`Session::ask_legs`: "own" is missing), or a router
     /// that routes the session's get back to the queryable it hosts for the session
     /// (`FaceRouter::local_get` asking the local face: "own" answers twice).
     #[cfg(feature = "local-queryable")]
@@ -1851,8 +1942,8 @@ mod routed_queries {
 
     /// [`a_query_a_face_keeps_answers_the_routing_sessions_get`], unconsolidated. Turned red by a
     /// reply of a face's kept query the router does not route back to the session's get
-    /// (`CoopEngine::hand_routed_reply`), or a get the router ends with the face's call and not
-    /// with its release (`CoopEngine::end_routed_leg` on the reply: the get ends while C keeps
+    /// (`Session::hand_routed_reply`), or a get the router ends with the face's call and not
+    /// with its release (`Session::end_routed_leg` on the reply: the get ends while C keeps
     /// the query).
     #[test]
     fn a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it() {
@@ -1927,7 +2018,7 @@ mod routed_tokens {
     /// reaches the hub's liveliness subscriber and its retraction does, the hub's own token reaches
     /// C's subscriber, and a subscriber declared after a token is alive is told it only where it
     /// asked for history. Turned red by a liveliness subscriber the router is not asked for
-    /// (`HostAs::Liveliness` in `CoopEngine::host_in_router`: the hub hears nothing), a token the
+    /// (`HostAs::Liveliness` in `Session::host_in_router`: the hub hears nothing), a token the
     /// router does not hold (`HostAs::Token`: C hears nothing), or the tokens the router told not
     /// counted per subscriber (`RoutedTokens::up`: the subscriber with no history is told B's).
     #[test]
@@ -1982,8 +2073,8 @@ mod routed_tokens {
     /// The routing session's liveliness get is answered by the router with the tokens of the
     /// other nodes its tables hold, and ends; one no token meets ends with nothing, and a token
     /// its node retracted is found no more. Turned red by a liveliness get that holds no leg on
-    /// the router (`CoopEngine::ask_legs`: nothing answers), or one the router's tables are not
-    /// read for (`CoopEngine::route_snapshot`).
+    /// the router (`Session::ask_legs`: nothing answers), or one the router's tables are not
+    /// read for (`Session::route_snapshot`).
     #[cfg(feature = "liveliness-get")]
     #[test]
     fn the_routing_sessions_liveliness_get_is_answered_by_the_router() {
@@ -2089,7 +2180,7 @@ mod routed_entities {
     /// subscriber takes the last one and the router hosts it, then a queryable and a token are
     /// refused and the router hosts neither (C's liveliness subscriber is told no token), and the
     /// undeclaration of what holds the last id takes it out of the router. Turned red by a
-    /// declaration hosted in the router before its row is made (`CoopEngine::host_in_router`
+    /// declaration hosted in the router before its row is made (`Session::host_in_router`
     /// ahead of the tables: the refused queryable is hosted), or an undeclaration the router keeps
     /// hosting.
     #[cfg(all(feature = "queryable", feature = "liveliness"))]
@@ -2157,7 +2248,7 @@ mod routed_entities {
     /// out of the router: a token's row takes the token (C is told it went) and leaves the
     /// subscriber and the queryable hosted, a queryable's the queryable, a row retracted already
     /// takes nothing, and the subscriber's the subscriber. Turned red by an undeclaration that
-    /// takes a hosted entity of another kind (`CoopEngine::unhost_in_router` reading the row's
+    /// takes a hosted entity of another kind (`Session::unhost_in_router` reading the row's
     /// kind wrong), or one that leaves the router holding the token (C is never told it went).
     #[cfg(all(feature = "queryable", feature = "liveliness"))]
     #[test]
@@ -2224,8 +2315,8 @@ mod routed_entities {
     /// is refused when its queryable finds none left, and the subscriber it had declared is
     /// retracted with the refusal: the router hosts nothing of the group. Turned red by a join
     /// that keeps its subscriber past the refusal (`HostedGroup::join`), or a routing session
-    /// whose undeclaration leaves the subscriber hosted (`CoopEngine::unhost_in_router` in
-    /// `CoopEngine::undeclare_row`).
+    /// whose undeclaration leaves the subscriber hosted (`Session::unhost_in_router` in
+    /// `Session::undeclare_row`).
     #[cfg(feature = "queryable")]
     #[test]
     fn a_group_whose_queryable_is_refused_on_the_routing_session_retracts_its_event_subscriber() {
@@ -2275,7 +2366,7 @@ mod routed_entities {
     /// once that call returned; the router hosts it no more, and B's next put, which C hears, is
     /// handed it no more. C hearing both puts is the control that the router routed them.
     /// Turned red by a hand-out of what the router handed made outside the session's delivery
-    /// (`CoopEngine::hand_routed`: the undeclaration waits for its own call), one made under the
+    /// (`Session::hand_routed`: the undeclaration waits for its own call), one made under the
     /// router's tables (the router's let-go of the subscriber waits on them), or a callback let
     /// go of while its call still runs.
     #[test]
@@ -2405,7 +2496,7 @@ mod routed_faces {
     /// C's zid and its role (a client, 2 in wire form), and the snapshots and the identities list
     /// it while it is up; a watch that was removed is told of no later face, and says it was gone
     /// the second time it is removed. Turned red by a face the router holds that the session's
-    /// plane no longer tells (`CoopEngine::hold_in_router` taking the face's look), or a watch
+    /// plane no longer tells (`Session::hold_in_router` taking the face's look), or a watch
     /// told after its removal.
     #[test]
     fn a_face_watch_of_the_routing_session_is_told_of_a_face_coming_and_going() {
@@ -2475,7 +2566,7 @@ mod routed_faces {
     /// A routing session that dials a routing session: each holds the other as a face of its role
     /// (a peer, 1 in wire form) and routes it, which is the link two nodes of a mesh make, and the
     /// hub lets go of the face of the session that closed. Turned red by a router that takes no
-    /// face of a peer that dialled it (`CoopEngine::route_face`: the hub routes none), or a
+    /// face of a peer that dialled it (`Session::route_face`: the hub routes none), or a
     /// face whose role is read off the session's own (each reads the other as a client).
     #[test]
     fn a_routing_session_that_dials_a_routing_session_holds_it_as_a_face() {
@@ -2635,7 +2726,7 @@ mod routed_namespace {
     /// or out. The CONTROL, run first, is the same hub under none: B hears the hub's put on the
     /// bare key, and the hub C's. Turned red by a node's links decorated as a peer's are
     /// (`CoopConfig::link_namespace`: C's put on [`KEY`] does not reach B on it), or a router
-    /// made without the namespace (`CoopEngine::router_of`: B hears the hub's put on the bare
+    /// made without the namespace (`Session::router_of`: B hears the hub's put on the bare
     /// key).
     #[test]
     fn a_routing_nodes_namespace_is_its_sessions_face_alone() {
@@ -2666,7 +2757,7 @@ mod routed_namespace {
     /// queryable, outside the namespace, is not asked by the hub's get. The CONTROL, run first,
     /// is the same hub under none, whose get C's queryable answers and B's does not. Turned red
     /// by a node's links decorated as a peer's are (`CoopConfig::link_namespace`), or a router
-    /// made without the namespace (`CoopEngine::router_of`: the hub's get asks C).
+    /// made without the namespace (`Session::router_of`: the hub's get asks C).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
     fn a_routing_nodes_namespace_puts_its_sessions_queries_and_replies_under_it() {
@@ -3087,7 +3178,7 @@ mod routed_shared_memory {
     /// not hold the buffer alone), and C, whose face did not, as its bytes. The CONTROL, run first,
     /// is the same put while B offers none, which leaves the owner holding the buffer alone.
     /// Turned red by a put routed as its bytes (`FaceRouter::publish_shm_with` not taken in
-    /// `CoopEngine::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
+    /// `Session::route_own_put`: the owner holds it alone), or a descriptor sent to C (C is
     /// handed nothing).
     #[test]
     fn the_routing_sessions_buffer_put_goes_to_each_face_as_that_face_negotiated() {
@@ -3108,7 +3199,7 @@ mod routed_shared_memory {
     /// the buffer's descriptor, B's face having negotiated shared memory, and C not at all. The
     /// CONTROL, run first, is the same put while B offers none, which B is handed as the bytes.
     /// Turned red by an addressed buffer put routed as its bytes (`FaceRouter::publish_shm_to`
-    /// not taken in `CoopEngine::route_own_put`: the owner holds the buffer alone), or routed by
+    /// not taken in `Session::route_own_put`: the owner holds the buffer alone), or routed by
     /// its key (C is handed it too).
     #[cfg(feature = "publish-target")]
     #[test]
@@ -3130,7 +3221,7 @@ mod routed_shared_memory {
     /// B, whose face negotiated shared memory, with the buffer's descriptor for its value, and one
     /// of C, whose face did not, with its bytes. The CONTROL, run first, is the same get while B
     /// offers none. Turned red by a value routed as its bytes (`FaceRouter::local_get_shm` not
-    /// taken in `CoopEngine::route_get`: the owner holds the buffer alone), or a query that
+    /// taken in `Session::route_get`: the owner holds the buffer alone), or a query that
     /// carries the value twice (the chain refuses it: nobody is asked).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
@@ -3152,7 +3243,7 @@ mod routed_shared_memory {
     /// reaches B's queryable with the buffer's descriptor for its value, and C's not at all. The
     /// CONTROL, run first, is the same get while B offers none, which B is handed as the bytes.
     /// Turned red by an addressed get routed as its bytes (`FaceRouter::local_get_to_shm` not
-    /// taken in `CoopEngine::route_get`: the owner holds the buffer alone), or routed as any other
+    /// taken in `Session::route_get`: the owner holds the buffer alone), or routed as any other
     /// get with a buffer (C is handed it too).
     #[cfg(all(feature = "query", feature = "queryable", feature = "get-to-peer"))]
     #[test]
@@ -3198,7 +3289,7 @@ mod routed_shared_memory {
     /// negotiated shared memory, so while the subscriber keeps what it was handed B does not hold
     /// its buffer alone. The CONTROL, run first, is the same put while B offers none, which the
     /// hub is handed as the bytes, B holding its buffer alone. Turned red by a router given no
-    /// reader for the session (`CoopEngine::reading_shared_memory`: the subscriber is handed
+    /// reader for the session (`Session::reading_shared_memory`: the subscriber is handed
     /// nothing).
     #[test]
     fn a_faces_buffer_put_reaches_the_routing_sessions_subscriber_as_the_buffer() {
@@ -3489,7 +3580,7 @@ mod node_traffic_policy {
     /// A put a face reads on a key the node's ingress rules deny is routed to no face, and the put
     /// after it, on a key no rule names, is routed to both. The CONTROL is the same pair through a
     /// node that states no policy, which C and D both hear. Turned red by a router given no policy
-    /// (`CoopEngine::router_of`): the face's records reach the router and not the session's
+    /// (`Session::router_of`): the face's records reach the router and not the session's
     /// receive, so nothing else judges them.
     #[test]
     fn a_put_the_nodes_ingress_rules_deny_is_routed_to_no_face() {
@@ -3514,7 +3605,7 @@ mod node_traffic_policy {
     /// A put the router sends on a face whose peer the node's egress rules deny it to leaves
     /// nothing on that face and reaches the other: a deny naming C keeps B's put on the named key
     /// from C alone, and the put after it reaches both. Turned red by a router given no policy
-    /// (`CoopEngine::router_of`), since a node's links give the router's sends no gate of their
+    /// (`Session::router_of`), since a node's links give the router's sends no gate of their
     /// own (`CoopConfig::link_traffic_policy`): C hears the named key.
     #[test]
     fn a_put_the_nodes_egress_rules_deny_to_one_face_reaches_the_other_alone() {
@@ -3539,7 +3630,7 @@ mod node_traffic_policy {
 /// A node opens under every key-wire form, the session's or one endpoint's, with the dictionary
 /// or without: its router reads a peer's id of the dictionary its face's link holds and names
 /// each key it sends a face as that face's link names keys. The CONTROL is the node with neither.
-/// Turned red by an open that refuses a node any form or the dictionary (`CoopEngine::assemble`).
+/// Turned red by an open that refuses a node any form or the dictionary (`Session::assemble`).
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_node_opens_under_every_key_wire_form() {
@@ -3592,7 +3683,7 @@ fn a_node_opens_under_every_key_wire_form() {
 
 /// A node's router reads a peer's id of the dictionary its face's link holds, on a face it took
 /// and on a face it dialled: the link's key ids are installed as the link is made, before the
-/// router holds its face (`LinkMaking::tell_made`, then `CoopEngine::route_faces`), and the
+/// router holds its face (`LinkMaking::tell_made`, then `Session::route_faces`), and the
 /// router reads them as the face registers. The node is of role peer, since a session under
 /// `shared` names keys by the dictionary to no router.
 #[cfg(feature = "shared-key-ids")]
@@ -3793,7 +3884,7 @@ mod node_shared_key_ids {
 
     /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
     /// after its open, as its scouting and its gossip attach one to a node they find
-    /// (`CoopEngine::attach_face`, `Core::dial_named`): L listens under `shared` with the
+    /// (`Session::attach_face`, `AddedFaces::dial_named`): L listens under `shared` with the
     /// dictionary, and the node holds the dictionary when `held`.
     fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
         let sim = Sim::new(seed);
@@ -4175,7 +4266,7 @@ mod node_autoconnect {
     /// A peer that dials the nodes it is told of, B, dials the node, which dials nobody: the
     /// node's router names it where its port is reached in the list it sends A, which A passes
     /// on to B. Turned red by a router that names no locator of the node
-    /// (`CoopEngine::advertise_ports` not called before a face is held).
+    /// (`Session::advertise_ports` not called before a face is held).
     #[test]
     fn a_peer_dials_the_node_its_link_state_names_where_its_port_is_reached() {
         each_seed(|seed| {
@@ -4194,7 +4285,7 @@ mod node_autoconnect {
     }
 }
 
-/// A routing node's declarations under an aggregate (`CoopEngine::set_declaration_aggregation`):
+/// A routing node's declarations under an aggregate (`Session::set_declaration_aggregation`):
 /// its router hosts the aggregate as one subscriber of its local face, and hands what it is handed
 /// on it to the subscribers on it whose key the sample's reaches.
 #[cfg(feature = "open-plan")]

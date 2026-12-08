@@ -16,8 +16,10 @@ first-parent history, never recorded, so it cannot disagree with either.
 
 A lane is a step of a job that runs `bash scripts/run-ci.sh --layer <lane>` (`step_lanes`,
 read from the workflow at the run's head); a job with no such step is one unit of its own,
-`job:<name>`. A step that succeeded is a pass and one that failed a fail; a step skipped because
-an earlier step of its job failed is no verdict (`masked`), and is said so, never read as either.
+`job:<name>`. A step that succeeded is a pass and one that failed a fail; a step skipped is no
+verdict (`masked`), and is said so, never read as either. A lane step runs whatever an earlier lane
+of its job found and is skipped only when a prerequisite of its job failed (the job's `ready` step,
+`lanes_gate.py` MASK); in a run of a tree before that rule, an earlier lane's red skipped it too.
 Shards of a lane across jobs fold into one verdict (`fold`). Each attempt of a run is an
 observation of its own at the run's commit.
 
@@ -58,17 +60,35 @@ whose `debt` is its repay item; the search does not run for it.
         next commit is asked of the dispatcher, and a named culprit's repay files are written
     hosted_ranges.py --selftest
 
-Exit codes: 0 done (a red found is data, not a failure of this); 1 the runs or the history could not
-be read; 2 usage.
+## A read that fails
+
+The API answers a call now and then with a server error or a rate limit (`gh: Server Error (HTTP
+502)`), which the next ask passes. Each `gh` call that fails so (`TRANSIENT`) is asked again after
+a wait that doubles, five asks in all (`gh_call`); any other failure is final at once. A paged list
+(the runs of a day, a run's jobs) that fails so at 100 a page is read again at 50, then at 25
+(`read_pages`): a run with many jobs can outlast the API's own time at a large page on every ask,
+and only the last size failing leaves it unread. A call that
+still fails leaves out only what it reads, said as a line `unread` (a JSON line with `--json` and
+`--culprits`): the runs of a day, whether a cancelled run ran, or one run's jobs. The rest is
+judged. A run left out only widens a span, so a culprit named is still in it; but with `--apply`
+nothing is asked or filed from such a reading (`applied: false`), since a run not read may judge
+the commit the search would ask for, or show a flake. `--range` reads one range and has no rest:
+a read that still fails ends it with 1.
+
+Exit codes: 0 done (a red found is data, not a failure of this); 3 done, with some reads unread
+(`PARTIAL`); 1 the runs or the history could not be read; 2 usage.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import json
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -90,11 +110,39 @@ JOB_VERDICT = {"success": "pass", "failure": "fail", "timed_out": "fail"}
 DAYS = 2
 #: The name an asked run of the push jobs carries: `CI @ <sha>`.
 ASKED_RUN = re.compile(r"^" + re.escape(ASKED) + r" @ ([0-9a-f]{40})$")
+#: A failed `gh` call worth asking again, by the status gh prints (`gh: Server Error (HTTP 502)`):
+#: a server error or a rate limit, which a later ask can pass. Any other failure is the answer.
+TRANSIENT = re.compile(r"\bHTTP (5[0-9][0-9]|429)\b")
+#: How many times one call is asked at most, and the first wait between two asks, doubled after
+#: each and held at the last: 2, 4, 8 and 16 s, so a call gives up after about 30 s of waiting.
+GH_ATTEMPTS = 5
+GH_FIRST_WAIT = 2.0
+GH_LAST_WAIT = 16.0
+# The page sizes a paged list is read at, in turn: a list with many items (a run's jobs with their
+# steps) can outlast the API's own time at a large page and be answered 502 at every ask, and the
+# same list read at a smaller page passes. A size before the last is asked `WIDER_PAGE_ATTEMPTS`
+# times, since its failure is the page's more often than the moment's; the last gets `GH_ATTEMPTS`.
+PAGE_SIZES = (100, 50, 25)
+WIDER_PAGE_ATTEMPTS = 2
+#: The exit status of a reading some of whose reads still failed after the retries.
+PARTIAL = 3
 
 
 class Range(NamedTuple):
     run: dict
     base: dict | None
+    #: What lies between the run and its base that could not be read (`ranges`): a run there may
+    #: have run, so the range may start later than its base's head.
+    unread: tuple[str, ...] = ()
+
+
+class Unread(Exception):
+    """A read of the API that still failed after `GH_ATTEMPTS` asks."""
+
+    def __init__(self, what: str, why: str) -> None:
+        super().__init__(f"{what}: {why}")
+        self.what = what
+        self.why = why
 
 
 class Observation(NamedTuple):
@@ -118,9 +166,24 @@ def ran(run: dict, jobs: int | None) -> bool:
 
 def ranges(runs: list[tuple[dict, int | None]]) -> list[Range]:
     """Each run that ran, newest first, with the run before it that ran (None for the oldest read):
-    the run judges the commits after its base's head up to its own."""
-    kept = [run for run, jobs in runs if ran(run, jobs)]
-    return [Range(run, kept[i + 1] if i + 1 < len(kept) else None) for i, run in enumerate(kept)]
+    the run judges the commits after its base's head up to its own. An entry with `unread` (the
+    runs of a day, or whether a cancelled run ran, that could not be read) is no run; it is named
+    in the `unread` of the range it lies in."""
+    kept: list[dict] = []
+    gaps: list[tuple[str, ...]] = []
+    pending: list[str] = []
+    for run, jobs in runs:
+        if run.get("unread"):
+            pending.append(str(run["unread"]))
+        elif ran(run, jobs):
+            if kept:
+                gaps[-1] = tuple(pending)
+            kept.append(run)
+            gaps.append(())
+            pending = []
+    if kept:
+        gaps[-1] = tuple(pending)
+    return [Range(run, kept[i + 1] if i + 1 < len(kept) else None, gaps[i]) for i, run in enumerate(kept)]
 
 
 def step_lanes(doc: dict) -> dict[str, str]:
@@ -254,8 +317,9 @@ def search(span: Span, candidates: list[str], verdicts: dict[str, str | None],
     known = {c: (verdicts.get(c) if verdicts.get(c) in ("pass", "fail") else None) for c in candidates}
     word, commit = postsubmit.bisect_step(candidates, known)
     if word == "judge" and commit in masked:
-        return Step("masked", commit, f"a run reached {commit[:12]} and judged nothing of {span.unit}: its job "
-                                      "stopped at an earlier step")
+        return Step("masked", commit, f"a run reached {commit[:12]} and judged nothing of {span.unit}: a "
+                                      "prerequisite of its job failed, or, before lanes ran apart, an earlier "
+                                      "lane")
     if word == "judge":
         return Step("judge", commit, f"{len(candidates)} commits moved its inputs; the push jobs run at "
                                      f"{commit[:12]} next")
@@ -268,8 +332,11 @@ def range_line(rng: Range, commits: list[str]) -> str:
         return f"run {run['id']} judges {run['head_sha'][:12]} and the commits before it no run read"
     if not commits:
         return f"run {run['id']} judges {run['head_sha'][:12]} alone (its base, run {rng.base['id']}, is the same commit)"
-    return (f"run {run['id']} judges {len(commits)} commit(s), {commits[-1][:12]}..{commits[0][:12]}, "
+    line = (f"run {run['id']} judges {len(commits)} commit(s), {commits[-1][:12]}..{commits[0][:12]}, "
             f"after run {rng.base['id']} at {rng.base['head_sha'][:12]}")
+    if rng.unread:
+        line += f" (unless one of these that could not be read ran: {'; '.join(rng.unread)})"
+    return line
 
 
 # ---------------------------------------------------------------------------
@@ -277,8 +344,52 @@ def range_line(rng: Range, commits: list[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def gh_call(args: list[str], run: Callable[..., subprocess.CompletedProcess],
+            sleep: Callable[[float], None], attempts: int = GH_ATTEMPTS) -> str:
+    """`gh <args>`'s output. A failure `TRANSIENT` reads as passing is asked again after a wait
+    that doubles (`GH_FIRST_WAIT` up to `GH_LAST_WAIT`), `attempts` asks in all, then raised
+    as `Unread`; any other failure is raised at once, as `CalledProcessError`."""
+    wait = GH_FIRST_WAIT
+    what = "gh " + " ".join(args[:1] + [a for a in args[1:] if not a.startswith("-")][:1])
+    for attempt in range(1, attempts + 1):
+        done = run(["gh", *args], capture_output=True, text=True, check=False)
+        if done.returncode == 0:
+            return done.stdout
+        said = (done.stderr or "").strip().splitlines()
+        last = said[-1] if said else f"exit {done.returncode}"
+        if not TRANSIENT.search(done.stderr or ""):
+            raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
+        if attempt == attempts:
+            raise Unread(what, f"{last}, {attempts} time{'s' if attempts > 1 else ''}")
+        print(f"hosted-ranges: {what}: {last}; asked again in {wait:.0f} s ({attempt} of {attempts})",
+              file=sys.stderr)
+        sleep(wait)
+        wait = min(wait * 2, GH_LAST_WAIT)
+    raise AssertionError("unreachable: the last ask returns or raises")
+
+
 def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout
+    return gh_call(list(args), subprocess.run, time.sleep)
+
+
+def read_pages(query: str, jq: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+               sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    """Every item `jq` takes from each page of the list `query` (a path with its query string, no
+    `per_page`), read at each of `PAGE_SIZES` in turn until one is read whole; unread
+    (`Unread`, naming every size's failure) only when the last size is."""
+    failed: list[str] = []
+    for size in PAGE_SIZES:
+        last = size == PAGE_SIZES[-1]
+        try:
+            return _lines(gh_call(["api", "--paginate", f"{query}&per_page={size}", "--jq", jq], run, sleep,
+                                  GH_ATTEMPTS if last else WIDER_PAGE_ATTEMPTS))
+        except Unread as err:
+            failed.append(f"{size} a page: {err.why}")
+            if last:
+                raise Unread(err.what, "; ".join(failed)) from None
+            print(f"hosted-ranges: {err.what}: {err.why} at {size} a page; read again at a smaller page",
+                  file=sys.stderr)
+    raise AssertionError("unreachable: the last size returns or raises")
 
 
 def git(*args: str) -> str:
@@ -293,20 +404,30 @@ def read_day(repo: str, day: dt.date) -> list[dict]:
     """The push runs of the workflow on the branch created on one day. A day at a time, as the API
     lists at most 1,000 runs of one filtered query."""
     query = (f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?branch={BRANCH}&event=push"
-             f"&per_page=100&created={day.isoformat()}")
-    return _lines(gh("api", "--paginate", query, "--jq", ".workflow_runs[]"))
+             f"&created={day.isoformat()}")
+    return read_pages(query, ".workflow_runs[]")
 
 
 def newest_first(runs: list[dict]) -> list[dict]:
     return sorted(runs, key=lambda run: (run["created_at"], run["id"]), reverse=True)
 
 
+def unread_entry(what: str, why: str, created_at: str) -> dict:
+    """An entry of the run list for what could not be read, placed by `created_at` (`ranges`)."""
+    return {"id": 0, "unread": what, "why": why, "created_at": created_at}
+
+
 def read_push_runs(repo: str, since: dt.date) -> list[dict]:
-    """The push runs of the workflow on the branch created on or after `since`, newest first."""
+    """The push runs of the workflow on the branch created on or after `since`, newest first. A day
+    whose runs could not be read is an `unread_entry` at the day's end."""
     out: list[dict] = []
     day = dt.datetime.now(dt.timezone.utc).date()
     while day >= since:
-        out += read_day(repo, day)
+        try:
+            out += read_day(repo, day)
+        except Unread as err:
+            out.append(unread_entry(f"the push runs created on {day.isoformat()}", err.why,
+                                    f"{day.isoformat()}T23:59:59Z"))
         day -= dt.timedelta(days=1)
     return newest_first(out)
 
@@ -318,10 +439,20 @@ def job_count(repo: str, run: dict) -> int | None:
     return int(json.loads(gh("api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=1&filter=all"))["total_count"])
 
 
+def counted(repo: str, run: dict) -> tuple[dict, int | None]:
+    """A run with its `job_count`; a run whose count could not be read becomes an `unread_entry`,
+    since whether it ran is not known."""
+    if run.get("unread"):
+        return run, None
+    try:
+        return run, job_count(repo, run)
+    except Unread as err:
+        return unread_entry(f"whether run {run['id']} ran (its jobs)", err.why, run["created_at"]), None
+
+
 def read_jobs(repo: str, run_id: int) -> list[dict]:
     """Every job of every attempt of a run, with its steps."""
-    return _lines(gh("api", "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&filter=all",
-                     "--jq", ".jobs[]"))
+    return read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all", ".jobs[]")
 
 
 def first_parents(base: str, head: str) -> list[str]:
@@ -359,9 +490,33 @@ def asked_runs(repo: str) -> list[tuple[dict, str]]:
     return out
 
 
-def read_ranges(repo: str, since: dt.date) -> list[Range]:
-    runs = read_push_runs(repo, since)
-    return ranges([(run, job_count(repo, run)) for run in runs])
+def read_ranges(repo: str, since: dt.date) -> tuple[list[Range], list[dict]]:
+    """The ranges, and each `unread_entry` of the run list in the order read."""
+    entries = [counted(repo, run) for run in read_push_runs(repo, since)]
+    return ranges(entries), [run for run, _ in entries if run.get("unread")]
+
+
+def gather(found: list[Range], asked: list[tuple[dict, str]],
+           look: Callable[[dict, str], list[Observation]]) -> tuple[list[Observation], list[Observation], list[dict]]:
+    """The observations of the ranges' runs, oldest first, and of the asked runs, with an
+    `unread_entry` for each run whose jobs could not be read. A run left out only widens a span
+    (`red_span` bounds it by the runs read), so the rest is still judged."""
+    unread: list[dict] = []
+
+    def read(run: dict, commit: str) -> list[Observation]:
+        try:
+            return look(run, commit)
+        except Unread as err:
+            unread.append(unread_entry(f"the jobs of run {run['id']} at {commit[:12]}", err.why,
+                                       str(run.get("created_at", ""))))
+            return []
+    history = [o for rng in reversed(found) for o in read(rng.run, rng.run["head_sha"])]
+    asked_seen = [o for run, commit in asked for o in read(run, commit)]
+    return history, asked_seen, unread
+
+
+def unread_doc(entry: dict) -> dict:
+    return {"step": "unread", "what": entry["unread"], "why": entry["why"]}
 
 
 def range_doc(rng: Range, commits: list[str], units: dict[str, str | None] | None) -> dict:
@@ -371,25 +526,38 @@ def range_doc(rng: Range, commits: list[str], units: dict[str, str | None] | Non
            "base_head": rng.base["head_sha"] if rng.base else None,
            "commits": len(commits), "first": commits[-1] if commits else None,
            "last": commits[0] if commits else None}
+    if rng.unread:
+        doc["unread_between"] = list(rng.unread)
     if units is not None:
         doc["red"] = sorted(unit for unit, verdict in units.items() if verdict == "fail")
     return doc
 
 
+def say_unread(entry: dict, as_json: bool) -> None:
+    doc = unread_doc(entry)
+    print(json.dumps(doc, sort_keys=True) if as_json else f"unread: {doc['what']} ({doc['why']})")
+
+
 def cmd_list(repo: str, since: dt.date, as_json: bool) -> int:
-    for rng in read_ranges(repo, since):
+    found, unread = read_ranges(repo, since)
+    for entry in unread:
+        say_unread(entry, as_json)
+    for rng in found:
         commits = first_parents(rng.base["head_sha"], rng.run["head_sha"]) if rng.base else []
         units = None
         if rng.run.get("status") not in IN_FLIGHT:
-            seen = observe(repo, rng.run, rng.run["head_sha"])
-            units = seen[-1].units if seen else {}
+            seen, _, missed = gather([rng], [], lambda run, commit: observe(repo, run, commit))
+            for entry in missed:
+                say_unread(entry, as_json)
+            unread += missed
+            units = seen[-1].units if seen else ({} if not missed else None)
         doc = range_doc(rng, commits, units)
         if as_json:
             print(json.dumps(doc, sort_keys=True))
         else:
             red = f"; red: {', '.join(doc['red'])}" if doc.get("red") else ""
             print(f"{range_line(rng, commits)}; {doc['conclusion'] or doc['status']}{red}")
-    return 0
+    return PARTIAL if unread else 0
 
 
 def cmd_range(repo: str, run_id: int) -> int:
@@ -452,13 +620,21 @@ def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> in
     import night_dispatch  # noqa: PLC0415
     import postsubmit  # noqa: PLC0415
 
-    found = [rng for rng in read_ranges(repo, since) if rng.run.get("status") not in IN_FLIGHT]
-    history: list[Observation] = []
-    for rng in reversed(found):
-        history += observe(repo, rng.run, rng.run["head_sha"])
-    asked: list[Observation] = []
-    for run, commit in asked_runs(repo):
-        asked += observe(repo, run, commit)
+    read, unread = read_ranges(repo, since)
+    found = [rng for rng in read if rng.run.get("status") not in IN_FLIGHT]
+    try:
+        asked_list = asked_runs(repo)
+    except Unread as err:
+        asked_list = []
+        unread.append(unread_entry("the asked runs of the push jobs", err.why, ""))
+    history, asked, missed = gather(found, asked_list, lambda run, commit: observe(repo, run, commit))
+    unread += missed
+    for entry in unread:
+        print(json.dumps(unread_doc(entry), sort_keys=True))
+    # A reading with a hole is still judged: a run left out only widens a span. Acting on it is
+    # not: a run that was not read may already judge the commit the search would ask for, or show
+    # a flake that would stop it, so --apply asks and files nothing until every read is whole.
+    acting = apply and not unread
     every = history + asked
     flakes = flaky(every)
     newest = history[-1].units if history else {}
@@ -482,7 +658,10 @@ def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> in
         doc = {"unit": unit, "good": span.good, "first_red": span.first_red, "newest": span.newest,
                "span": len(commits), "candidates": candidates, "step": step.word, "commit": step.commit,
                "why": step.why, "flaky_at": sorted(flakes.get(unit, set()))}
-        if step.word == "named" and apply:
+        if apply and not acting and step.word in ("named", "judge"):
+            doc["applied"] = False
+            doc["why_not_applied"] = f"{len(unread)} read(s) could not be read; --apply acts on a whole reading"
+        if step.word == "named" and acting:
             rows = [(span.good, digest_of(span.good) or "", "pass")]
             rows += [(c, digest_of(c) or "", str(verdicts[c])) for c in candidates if verdicts.get(c)]
             if rows[-1][0] != span.first_red:
@@ -492,10 +671,10 @@ def cmd_culprits(repo: str, since: dt.date, only: str | None, apply: bool) -> in
             doc["landing"], doc["change_id"] = postsubmit.first_red(ROOT, unit, span.first_red)
             doc["repay"] = str(here)
             print(postsubmit.repay_line(here), file=sys.stderr)
-        if step.word == "judge" and apply:
+        if step.word == "judge" and acting:
             doc["ask"] = night_dispatch.ask(repo, step.commit, [ASKED], True)
         print(json.dumps(doc, sort_keys=True))
-    return 0
+    return PARTIAL if unread else 0
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +774,100 @@ def selftest() -> int:
     check("no commit moved the inputs: no culprit", search(span, [], {}, set()).word == "unmoved")
     check("a range names its count and its ends",
           range_line(Range(run(7, "g"), run(5, "e")), ["g", "f"]).startswith("run 7 judges 2 commit(s), f..g"))
+
+    # A gh that answers with the given (status, stderr) in turn, and the waits between asks.
+    def answering(answers: list[tuple[int, str]]) -> tuple[Callable[..., subprocess.CompletedProcess], list]:
+        calls: list[list[str]] = []
+
+        def answer(argv: list[str], **_: object) -> subprocess.CompletedProcess:
+            status, said = answers[min(len(calls), len(answers) - 1)]
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, status, "out" if status == 0 else "", said)
+        return answer, calls
+
+    # Red if a server error or a rate limit ends the reading at once, or the waits do not double.
+    waits: list[float] = []
+    answer, calls = answering([(1, "gh: Server Error (HTTP 502)"), (1, "gh: HTTP 429: rate limited"), (0, "")])
+    got = gh_call(["api", "x"], answer, waits.append)
+    check("a 502 and a 429 are asked again, and the ask that passes is the answer",
+          (got, len(calls), waits) == ("out", 3, [2.0, 4.0]), (got, calls, waits))
+    # Red if the asks are not bounded, or one that never passes is not said as unread.
+    waits = []
+    answer, calls = answering([(1, "gh: Server Error (HTTP 503)")])
+    try:
+        gh_call(["api", "repos/o/r/actions/runs/7/jobs"], answer, waits.append)
+        got = None
+    except Unread as err:
+        got = err
+    check("a 5xx on every ask is unread after the last ask, the waits doubling and held",
+          got is not None and len(calls) == GH_ATTEMPTS and waits == [2.0, 4.0, 8.0, 16.0]
+          and "HTTP 503" in got.why and "runs/7/jobs" in got.what, (got, len(calls), waits))
+    # Red if a failure no later ask can pass (a missing run, a refused token) is asked again.
+    waits = []
+    answer, calls = answering([(1, "gh: Not Found (HTTP 404)")])
+    try:
+        gh_call(["api", "x"], answer, waits.append)
+        got = None
+    except subprocess.CalledProcessError as err:
+        got = err
+    check("a 404 is final at the first ask", got is not None and len(calls) == 1 and waits == [],
+          (got, calls, waits))
+
+    # A gh whose list answers 502 at every page size above `passes` and lists two items at the rest.
+    def paged(passes: int) -> tuple[Callable[..., subprocess.CompletedProcess], list[str]]:
+        asked: list[str] = []
+
+        def answer(argv: list[str], **_: object) -> subprocess.CompletedProcess:
+            size = int(re.search(r"per_page=(\d+)", argv[3]).group(1))
+            asked.append(f"{size}")
+            if size > passes:
+                return subprocess.CompletedProcess(argv, 1, "", "gh: Server Error (HTTP 502)")
+            return subprocess.CompletedProcess(argv, 0, '{"id": 1}\n{"id": 2}\n', "")
+        return answer, asked
+
+    # Red if a list that fails only at a large page is left unread, or is not read at a smaller one.
+    answer, asked = paged(50)
+    waits = []
+    with contextlib.redirect_stderr(io.StringIO()):
+        got = read_pages("repos/o/r/actions/runs/7/jobs?filter=all", ".jobs[]", answer, waits.append)
+    check("a list answered 502 only at the large page is read whole at a smaller one",
+          got == [{"id": 1}, {"id": 2}] and asked == ["100"] * WIDER_PAGE_ATTEMPTS + ["50"], (got, asked))
+    # Red if a list is unread before its last size failed, or its reason drops a size's failure.
+    answer, asked = paged(0)
+    waits = []
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            read_pages("repos/o/r/actions/runs/7/jobs?filter=all", ".jobs[]", answer, waits.append)
+        got = None
+    except Unread as err:
+        got = err
+    check("a list unread at every page size is unread, after the last size's every ask, naming each size",
+          got is not None and asked == ["100"] * WIDER_PAGE_ATTEMPTS + ["50"] * WIDER_PAGE_ATTEMPTS
+          + ["25"] * GH_ATTEMPTS and all(f"{s} a page" in got.why for s in PAGE_SIZES)
+          and "runs/7/jobs" in got.what, (got, asked))
+    # Red if a run whose count could not be read is read as one that ran or was replaced without a
+    # word, or the range it lies in does not say so.
+    gap = unread_entry("whether run 8 ran (its jobs)", "HTTP 502, 5 times", "2026-12-08T08:00:00Z")
+    got = ranges([(run(9, "i"), None), (gap, None), (run(7, "g"), None), (run(5, "e", "cancelled"), 0),
+                  (run(4, "d", "success"), None)])
+    check("an unread entry is no run, and is named by the range it lies in",
+          [(r.run["id"], r.base["id"] if r.base else None, r.unread) for r in got]
+          == [(9, 7, ("whether run 8 ran (its jobs)",)), (7, 4, ()), (4, None, ())], got)
+    check("a range with an unread entry says its start may be later",
+          "could not be read ran: whether run 8 ran" in range_line(got[0], ["i", "h"]), range_line(got[0], ["i", "h"]))
+    # Red if one run's jobs that stay unread end the whole reading, or the rest is not judged.
+    seen = {9: {"L": "fail"}, 4: {"L": "pass"}}
+
+    def look(r: dict, commit: str) -> list[Observation]:
+        if int(r["id"]) not in seen:
+            raise Unread(f"gh api repos/o/r/actions/runs/{r['id']}/jobs", "gh: Server Error (HTTP 502), 5 times")
+        return [Observation(int(r["id"]), 1, commit, seen[int(r["id"])])]
+    history, asked_seen, missed = gather(got, [(run(11, "d"), "d")], look)
+    check("a run whose jobs stay unread is said, and the others are observed",
+          [o.run_id for o in history] == [4, 9] and asked_seen == []
+          and [m["unread"] for m in missed] == ["the jobs of run 7 at g", "the jobs of run 11 at d"], (history, missed))
+    check("the runs read still bound the span", red_span("L", history, set()) == Span("L", "d", "i", "i"),
+          red_span("L", history, set()))
     print(f"hosted-ranges selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
@@ -635,7 +908,7 @@ def main(argv: list[str]) -> int:
         if culprits:
             return cmd_culprits(repo, since, only, apply)
         return cmd_list(repo, since, as_json)
-    except (subprocess.CalledProcessError, KeyError, ValueError) as err:
+    except (subprocess.CalledProcessError, KeyError, ValueError, Unread) as err:
         detail = getattr(err, "stderr", "") or err
         print(f"hosted-ranges: the runs or the history could not be read: {detail}", file=sys.stderr)
         return 1

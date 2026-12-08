@@ -53,6 +53,21 @@
       "locked": true,
       "debt": null
     },
+    "behaviours-link-expire": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-tls": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "behaviours-put": {
       "allocs_per_round": 0,
       "locked": true,
@@ -69,6 +84,11 @@
       "debt": null
     },
     "behaviours-reply": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-scout": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -173,6 +193,11 @@
       "locked": true,
       "debt": null
     },
+    "group-send-held": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "idle": {
       "allocs_per_round": 0,
       "locked": true,
@@ -218,6 +243,11 @@
       "locked": true,
       "debt": null
     },
+    "link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "link-set-reads": {
       "allocs_per_round": 0,
       "locked": true,
@@ -229,6 +259,11 @@
       "debt": null
     },
     "link-tls": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-tls-held": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -254,6 +289,11 @@
       "debt": null
     },
     "locality-check": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "log-sink": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -388,7 +428,17 @@
       "locked": true,
       "debt": null
     },
+    "scout": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "segment-sender": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "session-groups": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -470,6 +520,11 @@
     }
   },
   "capabilities": {
+    "accept-cookie": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "admin-space": {
       "families": [
         "admin-space"
@@ -581,6 +636,16 @@
     "device-requires": {
       "reason": "the door reads a config and opens no session (crates/wz-capi-pico/src/device_requires.rs:36 takes a z_loaned_config_t); the requirement string it writes is the program's to drop"
     },
+    "dial-address-reader": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
+    "dial-in-flight": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "e2e-receiver": {
       "families": [
         "e2e"
@@ -633,6 +698,11 @@
         "get-to-peer"
       ]
     },
+    "handshake-regions": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "instance-key": {
       "families": [
         "instance-key"
@@ -661,6 +731,11 @@
     "lease-expiry-close": {
       "families": [
         "lease-expiry-close"
+      ]
+    },
+    "link-admission": {
+      "families": [
+        "behaviours-link-redial"
       ]
     },
     "link-event-cause": {
@@ -714,6 +789,11 @@
         "locality-check"
       ]
     },
+    "log-sink": {
+      "families": [
+        "log-sink"
+      ]
+    },
     "matching-links": {
       "families": [
         "matching-links"
@@ -737,6 +817,11 @@
     },
     "multicast-locator-keys": {
       "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
+    },
+    "multicast-send-hold": {
+      "families": [
+        "group-send-held"
+      ]
     },
     "multicast-transport": {
       "families": [
@@ -836,11 +921,33 @@
       ]
     },
     "scout": {
-      "reason": "z_scout takes a config and opens no session (crates/wz-capi-pico/src/scout.rs:1167); a session's own scout runs inside its open"
+      "families": [
+        "scout"
+      ]
+    },
+    "scout-group-socket": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scout-rx-verdicts": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scouting-ext-read-past": {
+      "families": [
+        "behaviours-scout"
+      ]
     },
     "segment-sender": {
       "families": [
         "segment-sender"
+      ]
+    },
+    "session-groups": {
+      "families": [
+        "session-groups"
       ]
     },
     "session-memory": {
@@ -875,7 +982,9 @@
     },
     "tls-mbedtls": {
       "families": [
-        "link-tls"
+        "link-tls",
+        "behaviours-link-tls",
+        "link-tls-held"
       ]
     },
     "token-state": {

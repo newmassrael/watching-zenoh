@@ -35,7 +35,7 @@ use wz_session_core::transport_refusal::LinkOpenError;
 use crate::net::{errno, poll_writable};
 
 /// The longest path a FIFO of a link is named by, with its NUL: no longer than a row's locator.
-const PATH_BUF: usize = wz_session_core::caps::MAX_LOCATOR_LEN + 1;
+const PATH_BUF: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES + 1;
 
 /// A path as the C calls take it: its bytes and a NUL, in a buffer of the longest a row names.
 struct CPath {

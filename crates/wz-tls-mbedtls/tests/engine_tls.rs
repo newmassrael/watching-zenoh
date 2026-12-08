@@ -24,7 +24,7 @@ use rcgen::ExtendedKeyUsagePurpose;
 use common::{library, Authority, End};
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::EngineHold;
-use wz_capi_coop::{CoopConfig, CoopEngine, OpenError};
+use wz_capi_coop::{CoopConfig, OpenError, Session};
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_posix::net::PosixUdpSocket;
@@ -49,7 +49,7 @@ type Links = <IpLinks<
     wz_runtime_coop::group_transport::NoGroups,
     wz_capi_coop::LinkCount,
 > as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = Session<Links, PosixClock>;
 
 fn clock_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -93,6 +93,7 @@ fn base_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),

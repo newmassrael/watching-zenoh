@@ -68,6 +68,8 @@ feature-sets = [
         "event-ring",
         "instance-key",
         "link-tls",
+        "tls-material-at-link",
+        "tls-empty-roots-refused",
         "message-catalog",
         "raweth-transport",
         "replay-cache",
@@ -1191,6 +1193,12 @@ log-sink = ["unstable-api", "wz-session-core/log"]
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
 link-facts = ["connectivity", "wz-capi-coop?/link-facts"]
+# `link-accessors`: the link accessors zenoh-pico leaves as stubs answer what the session's link
+# said: `z_link_interfaces` the NICs the link's stack named as it came up, asked back of the session
+# by where the link's row names them while that link stands; `z_link_group` a member's group;
+# `z_link_reliability` whether a unicast link delivers reliably. Off by default, where each answers
+# as zenoh-pico's stub does, and the link value keeps nothing beyond zenoh-pico's.
+link-accessors = ["connectivity", "wz-capi-coop?/link-accessors"]
 # `testing-doors`: wz's test hooks, the doors of `zext_testing.h` (`zext_session_hold_transmit`),
 # which exist so a test can force a state of a session. Never on in a release: `wz_config.py
 # --check` refuses it in every release profile, and the package ships no `zext_testing.h`.

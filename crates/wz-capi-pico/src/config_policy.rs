@@ -896,7 +896,7 @@ fn read_roles_by_mode(
     }
     open_object(lex)?;
     let first = next_member(lex)?.ok_or(Refused)?;
-    read_mode_rows(lex, first, |lex| read_roles(lex, depth - 1))
+    read_mode_rows(lex, first, |lex| read_roles(lex, depth.saturating_sub(1)))
 }
 
 /// A tie-break, `always` or `greater-zid`, by zenoh's spelling of it.
@@ -985,9 +985,9 @@ fn read_strategies_by_mode(
     }
     open_object(lex)?;
     match next_member(lex)? {
-        Some(first) if mode_named(&first).is_some() => {
-            read_mode_rows(lex, first, |lex| read_strategies(lex, depth - 1))
-        }
+        Some(first) if mode_named(&first).is_some() => read_mode_rows(lex, first, |lex| {
+            read_strategies(lex, depth.saturating_sub(1))
+        }),
         first => read_targets(lex, first).map(crate::gossip::ByMode::every),
     }
 }
@@ -3712,6 +3712,7 @@ mod tests {
                 supervision_checkpoints: 1,
                 message_catalog_entries: 1,
                 e2e_supervised_streams: 1,
+                ..ProcessRows::BUILD
             }
         );
         #[cfg(feature = "supervision")]

@@ -24,7 +24,7 @@ use wz_session_core::app_transport::{
 use super::client_config;
 use super::sim::{each_seed, Sim};
 use crate::tests::app_links;
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// The program's table of links, behind a lock of the test's own.
 struct Table(Mutex<AppLinkTable>);
@@ -66,7 +66,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
             Box::new(Taking),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        if let Err(refused) = CoopEngine::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
+        if let Err(refused) = Session::<_, _>::open(links, sim.clock(), sim.entropy(), config) {
             panic!("a listener at the build's limits is refused: {refused:?}");
         }
     });
@@ -77,9 +77,6 @@ mod under_way {
     use wz_capi_port::{SessionDrive, StepRefused};
     use wz_session_core::app_link_table::ProgramEvent;
     use wz_session_core::link_life::OpenRetry;
-
-    #[cfg(feature = "group")]
-    use wz_capi_port::SessionApi;
 
     use super::*;
     use crate::{OpenError, OpenPersistence};
@@ -293,7 +290,7 @@ mod under_way {
     }
 
     /// A session the application drives, over the simulated world's clock.
-    type Held = crate::EngineHold<CoopEngine<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
+    type Held = crate::EngineHold<Session<crate::tests::AppLinks, crate::tests::sim::SetClock>>;
 
     /// A session opened with `config` over a bound transport.
     fn open_with(
@@ -302,7 +299,7 @@ mod under_way {
         config: CoopConfig,
     ) -> Result<Held, OpenError> {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        CoopEngine::open(links, sim.clock(), sim.entropy(), config)
+        Session::open(links, sim.clock(), sim.entropy(), config)
     }
 
     /// A session that listens on `listen`, with `persistence`, over a bound transport: opened
@@ -379,7 +376,7 @@ mod under_way {
     /// returned, which the open requires (zenoh-pico's default): the step that hears it ends the
     /// session, and every step after it is refused as closed. The CONTROL is the step before the
     /// report. Turned red by a refused port passed over whatever the open required
-    /// (`Core::port_refused`), and by a refusal no step judges (`LinkSupervisor::accept_at`
+    /// (`LinkPlan::port_refused`), and by a refusal no step judges (`LinkSupervisor::accept_at`
     /// answering it as broken).
     #[test]
     fn a_required_port_the_program_fails_after_the_open_ends_the_session() {
@@ -420,7 +417,7 @@ mod under_way {
     /// other port, endpoint or group left the session ends, as an open with nothing to open fails.
     /// The CONTROL is the port up at once, the one listed as listening while the other is under
     /// way. Turned red by a port not required that ends the session it leaves a port to
-    /// (`Core::judge_ports` reading the requirement alone), by one that leaves the session with
+    /// (`LinkPlan::judge_ports` reading the requirement alone), by one that leaves the session with
     /// nothing to open and running, and by a port under way listed as listening.
     #[test]
     fn a_port_not_required_that_fails_after_the_open_is_passed_over_while_another_stands() {
@@ -475,8 +472,8 @@ mod under_way {
     /// as zenoh adds such a listener; under the policy off, as zenoh-pico's open, an open that
     /// tries nothing again fails with nothing left to open. The CONTROL is the step before the
     /// first wait is over, which asks the program nothing. Turned red by an open that does not
-    /// read the policy (`Core::listen_behind` not asked), by a port it could not listen on that
-    /// fails the open under the policy (`Core::goes_on_without`), and by a refused port that is
+    /// read the policy (`LinkPlan::listen_behind` not asked), by a port it could not listen on that
+    /// fails the open under the policy (`LinkPlan::goes_on_without`), and by a refused port that is
     /// not listened on again (`LinkSupervisor::listen_again_at` keeping no port that never
     /// listened, or `LinkSupervisor::port_due_again` not reading it).
     #[cfg(feature = "listen-in-background")]
@@ -501,14 +498,12 @@ mod under_way {
             ..client_config()
         };
         let sim = Sim::new(SEED);
-        let open_under = |transport: &Arc<AppTransport>,
-                          listen,
-                          value|
-         -> Result<Held, OpenError> {
-            let config = config(listen);
-            let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-            CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
-        };
+        let open_under =
+            |transport: &Arc<AppTransport>, listen, value| -> Result<Held, OpenError> {
+                let config = config(listen);
+                let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, under(value))
+            };
 
         let (transport, asked, word) = bound_transport();
         assert!(
@@ -555,7 +550,7 @@ mod under_way {
     /// `listen-in-background` policy, as zenoh's peer does, and its open ends with no endpoint
     /// under the policy off, as zenoh-pico's does; a client ends either way, as zenoh's client
     /// that reaches no node does. Turned red by an open that does not ask
-    /// `Core::starts_alone`, or by one that starts a client alone.
+    /// `LinkPlan::starts_alone`, or by one that starts a client alone.
     #[cfg(feature = "listen-in-background")]
     #[test]
     fn a_peer_with_nothing_to_open_starts_alone_only_under_the_policy() {
@@ -581,7 +576,7 @@ mod under_way {
                 &config.limits,
             ));
             let opened: Result<Held, OpenError> =
-                CoopEngine::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
+                Session::open_with_policy(links, sim.clock(), sim.entropy(), config, policy);
             match opened {
                 Ok(engine) => {
                     assert!(starts, "{whatami:?} {value:?}: started alone");
@@ -603,7 +598,7 @@ mod under_way {
     /// and listening once the program reports the port listened on again up. A retry whose bound
     /// passes lets the port go, which ends the session that required it. The CONTROL is the step
     /// before the first wait is over, which asks the program nothing. Turned red by a refused port
-    /// judged at once whatever the retry (`Core::port_refused_at` letting it go), by a pace counted
+    /// judged at once whatever the retry (`LinkPlan::port_refused_at` letting it go), by a pace counted
     /// anew at each refusal (`LinkSupervisor::port_pace` not kept), whose bound would never pass,
     /// and by a port listened on again before its time or never (`LinkSupervisor::port_due_again`,
     /// the port's time left out of the session's dues).
@@ -675,9 +670,9 @@ mod under_way {
     /// session, with nothing left, ends at the step that heard it. The CONTROL is the same port
     /// reported up, which keeps the session listening, and a port up at once, with which the open
     /// told to reach its endpoints fails as partial connectivity. Turned red by a rest given only
-    /// for a port that listens (`Core::rest_or_require` reading `ports_listening`), by a
+    /// for a port that listens (`LinkPlan::rest_or_require` reading `ports_listening`), by a
     /// partial connectivity read off a port under way, and by a rested dial counted as standing
-    /// once no port is left (`Core::judge_ports` not asking `end_when_unreached`).
+    /// once no port is left (`LinkPlan::judge_ports` not asking `end_when_unreached`).
     #[test]
     fn a_dial_rests_on_a_port_under_way_until_the_port_is_refused() {
         let sim = Sim::new(SEED);
@@ -740,8 +735,8 @@ mod under_way {
     /// session's end is read where both ends write it, not off what only the close lets go of.
     /// The CONTROL is the same ask before the end, answered with no group counted, the group's
     /// join being under way. Turned red by an ask that reads the end off the session's release
-    /// (`Core::released`), which a step's end leaves unwritten, or that answers what it walked
-    /// past an end (`CoopEngine::send_join_on_groups`).
+    /// (`EngineHalf::released`), which a step's end leaves unwritten, or that answers what it walked
+    /// past an end (`Session::send_join_on_groups`).
     #[cfg(feature = "group")]
     #[test]
     fn a_join_asked_of_a_session_a_step_ended_is_refused_as_after_its_close() {
@@ -809,7 +804,7 @@ mod under_way {
     /// group), by a session built on a join under way (`GroupPump::seat` not asking
     /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
-    /// `joins_groups`, or `CoopEngine::has_transport` answering for any group it was told).
+    /// `joins_groups`, or `Session::has_transport` answering for any group it was told).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_reported_joined_after_the_open_is_sent_its_join_then() {
@@ -841,7 +836,7 @@ mod under_way {
     /// session the report opens is that one, at the same address, and its first step sends its
     /// JOIN; a join again after the group was lost writes its session in the same place. The
     /// CONTROL is the session before the report, written and not opened. Turned red by a join that
-    /// builds a value it moves into the place (`Core::join_group` handing the row's column a seed
+    /// builds a value it moves into the place (`GroupFaces::join_group` handing the row's column a seed
     /// the seat builds the session of), which leaves the place empty until the report.
     #[cfg(feature = "group")]
     #[test]
@@ -884,7 +879,7 @@ mod under_way {
     /// A group's session reads the parameters its join's transmit state holds in the group's row,
     /// one value for the join, as a link's session reads its own where its transmit half lies; a
     /// join again reads those of the transmit state it placed. Turned red by a join that writes
-    /// its session a value of its own (`Core::join_group`, `GroupRun::params`).
+    /// its session a value of its own (`GroupFaces::join_group`, `GroupRun::params`).
     #[cfg(feature = "group")]
     #[test]
     fn a_groups_session_reads_the_parameters_its_transmit_state_holds() {
@@ -929,8 +924,8 @@ mod under_way {
     /// again joined. A retry whose bound passes ends the session that required the group. Nothing
     /// is ever sent on a refused join. The CONTROL is the step before the first wait is over,
     /// which asks the program nothing. Turned red by a refused join judged at once whatever the
-    /// persistence (`Core::group_refused` not reading `OpenPersistence::listen`), by one joined
-    /// again at the redial (`Core::upkeep_group` not taking `GroupFace::take_open_again`), by a
+    /// persistence (`Groups::group_refused` not reading `OpenPersistence::listen`), by one joined
+    /// again at the redial (`Groups::upkeep_group` not taking `GroupFace::take_open_again`), by a
     /// pace counted anew at each refusal (`GroupFace::carry_opening` not carrying it), whose
     /// bound would never pass, and by one never joined again (`GroupPump::seat` holding back a
     /// refused join as one under way).
@@ -1008,8 +1003,8 @@ mod under_way {
     /// link goes at the seam where the session read the stack's answer that it joined
     /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
-    /// a join again whose link did not open read as a lost group (`CoopEngine::group_turn` not
-    /// asking `Core::group_link_judged`, or `GroupFace::seated` ending the group's open when
+    /// a join again whose link did not open read as a lost group (`Session::group_turn` not
+    /// asking `Groups::group_link_judged`, or `GroupFace::seated` ending the group's open when
     /// the session is built), whose next join waits a second, and by a join counted as a transport before its
     /// first step (`GroupFace::joined`).
     #[cfg(feature = "group")]
@@ -1079,9 +1074,9 @@ mod under_way {
     /// passed over, never joined again, and the open goes on listening; under a retry the open
     /// joins it again at the pace of its persistence until the program joins it or the bound
     /// passes. The CONTROL is the join under way, which opens. Turned red by a refusal at the
-    /// open that fails it whatever the persistence (`Core::join_groups` not asking
-    /// `Core::goes_on_without`), by one passed over while nothing else stands, and by an open
-    /// that tries the group once whatever its retry (`Core::listen_retrying` not asked).
+    /// open that fails it whatever the persistence (`Groups::join_groups` not asking
+    /// `LinkPlan::goes_on_without`), by one passed over while nothing else stands, and by an open
+    /// that tries the group once whatever its retry (`LinkPlan::listen_retrying` not asked).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
@@ -1173,7 +1168,7 @@ mod under_way {
     /// link did not open, where the open requires it; where it does not, and another group stands,
     /// the open goes on without it and joins the other. The CONTROL is the other group, joined
     /// once the program reports it. Turned red by an open that names no group for it
-    /// (`CoopEngine::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
+    /// (`Session::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
     /// and by a report the open does not judge before it returns.
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
@@ -1240,8 +1235,8 @@ mod under_way {
     /// it, and so does one not required that leaves the session nothing else; one not required
     /// beside a port that listens is passed over, never joined again, while the session goes on
     /// listening. The CONTROL is the step before the report. Turned red by a refused join read
-    /// as a lost group whatever the persistence (`Core::group_join_judged` letting it be), by a
-    /// requirement read without what else the session holds (`Core::holds_else`), and by a
+    /// as a lost group whatever the persistence (`Groups::group_join_judged` letting it be), by a
+    /// requirement read without what else the session holds (`LinkPlan::holds_else`), and by a
     /// group passed over that is joined again at the redial (`GroupFace::rejoins` not read).
     #[cfg(feature = "group")]
     #[test]
@@ -1316,7 +1311,7 @@ mod under_way {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
         (move || config)
             .open_with(|input| {
-                CoopEngine::assemble(
+                Session::assemble(
                     links,
                     sim.clock(),
                     sim.entropy(),
@@ -1326,9 +1321,7 @@ mod under_way {
                     storage,
                 )
             })
-            .and_then(|engine| {
-                CoopEngine::open_assembled_until(engine, crate::OpenUntil::DialBegun)
-            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
     }
 
     /// The program reports the last dial of [`DIALLED_LATE`] it was asked for refused.
@@ -1346,7 +1339,7 @@ mod under_way {
     /// endpoints to dial (`OpenPersistence::connect_required`) or nothing else is left, and
     /// otherwise passes the dial over, never dialled again, while the session goes on listening.
     /// The CONTROL is the step before the report. Turned red by a refusal read as a lost link
-    /// whatever the persistence, by a dial passed over beside nothing (`Core::holds_else`
+    /// whatever the persistence, by a dial passed over beside nothing (`LinkPlan::holds_else`
     /// counting the dial itself), and by a retry that dials again at once or past its bound.
     #[test]
     fn a_dial_refused_after_the_open_is_judged_by_the_connect_persistence() {
@@ -1464,7 +1457,7 @@ mod under_way {
     /// group is something left to go on with, so the dial is passed over and the session goes on
     /// in the group; where it requires them, the session ends. The CONTROL is the group's first
     /// JOIN, sent while the dial is under way. Turned red by a dial that rests only on a port
-    /// (`Core::rest_or_require` reading `links.listens` alone).
+    /// (`LinkPlan::rest_or_require` reading `links.listens` alone).
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
     fn a_dial_refused_after_the_open_is_passed_over_beside_a_group_that_stands() {
@@ -1503,7 +1496,7 @@ mod under_way {
     /// group beside it, a dial refused after the port is gone is passed over, not taken for the
     /// session's last locator; once the group is gone too, nothing is left. The CONTROL is the
     /// step after the port's refusal, which the group carries. Turned red by a judgment of the
-    /// port that turns the dial to end the session whatever else stands (`Core::holds_else`
+    /// port that turns the dial to end the session whatever else stands (`LinkPlan::holds_else`
     /// asking `end_when_unreached` of the dial role's face).
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
@@ -1534,8 +1527,8 @@ mod under_way {
     /// program reports the join up and a step sends its first JOIN, the group is the session's
     /// transport, so a write is taken and its put is sent on the group, and the step's report
     /// counts the group among the links up. The CONTROL is the write before the join. Turned red
-    /// by a write judged by the unicast faces alone (`CoopEngine::write_unlinked` reading
-    /// `faces_up`), and by a report that counts no group (`CoopEngine::links_up`).
+    /// by a write judged by the unicast faces alone (`Session::write_unlinked` reading
+    /// `faces_up`), and by a report that counts no group (`Session::links_up`).
     #[cfg(feature = "group")]
     #[test]
     fn a_session_that_only_joins_a_group_takes_a_write_once_the_group_is_joined() {
