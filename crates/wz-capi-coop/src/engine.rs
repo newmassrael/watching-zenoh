@@ -7123,12 +7123,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
             #[cfg(wz_leaders)]
-            let read = self.engine.read_on_task(
-                #[cfg(feature = "read-team")]
-                self.run,
-            );
+            let read = self.engine.read_on_task(self.run);
             #[cfg(not(wz_leaders))]
-            let read = self.engine.read_on_task(&mut seat);
+            let read = self.engine.read_on_task(&mut seat, self.run);
             // The pass is over and the task holds nothing of the session: what the library's log
             // kept meanwhile is handed on here, on the task's thread.
             wz_session_core::diag::flush();

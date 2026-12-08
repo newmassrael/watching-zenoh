@@ -1891,6 +1891,39 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
     });
 }
 
+/// A read of the read task that begins after a stop ended its run reads nothing: it holds the run
+/// its thread was made in (`ReaderBody::run`), so it neither waits on the kept set nor takes the
+/// run the stop began for its own, which would have it pass again on the set for as long as input
+/// keeps coming and the stop's join wait on it. The stop is its mark on the engine's run alone,
+/// made between the task's look at its run and its read, where a thread's stop lands when the read
+/// task's thread is slow to begin its read. CONTROL: the face is found quiet and a read of the run
+/// still going waits on the kept set. Turned red by a read that marks the kept set with the
+/// engine's run as it begins (`KeptWaits::resume` given a reading of `reader_run`) and does not
+/// read its run over once seated (`Session::run_over`). Run under each seed of `SEEDS`.
+#[test]
+fn a_read_of_the_task_begun_after_its_stop_reads_nothing() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let going = listener.takes.kept_waits.load(Ordering::SeqCst);
+        listener.read_as_task().expect("the session is open");
+        assert!(
+            listener.takes.kept_waits.load(Ordering::SeqCst) > going,
+            "CONTROL: a read of the run going waits on the kept set"
+        );
+        let ended = listener.end_reader_run();
+        let stopped = listener.takes.kept_waits.load(Ordering::SeqCst);
+        listener
+            .read_as_task_of(ended)
+            .expect("the session is open");
+        assert_eq!(
+            listener.takes.kept_waits.load(Ordering::SeqCst),
+            stopped,
+            "a read of the run the stop ended waited on the kept set"
+        );
+    });
+}
+
 /// A get asked from another thread while the listener's read task waits in a quiet pass, with
 /// nothing else arriving, ends that wait through the session's wake, and the reads after it end
 /// the get at its deadline: the leg lowered the bookkeeping's due and the ledger woke the read for
