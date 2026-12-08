@@ -186,8 +186,12 @@ links the instrumented DLL with. Then run `python scripts/lib/pico_upstream_prog
 --host-library host-peer-ext-admin --sanitizer address --zenohd <dir>\bin\zenohd.exe --sets tests`
 (`host-peer-ext-admin-st` for the single-threaded arm). The runner builds the DLL as the release
 links it, under rustc's AddressSanitizer and linked by the toolset's `link.exe`, refuses one whose
-import table names no function of that runtime DLL, compiles each program with `cl
-/fsanitize=address` and runs it with both DLLs beside it; a report fails its scenario, and a run in
+import table names no function of that runtime DLL, and refuses the run unless a control holds: a
+DLL of one global built the same way with the library's own entry, which runs the image's
+initializers and so the sanitizer's constructor that registers the DLL's globals
+(`crates/wz-msvc-asan-probe`), whose read one byte past that global must end in the sanitizer's
+report of a global-buffer-overflow and whose read inside it must not. It then compiles each program
+with `cl /fsanitize=address` and runs it with both DLLs beside it; a report fails its scenario, and a run in
 which nothing passed fails. The host's network is taken as the run's own, so the host runs no other
 zenoh process meanwhile. No lane runs it yet: its first reading on a Windows host decides the lane.
 
