@@ -888,6 +888,19 @@ impl ByteBuf {
         self.append(bytes, None)
     }
 
+    /// Append the runs of `parts`, in order, to the CURRENT segment as one write: the room of all
+    /// of them is taken before any is written, so a refusal leaves the payload as it was. A
+    /// serializer's length and the bytes it prefixes are one value.
+    pub(crate) fn write_parts(&mut self, parts: &[&[u8]]) -> Result<(), NoRoom> {
+        let total = parts
+            .iter()
+            .try_fold(0usize, |total, part| total.checked_add(part.len()))
+            .ok_or(NoRoom)?;
+        self.reserve(total, 0)?;
+        // Each write is within the room reserved for them all, so none asks the heap again.
+        parts.iter().try_for_each(|part| self.write_all(part))
+    }
+
     /// The writer's one append: `bytes` written after the payload's, and with them the segment
     /// ends of `segments`, the payload they are, when it is named, or else none, the bytes then
     /// growing the payload's last segment. The room of every byte and end it writes is taken
