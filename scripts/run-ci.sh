@@ -2797,6 +2797,11 @@ layer_c0_test_discipline() {
     # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
     # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
     _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # A module of scripts/lib that imports a sibling puts its own directory on sys.path
+    # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
+    # a module that leaned on it ran when called one way and failed the other. An ast read.
+    _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
+    _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -3466,6 +3471,11 @@ layer_c0_test_discipline() {
     # follows: six cases, four of them RED and each pinning WHICH red.
     _runci_leg hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --selftest
     _runci_leg hook_script_reference_gate --after hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --check
+    # The pre-commit hook's Check 9 refuses a commit that removes a python module some file it
+    # carries still imports or names by path. Its own judgement runs only in the hook, on the
+    # index; the selftest holds it to the case it was written against, two gates deleted while
+    # three others still imported them, and to the shapes a call takes in each file kind.
+    _runci_leg removed_module_callers_gate.selftest -- python3 scripts/lib/removed_module_callers_gate.py --selftest
     # R2274 (debt-carry-N57, N42) — THE DECLINE READING'S OWN VOCABULARY, pinned
     # both ways against this file. `run_layer` now reads each lane's own output
     # on the PASS path and refuses to let `all required layers pass` stand for a

@@ -2855,6 +2855,9 @@ pub struct CoopEngine<
     /// drops in [`Self::transport_stats`].
     #[cfg(feature = "transport-stats")]
     reassembly_drops: AtomicU64,
+    /// The puts a write filter held back because no peer declared what it counts, which the
+    /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
+    held_back_puts: core::sync::atomic::AtomicUsize,
     /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
     /// and lets their rows go itself, so no row is marked and only the drops under way are
     /// counted, for an undeclaration after the close (`Self::undeclare_row`).
@@ -8557,10 +8560,6 @@ fn owned_filter<Abi: EngineCallbacks>(
     listener.owns_filter().then(|| listener.filter())
 }
 
-/// The session's tables whose rows hold a program's callback, which its close lets go of. The one
-/// table of entities holds every kind of them, so one walk of its slots lets go of each.
-const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
-
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
 /// listener: only for one that asked them to, and where the session delivers to them locally:
 /// its subscribers and its queryables in a build carrying each while `policy` turns
@@ -13975,6 +13974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
+            addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
             addr_of_mut!((*at).releases).write(RowReleases::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
@@ -14101,6 +14101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     unsent_drops: _,
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
+                held_back_puts: _,
                 releases: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
@@ -15336,6 +15337,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
+    /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
+    /// written at the first and at each doubling of the count: a filter that stays closed is seen,
+    /// and a publisher that keeps writing does not flood the log. A note and not a warning: a
+    /// filter holds a write back whenever no subscriber is declared, which is its work.
+    // Out of line and cold: a put let through takes none of it.
+    #[cold]
+    #[inline(never)]
+    fn count_held_back(&self, put: &PutOn<'_>) -> FilteredPut {
+        let so_far = self
+            .held_back_puts
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_info!(
+                "publish: a put of write filter {:?} was held back, as no peer declared what it \
+                 counts; {so_far} held back so far",
+                put.filter()
+            );
+        }
+        FilteredPut::Suppressed
+    }
+
+    /// How many puts a write filter held back since the open, as [`Self::count_held_back`] counts
+    /// them.
+    pub fn held_back_puts(&self) -> usize {
+        self.held_back_puts.load(Ordering::Relaxed)
+    }
+
     /// Whether the write filter of `put`, which found the session held and is dropped
     /// (`ToPublish::DroppedOn`), holds it back: read with nothing of the session taken, as the
     /// verdict the session's last hold published (`Core::publish_verdicts`), as zenoh-pico's put
@@ -15946,14 +15977,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
-            Answer::HeldBack => return FilteredPut::Suppressed,
+            Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
-            Answer::HeldBack => return FilteredPut::Suppressed,
+            Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(_) => {}
@@ -18846,44 +18877,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// taken out under the session's lock, and the row let go of after the lock, one at a time, so
     /// the last holder of a callback, a C program's `drop`, never runs under it. A row a call of
     /// which runs is let go of once the call ends, as an undeclaration waits for it
-    /// ([`Self::undeclare_row`]). The kinds with a callback the build keeps are walked by one
-    /// loop, the kind read off each table ([`CALLED_TABLES`]).
+    /// ([`Self::undeclare_row`]): of every kind, background ones among them, each row named by
+    /// its own kind's table, which the join of its calls reads
+    /// ([`wz_session_core::session_tables::SessionTables::first_entity`]).
     fn let_go_of_rows(&self) {
         let joins = self.joins();
-        for &table in CALLED_TABLES {
-            loop {
-                let undeclared = {
-                    let mut guard = self.core.lock_called();
-                    let tables = tables_mut(&mut guard.0.session.app);
-                    let Some(row) = tables.slots_of(table).nth_live(0) else {
-                        break;
-                    };
-                    let row = DeclaredRow { table, row };
-                    let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                    tables.undeclare_row(row).map(|undeclared| {
-                        let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
-                        (row, taken, joined)
-                    })
+        loop {
+            let undeclared = {
+                let mut guard = self.core.lock_called();
+                let tables = tables_mut(&mut guard.0.session.app);
+                let Some(row) = tables.first_entity() else {
+                    break;
                 };
-                match undeclared {
-                    Some((_, Some((taken, _releasing)), _)) => {
-                        drop(taken);
-                        #[cfg(feature = "threads")]
-                        drop(_releasing);
-                        #[cfg(feature = "threads")]
-                        self.deliveries.tell_let_go();
-                    }
-                    Some((row, None, joined)) => {
-                        self.let_go_when_joined(joined, |tables| {
-                            tables
-                                .release_entity(row)
-                                .map(|taken| (taken, self.under_way()))
-                        });
-                        #[cfg(feature = "threads")]
-                        self.deliveries.tell_let_go();
-                    }
-                    None => {}
+                let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
+                tables.undeclare_row(row).map(|undeclared| {
+                    let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
+                    (row, taken, joined)
+                })
+            };
+            match undeclared {
+                Some((_, Some((taken, _releasing)), _)) => {
+                    drop(taken);
+                    #[cfg(feature = "threads")]
+                    drop(_releasing);
+                    #[cfg(feature = "threads")]
+                    self.deliveries.tell_let_go();
                 }
+                Some((row, None, joined)) => {
+                    self.let_go_when_joined(joined, |tables| {
+                        tables
+                            .release_entity(row)
+                            .map(|taken| (taken, self.under_way()))
+                    });
+                    #[cfg(feature = "threads")]
+                    self.deliveries.tell_let_go();
+                }
+                None => {}
             }
         }
     }

@@ -101,7 +101,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus  # noqa: E402
 import rust_comments  # noqa: E402
 import silent_skip_gate  # noqa: E402

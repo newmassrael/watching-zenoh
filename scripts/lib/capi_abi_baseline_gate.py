@@ -176,7 +176,7 @@ import tempfile
 from collections.abc import Collection, Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402
 import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
 

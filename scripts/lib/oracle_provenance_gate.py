@@ -115,7 +115,8 @@ import sys
 import tempfile
 import typing
 
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
