@@ -7962,13 +7962,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
     /// reaches, re-judging the matching listeners its coming changes; nothing is announced. The
     /// one refusal is the queryable table's.
     #[cfg(feature = "query-queryable")]
-    fn register_queryable_local(
+    fn register_queryable_local<H>(
         &self,
         keyexpr: &str,
         options: &QueryableOptions,
-        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
+        make: impl FnOnce(QueryableId) -> H,
     ) -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError>
     where
+        H: FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
         // R311nf — this method lives on `impl Session<R, T, Unicast>`, so
@@ -7976,13 +7977,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // infallible bundle borrow (a multicast session has no
         // SessionLinkActions for the wire-reply leg, and no
         // `declare_queryable` — a compile error, not a runtime reject).
-        // Thread the resolved bundle into the sink builder.
-        let (cell, sink) =
-            self.deferred_query_sink(options.stamp_timestamp_by(&self.policy), callback);
+        // Thread the resolved bundle into the sink builder, which the registry runs with the id
+        // it declares the queryable under, so the handler is made knowing it.
+        let stamps = options.stamp_timestamp_by(&self.policy);
         // R311df — observer access via R::with_mutex_mut closure form.
-        let id = R::with_mutex_mut(
+        R::with_mutex_mut(
             &self.observer,
-            |observer| -> Result<QueryableId, RegisterError> {
+            |observer| -> Result<(QueryableId, queryable::QueryHandlerCell<R>), RegisterError> {
                 // Full-fidelity registration through the `register_sink` SSOT:
                 // the runtime is the one caller that knows the declared
                 // completeness, so it threads `options.complete` into the LOCAL
@@ -7994,13 +7995,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 // complete queryable must take this path.
                 // A registration the registry refuses changes nothing and is
                 // announced to no one.
-                let id = observer.with_app(|app| {
-                    app.queryables.register_sink_linked(
+                let registered = observer.with_app(|app| {
+                    app.queryables.register_numbered(
                         keyexpr,
                         options.allowed_origin,
                         options.links(),
                         options.complete,
-                        crate::query_sink::BoxedQuerySink::new(sink),
+                        |id| {
+                            let (cell, sink) = self.deferred_query_sink(stamps, make(id));
+                            (crate::query_sink::BoxedQuerySink::new(sink), cell)
+                        },
                     )
                 })?;
                 // R311y797 — a LOCAL declaration can flip a querier's
@@ -8022,30 +8026,32 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             });
                     });
                 }
-                Ok(id)
+                Ok(registered)
             },
-        )?;
-        Ok((id, cell))
+        )
     }
 
     /// The row of a queryable, registered in the application half this session reaches and told
     /// to no link: [`Self::announce_queryable_row`] tells a link of it, on this session or on
-    /// any other session over the same half. Refused by the queryable table's refusal, or as
+    /// any other session over the same half. Its callback is made by `make` with the id the row
+    /// is declared under, the id the row is announced and retracted by, so a callback that names
+    /// its queryable names it by that one id. Refused by the queryable table's refusal, or as
     /// `FeatureDisabled` on a build without `query-queryable`.
-    pub fn register_queryable_row(
+    pub fn register_queryable_row<H>(
         &self,
         keyexpr: impl Into<String>,
         options: QueryableOptions,
-        callback: impl FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
+        make: impl FnOnce(QueryableId) -> H,
     ) -> Result<QueryableRow<R>, QueryableAliasError>
     where
+        H: FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static,
         SessionLinkActions<R, T>: Send + Sync + 'static,
     {
         #[cfg(feature = "query-queryable")]
         {
             let keyexpr = keyexpr.into();
             let (id, cell) = self
-                .register_queryable_local(&keyexpr, &options, callback)
+                .register_queryable_local(&keyexpr, &options, make)
                 .map_err(QueryableAliasError::Refused)?;
             Ok(QueryableRow::new(
                 self.observer.clone(),
@@ -8057,7 +8063,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         #[cfg(not(feature = "query-queryable"))]
         {
-            let _ = (keyexpr, options, callback);
+            let _ = (keyexpr, options, make);
             Err(QueryableAliasError::FeatureDisabled)
         }
     }
@@ -8117,7 +8123,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         {
             let keyexpr_string = literal;
             let (id, cell) = self
-                .register_queryable_local(&keyexpr_string, &options, callback)
+                .register_queryable_local(&keyexpr_string, &options, |_| callback)
                 .map_err(QueryableAliasError::Refused)?;
             // R311ow — announce the queryable to the router iff the locality
             // allows remote (pico `_z_register_queryable`, primitives.c:348),

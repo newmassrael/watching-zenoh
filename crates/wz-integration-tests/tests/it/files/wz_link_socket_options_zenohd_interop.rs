@@ -325,6 +325,9 @@ fn write_ca() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
+// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
+// run refuses --link-config, by the row of its refusals that begins `--link-config` (section 3.11,
+// demo-run-connect); the leg gains its form when that row is done.
 // The observer's own calibration: a plain std socket marked with a TOS it
 // chose must read back as that TOS from both readers, and two different values
 // must read back different, so a reader that reports a constant cannot pass the

@@ -2129,11 +2129,15 @@ mod asked {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
-                        let engine = reach.upgrade().expect("the session answering its query");
-                        *slot.lock().unwrap() =
-                            engine.keep_query(row).expect("room to keep the query");
-                    }),
+                    sink: QueryableSink::shared(
+                        move |_query: &QueryRef<'_>,
+                              row: QueryRow,
+                              _queryable: wz_capi_port::QblId| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            *slot.lock().unwrap() =
+                                engine.keep_query(row).expect("room to keep the query");
+                        },
+                    ),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -6840,7 +6844,9 @@ mod shared_memory {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(
-                        move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                        move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                              _,
+                              _queryable: wz_capi_port::QblId| {
                             into.lock().unwrap().push((
                                 query.payload.unwrap_or_default().to_vec(),
                                 query.payload_shared.cloned(),

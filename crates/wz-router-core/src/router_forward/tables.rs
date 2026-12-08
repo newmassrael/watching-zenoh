@@ -126,10 +126,6 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// derive every other contributor uses rather than through a parallel path, and
     /// self is still never stored in either mesh's table.
     pub(super) local_subscribers: Arc<Vec<HostedSubscriber<L>>>,
-    /// The id the next declaration of the node's own face gets in the `Local` hat's stores, which
-    /// is keyed by declaration id as a client's is. Counts from 1; only the node's own face uses
-    /// it, so it cannot meet the id a client chose.
-    pub(super) next_hosted_id: u64,
     /// The token keys this node has advertised into each mesh region, which is what a retraction
     /// withdraws. The token plane is the one that is filtered by the pin's inter-region filter,
     /// whose answer moves with things no declaration changes (which neighbours are gateways of a

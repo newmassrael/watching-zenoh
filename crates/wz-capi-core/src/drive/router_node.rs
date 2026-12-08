@@ -35,6 +35,7 @@ pub use local_face::{
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
 use wz_session_core::locality::Locality;
+use wz_session_core::wire_id::EntityId;
 
 /// What a forwarding node announces itself as, which the open plan chooses for every engine that
 /// runs one.
@@ -134,19 +135,18 @@ impl RouterState {
         self.forwarder.clone()
     }
 
-    /// Declare a liveliness token of the node on `keyexpr`: the nodes that asked are told, and so
-    /// are the subscribers of the node itself. The id answered retracts it
-    /// ([`undeclare_token`](Self::undeclare_token)).
-    pub fn declare_token(&self, keyexpr: &str) -> u64 {
-        let id = self.forwarder.host_token(keyexpr);
-        self.liveliness.own_up(id, keyexpr);
-        id
+    /// Declare a liveliness token of the node on `keyexpr` under `id`, the entity id its declarer
+    /// took: the nodes that asked are told, and so are the subscribers of the node itself. The same
+    /// id retracts it ([`undeclare_token`](Self::undeclare_token)).
+    pub fn declare_token(&self, id: EntityId, keyexpr: &str) {
+        self.forwarder.host_token(id, keyexpr);
+        self.liveliness.own_up(u64::from(id), keyexpr);
     }
 
     /// Retract the token `id` the node declared. Retracting one that is gone does nothing.
-    pub fn undeclare_token(&self, id: u64) {
+    pub fn undeclare_token(&self, id: EntityId) {
         if self.forwarder.unhost_token(id) {
-            self.liveliness.own_down(id);
+            self.liveliness.own_down(u64::from(id));
         }
     }
 

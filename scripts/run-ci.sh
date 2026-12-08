@@ -21099,7 +21099,10 @@ layer_e_ap_demo_round_trip() {
         # hosted lane that can SKIP green on a missing wz binary would make the number lie.
         # The workflow still builds the demo explicitly before this lane; that step is now a
         # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+        # With `engine-coop`, which keeps the tokio run the demo's default and adds
+        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
+        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
+        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -21341,17 +21344,29 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
-        # `coop_engine`, the token every leg that runs the demo on the cooperative engine carries in
-        # its fn name: it needs the demo built with `engine-coop`, which Layer E4c builds and this
-        # sweep's default build is not, so the leg's harness refuses the binary here.
-        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+        # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
+        # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
+        # the tokio run is deleted, and the two forms read one verdict, the same demo against the
+        # same peers. Those forms are counted: the number the sweep selects is derived by the one
+        # reader of the `--skip` list below (`layer_e_oracle_scope_gate.py --selected`), which
+        # refuses a family it selects none of, and the sweep must pass exactly that many, so a
+        # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
+        # libtest names each test it runs only when it is not quiet, so the sweep is not.
+        local coop_legs out coop_ran
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
+        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
-            --skip coop_engine) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            | tee /dev/stderr )" || return 1
+        coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
+        if [[ "$coop_ran" != "$coop_legs" ]]; then
+            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            return 1
+        fi
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
@@ -26708,25 +26723,6 @@ layer_e4i_demo_inert_flags() {
         || return 1
 }
 
-# ─── Layer E4c — the demo's legs on the cooperative engine ─────────────
-#
-# The demo's single-session run and its sessions mode stand twice until the legs
-# that run them against a peer give the same verdict with `--coop-engine` as
-# without it (docs/design/tokio-engine-exit.md, T9, demo-legs-coop). This lane
-# builds the demo with `engine-coop`, which keeps the tokio run as the default and
-# adds the flag, and runs every leg whose fn name carries the `coop_engine` token:
-# each spawns its demos with `--coop-engine` through
-# `wz_ap_demo_coop_engine_binary`, which refuses a binary built without the
-# feature by its own banner. Layer E's sweep skips the token. Self-contained
-# wz<->wz, no external runner. The count is the number of such legs; a leg added
-# moves it with the leg.
-layer_e4c_demo_coop_engine() {
-    (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
-    _runci_guarded_test E4c 1 cargo test -p wz-integration-tests --test it \
-        -- --ignored --quiet --test-threads=1 coop_engine \
-        || return 1
-}
-
 # ─── Layer E5 — router data-plane FORWARDING e2e (R311qc) ───────────
 #
 # The data-plane counterpart to Layer E3's accept-and-hold: a `wz-ap-demo
@@ -31655,7 +31651,6 @@ run_layer E2 layer_e2_facade_subset_e2e || overall=1
 run_layer E3 layer_e3_router_multi_peer || overall=1
 run_layer E4 layer_e4_router_reject || overall=1
 run_layer E4i layer_e4i_demo_inert_flags || overall=1
-run_layer E4c layer_e4c_demo_coop_engine || overall=1
 run_layer E5 layer_e5_router_forward || overall=1
 run_layer E5u layer_e5u_router_unixpipe_forward || overall=1
 run_layer E6u layer_e6u_peer_unixpipe_forward || overall=1

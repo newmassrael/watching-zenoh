@@ -38,7 +38,7 @@ fn declare(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |query, row| {
+                sink: QueryableSink::shared(move |query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     answer(&engine, query, row);
                 }),
@@ -91,6 +91,61 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
             router.seen(|s| s.answers.len()) >= 2
         });
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
+    });
+}
+
+/// A query names the queryable it is handed to by the one id the session declared it under: the
+/// id the router was told, the id the program names it by and the id its callback is handed are
+/// one, as upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
+/// `query.eid = eid;`). The queryable asked is the second, so an id counted from the first or
+/// from zero is not it. Turned red by a row its tables do not tell its id before it is written
+/// (`write_listener` in `wz_session_core::session_tables`), or a call that hands its callback
+/// another id than its row's (`LatchedRow::ask` in `engine/query.rs`).
+#[test]
+fn a_query_hands_its_callback_the_id_its_queryable_was_declared_under() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let handed: Arc<Mutex<Vec<(&'static str, u32)>>> = Arc::default();
+        let mut declared = Vec::new();
+        for (name, keyexpr) in [("first", "demo/qid/a/**"), ("second", "demo/qid/b/**")] {
+            let calls = Arc::clone(&handed);
+            let row = engine
+                .declare_entity_on_wire(
+                    keyexpr,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Queryable {
+                        history: false,
+                        complete: false,
+                        allowed_origin: Locality::Remote,
+                        sink: QueryableSink::shared(move |_query, _row, queryable| {
+                            calls.lock().unwrap().push((name, queryable));
+                        }),
+                    },
+                )
+                .expect("the engine has queryables in this build")
+                .id;
+            declared.push(engine.entity_id_of(row).expect("the queryable stands"));
+        }
+        sim.steps_until(&engine, 0, "the router to see both queryables", || {
+            router.seen(|s| s.queryables.len()) >= 2
+        });
+        assert_eq!(
+            router.seen(|s| s.queryables.clone()),
+            declared.iter().copied().map(u64::from).collect::<Vec<_>>(),
+            "the router is told each queryable under the id the program names it by"
+        );
+        router.send(Command::Query(7, "demo/qid/b/x"));
+        sim.steps_until(&engine, 0, "the query's final", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        assert_eq!(
+            *handed.lock().unwrap(),
+            vec![("second", declared[1])],
+            "the callback is handed the id of the queryable it answers for"
+        );
     });
 }
 

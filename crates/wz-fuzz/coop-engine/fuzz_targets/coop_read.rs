@@ -31,8 +31,8 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::{CoopConfig, CoopEngine};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QueryRow, QueryableSink, SessionApi, SessionDrive, SubscriberSink,
-    WireKey,
+    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionApi, SessionDrive,
+    SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -247,7 +247,9 @@ fuzz_target!(|data: &[u8]| {
             history: false,
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(|_query: &QueryRef<'_>, _row: QueryRow| {}),
+            sink: QueryableSink::shared(
+                |_query: &QueryRef<'_>, _row: QueryRow, _queryable: QblId| {},
+            ),
         },
     );
 

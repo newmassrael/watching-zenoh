@@ -177,7 +177,7 @@ where
     H::Handle: 'static,
 {
     let session = H::downgrade(engine);
-    wz_capi_port::QueryableSink::shared(move |query, row| {
+    wz_capi_port::QueryableSink::shared(move |query, row, _queryable| {
         if let Some(engine) = H::upgrade(&session) {
             let answered =
                 wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
@@ -444,6 +444,9 @@ struct Seen {
     declares: usize,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
+    /// The id of each queryable the router was declared, in the order the declarations arrived.
+    #[cfg(feature = "queryable")]
+    queryables: Vec<u64>,
     /// The kind of each key expression and subscriber declaration the router was told, in the
     /// order they arrived: what the replay's order of kinds is read by.
     declared_kinds: Vec<&'static str>,
@@ -1037,6 +1040,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
+                            }
+                            #[cfg(feature = "queryable")]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                queryable,
+                            ) => {
+                                seen.queryables.push(queryable.id);
                             }
                             #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {

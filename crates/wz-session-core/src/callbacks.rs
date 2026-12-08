@@ -12,6 +12,7 @@ use crate::declare::liveliness_sample::LivelinessSample;
 use crate::query_sink::{QueryRef, QueryRow};
 use crate::reply_sink::ReplyRef;
 use crate::sink::SampleRef;
+use crate::wire_id::EntityId;
 
 /// A subscriber's callback as a row of the session holds it. It is called through a shared borrow,
 /// from any thread and at any depth, a call from inside itself included, and is let go of by its
@@ -41,13 +42,16 @@ impl LivelinessCallback for core::convert::Infallible {
 /// query's row, by which it answers the query and keeps it, called and let go of as a
 /// [`SampleCallback`] is.
 pub trait QueryableCallback: Send + Sync {
-    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by.
-    fn ask(&self, query: &QueryRef<'_>, row: QueryRow);
+    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by, and
+    /// `queryable`, the id the session declared the queryable under, which its replies name as
+    /// upstream's dispatch hands each queryable its own (`zenoh/src/api/session.rs` @
+    /// `query.eid = eid;`).
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow, queryable: EntityId);
 }
 
 // The queryable callback of a set whose build answers no query: no row holds one, so none is made.
 impl QueryableCallback for core::convert::Infallible {
-    fn ask(&self, _query: &QueryRef<'_>, _row: QueryRow) {
+    fn ask(&self, _query: &QueryRef<'_>, _row: QueryRow, _queryable: EntityId) {
         match *self {}
     }
 }

@@ -1200,14 +1200,6 @@ cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
-id = "E4c"
-fn = "layer_e4c_demo_coop_engine"
-class = "E"
-tier = "postsubmit"
-cadence = "nightly"
-reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
-
-[[lane]]
 id = "E5"
 fn = "layer_e5_router_forward"
 class = "E"

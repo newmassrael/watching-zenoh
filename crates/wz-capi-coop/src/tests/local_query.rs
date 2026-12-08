@@ -59,7 +59,7 @@ fn declare(
                 history: false,
                 complete: false,
                 allowed_origin: origin,
-                sink: QueryableSink::shared(move |query, row| {
+                sink: QueryableSink::shared(move |query, row, _queryable| {
                     if let Some(engine) = session.upgrade() {
                         answer(&engine, query, row);
                     }

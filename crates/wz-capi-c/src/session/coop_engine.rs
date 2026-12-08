@@ -854,18 +854,20 @@ fn declare_admin_space(
         .to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
-    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-        // A session that is gone answers nothing.
-        if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-            // Taken apart from the configuration, so a write that arrives while the answer is
-            // sent waits for no reply.
-            let stated = answered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .statement();
-            let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
-        }
-    });
+    let sink = QueryableSink::shared(
+        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+            // A session that is gone answers nothing.
+            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                // Taken apart from the configuration, so a write that arrives while the answer is
+                // sent waits for no reply.
+                let stated = answered
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .statement();
+                let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
+            }
+        },
+    );
     engine
         .declare_entity_on_wire(
             &key,
@@ -915,15 +917,17 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
     for (advertised, key) in [false, true].into_iter().zip(admin.queryable_keys()) {
         let session = <EngineHold as EngineHolder>::downgrade(engine);
         let admin = admin.clone();
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            // A session that is gone answers nothing.
-            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-                let faces = engine.face_snapshots();
-                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
-                    admin.answer(&faces, query.keyexpr, advertised, out);
-                });
-            }
-        });
+        let sink = QueryableSink::shared(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                // A session that is gone answers nothing.
+                if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                    let faces = engine.face_snapshots();
+                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                        admin.answer(&faces, query.keyexpr, advertised, out);
+                    });
+                }
+            },
+        );
         let _ = engine.declare_entity_on_wire(
             &key,
             WireKey::literal(),
