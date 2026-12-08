@@ -408,7 +408,9 @@ impl PanicReport {
     }
 
     /// Append `text` as far as the room holds it, cut at a character's start; whether it was
-    /// taken whole.
+    /// taken whole. Out of line, as `number` is: a report calls each more than once, and a copy of
+    /// either in line at each call is code the image carries for a panic it is held never to raise.
+    #[inline(never)]
     fn text(&mut self, text: &str) -> bool {
         let mut take = text.len().min(self.room());
         // Ends at 0 at the latest, which is a boundary.
@@ -420,6 +422,7 @@ impl PanicReport {
 
     /// Append `value` in decimal, by its own digits rather than `core::fmt`'s integer writer,
     /// which the report would otherwise link.
+    #[inline(never)]
     fn number(&mut self, value: u32) {
         // Room for the ten digits of `u32::MAX`.
         let mut digits = [0u8; 10];
@@ -463,6 +466,8 @@ impl PanicReport {
     /// whole rather than panic inside a panic's handler. The place is taken as `bytes`' own
     /// length past the end, so the copy's length check is one the compiler sees hold, and no
     /// panic of a length mismatch, whose message formats its lengths, is linked for the report.
+    /// Out of line: every writer of the report and its close end in it.
+    #[inline(never)]
     fn put(&mut self, bytes: &[u8]) {
         let place = self
             .bytes
