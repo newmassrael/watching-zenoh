@@ -2976,6 +2976,20 @@ pub enum RoomAsk {
     Spent,
 }
 
+/// A reply written for a later send ([`SessionLinkActions::write_reply_parts`]): how many bytes it
+/// is, the QoS of its query and the class its link's statistics count it under, which the send
+/// reads as the first send would have ([`SessionLinkActions::send_written_reply`]).
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenReply {
+    /// The bytes of the network message written.
+    pub len: usize,
+    /// The QoS of the query the reply answers.
+    pub qos: crate::sample::QosLevel,
+    /// What the link's statistics count it as.
+    pub class: crate::stats::NetworkStatsClass,
+}
+
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
 /// the metadata its publisher gave it, and the Put's head its publisher's plain way wrote at its
 /// declare ([`crate::lent_push::PutHead`]), if it has one. Which form the link writes the Push
@@ -6821,6 +6835,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
         }
         refused
+    }
+
+    /// Tell the owner a message of its own was left unsent for want of room, as a send refused under
+    /// [`RoomAsk::Tries`] tells it ([`Self::take_room_refused`]): what a sender says of a message
+    /// it does not send behind others its link had no room for, so the owner waits for room and
+    /// comes back with it.
+    #[cfg(feature = "alloc")]
+    pub fn note_room_refused(&self) {
+        crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
     }
 
     /// Name the sender that makes each send of the caller's own on this session from now on, and
@@ -17192,6 +17215,79 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let keys = &mut facts.link_keys;
             keys.forget_request(request_id)
         });
+    }
+
+    /// The reply of `parts` written into `out` as the network message
+    /// [`ResponseSink::send_reply_parts`] hands the link, its key named as that send names it, for
+    /// a sender that holds a reply its link had no room for and sends it once the link has
+    /// ([`Self::send_written_reply`]): what was written, `None` where it does not fit `out` or the
+    /// session writes its replies as owned messages (it judges or rewrites them). Nothing is
+    /// dispatched, and nothing is counted as sent.
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn write_reply_parts(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Option<WrittenReply> {
+        #[cfg(feature = "alloc")]
+        if !self.reply_can_be_written_from_parts() {
+            return None;
+        }
+        let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+        #[cfg(feature = "shared-key-ids")]
+        let writer = writer.naming(self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.reply_key(parts.rid, parts.keyexpr)
+        }));
+        #[cfg(feature = "transport-stats")]
+        let class = self.stats_keys_of(
+            crate::network_message::reply_parts_stats_class(&parts),
+            || Some(parts.keyexpr),
+        );
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        writer
+            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .ok()?;
+        Some(WrittenReply {
+            len: crate::tx_buf::TxBuf::len(&buf),
+            qos: parts.qos,
+            class,
+        })
+    }
+
+    /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
+    /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
+    /// the caller asks for room ([`Self::set_room_ask`]).
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
+        let qos = written.qos;
+        let size = crate::transport_tx::size_hint(|| bytes.len());
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            sce_forge_runtime::codec::SceSink::write_bytes(sink, bytes)
+        };
+        let _ = self
+            .dispatch_network_message_at(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::reply(
+                    qos,
+                    true,
+                    size,
+                    written.class,
+                    as_encoder(&write),
+                )
+                .on(self.reply_conduit(qos.priority(), true)),
+            )
+            .map(|_| ());
+        #[cfg(feature = "transport-batching")]
+        if qos.is_express() {
+            self.flush_express(qos.priority());
+        }
     }
 
     /// R121j-5c-e2e — encode + dispatch an already-constructed
