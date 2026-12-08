@@ -33,12 +33,12 @@ z_result_t rc = zext_config_apply_file(z_config_loan_mut(&config), "C:\\deploy\\
 끝나야 하고(zenoh 가 읽는 YAML 파일은 여기서 거부됩니다), 바이트 순서 표시 하나로 시작해도 되며, 크기는 최대
 `ZEXT_CONFIG_FILE_MOST_BYTES`(1 MiB)입니다. UTF-8 이 아니거나 그런 파일을 가리키지 않는 경로는
 `Z_EINVAL` 을, 읽을 수 없는 파일은 `ZEXT_ERR_SYSTEM_GENERIC` 을, 더 큰 파일은
-`ZEXT_ERR_CONFIG_INVALID_VALUE` 를 돌려주며, 그 밖에는 파일 문이 그 텍스트에 대해 텍스트 문이 돌려줄 값을
+`ZEXT_ERR_CONFIG_INVALID_VALUE` 를 돌려주며, 그 밖에는 `zext_config_apply_file` 이 그 텍스트에 대해 `zext_config_apply_document` 가 돌려줄 값을
 돌려줍니다.
 
 ## zenoh 의 멤버
 
-문서의 zenoh 멤버는 문을 부를 때 `zp_config_insert` 가 쓰는 것처럼 zenoh-pico 의 키에 쓰이므로, 키는 두 문 중
+문서의 zenoh 멤버는 확장 함수를 부를 때 `zp_config_insert` 가 쓰는 것처럼 zenoh-pico 의 키에 쓰이므로, 키는 두 함수 중
 마지막에 쓴 값을 가집니다. 프로그램이 덮어쓸 것은 문서 다음에 insert 하십시오.
 
 | 문서 멤버 | 키 |
@@ -77,7 +77,7 @@ zenoh 가 모드별로 다르게 둘 수 있는 값(`{ router: ..., peer: ..., c
 - `version`: 문서 형식의 버전 `1`. 다른 값을 밝히는 문서는 거부됩니다.
 - `transport`: 세션의 링크가 무엇 위에서 열리는지. `"system"`(아무것도 밝히지 않았을 때처럼 시스템 소켓)
   또는 `"application"`(프로그램이 config 에 건넨 전송, `zext_config_set_transport`). 문서가
-  `"application"` 을 밝혔는데 전송을 건네받지 못한 config 는 `z_open` 이 거부하며, 그 문이 없는
+  `"application"` 을 밝혔는데 전송을 건네받지 못한 config 는 `z_open` 이 거부하며, 그 확장 함수가 없는
   라이브러리는 문서를 거부합니다.
 
 ### fixed-keys 노드
@@ -98,14 +98,14 @@ z_result_t rc = zext_config_apply_document(z_config_loan_mut(&config),
 문서의 것), 문서의 `policies`, 그리고 각 `zext_config_set_policy` 문장입니다. 문서를 건네받지 않은 config
 는 이 빌드의 기본값으로 엽니다.
 
-## 문이 거부하는 것
+## 확장 함수가 거부하는 것
 
-문은 문서를 건네받을 때 open 이 합칠 방식 그대로 검사하며, 다음에 대해 `ZEXT_ERR_CONFIG_INVALID_VALUE`(-89)를
+확장 함수는 문서를 건네받을 때 open 이 합칠 방식 그대로 검사하며, 다음에 대해 `ZEXT_ERR_CONFIG_INVALID_VALUE`(-89)를
 돌려주고 config 는 이전 상태로 둡니다: JSON5 객체가 아닌 텍스트; 객체가 아니거나, 위에 든 것 밖의 멤버를
 이름으로 대거나, 하나를 두 번 대는 `zext` 멤버; 이 빌드에 없는 프로필·정책·값·한도; 이 빌드의 영역이 빼 둔
 정책 값; 빌드만 정하는 정책이나 한도; 세션이 아니라 런타임의 한도; 정수도 `"unbounded"` 도 아닌 한도 값;
 `key-ids` 의 거부된 부분; zenoh 구성에 없는 이름이나 두 번 밝힌 멤버; `mode` `router`; 세션 모드에 대한
 둘 이상의 로케이터; `null` 이 아닌 `id` 나 `namespace`; `auto` 가 아닌 스카우팅 인터페이스. config 의 키에
 들어갈 자리가 없는 값은 `ZEXT_ERR_CONFIG_FAILED_INSERT`(-95)를 돌려주며 config 는 역시 그대로입니다. NULL
-config 나 텍스트는 `ZEXT_ERR_NULL` 을 돌려줍니다. 코드가 답의 전부이며 문은 이유를 말하지 않습니다.
+config 나 텍스트는 `ZEXT_ERR_NULL` 을 돌려줍니다. 코드가 답의 전부이며 확장 함수는 이유를 말하지 않습니다.
 `examples\profiles.c` 는 거부되는 문서 넷을 넘기고 각각이 config 를 그대로 두는지 검사합니다.
