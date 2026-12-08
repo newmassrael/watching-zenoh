@@ -6,8 +6,8 @@
 //! made with and the origin each subscriber admits; and a write filter or a matching listener that
 //! counts the session's own entities counts them. With the policy off, as upstream's, the session
 //! delivers nothing to them and counts none of them. The tests that listen on a key are a build's
-//! with `key-matching-listener`: one without it refuses such a listener as not built
-//! (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
+//! with `key-matching-listener`: one without it refuses such a listener, the capability absent
+//! from the build (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
