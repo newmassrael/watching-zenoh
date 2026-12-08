@@ -112,8 +112,10 @@ mod tests {
     #[test]
     fn a_span_holds_as_many_whole_chunks_as_fit_and_none_lays_no_table() {
         assert_eq!(CHUNK_BYTES % ALIGN, 0);
-        assert!(CHUNK_BYTES >= SAMPLE_HEAD_BYTES + 16);
-        assert!(CHUNK_BYTES < SAMPLE_HEAD_BYTES + 16 + ALIGN);
+        const {
+            assert!(CHUNK_BYTES >= SAMPLE_HEAD_BYTES + 16);
+            assert!(CHUNK_BYTES < SAMPLE_HEAD_BYTES + 16 + ALIGN);
+        }
         #[cfg(not(feature = "transport-shm"))]
         assert_eq!((CHUNK_BYTES, class_of(1712).count), (96, 17));
         #[cfg(feature = "transport-shm")]

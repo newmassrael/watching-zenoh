@@ -217,7 +217,7 @@ impl<'a> Incoming<'a> {
             encoding: reply.encoding,
             attachment: reply
                 .attachment
-                .or_else(|| reply.attachment_shared.map(|bytes| RunRef::Flat(&**bytes))),
+                .or_else(|| reply.attachment_shared.map(|bytes| RunRef::Flat(bytes))),
             source_info: reply.source_info,
             timestamp: reply
                 .timestamp
