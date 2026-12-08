@@ -12211,6 +12211,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                     == {k: v for k, v in env_of_lines(resolved_build(decl, "pico", release_kconf)[1]).items()
                         if k.startswith("WZ_LIMIT_")})(
                        env_of_lines(linked_build_env(decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
+            # The mode as Layer C1nh runs it prints what the function gives: a mode the count of modes
+            # left out answered with the usage text and failed the lane.
+            linked_run = subprocess.run(
+                [sys.executable, __file__, "--resolve-linked-env", "pico", "wz-runtime-coop", "app-link",
+                 str(release)], capture_output=True, text=True, check=False)
+            expect("the linked environment's mode prints what its function gives",
+                   (linked_run.returncode, linked_run.stdout)
+                   == (0, "".join(f"{line}\n" for line in linked_build_env(
+                       decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
                    "stands in for an original is refused",
                    linked_session_core("wz-capi-pico-ext", []) == set() and stands_in)
@@ -12518,45 +12527,31 @@ def usage() -> int:
     return 2
 
 
+#: The modes of a run, each a flag of its own; exactly one is given. `--engine` is no mode: it
+#: names the engine of a pico build for the modes that read one.
+MODE_FLAGS = (
+    "--check", "--selftest", "--write", "--emit", "--features", "--check-presets",
+    "--check-equivalence", "--resolve-build", "--resolve-features", "--env", "--drop-in-features",
+    "--default-on-engine", "--original-features", "--original-env", "--resolve-env",
+    "--resolve-linked-env", "--resolve-conformance-statement", "--original-conformance-statement",
+    "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
+    "--bench-cargo-args", "--bench-config-h", "--pico-config-h",
+)
+
+
 def main() -> int:
     # Each mode is a flag of its own and its operands are words, so that a run given one mode
     # reaches that mode's branch of the one chain below alone, and is keyed by what it reads.
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("--check", action="store_true")
-    ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--write", action="store_true")
-    ap.add_argument("--emit", action="store_true")
-    ap.add_argument("--features", action="store_true")
+    # The modes are declared and counted from one table, so a mode the parser takes is one the
+    # count of modes reads: a flag declared and left out of the count read as no mode at all.
+    for flag in MODE_FLAGS:
+        ap.add_argument(flag, action="store_true")
     ap.add_argument("--engine", action="store_true")
-    ap.add_argument("--check-presets", action="store_true")
-    ap.add_argument("--check-equivalence", action="store_true")
-    ap.add_argument("--resolve-build", action="store_true")
-    ap.add_argument("--resolve-features", action="store_true")
-    ap.add_argument("--env", action="store_true")
-    ap.add_argument("--drop-in-features", action="store_true")
-    ap.add_argument("--default-on-engine", action="store_true")
-    ap.add_argument("--original-features", action="store_true")
-    ap.add_argument("--original-env", action="store_true")
-    ap.add_argument("--resolve-env", action="store_true")
-    ap.add_argument("--resolve-linked-env", action="store_true")
-    ap.add_argument("--resolve-conformance-statement", action="store_true")
-    ap.add_argument("--original-conformance-statement", action="store_true")
-    ap.add_argument("--conformance-statement", action="store_true")
-    ap.add_argument("--bench-engine", action="store_true")
-    ap.add_argument("--print-preset-features", action="store_true")
-    ap.add_argument("--build-cargo-args", action="store_true")
-    ap.add_argument("--bench-cargo-args", action="store_true")
-    ap.add_argument("--bench-config-h", action="store_true")
-    ap.add_argument("--pico-config-h", action="store_true")
     ap.add_argument("words", nargs="*")
     args = ap.parse_intermixed_args()
     w = args.words
-    modes = (args.check, args.selftest, args.write, args.emit, args.features, args.check_presets,
-             args.check_equivalence, args.resolve_build, args.resolve_features, args.env,
-             args.drop_in_features, args.default_on_engine, args.original_features, args.original_env, args.resolve_env,
-             args.resolve_conformance_statement, args.original_conformance_statement,
-             args.conformance_statement, args.bench_engine, args.print_preset_features,
-             args.build_cargo_args, args.bench_cargo_args, args.bench_config_h, args.pico_config_h)
+    modes = [getattr(args, flag[2:].replace("-", "_")) for flag in MODE_FLAGS]
     # `--engine` names the engine of a pico build and is no mode of its own.
     if sum(modes) != 1 or (args.engine and not (args.features or args.conformance_statement
                                                 or args.pico_config_h)):

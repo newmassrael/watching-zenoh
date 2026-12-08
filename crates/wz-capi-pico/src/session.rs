@@ -1014,8 +1014,9 @@ pub(crate) type EngineHold = wz_capi_coop::EngineHold<Engine>;
 
 /// The cooperative engine is reached through its row of the process's table, which its session's
 /// close vacates: a handle kept past the close reaches nothing. Only a queryable's query keeps one
-/// there (`advanced` and `admin-space` bring `queryable`).
-#[cfg(feature = "queryable")]
+/// there (`advanced` and `admin-space` bring `queryable`), and a link value its texts' unused
+/// words (`link-accessors`).
+#[cfg(any(feature = "queryable", feature = "link-accessors"))]
 pub(crate) type EngineHandle = wz_capi_coop::EngineHandle<Engine>;
 
 /// The engine behind a session handle as the session holds it, for the length of one call: a door

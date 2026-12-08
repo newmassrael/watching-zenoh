@@ -586,6 +586,28 @@ zext/transport.h is: a program sees the type on every arm, and the doors that ta
 behind the guard.
 '''
 
+[[revision]]
+revision = 39
+major = 1
+records = ["link-accessors", "release-doors-in-ext-profiles"]
+summary = '''
+The link accessors zenoh-pico leaves as stubs answer the link's facts (the link-accessors
+capability): z_link_interfaces the NICs the link's stack named as it came up, asked back of the
+session while that link stands and the null array once it went; z_link_group a member's group;
+z_link_reliability a unicast link's reliability. No door and no layout changes: off, each answers
+as zenoh-pico's stub does.
+
+The library built from the profiles host-peer-ext, host-peer-ext-admin and host-peer-ext-admin-st
+carries three more doors of the pico ABI, and the one the third brings: config-e2e (end-to-end
+protection a config's document states, zext_sample_get_e2e_verdict and
+zext_session_get_stream_supervisor), log-sink (the library's log handed to a sink the program sets,
+zext_log_set_callback and zext_log_set_level), session-groups (one session in several groups,
+zext_config_group and zext_group_options_default) and multicast-beside-unicast. Their capability
+macros ZEXT_FEATURE_CONFIG_E2E, ZEXT_FEATURE_LOG_SINK, ZEXT_FEATURE_SESSION_GROUPS and
+ZEXT_FEATURE_MULTICAST_BESIDE_UNICAST are 1 where they were 0, and the doors under them are declared.
+No signature, type or layout of the library changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1252,3 +1274,8 @@ since = 36
 id = 120
 name = "tls-empty-roots-refused"
 since = 36
+
+[[capability]]
+id = 121
+name = "link-accessors"
+since = 39

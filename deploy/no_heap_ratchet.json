@@ -63,6 +63,11 @@
       "locked": true,
       "debt": null
     },
+    "behaviours-link-tls": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "behaviours-put": {
       "allocs_per_round": 0,
       "locked": true,
@@ -188,6 +193,11 @@
       "locked": true,
       "debt": null
     },
+    "group-send-held": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "idle": {
       "allocs_per_round": 0,
       "locked": true,
@@ -253,6 +263,11 @@
       "locked": true,
       "debt": null
     },
+    "link-tls-held": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "link-udp": {
       "allocs_per_round": 0,
       "locked": true,
@@ -274,6 +289,11 @@
       "debt": null
     },
     "locality-check": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "log-sink": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -414,6 +434,11 @@
       "debt": null
     },
     "segment-sender": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "session-groups": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -764,6 +789,11 @@
         "locality-check"
       ]
     },
+    "log-sink": {
+      "families": [
+        "log-sink"
+      ]
+    },
     "matching-links": {
       "families": [
         "matching-links"
@@ -787,6 +817,11 @@
     },
     "multicast-locator-keys": {
       "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
+    },
+    "multicast-send-hold": {
+      "families": [
+        "group-send-held"
+      ]
     },
     "multicast-transport": {
       "families": [
@@ -910,6 +945,11 @@
         "segment-sender"
       ]
     },
+    "session-groups": {
+      "families": [
+        "session-groups"
+      ]
+    },
     "session-memory": {
       "families": [
         "session-memory"
@@ -942,7 +982,9 @@
     },
     "tls-mbedtls": {
       "families": [
-        "link-tls"
+        "link-tls",
+        "behaviours-link-tls",
+        "link-tls-held"
       ]
     },
     "token-state": {

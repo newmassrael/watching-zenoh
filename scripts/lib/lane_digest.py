@@ -14,6 +14,9 @@
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
+    digests(root, rev, *, env_reader=None, tables=None) -> list[tuple[str, str]]
+        each unit of G(rev) and its digest, in G's order: with `lanes`, what `wz-plan parity`
+        compares with the Rust port's.
     record(root, rev, lane_id, *, env_reader=None, decls_from=None) -> dict
         what the digest hashes, so an auditor recomputes it from the record alone with
         `digest_of(record)`: {"schema", "lane", "opaque", "spec", "env", "inputs"}.
@@ -53,6 +56,7 @@
 
     python3 scripts/lib/lane_digest.py --lanes   [--rev R]                JSON lines of lanes()
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R]
+    python3 scripts/lib/lane_digest.py --digests    [--rev R]             `<id> <digest>` a unit a line
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
                                        why the unit moves or not: its key's parts that differ,
@@ -94,8 +98,10 @@ to HEAD and are anything `git rev-parse` reads.
 * **inputs** -- M(L, t): (path, mode, blob) of every tracked file in inputs(L, t), (path, commit)
   of every submodule gitlink in it, and the lock entries of the packages it builds.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
-  cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or a
-  script's argv list of constants) and of its declared `packages` and `legs`; every tracked file
+  cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or the
+  words of a script's argv list that say what it builds, `_cargo_argv`), of every member of every
+  workspace and every submodule for an argv list whose words leave that open (`_every_package`),
+  and of its declared `packages` and `legs`; every tracked file
   and directory its executed lines name; its declared `decl` globs; what the port of each gate
   its executed lines run through `scripts/wz-verify.sh` declares a run of the gate reads
   (`gate_reads`); and, when it reads the package graph without building (`cargo metadata`,
@@ -142,7 +148,8 @@ whole, the script read by a command), or a directory or a glob the lane reads ho
 
 What a python script reads is read from its code. When a shell line runs it with options it spells,
 and the script parses its command line once with argparse, the body of an `if args.<flag>:` whose
-`store_true` option no such line passes is left out (`call_modes`, `py_options`, `_py_reached`):
+`store_true` option no such line passes is left out (`call_modes`, `py_options`, `_py_reached`),
+each place a line runs it read as a run of its own (`python_runs_refs`):
 every lane's `run_layer` runs `lane_decline_read.py --read`, and only Layer C0 runs its `--audit`,
 which reads the whole dispatch script. A call site that may pass more than its words show (a variable
 where an option could stand, the script named outside a command), a script spawned by another, or
@@ -185,10 +192,12 @@ taken from another tree's declaration unless a comparison asks for it.
 
 ## Opaque lanes (RFC 0001 5.4)
 
-A lane is opaque when its inputs cannot be read off its commands: a cargo call whose package set is
-computed (`-p "$pkg"`) or depends on a directory the reader cannot see, a script that spawns a
-cargo build itself, or a lane that runs another lane (`run-ci.sh --layer`); unless its entry
-declares the `packages` or `legs` it builds. A `-p "$x"` whose `x` is the variable of a `for`
+A lane is opaque when its inputs cannot be read off its commands: a cargo call of its shell text
+whose package set is computed (`-p "$pkg"`) or depends on a directory the reader cannot see, or a
+lane that runs another lane (`run-ci.sh --layer`); unless its entry declares the `packages` or
+`legs` it builds. A script that spawns cargo from an argv list is not: what any cargo call can
+build is bounded by the tree, every package of its workspaces and every submodule, and an argv list
+whose words do not say what it builds is read as building all of that (`_every_package`). A `-p "$x"` whose `x` is the variable of a `for`
 over literal words names those words, and so does one whose `x` the text binds only to literal
 words (`x=wz-a`); a word of a script's argv list that is a name its module binds once to a
 string (`PACKAGE = "wz-a"`) is that string. A cargo call that reads the package graph and
@@ -772,7 +781,8 @@ class PyRefs(NamedTuple):
     #: (a path-like string of its code, whether the line it is on starts a program)
     found: list[tuple[str, bool]]
     #: each argv list that starts with "cargo": (its subcommand, "?" when that is no constant;
-    #: every word after "cargo" when each is a constant, else None)
+    #: the words after "cargo" that say what it builds, or None when a computed word may say it,
+    #: `_cargo_argv`)
     cargo: list[tuple[str, tuple[str, ...] | None]]
     #: an argv list naming run-ci.sh and --layer
     runs_lane: bool
@@ -803,31 +813,61 @@ def _word(e: ast.expr, consts: dict[str, str]) -> str | None:
     return None
 
 
+#: Options of a cargo call whose value says how the call builds and not what: a computed value of
+#: one leaves the packages the call's other words name.
+_CARGO_HOW = frozenset({"--features", "-F", "--target", "--target-dir", "--profile", "--message-format", "--color",
+                        "-j", "--jobs", "--bin", "--example", "--test", "--bench"})
+
+
+def _leading(e: ast.expr) -> str | None:
+    """The literal text an f-string starts with, or None for anything else."""
+    if isinstance(e, ast.JoinedStr) and e.values and isinstance(e.values[0], ast.Constant):
+        return str(e.values[0].value)
+    return None
+
+
 def _cargo_argv(elts: list[ast.expr],
                 consts: dict[str, str] | None = None) -> tuple[str, tuple[str, ...] | None] | None:
-    """(the subcommand, the words after "cargo" when all are constants) of a list whose first
-    string literal is "cargo", or None for any other list; the list is an argv only where its value
-    can reach a call (`_Flow`). A word after it is a constant
-    when it is a string literal or a name of `consts`. The subcommand is "?" when the word that
-    holds it is not a constant; a toolchain word (`"+stable"`, `f"+{channel}"`) before it is
-    skipped, as cargo skips it."""
+    """(the subcommand, the words after "cargo" that say what the call builds, or None when a
+    computed word may say it) of a list whose first string literal is "cargo", or None for any
+    other list; the list is an argv only where its value can reach a call (`_Flow`). A word is a
+    constant when it is a string literal or a name of `consts`. A computed word is left out where
+    what cargo builds does not depend on it: a toolchain before the subcommand (`f"+{channel}"`,
+    skipped as cargo skips it), the value of an option of `_CARGO_HOW` (left out with its option),
+    such an option and its value in one word (`f"--features={x}"`), or a word after `--`, which
+    the program built is given. Anywhere else it may be any option, a package or a manifest among
+    them, and so may anything before "cargo". The subcommand is "?" when the word that holds it is
+    not a constant."""
     first = next((i for i, e in enumerate(elts) if isinstance(e, ast.Constant) and isinstance(e.value, str)), None)
     if first is None or elts[first].value != "cargo":
         return None
-    rest = [_word(e, consts or {}) for e in elts[first + 1:]]
-    words = tuple(w for w in rest if w is not None)
-    constant = first == 0 and len(words) == len(rest)
+    tail = elts[first + 1:]
+    rest = [_word(e, consts or {}) for e in tail]
     sub = "?"
-    for e, w in zip(elts[first + 1:], rest):
+    for e, w in zip(tail, rest):
         if w is not None:
             if w.startswith("+"):
                 continue
             sub = w
-        elif (isinstance(e, ast.JoinedStr) and e.values and isinstance(e.values[0], ast.Constant)
-                and str(e.values[0].value).startswith("+")):
+        elif (_leading(e) or "").startswith("+"):
             continue
         break
-    return sub, (words if constant else None)
+    words: list[str] = []
+    told = first == 0
+    for i, (e, w) in enumerate(zip(tail, rest)):
+        leading = _leading(e) or ""
+        if w is not None:
+            words.append(w)
+        elif ("--" in words or leading.split("=", 1)[0] in _CARGO_HOW and "=" in leading
+              or leading.startswith("+") and all(word.startswith("+") for word in words)):
+            continue
+        elif (not isinstance(e, ast.Starred) and i and rest[i - 1] in _CARGO_HOW and words
+              and words[-1] == rest[i - 1]):
+            words.pop()
+        else:
+            told = False
+            break
+    return sub, (tuple(words) if told else None)
 
 
 #: The nodes that open a scope of names: a name a node binds is of the nearest one around it.
@@ -974,6 +1014,111 @@ class _Flow:
                 out.extend(stored)
             return out
         return None
+
+
+#: The functions of `tempfile` that make a directory for the code and give its path: the value a
+#: `with` binds of the first, and what the second returns. The third positional argument of each,
+#: or a `dir` keyword, places the directory, perhaps in the tree.
+_TEMP_WITH = "TemporaryDirectory"
+_TEMP_CALL = "mkdtemp"
+
+
+class _TempPaths:
+    """Which expressions of a module are paths under a directory the code makes for itself with
+    `tempfile` (`_TEMP_WITH`, `_TEMP_CALL`, given no place for it): what a `with` of the first
+    binds, what the second returns, a name every binding of which in its scope (`_Flow.resolve`)
+    is one of these, a class of `pathlib` or `str` called on one alone, and one `/` a string that
+    does not leave it (no leading "/", no ".." segment). A string joined onto such a path names a
+    file of that directory and nothing of the tree, as a selftest's fixture does (`tree /
+    "crates"`). A module that can bind a name by a computed name (`_dynamic`) has none, and so
+    has a module that binds `tempfile`, `pathlib`, a name it imports of them or `str` again."""
+
+    def __init__(self, parsed: _PyText) -> None:
+        self.parents = parsed.parents
+        bindings: dict[str, int] = {}
+        self.dynamic = False
+        for node in parsed.nodes:
+            self.dynamic = self.dynamic or _dynamic(node)
+            for name in _bound_names(node):
+                bindings[name] = bindings.get(name, 0) + 1
+        #: each name an import binds once to one of the two modules, or to a name of one
+        self.modules: dict[str, str] = {}
+        self.imported: dict[str, tuple[str, str]] = {}
+        for node in parsed.nodes:
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name in ("tempfile", "pathlib") and bindings.get(a.asname or a.name) == 1:
+                        self.modules[a.asname or a.name] = a.name
+            elif isinstance(node, ast.ImportFrom) and node.module in ("tempfile", "pathlib") and not node.level:
+                for a in node.names:
+                    if bindings.get(a.asname or a.name) == 1:
+                        self.imported[a.asname or a.name] = (node.module, a.name)
+        self.str_free = "str" not in bindings
+        self.flow = _Flow(parsed.nodes, parsed.parents)
+        #: every binding of each name, by the scope that holds it
+        self.binds: dict[tuple[int, str], list[ast.AST]] = {}
+        for node in parsed.nodes:
+            if node is not parsed.module:
+                for name in _bound_names(node):
+                    self.binds.setdefault((id(self.flow.resolve(node, name)), name), []).append(node)
+        self._names: dict[tuple[int, str], bool] = {}
+
+    def _of(self, f: ast.expr, module: str, names: frozenset[str] | set[str]) -> bool:
+        """Whether `f` is a function of `names` of `module`, read off it or imported from it."""
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return self.modules.get(f.value.id) == module and f.attr in names
+        if isinstance(f, ast.Name):
+            got = self.imported.get(f.id)
+            return got is not None and got[0] == module and got[1] in names
+        return False
+
+    def _made(self, e: ast.expr, function: str) -> bool:
+        """Whether `e` calls `function` of `tempfile` with no place for the directory."""
+        return (isinstance(e, ast.Call) and self._of(e.func, "tempfile", {function}) and len(e.args) < 3
+                and not any(isinstance(a, ast.Starred) for a in e.args)
+                and all(k.arg is not None and k.arg != "dir" for k in e.keywords))
+
+    def path(self, e: ast.expr) -> bool:
+        """Whether `e` is a path under a directory the code made (the class's rule)."""
+        if self.dynamic:
+            return False
+        if isinstance(e, ast.Name):
+            return isinstance(e.ctx, ast.Load) and self._name(e)
+        if isinstance(e, ast.Call):
+            if self._made(e, _TEMP_CALL):
+                return True
+            wraps = (self._of(e.func, "pathlib", _PATH_CLASSES)
+                     or (isinstance(e.func, ast.Name) and e.func.id == "str" and self.str_free))
+            return (wraps and len(e.args) == 1 and not e.keywords and not isinstance(e.args[0], ast.Starred)
+                    and self.path(e.args[0]))
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Div):
+            r = e.right
+            return (isinstance(r, ast.Constant) and isinstance(r.value, str) and not r.value.startswith("/")
+                    and ".." not in r.value.split("/") and self.path(e.left))
+        return False
+
+    def _name(self, e: ast.Name) -> bool:
+        key = (id(self.flow.resolve(e, e.id)), e.id)
+        if key not in self._names:
+            # A name bound through itself is none while it is read: the answer can only narrow.
+            self._names[key] = False
+            binds = self.binds.get(key, [])
+            self._names[key] = bool(binds) and all(self._binds(b) for b in binds)
+        return self._names[key]
+
+    def _binds(self, node: ast.AST) -> bool:
+        """Whether a binding of a name binds it to such a path: a `with`'s target, or the one
+        target of an assignment of one."""
+        if not isinstance(node, ast.Name):
+            return False
+        p = self.parents.get(id(node))
+        if isinstance(p, ast.withitem):
+            return p.optional_vars is node and self._made(p.context_expr, _TEMP_WITH)
+        if isinstance(p, ast.Assign):
+            return len(p.targets) == 1 and p.targets[0] is node and self.path(p.value)
+        if isinstance(p, ast.AnnAssign):
+            return bool(p.simple) and p.target is node and p.value is not None and self.path(p.value)
+        return False
 
 
 #: Calls that reach a top-level definition by a name no code spells.
@@ -1446,6 +1591,28 @@ def python_refs(text: str, given: frozenset[str] | None = None,
                       _refs_doc, _refs_of)
 
 
+def python_runs_refs(text: str, runs: frozenset[frozenset[str]] | None,
+                     used: frozenset[str] | None = None) -> PyRefs | None:
+    """What the runs `runs` of a python text name together (`call_modes`), each read alone by
+    `python_refs`: the whole text when `runs` is None or none, and the module imported when
+    `used` is given. Lists keep each item once, in the order the runs give them first."""
+    if used is not None or not runs:
+        return python_refs(text, None, used)
+    got = [python_refs(text, run) for run in sorted(runs, key=sorted)]
+    if len(got) == 1 or any(refs is None for refs in got):
+        return got[0] if len(got) == 1 else None
+    uses: dict[str, frozenset[str] | None] = {}
+    for refs in got:
+        for mod, names in refs.uses.items():
+            before = uses.get(mod, frozenset())
+            uses[mod] = None if names is None or before is None else before | names
+    return PyRefs(list(dict.fromkeys(m for refs in got for m in refs.imports)),
+                  list(dict.fromkeys(f for refs in got for f in refs.found)),
+                  list(dict.fromkeys(c for refs in got for c in refs.cargo)),
+                  any(refs.runs_lane for refs in got), uses,
+                  tuple(dict.fromkeys(e for refs in got for e in refs.environ)))
+
+
 def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[str] | None) -> PyRefs | None:
     parsed = _py_text(text)
     if parsed is None:
@@ -1477,6 +1644,14 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             uses[mod] = None
         else:
             before.update(names)
+
+    temps: _TempPaths | None = None
+
+    def under_temp(e: ast.AST) -> bool:
+        # A path joined onto a directory the code made for itself names nothing of the tree.
+        nonlocal temps
+        temps = temps or _TempPaths(parsed)
+        return isinstance(e, ast.expr) and temps.path(e)
 
     nodes = parsed.nodes if reached is None else reached
     for node in nodes:
@@ -1515,9 +1690,13 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
                 use(first.value.split(".")[0], None)
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in consumed:
             segs = _div_segments(node, consumed)
-            if segs:
+            if segs and not under_temp(node):
                 found.append(("/".join(segs), runs(node)))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in bare:
+            joined = parsed.parents.get(id(node))
+            if (isinstance(joined, ast.BinOp) and isinstance(joined.op, ast.Div) and joined.right is node
+                    and under_temp(joined)):
+                continue
             for m in _PATH.finditer(node.value):
                 if not _escaped(node.value, m.start(), shell=False):
                     found.append((m.group(0), runs(node)))
@@ -1546,8 +1725,10 @@ _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const
 #: What sets an option, or calls a function, by a way no call site and no name shows.
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-_UNREAD_MODES = ("sys.argv", "set_defaults", "fromfile_prefix_chars", "Namespace(", "__dict__", "setattr(",
+_UNREAD_MODES = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "__dict__", "setattr(",
                  "vars(", "globals()", "sys.modules", "eval(", "exec(")
+#: A word of `_UNREAD_MODES` as a name of its own: not the end of a longer one (`warn_reexec(`).
+_UNREAD_MODE = re.compile("|".join(rf"(?<!\w){re.escape(word)}" for word in _UNREAD_MODES))
 
 
 class PyOptions(NamedTuple):
@@ -1574,7 +1755,7 @@ def py_options(text: str) -> PyOptions | None:
     call a function by a name no code spells (`_UNREAD_MODES`, an argument list given to
     `parse_args` other than a seam's `_argv_seams` reads, an action of its own). Kept by the text
     (`TEXTS_STORE`)."""
-    if any(word in text for word in _UNREAD_MODES):
+    if _UNREAD_MODE.search(text):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
                       lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued)},
@@ -1689,7 +1870,8 @@ def _read_py_options(text: str) -> PyOptions | None:
     valued: set[str] = set()
     others: set[str] = set()
     consts = parsed.consts
-    if _argv_seams(parsed.module) is None:
+    tests = _argv_tests(parsed.module)
+    if _argv_seams(parsed.module) is None or tests is None:
         return None
     for node in parsed.nodes:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
@@ -1718,23 +1900,93 @@ def _read_py_options(text: str) -> PyOptions | None:
         if word not in _NO_VALUE and (nargs is None or (isinstance(nargs, ast.Constant) and nargs.value == 1)):
             valued.update(n for n in names if n.startswith("-"))
     flags = {o: d for o, d in flags.items() if d not in others}
+    # A word a test of the whole command line holds is an option of its own, unless argparse has it.
+    for words in tests.values():
+        for w in words:
+            if w.startswith("-") and w not in valued:
+                flags.setdefault(w, w)
     return PyOptions(flags, frozenset(valued)) if flags else None
+
+
+def _plain_sys(module: ast.Module) -> bool:
+    """Whether the name `sys` is the module `sys`: imported once as itself at the top, bound nowhere
+    else, and nothing imported of it (`from sys import argv` reads the command line by another name)."""
+    bindings: dict[str, int] = {}
+    for node in ast.walk(module):
+        for name in _bound_names(node):
+            bindings[name] = bindings.get(name, 0) + 1
+        if isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
+            return False
+    return bindings.get("sys") == 1 and any(
+        isinstance(s, ast.Import) and any(a.name == "sys" and a.asname is None for a in s.names) for s in module.body)
+
+
+def _ends_test(module: ast.Module):
+    """A test of whether a statement surely ends the block it is in: a `return`, a `raise`, a
+    `continue`, a `break`, or a call of `exit` of the module `sys` (`_plain_sys`) as a statement."""
+    sys_bound = _plain_sys(module)
+
+    def test(stmt: ast.AST) -> bool:
+        if isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+            return True
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        return (sys_bound and isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "exit" and isinstance(call.func.value, ast.Name) and call.func.value.id == "sys")
+
+    return test
+
+
+def _argv_tests(module: ast.Module) -> dict[int, tuple[str, ...]] | None:
+    """The tests a script makes of its whole command line, `sys.argv[1:] == [<word>, ...]` (`sys`
+    the module, `_plain_sys`), by their ids: the words. None when it reads `sys.argv` any other way:
+    then no call site's words decide what it runs."""
+    tests: dict[int, tuple[str, ...]] = {}
+    seen: set[int] = set()
+    for node in ast.walk(module):
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)):
+            continue
+        left, right = node.left, node.comparators[0]
+        if not (isinstance(left, ast.Subscript) and isinstance(left.slice, ast.Slice)
+                and isinstance(left.slice.lower, ast.Constant) and type(left.slice.lower.value) is int
+                and left.slice.lower.value == 1
+                and left.slice.upper is None and left.slice.step is None
+                and isinstance(left.value, ast.Attribute) and left.value.attr == "argv"
+                and isinstance(left.value.value, ast.Name) and left.value.value.id == "sys"):
+            continue
+        if not (isinstance(right, ast.List)
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in right.elts)):
+            continue
+        seen.add(id(left.value))
+        tests[id(node)] = tuple(e.value for e in right.elts)
+    argv = [n for n in ast.walk(module) if isinstance(n, ast.Attribute) and n.attr == "argv"
+            and isinstance(n.value, ast.Name) and n.value.id == "sys"]
+    if any(id(n) not in seen for n in argv) or (argv and not _plain_sys(module)):
+        return None
+    return tests
 
 
 def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> list[ast.AST] | None:
     """The nodes a run of the script reaches when its command line holds the `store_true` options
     whose dests are `given` and no other, parents before their children: its module-level
-    statements, what loading it evaluates of its definitions (decorators, defaults, base classes),
-    and the body of every top-level function or class a reached node names; never the body of an
-    `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args` binds, the dest no
-    code assigns). A string equal to an option, outside `add_argument` (the script running itself
+    statements, what loading it evaluates of its definitions (decorators, defaults, base classes,
+    a class's own statements), and the body of every top-level function or class a reached node
+    names or a decorator other than a wrapper of `_WRAPPERS` decorates (the decorator may keep it).
+    Never the body of an `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args`
+    binds, the dest no code assigns), nor of a test of the whole command line (`_argv_tests`) that
+    holds an option not given; no statement of a block after one that surely ends it
+    (`_ends_test`), or after an `if <args>.<dest>:` whose dest is given, in a run alone, whose body
+    surely ends it. A string equal to an option, outside `add_argument` (the script running itself
     with that flag), gives its dest too; a module constant's string does where its name is read,
     not where it is bound; a call that hands a parse a list made elsewhere (`_argv_seams`) gives
-    every dest where it is reached. None when no such body is left out."""
+    every dest where it is reached. None, the whole text, when a reached node can reach a
+    definition by a computed name (`_dynamic`)."""
     dests = set(opts.flags.values())
     parsed: set[str] = set()
     declared: set[int] = set()
     handed = _argv_seams(module) or frozenset()
+    # A test of the whole command line (`_argv_tests`): its words are spelled to be compared, not
+    # passed to a run of the script.
+    whole = _argv_tests(module) or {}
     for node in ast.walk(module):
         if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
                 and node.value.func.attr in _PARSES):
@@ -1746,7 +1998,11 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             dests.discard(node.attr)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
             declared.update(id(a) for a in node.args)
+        elif id(node) in whole:
+            declared.update(id(e) for e in node.comparators[0].elts)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    ends = _ends_test(module)
+    wrapper = _wrapper_test(module)
     consts = _module_constants(module)
     # A constant's string is bound once at the top and spelled where its name is read: in
     # `add_argument` it declares an option, anywhere else it may run the script with it.
@@ -1762,23 +2018,57 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     # an option it is given holds, so the `else` of a test of it is not reached.
     alone = True
     while True:
+
+        def given_if(s: ast.AST) -> bool:
+            test = s.test if isinstance(s, ast.If) else None
+            return (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name) and test.value.id in parsed
+                    and test.attr in dests and test.attr in given)
+
+        def block(stmts: list) -> list:
+            # A run goes no further in a block than a statement that surely ends it, or an `if` of
+            # an option it is given, alone, whose body surely ends it (`if args.selftest: return`).
+            for i, s in enumerate(stmts):
+                if ends(s) or (alone and given_if(s) and ends(s.body[-1])):
+                    return stmts[: i + 1]
+            return stmts
+
+        def children(node: ast.AST) -> list[ast.AST]:
+            got: list[ast.AST] = []
+            for _, value in ast.iter_fields(node):
+                if isinstance(value, list):
+                    items = [v for v in value if isinstance(v, ast.AST)]
+                    got.extend(block(items) if items and all(isinstance(v, ast.stmt) for v in items) else items)
+                elif isinstance(value, ast.AST):
+                    got.append(value)
+            return got
+
+        def enter(d: ast.stmt) -> None:
+            named.add(d.name)
+            if isinstance(d, ast.ClassDef):
+                roots.extend(s for s in d.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)))
+            else:
+                roots.extend(block(d.body))
+
         roots: list[ast.AST] = []
-        for stmt in module.body:
+        named: set[str] = set()
+        for stmt in block(module.body):
             if isinstance(stmt, ast.ClassDef):
                 roots.extend([*stmt.decorator_list, *stmt.bases, *(k.value for k in stmt.keywords)])
+                own = [s for s in stmt.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                roots.extend(block(own))
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 roots.extend([*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d)])
+                if not all(wrapper(d) for d in stmt.decorator_list) and stmt.name not in named:
+                    enter(stmt)
             elif id(stmt) in deferred:
                 if isinstance(stmt, ast.AnnAssign):
                     roots.append(stmt.annotation)
             else:
                 roots.append(stmt)
         out: list[ast.AST] = []
-        named: set[str] = set()
         valued: set[str] = set()
         dynamic = False
         more: set[str] = set()
-        left_out = False
         while roots:
             node = roots.pop()
             out.append(node)
@@ -1791,8 +2081,13 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             if (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name) and test.value.id in parsed
                     and test.attr in dests and test.attr not in on):
                 roots.append(test)
-                roots.extend(node.orelse)
-                left_out = True
+                roots.extend(block(node.orelse))
+                continue
+            if (test is not None and id(test) in whole
+                    and any(w in opts.flags and opts.flags[w] not in on for w in whole[id(test)])):
+                # The command line is not these words when one of them is an option it lacks.
+                roots.append(test)
+                roots.extend(block(node.orelse))
                 continue
             if id(node) in handed:
                 # The run parses a list made elsewhere: any option may hold from here on.
@@ -1800,30 +2095,25 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             if (alone and isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)
                     and test.value.id in parsed and test.attr in dests and test.attr in given):
                 roots.append(test)
-                roots.extend(node.body)
-                left_out = left_out or bool(node.orelse)
+                roots.extend(block(node.body))
                 continue
             if isinstance(node, ast.Name) and node.id in defs and node.id not in named:
-                named.add(node.id)
-                roots.extend(defs[node.id].body)
+                enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
                 more.update(d for o, d in opts.flags.items() if o == consts[node.id])
             elif (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared
                   and id(node) not in bound):
                 more.update(d for o, d in opts.flags.items() if o == node.value)
-            roots.extend(ast.iter_child_nodes(node))
-        if dynamic and deferred:
-            deferred = set()
-            values = {}
-            continue
-        left_out = left_out or bool(deferred) and any(name not in valued for name in values)
+            roots.extend(children(node))
+        if dynamic:
+            return None
         if alone and more:
             alone = False
             on |= more
             continue
         if more <= on:
-            return out if left_out else None
+            return out
         on |= more
 
 
@@ -1865,17 +2155,18 @@ def _site_words(rest: str) -> list[str]:
     return words
 
 
-def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] | None:
-    """The dests of the `store_true` options of the python script `path` that the lines of a shell
-    text running it pass. None, every mode, when the script's options cannot be read (`opts` None),
+def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozenset[str]] | None:
+    """The runs of the python script `path` that the lines of a shell text make: for each place a
+    line runs it, the dests of the `store_true` options it passes there. Each run is read alone
+    (`python_runs_refs`): one run's options do not hold in another's. None, every mode, when the
+    script's options cannot be read (`opts` None),
     when no line runs it, or when a line may pass more than its words show: a word the shell computes
     where an option could stand, a cluster of short options, the script named anywhere but after its
     interpreter or at the start of a command (an assignment, a loop's list)."""
     if opts is None:
         return None
     site = re.compile(rf"(?<![\w.-]){re.escape(posixpath.basename(path))}(?![\w.-])")
-    given: set[str] = set()
-    found = False
+    runs: set[frozenset[str]] = set()
     for line in executed(text).splitlines():
         for m in site.finditer(line):
             # Back over the rest of the word the name ends (`"$ROOT/scripts/lib/x.py"`).
@@ -1887,7 +2178,7 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
                 before.pop()
             if not (before and _INTERPRETER.fullmatch(before[-1])) and not _COMMAND_START.search(line[:k]):
                 return None
-            found = True
+            given: set[str] = set()
             # The words after the one the name ends (its closing quote, if any, is part of it).
             words = _site_words(re.sub(r"^[^\s;|&)<>]*", "", line[m.end():]))
             i = 0
@@ -1914,7 +2205,8 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[str] |
                 given |= hit
                 if takes and not hit and not eq:
                     i += 1
-    return frozenset(given) if found else None
+            runs.add(frozenset(given))
+    return frozenset(runs) if runs else None
 
 
 #: `names_in` of a tree that is a commit, by the tree, its directory set and the arguments.
@@ -1925,24 +2217,24 @@ _NAMED_TREES: dict[str, tuple[str, tuple[str, ...]]] = {}
 
 
 def names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-             given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
+             runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file (see
     `_names_in`), once per paths and gitlinks of trees that are commits: `_names_in` reads
     no file's content, and the lanes of a tree, or of a base and a change to its sources, read
     the same texts."""
     commit = getattr(tree, "commit", None)
     if commit is None:
-        return _names_in(text, base, tree, dirs, kind, given, used)
+        return _names_in(text, base, tree, dirs, kind, runs, used)
     if commit not in _NAMED_TREES:
         _NAMED_TREES[commit] = (lane_graph.shape(tree), tuple(sorted(tree.gitlinks())))
-    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, given, used)
+    key = (_NAMED_TREES[commit], id(dirs), text, base, kind, runs, used)
     if key not in _NAMED:
-        _NAMED[key] = _names_in(text, base, tree, dirs, kind, given, used)
+        _NAMED[key] = _names_in(text, base, tree, dirs, kind, runs, used)
     return _NAMED[key]
 
 
 def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind: str,
-              given: frozenset[str] | None = None, used: frozenset[str] | None = None) -> Named:
+              runs: frozenset[frozenset[str]] | None = None, used: frozenset[str] | None = None) -> Named:
     """What a text names, relative to the root or to `base`, the directory of its file.
 
     `kind` "shell": every script it names runs (`bash x.sh`, `source x.sh`, `python3 x.py`) and every
@@ -1950,8 +2242,9 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     code uses, and a script named on a line that starts a program runs; every other path in a
     string of its code is read (one in a docstring or a comment is not). "code": what it imports
     as a "python" text imports, and nothing it reads -- the planner, whose part in a unit is already
-    the unit and the hosted env the spec holds. `given` narrows a "python" or "code" text to the
-    code its call sites' options reach, `used` to the code importing it reaches (`python_refs`).
+    the unit and the hosted env the spec holds. `runs` narrows a "python" or "code" text to the
+    code the runs its call sites make reach (`call_modes`), `used` to the code importing it
+    reaches (`python_runs_refs`).
     A name that follows a backslash in a string is no path (`_escaped`)."""
     scripts: set[str] = set()
     files: set[str] = set()
@@ -1986,7 +2279,7 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
             if not _escaped(body, m.start(1), shell=True):
                 take(m.group(1), True)
         return Named(scripts, files, found_dirs, links, imported)
-    refs = python_refs(text, given, used)
+    refs = python_runs_refs(text, runs, used)
     if refs is None:
         # Not python this reader can parse: read it as a shell text reads, which runs more.
         return names_in(text, base, tree, dirs, "shell")
@@ -2458,6 +2751,15 @@ def _resolve_call(ctx: Ctx, call: Call) -> tuple[list[tuple[str, str]], list[str
     name = lane_graph.package_name(ctx.tree.text(f"{cwd}/Cargo.toml") or "")
     pairs = [(root, k) for k in ws.find(name)] if name else []
     return (pairs, [], "") if pairs else ([], [], f"cargo {call.sub} in {cwd}, which is no package of {root}")
+
+
+def _every_package(ctx: Ctx) -> tuple[list[tuple[str, str]], list[str]]:
+    """What a cargo call whose words do not say what it builds can build, run from any directory:
+    every member of every workspace with a lock, whose closures hold what else of the tree a
+    package reaches, and every submodule, where a manifest a computed word names may be. ((the
+    workspace, package key) pairs, the submodule gitlinks)."""
+    pairs = [(root, key) for root in sorted(ctx.spaces) for key in ctx.spaces[root].members]
+    return pairs, sorted(ctx.tree.gitlinks())
 
 
 _ANALYSIS: dict[tuple[str, str, bytes, str | None], Analysis] = {}
@@ -3067,10 +3369,10 @@ class _Reach:
         self.gates: dict[str, str | None] = {}
         #: each gate run read, by the gate and whether it runs the selftest alone
         self.gate_runs: set[tuple[str, bool]] = set()
-        # The modes each script has been read in; a call site that adds one reads it again. Keyed
+        # The runs each script has been read in; a call site that adds one reads it again. Keyed
         # by the path and whether it is read as the planner's code, which names no input: a module
         # the planner and a lane's script both import is read for each.
-        self.modes_read: dict[tuple[str, bool], frozenset[str] | None] = {}
+        self.modes_read: dict[tuple[str, bool], frozenset[frozenset[str]] | None] = {}
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
@@ -3106,9 +3408,9 @@ def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: 
 
 
 #: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
-#: `names_in`, its path, the options its call sites pass or None for every mode, the names its
+#: `names_in`, its path, the runs its call sites make (`call_modes`) or None for every mode, the names its
 #: importers use when it is imported and not run, the text whose reading queued this one or "").
-_Reading = tuple[str, str, str, str, "frozenset[str] | None", "frozenset[str] | None", str]
+_Reading = tuple[str, str, str, str, "frozenset[frozenset[str]] | None", "frozenset[str] | None", str]
 
 
 def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
@@ -3121,11 +3423,10 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
         reading = (where, parent)
         body = executed(text)
         if kind == "python":
-            refs = python_refs(text, modes, used)
+            refs = python_runs_refs(text, modes, used)
             if refs is None:
                 r.unresolved.append(f"{where} does not parse as python, so what it spawns is unknown")
             else:
-                spawned: set[str] = set()
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
                         r.reads_graph = True
@@ -3133,21 +3434,21 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     elif sub in CARGO_ASKS:
                         continue
                     else:
-                        # A list of constants is the shell call it spells; its cwd is unknown.
+                        # The words of a list that say what it builds are the shell call they spell,
+                        # in a directory this reader does not see; a call they leave open builds
+                        # what any call of cargo in the tree can (`_every_package`).
                         plain = sub != "?" and words is not None and all(_PLAIN_WORD.fullmatch(w) for w in words)
                         calls = cargo_calls("cargo " + " ".join(words or ())) if plain else []
-                        if not calls:
-                            spawned.add(sub)
-                        for call in calls:
-                            got, call_links, why = _resolve_call(ctx, call)
-                            for root, key in got:
-                                r.builds.setdefault(root, set()).add(key)
-                            for link in call_links:
-                                r.links[link] = gitlinks[link]
-                            if why:
-                                spawned.add(sub)
-                if spawned:
-                    r.unresolved.append(f"{where} spawns cargo {', '.join(sorted(spawned))} from an argv list")
+                        resolved = [_resolve_call(ctx, call) for call in calls]
+                        if calls and not any(why for _, _, why in resolved):
+                            pairs = [pair for got, _, _ in resolved for pair in got]
+                            built_links = [link for _, call_links, _ in resolved for link in call_links]
+                        else:
+                            pairs, built_links = _every_package(ctx)
+                        for root, key in pairs:
+                            r.builds.setdefault(root, set()).add(key)
+                        for link in built_links:
+                            r.links[link] = gitlinks[link]
             if refs is not None and refs.runs_lane:
                 r.unresolved.append(f"{where} runs another lane of run-ci.sh")
             if refs is not None:
@@ -3543,6 +3844,12 @@ def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     """D(L, t): read back from `DIGEST_STORE` where this machine's report keys it (`_Digests`),
     else made from the record. `keep_stores` keeps those made."""
     return _digests(root, env_reader or machine_reader).of(rev, lane_id, decls_from)
+
+
+def digests(root: Path, rev: str, *, env_reader: EnvReader | None = None,
+            tables: dict | None = None) -> list[tuple[str, str]]:
+    """Each unit of G(rev) and its D(L, t), in G's order."""
+    return [(u["id"], digest(root, rev, u["id"], env_reader=env_reader)) for u in lanes(root, rev, tables=tables)]
 
 
 #: The digests of each checkout and reader this process asked for (`digest`).
@@ -4668,10 +4975,24 @@ def selftest() -> int:
                [(u["id"], u["class"], u["unit"]["name"]) for u in got]
                == [("C", "D", "C"), ("G", "D", "G"), ("O", "D", "O"), ("W", "E", "W"), ("B", "D", "B"),
                    ("P", "D", "P"), ("R", "D", "R"), ("A", "D", "A")], got)
-        # Red if a python argv list of constants, or one that reads the graph, is called opaque, or
-        # one whose package is computed is not, or if the computed build of a module G's script
-        # imports and never calls makes G opaque (`_lib_reached`).
-        expect("only the lanes whose packages are computed are opaque", [u["id"] for u in got if u["opaque"]] == ["O", "P"], got)
+        # Red if a python argv list, of constants or not, or one that reads the graph, is called
+        # opaque, or a shell call whose package is computed is not, or if the computed build of a
+        # module G's script imports and never calls makes G opaque (`_lib_reached`).
+        expect("only the lane whose shell call's packages are computed is opaque",
+               [u["id"] for u in got if u["opaque"]] == ["O"], got)
+        ctx0 = context(root, first)
+        computed_p = analyse(ctx0, "P")
+        # Red if an argv list whose package is computed builds less than every package of every
+        # workspace and every submodule: a change of a package it may build would keep its verdict.
+        expect("an argv list whose package is computed builds every package and submodule of the tree",
+               {k[len("build:"):]: set(v) for k, v in computed_p.why.items() if k.startswith("build:")}
+               == {space: set(ws.members) for space, ws in ctx0.spaces.items()}
+               and set(ctx0.tree.gitlinks()) <= set(computed_p.links), computed_p.why)
+        listed = digests(root, first, env_reader=reader, tables=tables)
+        # Red if `digests` leaves a unit out, orders it apart from G(t), or gives it another digest
+        # than `digest`: the parity of the Rust port would compare other digests than the plan's.
+        expect("digests gives each unit of G(t) its digest, in G's order",
+               listed == [(u["id"], d(first, u["id"])) for u in got] and len(set(v for _, v in listed)) > 1, listed)
         # Red if `_resolve_call` stops normalising the crates/-relative manifest it tries.
         ctx = context(root, first)
         pairs, _links, why = _resolve_call(ctx, Call("test", (), "../tool/Cargo.toml", False, None, ""))
@@ -4762,7 +5083,7 @@ def selftest() -> int:
         def movers(pair: tuple[str, str]) -> list[str]:
             return sorted(lane for lane in every if moved(pair, lane))
 
-        # O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+        # O is opaque and A reads the whole file (below): an edit of run-ci.sh moves both.
         shared_text = (runci_text.replace("_fixture_helper() {", "_fixture_shared() {\n    echo shared\n}\n_fixture_helper() {")
                        .replace("    _fixture_helper\n", "    _fixture_helper\n    _fixture_shared\n")
                        .replace("layer_b_build() {\n", "layer_b_build() {\n    _fixture_shared\n"))
@@ -4770,14 +5091,14 @@ def selftest() -> int:
         shared = step({RUNCI: shared_text.replace("echo shared", "echo shared2")})
         # Red if `function_closure` stops following a call, or follows one no lane makes.
         expect("a helper two lanes call moves exactly those two of the lanes that run definitions",
-               shared_text.count("_fixture_shared") == 3 and movers(shared) == ["A", "B", "C", "O", "P"], movers(shared))
+               shared_text.count("_fixture_shared") == 3 and movers(shared) == ["A", "B", "C", "O"], movers(shared))
         own_text = shared_text.replace("echo shared", "echo shared2").replace(
             "    (cd crates && cargo test --workspace)", '    echo "log_${FIXTURE_N:-0}s"\n    (cd crates && cargo test --workspace)')
         own = step({RUNCI: own_text})
         # Red if a lane's key holds another lane's function, or an expansion glued to a word that
         # starts no function's name is read as a computed call.
         expect("a lane's own function moves that lane alone of the lanes that run definitions",
-               own_text != shared_text and movers(own) == ["A", "O", "P", "W"]
+               own_text != shared_text and movers(own) == ["A", "O", "W"]
                and record(root, own[1], "W", env_reader=reader)["spec"]["runci"]["unit"] == "definitions", movers(own))
         for construct, says in (('"_fixture_${FIXTURE_KIND:-shared}"', "(_fixture_"), ('eval "$FIXTURE_CMD"', "(eval)"),
                                 ("declare -F", "(declare -F)"), ("compgen -A function", "(compgen)")):
@@ -4911,7 +5232,7 @@ def selftest() -> int:
         text = explain(root, outside[0], outside[1], "C", env_reader=reader)
         expect("explain says when a lane is not selected", text.startswith("C: not selected"), text)
         sel = select(root, data[0], data[1], env_reader=reader, tables=tables)
-        expect("select is digest inequality", sel == ["G", "O", "P"], sel)
+        expect("select is digest inequality", sel == ["G", "O"], sel)
 
         # A base with no declaration at all, and a head that adds it and moves one source.
         bare = step({lane_decl.DECL_PATH: None})
@@ -4938,13 +5259,13 @@ def selftest() -> int:
         respec = step({lane_decl.DECL_PATH: _DECL_FIXTURE.replace(
             'class = "D"\ndecl = ["docs/notes/**"]', 'class = "E"\nreason = "r"\ndecl = ["docs/notes/**"]')})
         sel = select(root, respec[0], respec[1], env_reader=reader, tables=tables)
-        expect("a lane whose entry differs between the base and the head is selected", sel == ["G", "O", "P"], sel)
+        expect("a lane whose entry differs between the base and the head is selected", sel == ["G", "O"], sel)
         no_r = _DECL_FIXTURE.replace('\n[[lane]]\nid = "R"\nfn = "layer_r_graph"\nclass = "D"\n', "")
         partial = step({lane_decl.DECL_PATH: no_r})
         whole = step({lane_decl.DECL_PATH: _DECL_FIXTURE})
         sel = select(root, whole[0], whole[1], env_reader=reader, tables=tables)
         expect("a lane the base's declaration has no entry for is read with the head's",
-               no_r != _DECL_FIXTURE and partial[1] == whole[0] and sel == ["O", "P"], sel)
+               no_r != _DECL_FIXTURE and partial[1] == whole[0] and sel == ["O"], sel)
         undeclared = step({RUNCI: _RUNCI_FIXTURE + "run_layer X layer_c_app || overall=1\n",
                            WORKFLOWS[0]: _CI_FIXTURE + "      - run: bash scripts/run-ci.sh --layer X\n"})
         try:
@@ -5016,6 +5337,30 @@ def selftest() -> int:
     expect("an argv list says its cargo subcommand, and its words when all are constants",
            refs is not None and set(refs.cargo) == {("metadata", ("metadata", "--no-deps")), ("rustdoc", None), ("?", ())},
            refs and refs.cargo)
+    how = python_refs('import subprocess\nsubprocess.run(["cargo", "build", "-p", "core", "--features", feats])\n'
+                      'subprocess.run(["cargo", "test", "-p", "app", f"--target={t}", "--", *rest])\n'
+                      'subprocess.run(["cargo", "build", *selection, "--features", feats])\n')
+    # Red if a computed word that says only how a call builds (an option's value, a word after
+    # `--`) hides the package its constants name, or one that may be any option does not.
+    expect("an argv list's computed words that say how it builds leave the package its constants name",
+           how is not None and how.cargo == [("build", ("build", "-p", "core")), ("test", ("test", "-p", "app", "--")),
+                                             ("build", None)], how and how.cargo)
+    # Red if two call sites' runs are read as one run, if a run reaches the code after a statement
+    # that surely ends its block, or a branch of a test of the whole command line whose words it is
+    # not given; if a path joined onto a directory the code made with tempfile names a path of the
+    # tree; or if a case that may run anything is narrowed. The table is the one the Rust port's test reads, so the two readers give one answer.
+    reach = json.loads((_SELF.parent / "lane_digest_run_reach.json").read_text(encoding="utf-8"))
+    for case in reach["cases"]:
+        if "sites" in case:
+            runs = call_modes(case["sites"], "scripts/lib/x.py", py_options(case["text"]))
+            refs = python_runs_refs(case["text"], runs)
+        else:
+            refs = python_refs(case["text"], None if case["given"] is None else frozenset(case["given"]))
+        got_reads = None if refs is None else sorted({f for f, _ in refs.found})
+        got_options = py_options(case["text"]) is not None
+        expect(case["case"], (got_options, got_reads) == (case["options"], case["reads"]), (got_options, got_reads))
+    expect("the reach table holds a case of each answer",
+           {c["options"] for c in reach["cases"]} == {True, False} and len(reach["cases"]) >= 10, len(reach["cases"]))
     rows = python_refs('import subprocess\n\n\ndef roles(home):\n    found = (("checkout", "/c"), ("cargo", home))\n'
                        '    for role, path in found:\n        print(role, path)\n    return [r for r, _ in found]\n\n\n'
                        'if ["cargo", "build"] == argv():\n    pass\n')
@@ -5195,9 +5540,13 @@ def selftest() -> int:
            opts is not None and opts.flags == {"--read": "read", "--audit": "audit"} and opts.valued == {"--lane"}, opts)
     where = "scripts/lib/reader.py"
     # Red if a call site's words stop deciding the modes, or a site that may pass more is narrowed.
-    for site, want in (('python3 scripts/lib/reader.py --read --lane "$1"\n', frozenset({"read"})),
-                       ('out="$(python3 -I "$ROOT/scripts/lib/reader.py" --aud 2>&1)"\n', frozenset({"audit"})),
-                       ('scripts/lib/reader.py --lane x\n', frozenset()),
+    # Red if two call sites' options are read as one run's: each site is a run of its own.
+    for site, want in (('python3 scripts/lib/reader.py --read --lane "$1"\n', frozenset({frozenset({"read"})})),
+                       ('out="$(python3 -I "$ROOT/scripts/lib/reader.py" --aud 2>&1)"\n',
+                        frozenset({frozenset({"audit"})})),
+                       ('scripts/lib/reader.py --lane x\n', frozenset({frozenset()})),
+                       ('python3 scripts/lib/reader.py\npython3 scripts/lib/reader.py --read --audit\n',
+                        frozenset({frozenset(), frozenset({"read", "audit"})})),
                        ('python3 scripts/lib/reader.py "$@"\n', None),
                        ('s=scripts/lib/reader.py\npython3 "$s" --audit\n', None),
                        ('python3 scripts/lib/reader.py -ra\n', None),
@@ -6096,6 +6445,7 @@ def main() -> int:
     group.add_argument("--check", action="store_true")
     group.add_argument("--lanes", action="store_true")
     group.add_argument("--digest", metavar="ID")
+    group.add_argument("--digests", action="store_true")
     group.add_argument("--record", metavar="ID")
     group.add_argument("--explain", metavar="ID")
     group.add_argument("--select", action="store_true")
@@ -6104,7 +6454,8 @@ def main() -> int:
                     help="plan the change A..B applied to --rev; with --explain, explain the unit there")
     args = ap.parse_args()
     if args.plan_for_diff and not args.explain and any(
-            (args.selftest, args.check, args.lanes, args.digest, args.record, args.select, args.plan_for_paths)):
+            (args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.select,
+             args.plan_for_paths)):
         ap.error("--plan-for-diff goes alone or with --explain")
     if args.selftest:
         return selftest()
@@ -6113,10 +6464,10 @@ def main() -> int:
             return check(args.root)
         finally:
             print(report(), file=sys.stderr)
-    if not any((args.selftest, args.check, args.lanes, args.digest, args.record, args.explain, args.select,
-                args.plan_for_paths, args.plan_for_diff)):
-        ap.error("say what to do: --selftest, --check, --lanes, --digest, --record, --explain, --select, "
-                 "--plan-for-paths or --plan-for-diff")
+    if not any((args.selftest, args.check, args.lanes, args.digest, args.digests, args.record, args.explain,
+                args.select, args.plan_for_paths, args.plan_for_diff)):
+        ap.error("say what to do: --selftest, --check, --lanes, --digest, --digests, --record, --explain, "
+                 "--select, --plan-for-paths or --plan-for-diff")
     if (args.explain and not args.plan_for_diff or args.select) and not args.base:
         ap.error("--explain and --select compare two trees: give --base (or --plan-for-diff with --explain)")
     if args.source and not args.plan_for_paths:
@@ -6127,6 +6478,9 @@ def main() -> int:
                 print(json.dumps(u, sort_keys=True, separators=(",", ":")))
         elif args.digest:
             print(digest(args.root, args.rev, args.digest))
+        elif args.digests:
+            for lane_id, value in digests(args.root, args.rev):
+                print(lane_id, value)
         elif args.record:
             print(json.dumps(record(args.root, args.rev, args.record), sort_keys=True, indent=1))
         elif args.explain and args.plan_for_diff:
