@@ -3307,6 +3307,12 @@
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 segment-sender" = ""
 
+# `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
+# past it refused whole; the module's tests read the quota form, and the default leg the form
+# without it.
+"wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
+"wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
+
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
@@ -5415,6 +5421,14 @@
 "wz-session-core:pool_gauge:::b9f8ec49" = "wz-session-core|hook|pool_gauge::|"
 "wz-session-core:pool_gauge:::b9f8ec49 pool-monitor" = ""
 
+# The rows of the process's limits a capability's machines alone read: the sender slots of a
+# receiving judge, a keyer's fields and instances, and a serializer's quota, each a row only
+# with its feature.
+"wz-session-core:process_limits:::62ba7371" = "wz-session-core|hook|process_limits::|"
+"wz-session-core:process_limits:::62ba7371 e2e-sender-demux" = ""
+"wz-session-core:process_limits:::62ba7371 instance-key" = ""
+"wz-session-core:process_limits:::62ba7371 serialize-quota" = ""
+
 # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
 # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
@@ -5486,6 +5500,12 @@
 "wz-session-core:sealed_command:::fb23acb7 secure-channel" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
+
+# `serialize-quota` over the format's storage and the codec: a value past the quota refused
+# whole and counted.
+"wz-session-core:serde_:1940528c" = "wz-session-core|hook|serde_|"
+"wz-session-core:serde_:1940528c ext-pubsub-serde-codec" = ""
+"wz-session-core:serde_:1940528c serialize-quota" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it|"
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
