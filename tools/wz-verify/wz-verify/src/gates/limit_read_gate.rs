@@ -1263,7 +1263,7 @@ mod tests {
         let cli = super::GATE.cli();
         assert_eq!(
             cli.help_at(prog(super::GATE), 78),
-            "usage: wz-verify limit_read_gate [-h] [--check] [--selftest]\n                                 [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
+            "usage: wz-verify limit_read_gate [-h] [--check] [--selftest] [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
         );
         let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         let args = cli
@@ -1279,7 +1279,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (explicit.code, explicit.stderr.as_str()),
-            (2, "usage: wz-verify limit_read_gate [-h] [--check] [--selftest]\n                                 [--list [LIMIT]]\nwz-verify limit_read_gate: error: argument --check: ignored explicit argument '1'\n")
+            (2, "usage: wz-verify limit_read_gate [-h] [--check] [--selftest] [--list [LIMIT]]\nwz-verify limit_read_gate: error: argument --check: ignored explicit argument '1'\n")
         );
     }
 }

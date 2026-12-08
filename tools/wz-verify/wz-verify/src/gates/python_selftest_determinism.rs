@@ -62,6 +62,7 @@ pub const READS: Reads = Reads {
     outside: &[
         "python3, the selftests it runs and the kill that ends a stalled one",
         "the clock",
+        "the location of the tree",
     ],
 };
 
