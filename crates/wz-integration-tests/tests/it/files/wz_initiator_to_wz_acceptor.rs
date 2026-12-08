@@ -53,8 +53,9 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, spawn_listen_acceptor, wait_for_substring,
-    wz_ap_demo_binary, ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    spawn_listen_acceptor, wait_for_substring, wz_ap_demo_binary, ChildGuard, DemoRun,
+    PortReservation, COOP_RUN, TOKIO_RUN,
 };
 
 /// The engine the demos of a run stand on, and the words a reconnecting initiator states its
@@ -106,6 +107,7 @@ fn wz_initiator_round_trip_on_the_coop_engine() {
 
 fn round_trip(engine: &Engine) {
     let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -264,6 +266,7 @@ fn wz_reconnect_initiator_round_trip_on_the_coop_engine() {
 
 fn reconnect_round_trip(engine: &Engine) {
     let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -524,6 +527,7 @@ fn wz_reconnect_initiator_resumes_against_respawned_acceptor_on_the_coop_engine(
 
 fn resumes_against_respawned_acceptor(engine: &Engine) {
     let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
