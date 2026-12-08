@@ -4,17 +4,24 @@
 //! `config-key-fixture`: a key moved into the honoured surface changes fixtures in another crate,
 //! behind `#[ignore]`, and the sites that must move with it are read here, statically.
 //!
-//! The port of `scripts/lib/config_key_fixture_gate.py`, whose docstring states the defect and
-//! the five sites: the drop-in fixture names every honoured key, the defaults leg classes every
-//! honoured key, the census fixture fills no denominator-shifting subtree, a wire claim is made
-//! on a lane whose build keeps the key's sink, and every honoured key has a row in the effect
-//! witness table, the unproven count held to its budget. The key sets are read by
-//! [`deepenable_audit`], run-ci.sh's helper calls by [`retarget_test_refs::expand`] and its
-//! builds by [`feature_closure::cargo_builds`].
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! config_key_fixture_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The key sets are read by
+//! [`deepenable_audit`], run-ci.sh's helper calls by [`retarget_test_refs::expand`] and its builds
+//! by [`feature_closure::cargo_builds`].
+//!
+//! # The rule
+//!
+//! A key moved into the honoured configuration surface changes fixtures in another crate, behind
+//! `#[ignore]`, so the sites that must move with it are read here, statically: the drop-in fixture
+//! names every honoured key, the defaults leg classes every honoured key, the census fixture fills
+//! no denominator-shifting subtree, a wire claim is made on a lane whose build keeps the key's
+//! sink, and every honoured key has a row in the effect witness table, the unproven count held to
+//! its budget.
 //!
 //! The script has no selftest: its fixtures are the named tests below.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's, where the script walks the disk (`rglob`): an ignored file
 //!    under `crates/` is read there and not here.
@@ -1223,6 +1230,10 @@ impl Gate for ConfigKeyFixtureGate {
         "scripts/lib/config_key_fixture_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1253,6 +1264,12 @@ impl Gate for ConfigKeyFixtureGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "config_key_fixture_gate");
+    }
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

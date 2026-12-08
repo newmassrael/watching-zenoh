@@ -239,7 +239,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `claude_md_upstream_pin_gate` |  |  |  | MD |  | .rs text | wired |
 | `close_reason_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `completeness_gate` | via atom_test_graph, gate_reason_claims | yes | via wz_config, atom_test_graph, ... | TOML (via), JSON, MD (via) | via depth_axis_census, upstream_citation_anchor_gate, ... | .rs text, git (via), cargo (via), YAML (via), ELF tools (via) | wired |
-| `config_key_fixture_gate` | yes | yes |  | JSON (via) |  | .rs text, cargo (via) | not |
+| `config_key_fixture_gate` | yes | yes |  | JSON (via) |  | .rs text, cargo (via) | wired |
 | `cookie_carrier_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `coop_critical_section_gate` | yes |  | yes | JSON (via) |  | .rs text, cargo (via) | wired |
 | `count_guard_lint` | yes | yes |  |  |  | .rs text, cargo (via) | not |
@@ -293,7 +293,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `guarded_count_lattice_gate` |  | yes |  |  |  | cargo | not |
 | `home_path_range_gate` |  |  |  |  | yes | git | wired |
 | `hook_default_region_gate` |  | yes |  |  |  |  | not |
-| `hook_gate_boundary_gate` |  |  |  |  | yes |  | not |
+| `hook_gate_boundary_gate` |  |  |  |  | yes |  | wired |
 | `hook_graded_surface_gate` |  |  | yes |  | yes |  | wired |
 | `hook_script_reference_gate` |  |  |  |  |  | git | wired |
 | `host_lock_gate` | yes |  | via cargo_workspaces, doc_feature_sets | JSON (via) |  | .rs text, cargo | not |
@@ -417,7 +417,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `token_plane_parity_gate` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `totality_debt_gate` | yes |  |  | MD |  | .rs text | wired |
 | `transport_stats_surface_gate` |  |  |  |  |  | .rs text | wired |
-| `tree_citation_gate` |  |  |  | MD | yes | .rs text, git | not |
+| `tree_citation_gate` |  |  |  | MD | yes | .rs text, git | wired |
 | `unguarded_test_filter_lint` |  | yes |  |  |  | cargo | wired |
 | `unhonoured_kind_evidence_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `unsequenced_probe_lint` |  |  |  |  |  | .rs text | wired |

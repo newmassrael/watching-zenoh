@@ -3354,8 +3354,8 @@ layer_c0_test_discipline() {
     # a refusal outside a gate is a gate nobody named — and then the surface,
     # in a vocabulary that is NOT the commit hook's: `pre-commit`'s four values
     # cannot cover a gate that reads no file (gate 0p reads the clone's config).
-    _runci_leg hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --selftest
-    _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- python3 scripts/lib/hook_gate_boundary_gate.py --check
+    _runci_leg hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --selftest
+    _runci_leg hook_gate_boundary_gate --after hook_gate_boundary_gate.selftest -- bash scripts/wz-verify.sh hook_gate_boundary_gate --check
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
@@ -4050,7 +4050,7 @@ layer_c0_test_discipline() {
     # literal, and comparing them costs ~1s with nothing built. It ran in
     # `.githooks/pre-push` too until the owner decision of 2026-12-05 left every
     # check but the publication, pin and SSOT gates to hosted CI; this lane is it.
-    _runci_leg config_key_fixture_gate -- python3 scripts/lib/config_key_fixture_gate.py
+    _runci_leg config_key_fixture_gate -- bash scripts/wz-verify.sh config_key_fixture_gate
     # R2546 — the ATTACHMENT CAPACITY WITNESS gate, closing the last clause of
     # the `attachment-bytes` atom. `sce:max-size="32"` on the ext-zbuf body is
     # the heap-free profile's capacity and is ADVISORY under `alloc`; that is
@@ -4194,8 +4194,8 @@ layer_c0_test_discipline() {
     # script comment resolves; append-round.sh runs the --prose half on a
     # round's ledger prose, and round_prose_shape refuses a hard-wrapped
     # bullet file there (item 182).
-    _runci_leg tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --selftest
-    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- python3 scripts/lib/tree_citation_gate.py --check
+    _runci_leg tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --selftest
+    _runci_leg tree_citation_gate --after tree_citation_gate.selftest -- bash scripts/wz-verify.sh tree_citation_gate --check
     _runci_leg round_prose_shape.selftest -- bash scripts/wz-verify.sh round_prose_shape --selftest
     # R3182 (open-debt item 756) -- the citation gate above says a cited file
     # still resolves, not that the sentence citing it is still true. This pins
