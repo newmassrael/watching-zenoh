@@ -232,7 +232,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FacePeer for LinkActions<C, 
     }
 
     fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
-        self.with_link_subject(|subject| read(subject));
+        self.with_link_subject(read);
     }
 }
 

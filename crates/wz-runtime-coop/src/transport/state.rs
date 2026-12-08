@@ -421,7 +421,8 @@ pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
 }
 
 /// What a link the session places itself is opened as ([`TransportState::place_wire`]): the
-/// face it serves, the role of its handshake, and the endpoint it was dialled to or taken on.
+/// face it serves, the role of its handshake, the endpoint it was dialled to or taken on, and the
+/// node it was dialled for.
 pub struct OpenedAs<'e> {
     /// The face the link serves.
     pub face: FaceId,
@@ -429,6 +430,12 @@ pub struct OpenedAs<'e> {
     pub role: SessionRole,
     /// The endpoint the link was dialled to or taken on, when it was dialled from the session's.
     pub endpoint: Option<&'e DialEndpoint>,
+    /// The node the link was dialled for, whose zid its InitAck must carry, or the link closes
+    /// before its Open, as upstream's dial of a node it found
+    /// (`io/zenoh-transport/src/unicast/establishment/open.rs` @
+    /// `// Check if the expected_zid matches the peer's ZID`); `None` for a link dialled for no
+    /// node, and for one taken on a port.
+    pub node: Option<crate::faces::NodeZid>,
 }
 
 /// Where the session of a link its owner steps itself is built, and how the owner ends it
@@ -1119,6 +1126,7 @@ impl<T: TransportFaces> TransportState<T> {
             face,
             role,
             endpoint,
+            node,
         } = opened_as;
         #[cfg(not(any(
             feature = "link-settings",
@@ -1160,6 +1168,9 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         if let Some(origin) = stated.and_then(|stated| stated.initial_sn) {
             actions.state_initial_sn(origin);
+        }
+        if let Some(node) = node {
+            actions.expect_peer_zid(node);
         }
         written.0 = Some(at);
         // An acceptor mints a cookie at each InitAck from a nonce its binding draws from the

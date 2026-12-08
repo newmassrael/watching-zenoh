@@ -63,7 +63,7 @@ impl From<&DialEndpoint> for EndpointAt {
             #[cfg(feature = "listen")]
             DialEndpoint::Port(row) => Self::Listen(row),
             #[cfg(feature = "listen")]
-            DialEndpoint::Named(_) => Self::Named,
+            DialEndpoint::Named(..) => Self::Named,
         }
     }
 }
@@ -241,7 +241,7 @@ mod tests {
             let named = wz_session_core::locator_directory::LocatorText::try_from("tcp/1.2.3.4:1")
                 .expect("a row");
             assert_eq!(
-                EndpointAt::from(&DialEndpoint::Named(named)),
+                EndpointAt::from(&DialEndpoint::Named(named, None)),
                 EndpointAt::Named
             );
         }

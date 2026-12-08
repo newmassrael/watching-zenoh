@@ -27,6 +27,15 @@ The population is the union of the lanes' cases, each with its target: `capabili
 gives it, and `table_findings` holds the table to it (a case without a row, a row for no case, or a
 row that states another target than its lane declares, fails), which Layer C1cs and that gate's
 selftest run on every tree.
+
+A lock is held by the compiler that judges it (docs/upstream-parity.md D9 rule 11): a locked row
+graded by a reading of another C compiler than the one it was locked from fails, and prints the row
+that reading sets.
+
+Usage:
+    pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings; the
+                                        other rules of a row are graded by
+                                        capability_cost_gate.py --selftest
 """
 
 from __future__ import annotations
@@ -127,6 +136,32 @@ def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date
 def row_target(row: dict) -> str:
     """The target a well-formed row states: `TARGET_WIN` when it states none."""
     return row.get("target", TARGET_WIN)
+
+
+def reading_compiler(reading: dict) -> str:
+    """The C compiler a reading was made with: the first part of its `toolchain`, the compiler's own
+    version line, which both lanes write first (`capability_cost_gate.pico_reference_tree` and the
+    Windows package job's `scripts/host-bench/windows/size_ceiling.ps1`)."""
+    return reading["toolchain"].split(";", 1)[0].strip()
+
+
+def moved_compiler(row: dict, reading: dict) -> str:
+    """What the grade of a locked row adds when `reading` was compiled by another C compiler than
+    the reading the row was locked from, or nothing. A lock holds bytes the compiler moves, so it is
+    held only by the compiler it was read with (docs/upstream-parity.md D9 rule 11); a ratchet's
+    tolerance is the spread between hosts and needs no such clause."""
+    then, now = reading_compiler(row["reading"]), reading_compiler(reading)
+    if then == now:
+        return ""
+    return f"; the row was locked from a reading compiled by {then}, and this run's compiler is {now}"
+
+
+def relock_finding(case_id: str, said: str, moved: str, row: dict) -> str:
+    """The failure of a lock graded by another compiler on a reading that holds it, with the row
+    that reading sets."""
+    return (f"{said}{moved}: a lock is held by the compiler that judges it, and is set only from a "
+            f"reading of that compiler, the hosted run's (docs/upstream-parity.md D9 rule 11). When "
+            f"this run is that one, replace its row with {format_row(case_id, row)}")
 
 
 def within_budget(budget: object, reading: dict) -> bool:
@@ -332,13 +367,17 @@ def grade_budget(case_id: str, row: dict, reading: dict, said: str) -> tuple[lis
     budget = row["budget"]
     door = reading.get(DOOR_BYTES)
     if "verdict" in row:
+        moved = moved_compiler(row, reading)
         if door is None:
             return [f"{said}. The door is locked at its budget of {budget} bytes, and this run read "
                     f"no library without it, so what the door adds is not known"], []
         if door > budget:
             return [f"{said}; the door adds {door} bytes over the library without it, {door - budget} "
-                    f"over its budget of {budget} (locked since {row['reading']['date']}); "
+                    f"over its budget of {budget} (locked since {row['reading']['date']}){moved}; "
                     f"{CEILING_NO_BUDGET}"], []
+        if moved:
+            return [relock_finding(case_id, said, moved,
+                                   ceiling_row(reading, None, TARGET_BUDGET, budget))], []
         return [], [f"{case_id}: the door adds {door} bytes, within its budget of {budget}"]
     if budget is None:
         return [], [f"{case_id}: no budget is approved for the door yet; its row holds its reading"]
@@ -377,9 +416,12 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
         if "verdict" in row or budget_found:
             return budget_found, budget_notes
     elif "verdict" in row:
+        moved = moved_compiler(row, reading)
         if verdict != "WIN":
-            return [f"{said}. The case is locked at WIN (since {row['reading']['date']}); "
+            return [f"{said}. The case is locked at WIN (since {row['reading']['date']}){moved}; "
                     f"{CEILING_NO_BUDGET}"], []
+        if moved:
+            return [relock_finding(case_id, said, moved, ceiling_row(reading, row.get("debt")))], []
         return [], []
     debt = row.get("debt")
     budget = row.get("budget")
@@ -416,3 +458,84 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
                      f"tolerance; commit the tighter row: "
                      f"{format_row(case_id, ceiling_row(reading, debt, target, budget))}")
     return findings, notes
+
+
+def selftest() -> int:
+    """The lock's compiler rule on synthetic readings, beside its controls."""
+    fails = 0
+
+    def expect(name: str, cond: bool) -> None:
+        nonlocal fails
+        print(f"  pico-host-ceiling selftest: {'ok  ' if cond else 'FAIL'} {name}")
+        fails += not cond
+
+    then = "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x64"
+    now = "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64"
+    debt = "debt-known"
+
+    def rd(wz: int, compiler: str, cmake: str = "cmake version 4.2.1",
+           door_bytes: int | None = None) -> dict:
+        return ceiling_reading(wz, 1_000_000, "6a881c21dad1", f"{compiler}; {cmake}; linker LLD 22.1.6",
+                               "2026-12-07", door_bytes)
+
+    won = ceiling_row(rd(990_000, then), debt)
+    expect("a lock at WIN graded by the compiler it was read with passes",
+           grade_ceiling("t", won, rd(995_000, then)) == ([], []))
+    expect("a lock at WIN passes when a part of the toolchain other than the compiler moved",
+           grade_ceiling("t", won, rd(995_000, then, "cmake version 4.5.0")) == ([], []))
+    moved, moved_notes = grade_ceiling("t", won, rd(995_000, now))
+    expect("a lock at WIN graded by another compiler fails on a WIN too, naming both compilers",
+           len(moved) == 1 and moved_notes == [] and then in moved[0] and now in moved[0])
+    expect("that failure prints the row locked again from this run's reading",
+           len(moved) == 1 and format_row("t", ceiling_row(rd(995_000, now), debt)) in moved[0])
+    lost, _ = grade_ceiling("t", won, rd(1_010_000, now))
+    expect("a lock at WIN that reads a LOSS on another compiler fails as locked, naming both "
+           "compilers, and prints no row: no row move clears a lock",
+           len(lost) == 1 and "locked at WIN" in lost[0] and then in lost[0] and now in lost[0]
+           and '"ratio_at_most"' not in lost[0])
+
+    door = ceiling_row(rd(2_000_000, then, door_bytes=19_000), None, TARGET_BUDGET, 20_000)
+    kept, kept_notes = grade_ceiling("t", door, rd(2_000_000, then, door_bytes=19_016))
+    expect("a door locked at its budget, graded by the compiler it was read with, passes",
+           door.get("verdict") == LOCKED[TARGET_BUDGET] and kept == [] and len(kept_notes) == 1)
+    shifted, shifted_notes = grade_ceiling("t", door, rd(2_000_000, now, door_bytes=19_016))
+    expect("a door locked at its budget, graded by another compiler, fails within its budget too, "
+           "and prints the row locked at the same budget from this run's reading",
+           len(shifted) == 1 and shifted_notes == [] and then in shifted[0] and now in shifted[0]
+           and format_row("t", ceiling_row(rd(2_000_000, now, door_bytes=19_016), None,
+                                           TARGET_BUDGET, 20_000)) in shifted[0])
+    over, _ = grade_ceiling("t", door, rd(2_000_000, now, door_bytes=20_016))
+    expect("a locked door over its budget on another compiler fails over its budget, naming both "
+           "compilers, and prints no row: the budget moves only by a ruling",
+           len(over) == 1 and "16 over its budget of 20000" in over[0] and then in over[0]
+           and now in over[0] and '"target"' not in over[0])
+    # The Linux lane's two compilers as they read: a lock read on a 24.04 host, judged by the hosted
+    # 22.04 runner, and locked again from the row that runner prints.
+    host = "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+    hosted = "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0"
+    linux = ceiling_row(rd(730_000, host, "cmake version 4.4.2"), "debt-pico-host-size-ceiling")
+    hosted_reading = rd(726_000, hosted, "cmake version 3.31.6")
+    refused, _ = grade_ceiling("t", linux, hosted_reading)
+    relocked = ceiling_row(hosted_reading, "debt-pico-host-size-ceiling")
+    expect("a Linux lock read with another gcc than the hosted runner's fails there, and the row it "
+           "prints, committed, passes the next hosted reading",
+           len(refused) == 1 and host in refused[0] and hosted in refused[0]
+           and format_row("t", relocked) in refused[0]
+           and relocked["reading"]["toolchain"].startswith(hosted)
+           and grade_ceiling("t", relocked, rd(728_000, hosted, "cmake version 3.31.6")) == ([], []))
+    ratchet = ceiling_row(rd(2_520_000, then), debt)
+    expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
+           grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
+    print(f"  pico-host-ceiling selftest: {'PASS' if not fails else f'{fails} FAIL'}")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    print(__doc__.split("Usage:")[1], file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -44,10 +44,12 @@ then delete the row. Removing a row without an audit is silence-bypass.
 """
 
 import json
+import pathlib
 import subprocess
-
-import inventory_kinds
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import inventory_kinds  # noqa: E402
 
 # Domains whose list already disagreed with the store at R311y315. A row is a
 # promise to audit, not a blessing. Shrink this dict; never grow it without a

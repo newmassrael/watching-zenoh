@@ -50,6 +50,7 @@ fn planned(connect: &[&str], listen: &[&str]) -> PlannedOpen {
         liveliness_to_self: None,
         clock_moves: None,
         lease_beside_read: None,
+        found: None,
     };
     PlannedOpen::of(plan, choices).expect("a plan this engine opens")
 }

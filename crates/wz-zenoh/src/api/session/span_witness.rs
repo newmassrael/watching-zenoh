@@ -177,7 +177,7 @@ pub(super) fn recorded_nodes(recorded: &Recorded) -> Vec<String> {
 #[test]
 fn a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on() {
     let recorded = installed_recorder();
-    let port = wz_runtime_tokio_test_support::free_port();
+    let port = wz_host_test_support::free_port();
     let listener = crate::open(
         Config::from_json5(&format!(
             r#"{{ id: "5ba7c3", mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},

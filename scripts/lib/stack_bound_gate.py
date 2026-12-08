@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Callable
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stack_frame_gate as g  # noqa: E402
 
 ROOT = HERE.parents[1]

@@ -1317,6 +1317,10 @@ zenoh-transport-vsock = ["zenoh?/transport_vsock"]
 zenoh-transport-ws = ["zenoh?/transport_ws"]
 zenoh-transport-serial = ["zenoh?/transport_serial"]
 zenoh-transport-unixpipe = ["zenoh?/transport_unixpipe"]
+# Upstream's `shared-memory` on that crate: its shared-memory buffers and its engine's offer of
+# them, as `transport/shared_memory` states, on whichever engine it runs; selected as the links
+# above are.
+zenoh-shared-memory = ["zenoh?/shared-memory"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
 # against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it
 # wraps, rather than the no-op `= []` facade it was — the

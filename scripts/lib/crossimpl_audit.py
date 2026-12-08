@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-
-import inventory_kinds
 import re
 import sys
 from pathlib import Path
@@ -20,6 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus as corpus  # noqa: E402
 import feature_closure as fc  # noqa: E402
+import inventory_kinds  # noqa: E402
 from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
