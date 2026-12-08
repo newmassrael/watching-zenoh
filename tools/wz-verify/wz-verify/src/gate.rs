@@ -116,6 +116,14 @@ pub trait Gate: Sync {
         false
     }
 
+    /// The forms a lane runs it in beside its check, its selftest and its listing, each one a
+    /// run over this repository can make as written: `hold_over_this_repository` makes them too,
+    /// so what the port declares a run reads covers every form a lane runs.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[]
+    }
+
     /// Whether every hook, lane and script runs this gate in place of its script, through
     /// `scripts/wz-verify.sh` (PORTING.md, "Wiring a ported gate"). The script of a wired gate is
     /// no longer a gate: what is left of it serves only the modules that import it, so `parity`
@@ -418,10 +426,10 @@ pub fn covering(reads: &BTreeSet<Read>) -> String {
     )
 }
 
-/// `gate` over this repository in each form a lane runs every gate in, its check, its selftest
-/// and its listing where it lists, held to what its port declares a run reads: a read the
-/// declaration does not cover fails, and so does a port that declares none, each with the
-/// declaration that covers what the runs read ([`covering`]).
+/// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
+/// listing where it lists and its other lane forms ([`Gate::lane_forms`]), held to what its
+/// port declares a run reads: a read the declaration does not cover fails, and so does a port
+/// that declares none, each with the declaration that covers what the runs read ([`covering`]).
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &dyn Gate) {
     let check: Vec<String> = gate
@@ -433,6 +441,11 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
     if gate.lists() {
         forms.push(vec!["--list".to_string()]);
     }
+    forms.extend(
+        gate.lane_forms()
+            .iter()
+            .map(|form| form.iter().map(|arg| arg.to_string()).collect()),
+    );
     let mut every = BTreeSet::new();
     let mut uncovered = Vec::new();
     for argv in &forms {

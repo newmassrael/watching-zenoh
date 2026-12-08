@@ -445,6 +445,16 @@ impl Gate for DoclinkDependents {
         true
     }
 
+    /// The crates whose doc-link dependents the doc lanes name.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[
+            &["wz-session-core"],
+            &["wz-session-core-test-support"],
+            &["wz-ap-demo"],
+        ]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--check-blind-spots"]
     }

@@ -595,6 +595,12 @@ impl Gate for AllfeatClippyPlan {
         true
     }
 
+    /// The plan the all-features clippy lane deals, whole and as one shard.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["plan"], &["plan", "--shard", "1", "--shards", "2"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
         Self::with_corpus(cx, |corpus| match workspace_plan(corpus, 0, 1) {
             Ok((listed, _)) => {

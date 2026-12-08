@@ -1044,6 +1044,12 @@ impl Gate for Z8Expectation {
         true
     }
 
+    /// The rows and scenarios the Z8 lane runs, every one.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--names", "--all"], &["--names", "--examples", "--all"]]
+    }
+
     /// The static lane runs the selftest, which holds the committed tables; `--check REPORT`
     /// grades a measurement.
     fn check_args(&self) -> &'static [&'static str] {

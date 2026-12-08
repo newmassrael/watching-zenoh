@@ -1085,6 +1085,12 @@ impl Gate for UpstreamFeatureCensus {
         true
     }
 
+    /// The upstream arm, which a lane asks for and the port refuses.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--upstream"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }

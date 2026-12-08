@@ -170,6 +170,12 @@ impl Gate for ZenohStatsGolden {
         true
     }
 
+    /// The header selftest the static lane runs beside the header check.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--header-selftest"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--header"]
     }

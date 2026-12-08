@@ -1575,6 +1575,16 @@ impl Gate for StackBound {
         true
     }
 
+    fn lists(&self) -> bool {
+        true
+    }
+
+    /// The contract the static lane holds; the kit lane's `--list` is the listing.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--contract"]]
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }

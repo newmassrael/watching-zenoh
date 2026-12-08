@@ -1119,6 +1119,12 @@ impl Gate for DocFeatureSets {
         true
     }
 
+    /// The test sets and the largest set of a crate the lanes plan.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--tests", "wz-session-core"], &["wz-session-core"]]
+    }
+
     /// The leg `run-ci.sh` runs with no crate to name.
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]

@@ -2134,6 +2134,12 @@ impl Gate for ZephyrBoardTable {
         true
     }
 
+    /// The rows the Zephyr build lane builds.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--build-rows"]]
+    }
+
     /// The script checks the table when it is given no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
