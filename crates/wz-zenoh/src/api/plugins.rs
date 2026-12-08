@@ -710,11 +710,14 @@ mod tests {
             "the close of a runtime stops the plugins of its node"
         );
     }
+
     /// A plugin that answers its part of the admin space: two leaves of its own, each only to a
     /// query it reaches, and always one under a key beside its own; it counts the queries it is
     /// asked.
+    #[cfg(wz_engine)]
     struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
 
+    #[cfg(wz_engine)]
     impl RunningPluginTrait for Reporter {
         fn plugin_version(&self) -> &'static str {
             "1.2.3"
@@ -757,8 +760,10 @@ mod tests {
     }
 
     /// A plugin whose part of the admin space fails.
+    #[cfg(wz_engine)]
     struct Bailing;
 
+    #[cfg(wz_engine)]
     impl RunningPluginTrait for Bailing {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"
