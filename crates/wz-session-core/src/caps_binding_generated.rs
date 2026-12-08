@@ -1347,10 +1347,10 @@ pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
     driven: Some(Driven::Local),
     range: None,
-    storage: Storage::Quota,
+    storage: Storage::Both,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Open),
-    binding_fixed: None,
+    binding_fixed: Some(Binding::Open),
     wire: Wire::None,
 };
 

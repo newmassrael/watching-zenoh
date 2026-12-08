@@ -1469,10 +1469,10 @@ impl LimitSpec for ClockSources {
     type Value = Quota;
     const LIMIT: &'static str = "CLOCK_SOURCES";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = false;
-    const CAPACITY: Option<usize> = None;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "clock-source");
+    const CAPACITY: Option<usize> = Some(caps::CLOCK_SOURCES);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: Quota = Quota::from_build(caps::CLOCK_SOURCES, false);
+    const DEFAULT: Quota = Quota::at_most(caps::CLOCK_SOURCES);
 }
 
 const _: LimitDomain = ClockSources::DOMAIN;

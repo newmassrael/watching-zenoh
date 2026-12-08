@@ -2005,6 +2005,25 @@
               "x-zext-binding-fixed": "open",
               "x-zext-wire": "none"
             },
+            "CLOCK_SOURCES": {
+              "description": "How many clock sources an application can register with the node at once, when the clock-source capability is on.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "E2E_SENDER_SLOTS": {
               "description": "How many senders one receiving judge of end-to-end protected frames keeps a counter for, when the e2e-sender-demux capability is on.",
               "oneOf": [

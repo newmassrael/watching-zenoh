@@ -79,6 +79,17 @@ static int8_t read_a_fixed_time(void *context, uint64_t *secs, uint32_t *nanos) 
     return 0;
 }
 
+static void check_clock_before_open(void) {
+    uint32_t handle = UINT32_MAX;
+    CHECK(wz_capi_c_clock_source_register(read_a_fixed_time, NULL, &handle) == WZ_CAPI_C_E_NOT_OPEN,
+          "no config made yet, so no registry open");
+    CHECK(handle == UINT32_MAX, "a refused register writes no handle");
+    CHECK(wz_capi_c_clock_source_unregister(0) == WZ_CAPI_C_E_NOT_OPEN,
+          "no registry to remove a clock from");
+    CHECK(wz_capi_c_clock_report(WZ_CAPI_C_CLOCK_SYNC_ACQUIRED) == WZ_CAPI_C_E_NOT_OPEN,
+          "no registry to report to");
+}
+
 static void check_clock(void) {
     uint32_t handle = UINT32_MAX;
     CHECK(wz_capi_c_clock_source_register(NULL, NULL, &handle) == Z_ENULL,
@@ -190,8 +201,9 @@ static void check_snapshot(void) {
 
 int main(void) {
     check_layout();
-    check_clock();
+    check_clock_before_open();
     check_events();
+    check_clock();
     check_supervision();
     check_snapshot();
     if (failures != 0) {

@@ -1,0 +1,21 @@
+summary = '''
+In a build with `clock-source` the registry of the clocks a program registers is the process's
+instruments', which the program's first config opens over pages of the system, its places as many
+as `CLOCK_SOURCES` of the runtime limits says; before, it was a registry of the build's size the
+library held from its start. `wz_capi_c_clock_source_register`,
+`wz_capi_c_clock_source_unregister` and `wz_capi_c_clock_report` called before the first config
+answer `WZ_CAPI_C_E_NOT_OPEN`, and, in a process that links the pico ABI too, after its
+`zext_object_pool_release` let them go, the clocks registered with them, and before a next config
+opened them again, `WZ_CAPI_C_E_RELEASED`, nothing registered, removed or reported. A release
+waits for a read of a registered clock under way, so a read makes and drops none of the library's
+objects. The two ABIs of one process share the one registry.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+The registry is the process's, which no door names by a handle: one owner holds it beside the
+event log, opened once by the first object of either ABI and allocating nothing after it, so a
+door that finds no registry says which of the two states it found rather than register where no
+place is.
+'''
+approved_by = "coordinator 2026-12-08 (clock registry owned by the process instruments)"

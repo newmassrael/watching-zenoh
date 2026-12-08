@@ -1134,7 +1134,7 @@ pub unsafe extern "C" fn z_timestamp_new(
         // answer to a time it cannot read, and the system clock is not the fallback of a clock the
         // program chose.
         #[cfg(feature = "clock-source")]
-        let reading = if wz_node_time::clock_registry::GLOBAL.is_empty() {
+        let reading = if wz_node_time::instruments::clocks().is_empty() {
             Some(wall_clock_ntp64())
         } else {
             clock_reading(clock)

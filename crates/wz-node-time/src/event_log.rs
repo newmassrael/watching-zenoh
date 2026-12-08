@@ -185,7 +185,7 @@ pub fn stamp_from(clock: &impl wz_session_core::epoch::EpochSource) -> u64 {
 pub fn process_clock() -> impl wz_session_core::epoch::EpochSource + Copy {
     #[cfg(feature = "clock-source")]
     {
-        crate::clock_registry::RegisteredOrSystem(&crate::clock_registry::GLOBAL)
+        crate::clock_registry::RegisteredOrSystem(crate::instruments::clocks())
     }
     #[cfg(not(feature = "clock-source"))]
     {

@@ -1144,7 +1144,18 @@ bool wz_capi_c_internal_group_check(const wz_capi_c_owned_group_t *this_);
  * (Z_EINVAL) until then. `z_timestamp_new` is a program reading the
  * clock and is answered whatever the clock's standing: the policy is the
  * stamper's, and upstream's clock always gives a time. Since revision 16;
- * before it `z_timestamp_new` read the system clock. */
+ * before it `z_timestamp_new` read the system clock.
+ *
+ * The registry is the process's instruments', which the program's first
+ * config opens, its places as many as the runtime limits stated before it
+ * say (CLOCK_SOURCES, at most the build's). Each function below answers
+ * WZ_CAPI_C_E_NOT_OPEN before it, and WZ_CAPI_C_E_RELEASED after the pico
+ * ABI of the same process gave its block back (zext_object_pool_release),
+ * the clocks registered gone with it, until a next config opens them again;
+ * nothing is registered, removed or reported. With no clock registered the
+ * node reads the system clock. A read runs while the library holds the
+ * registry, so a release waits for it: it makes and drops none of the
+ * library's objects. */
 
 typedef int8_t (*wz_capi_c_clock_read_fn)(void *context, uint64_t *secs, uint32_t *nanos);
 
@@ -1156,7 +1167,7 @@ typedef uint8_t wz_capi_c_clock_event_t;
 /* Register `read` after the clocks already registered (the first that
  * can say what time it is answers); `out_handle`, when not NULL,
  * receives the handle unregister takes. Z_ENULL for a NULL `read`,
- * WZ_CAPI_C_E_FULL when every clock the build allows is taken. */
+ * WZ_CAPI_C_E_FULL when every place of the registry is taken. */
 z_result_t wz_capi_c_clock_source_register(wz_capi_c_clock_read_fn read, void *context,
                                            uint32_t *out_handle);
 /* Z_EINVAL for a handle that is not registered. */
@@ -1201,11 +1212,12 @@ typedef struct wz_capi_c_event_t {
     uint64_t timestamp; /* NTP64, or 0 where the clock did not know the date */
 } wz_capi_c_event_t;
 
-/* The log is the process's instruments', which the program's first config
- * opens. A door before it answers WZ_CAPI_C_E_NOT_OPEN; one after the pico
- * ABI of the same process gave its block back (zext_object_pool_release),
- * until a next config opens them again, WZ_CAPI_C_E_RELEASED. Nothing is
- * written or read, and a cursor does not move. Both are wz's own and
+/* The log is the process's instruments', as the clock registry is, which
+ * the program's first config opens. A door before it answers
+ * WZ_CAPI_C_E_NOT_OPEN; one after the pico ABI of the same process gave its
+ * block back (zext_object_pool_release), until a next config opens them
+ * again, WZ_CAPI_C_E_RELEASED. Nothing is written or read, and a cursor does
+ * not move. Both are wz's own and
  * outside zenoh-c's Z_E* range, as WZ_CAPI_C_E_FULL is. */
 #define WZ_CAPI_C_E_NOT_OPEN (-103)
 #define WZ_CAPI_C_E_RELEASED (-104)

@@ -183,8 +183,9 @@
 
 /* ---- -57 to -64: the process's instruments ------------------------------ */
 
-/* The doors of the event log (node.h), which the process's first object opens
- * over the block it reserves, and zext_object_pool_release lets go with it. */
+/* The doors of the event log and of the clock registry (node.h), which the
+ * process's first object opens over the block it reserves, and
+ * zext_object_pool_release lets go with it. */
 #define ZEXT_ERR_PROCESS_NOT_OPEN (-57) /* no first object has opened them:
                                            nothing was written or read */
 #define ZEXT_ERR_PROCESS_RELEASED (-58) /* the block was given back and no first

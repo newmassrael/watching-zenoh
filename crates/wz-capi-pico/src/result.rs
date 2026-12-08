@@ -347,14 +347,15 @@ pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
 
 // -57 to -64: the process's instruments.
 
-/// A door of the event log (`zext_event_*`) was called before the process's instruments were
-/// opened: the program has made no first object (`z_config_default`), which reserves the
-/// process's block and opens them. Nothing was written or read.
+/// A door of the event log (`zext_event_*`) or of the clock registry (`zext_clock_*`) was called
+/// before the process's instruments were opened: the program has made no first object
+/// (`z_config_default`), which reserves the process's block and opens them. Nothing was written
+/// or read.
 pub const ZEXT_ERR_PROCESS_NOT_OPEN: ZResult = -57;
 
-/// A door of the event log was called after `zext_object_pool_release` gave the process's block
-/// back, and with it the instruments, and before a next first object opened them again. Nothing
-/// was written or read.
+/// A door of the event log or of the clock registry was called after `zext_object_pool_release`
+/// gave the process's block back, and with it the instruments, and before a next first object
+/// opened them again. Nothing was written or read.
 pub const ZEXT_ERR_PROCESS_RELEASED: ZResult = -58;
 
 #[cfg(test)]

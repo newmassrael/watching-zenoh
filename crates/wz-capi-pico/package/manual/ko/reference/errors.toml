@@ -145,7 +145,7 @@ text = '''
 
 [[entry]]
 id = "ZEXT_ERR_PROCESS_NOT_OPEN"
-source = "2233a134ad21bfb2"
+source = "65b7e35b50b811c7"
 text = '''
-이벤트 로그의 확장 함수(node.h)가 돌려주는 코드입니다. 이벤트 로그는 프로세스의 첫 객체가 예약하는 블록 위에 열고, zext_object_pool_release 가 그 블록과 함께 놓습니다.
+이벤트 로그와 시계 레지스트리의 확장 함수(node.h)가 돌려주는 코드입니다. 둘은 프로세스의 첫 객체가 예약하는 블록 위에 열고, zext_object_pool_release 가 그 블록과 함께 놓습니다.
 '''

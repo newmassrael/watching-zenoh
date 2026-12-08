@@ -228,6 +228,12 @@ pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RE
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
 pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);
+// Read by clock-source alone: a build without it states no value but the default.
+#[cfg(not(feature = "clock-source"))]
+const _: () = assert!(
+    CLOCK_SOURCES == 1,
+    "CLOCK_SOURCES is stated for a build without clock-source, which reads it nowhere"
+);
 pub(super) const E2E_SENDER_SLOTS: usize = limit(option_env!("WZ_LIMIT_E2E_SENDER_SLOTS"), 8);
 // Read by e2e-sender-demux alone: a build without it states no value but the default.
 #[cfg(not(feature = "e2e-sender-demux"))]

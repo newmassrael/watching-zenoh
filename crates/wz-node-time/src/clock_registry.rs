@@ -18,9 +18,12 @@
 //! in the clock's absence would put the very time it meant to replace on the data. With nothing
 //! registered the node reads the system clock, as it always has.
 //!
-//! The registry holds its sources in place, as many as it was built for, so registering one
-//! after a session opened takes no heap. It is read on every stamp, so the empty case costs one
-//! atomic load and the others a shared lock. A source may be registered or removed while nodes run: a node reads the registry
+//! The registry holds its sources in slots lent to it, as many as they are, so registering one
+//! after a session opened takes no heap. The process's registry is owned by the process's
+//! instruments (`crate::instruments`), which lend it the slots their opening lays in the process's
+//! block, as many as the runtime limits say (`CLOCK_SOURCES`), and take them back when they are
+//! let go. It is read on every stamp, so the empty case costs one atomic load and the others a
+//! shared lock. A source may be registered or removed while nodes run: a node reads the registry
 //! afresh each time, so the order of `register` and the node's construction does not matter.
 
 use core::ffi::c_void;
@@ -74,7 +77,7 @@ enum Read {
 }
 
 /// A program's clock: its read function and the context it is called with, the source the
-/// process's registry ([`GLOBAL`]) holds.
+/// process's registry holds (`crate::instruments`, which owns it).
 #[derive(Clone, Copy)]
 pub struct ReadCallback {
     read: Read,
@@ -139,9 +142,10 @@ pub trait ClockSources: Sync {
     /// Whether no source is registered.
     fn is_empty(&self) -> bool;
 
-    /// The first registered source that can say what time it is. `EpochUnavailable` when none
-    /// can.
-    fn read_registered(&self) -> Result<SinceEpoch, EpochUnavailable>;
+    /// The first registered source that can say what time it is, or the system clock when none is
+    /// registered: one reading of the registry, so a source removed meanwhile cannot leave a
+    /// reader with neither. `EpochUnavailable` when sources are registered and none can answer.
+    fn read_registered_or_system(&self) -> Result<SinceEpoch, EpochUnavailable>;
 
     /// The standing of the clocks registered here, which the host reports through it.
     fn standing(&self) -> &StandingCell;
@@ -152,38 +156,62 @@ struct Entry<S> {
     source: S,
 }
 
-/// The registered sources, the first `len` places in registration order.
-struct Table<S, const N: usize> {
-    next_id: u32,
-    len: usize,
-    entries: [Option<Entry<S>>; N],
+/// One place of a registry, empty or holding a registered source: what a registry is lent to hold
+/// its sources in ([`ClockRegistry::lend`]).
+pub struct ClockSlot<S>(Option<Entry<S>>);
+
+impl<S> ClockSlot<S> {
+    /// An empty place.
+    pub const fn new() -> Self {
+        Self(None)
+    }
 }
 
-/// The sources of type `S` registered with a node, in registration order, up to `N`.
-pub struct ClockRegistry<S, const N: usize> {
+impl<S> Default for ClockSlot<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The registered sources, the first `len` places of the slots lent in registration order, and
+/// none while no slots are lent.
+struct Table<'s, S> {
+    next_id: u32,
+    len: usize,
+    entries: Option<&'s mut [ClockSlot<S>]>,
+}
+
+/// The sources of type `S` registered with a node, in registration order, in the slots lent to it
+/// for as long as `'s`: as many as they are, and none while it holds no slots.
+pub struct ClockRegistry<'s, S> {
     /// `Table::len` as of the last change, so the empty registry is read without a lock.
     count: AtomicUsize,
-    table: RwLock<Table<S, N>>,
+    table: RwLock<Table<'s, S>>,
     /// How far the registered clocks are to be trusted, as the host reports it. The registered
     /// clocks are the process's, and so is what the host knows about them: every node that reads
     /// the registry shares this one standing.
     standing: OnceLock<StandingCell>,
 }
 
-impl<S: EpochSource, const N: usize> ClockRegistry<S, N> {
-    const VACANT: Option<Entry<S>> = None;
-
-    /// A registry for `N` sources, empty. `0` accepts none.
+impl<'s, S: EpochSource> ClockRegistry<'s, S> {
+    /// A registry that holds no slots, so accepts no source until it is lent some.
     pub const fn new() -> Self {
         Self {
             count: AtomicUsize::new(0),
             table: RwLock::new(Table {
                 next_id: 0,
                 len: 0,
-                entries: [Self::VACANT; N],
+                entries: None,
             }),
             standing: OnceLock::new(),
         }
+    }
+
+    /// A registry over `slots`, empty. No slot accepts none.
+    pub fn over(slots: &'s mut [ClockSlot<S>]) -> Self {
+        let registry = Self::new();
+        registry.lend(slots);
+        registry
     }
 
     /// The standing of the clocks registered here, which the host reports through it.
@@ -191,16 +219,55 @@ impl<S: EpochSource, const N: usize> ClockRegistry<S, N> {
         self.standing.get_or_init(StandingCell::new)
     }
 
+    /// Hold the sources in `slots` from now on, empty, in place of any slots held before, whose
+    /// sources are dropped: a registry lent new slots starts with no source and with its standing
+    /// as no report has moved it, since what the host said was of the clocks it held.
+    pub fn lend(&self, slots: &'s mut [ClockSlot<S>]) {
+        for slot in slots.iter_mut() {
+            *slot = ClockSlot::new();
+        }
+        let mut table = self.table.write();
+        Self::empty(&mut table);
+        table.entries = Some(slots);
+        self.count.store(0, Ordering::Release);
+        self.standing().reset();
+    }
+
+    /// Give the slots back, their sources dropped: once it returns no reader is in them and none
+    /// will be, so their memory may go. The registry accepts no source until it is lent slots
+    /// again. A reader reading a source when it is called holds the slots until it is done.
+    pub fn take_back(&self) -> Option<&'s mut [ClockSlot<S>]> {
+        let mut table = self.table.write();
+        Self::empty(&mut table);
+        self.count.store(0, Ordering::Release);
+        table.entries.take()
+    }
+
+    /// Drop every source the table holds.
+    fn empty(table: &mut Table<'s, S>) {
+        let len = table.len;
+        if let Some(entries) = table.entries.as_deref_mut() {
+            for slot in &mut entries[..len] {
+                *slot = ClockSlot::new();
+            }
+        }
+        table.len = 0;
+    }
+
     /// Register `source` after the ones already here.
     pub fn register(&self, source: S) -> Result<SourceId, RegistryFull> {
         let mut guard = self.table.write();
         let table = &mut *guard;
         let at = table.len;
-        let Some(place) = table.entries.get_mut(at) else {
+        let Some(place) = table
+            .entries
+            .as_deref_mut()
+            .and_then(|entries| entries.get_mut(at))
+        else {
             return Err(RegistryFull);
         };
         let id = SourceId(table.next_id);
-        *place = Some(Entry { id, source });
+        *place = ClockSlot(Some(Entry { id, source }));
         table.next_id = table.next_id.wrapping_add(1);
         table.len = at + 1;
         self.count.store(table.len, Ordering::Release);
@@ -212,15 +279,18 @@ impl<S: EpochSource, const N: usize> ClockRegistry<S, N> {
         let mut guard = self.table.write();
         let table = &mut *guard;
         let len = table.len;
-        let Some(at) = table.entries[..len]
+        let Some(entries) = table.entries.as_deref_mut() else {
+            return false;
+        };
+        let Some(at) = entries[..len]
             .iter()
-            .position(|entry| entry.as_ref().is_some_and(|entry| entry.id == id))
+            .position(|slot| slot.0.as_ref().is_some_and(|entry| entry.id == id))
         else {
             return false;
         };
         // The ones after it move up a place, so the order they were registered in is kept.
-        table.entries[at..len].rotate_left(1);
-        table.entries[len - 1] = None;
+        entries[at..len].rotate_left(1);
+        entries[len - 1] = ClockSlot::new();
         table.len = len - 1;
         self.count.store(table.len, Ordering::Release);
         true
@@ -236,40 +306,47 @@ impl<S: EpochSource, const N: usize> ClockRegistry<S, N> {
         self.len() == 0
     }
 
-    /// The first registered source that can say what time it is. `EpochUnavailable` when none can.
-    fn read_registered(&self) -> Result<SinceEpoch, EpochUnavailable> {
+    /// The first registered source that can say what time it is, or the system clock when none
+    /// is registered, read under one lock.
+    fn read_registered_or_system(&self) -> Result<SinceEpoch, EpochUnavailable> {
+        if self.is_empty() {
+            return SystemEpoch.try_since_epoch();
+        }
         let table = self.table.read();
-        table.entries[..table.len]
+        let registered = match table.entries.as_deref() {
+            Some(entries) => &entries[..table.len],
+            None => &[],
+        };
+        if registered.is_empty() {
+            return SystemEpoch.try_since_epoch();
+        }
+        registered
             .iter()
-            .flatten()
+            .filter_map(|slot| slot.0.as_ref())
             .find_map(|entry| entry.source.try_since_epoch().ok())
             .ok_or(EpochUnavailable)
     }
 }
 
-impl<S: EpochSource, const N: usize> Default for ClockRegistry<S, N> {
+impl<S: EpochSource> Default for ClockRegistry<'_, S> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<S: EpochSource + Send + Sync, const N: usize> ClockSources for ClockRegistry<S, N> {
+impl<S: EpochSource + Send + Sync> ClockSources for ClockRegistry<'_, S> {
     fn is_empty(&self) -> bool {
         ClockRegistry::is_empty(self)
     }
 
-    fn read_registered(&self) -> Result<SinceEpoch, EpochUnavailable> {
-        ClockRegistry::read_registered(self)
+    fn read_registered_or_system(&self) -> Result<SinceEpoch, EpochUnavailable> {
+        ClockRegistry::read_registered_or_system(self)
     }
 
     fn standing(&self) -> &StandingCell {
         ClockRegistry::standing(self)
     }
 }
-
-/// The registry every node of the process reads, sized by the `CLOCK_SOURCES` limit.
-pub static GLOBAL: ClockRegistry<ReadCallback, { wz_session_core::caps::CLOCK_SOURCES }> =
-    ClockRegistry::new();
 
 /// The time a node reads: the registered sources when there are any, the system clock when there
 /// are none.
@@ -278,11 +355,7 @@ pub struct RegisteredOrSystem(pub &'static dyn ClockSources);
 
 impl EpochSource for RegisteredOrSystem {
     fn try_since_epoch(&self) -> Result<SinceEpoch, EpochUnavailable> {
-        if self.0.is_empty() {
-            SystemEpoch.try_since_epoch()
-        } else {
-            self.0.read_registered()
-        }
+        self.0.read_registered_or_system()
     }
 }
 
@@ -323,13 +396,18 @@ mod tests {
         }
     }
 
-    fn leaked<const N: usize>() -> &'static ClockRegistry<Scripted, N> {
-        Box::leak(Box::new(ClockRegistry::new()))
+    /// `n` empty slots, leaked so they outlive the test.
+    fn slots<S>(n: usize) -> &'static mut [ClockSlot<S>] {
+        (0..n).map(|_| ClockSlot::new()).collect::<Vec<_>>().leak()
+    }
+
+    fn leaked(n: usize) -> &'static ClockRegistry<'static, Scripted> {
+        Box::leak(Box::new(ClockRegistry::over(slots(n))))
     }
 
     #[test]
     fn with_nothing_registered_the_node_reads_the_system_clock() {
-        let reading = RegisteredOrSystem(leaked::<2>())
+        let reading = RegisteredOrSystem(leaked(2))
             .try_since_epoch()
             .expect("the system clock answers");
         assert!(reading.secs > 1_700_000_000, "a post-2023 system time");
@@ -337,7 +415,7 @@ mod tests {
 
     #[test]
     fn a_registered_source_replaces_the_system_clock() {
-        let registry = leaked::<2>();
+        let registry = leaked(2);
         registry.register(Scripted::at(42)).expect("room");
         let reading = RegisteredOrSystem(registry)
             .try_since_epoch()
@@ -347,7 +425,7 @@ mod tests {
 
     #[test]
     fn the_first_source_that_can_answer_answers() {
-        let registry = leaked::<3>();
+        let registry = leaked(3);
         let first = Scripted::at(1);
         registry.register(first.clone()).expect("room");
         registry.register(Scripted::at(2)).expect("room");
@@ -364,7 +442,7 @@ mod tests {
 
     #[test]
     fn when_every_registered_source_is_unable_the_node_does_not_know_the_date() {
-        let registry = leaked::<2>();
+        let registry = leaked(2);
         let only = Scripted::at(1);
         only.available.store(false, Ordering::Relaxed);
         registry.register(only).expect("room");
@@ -377,7 +455,7 @@ mod tests {
 
     #[test]
     fn the_registry_holds_its_capacity_and_a_removal_makes_room() {
-        let registry = leaked::<1>();
+        let registry = leaked(1);
         let id = registry.register(Scripted::at(1)).expect("room");
         assert_eq!(registry.register(Scripted::at(2)).err(), Some(RegistryFull));
         assert!(registry.unregister(id));
@@ -389,7 +467,7 @@ mod tests {
     #[test]
     fn a_registry_of_no_capacity_accepts_nothing() {
         assert_eq!(
-            leaked::<0>().register(Scripted::at(1)).err(),
+            leaked(0).register(Scripted::at(1)).err(),
             Some(RegistryFull)
         );
     }
@@ -398,7 +476,7 @@ mod tests {
     /// registered next goes after all of them.
     #[test]
     fn a_removal_keeps_the_order_the_others_were_registered_in() {
-        let registry = leaked::<3>();
+        let registry = leaked(3);
         let (one, two, three) = (Scripted::at(1), Scripted::at(2), Scripted::at(3));
         let first = registry.register(one).expect("room");
         registry.register(two.clone()).expect("room");
@@ -423,7 +501,7 @@ mod tests {
 
     #[test]
     fn removing_the_last_source_returns_to_the_system_clock() {
-        let registry = leaked::<1>();
+        let registry = leaked(1);
         let id = registry.register(Scripted::at(7)).expect("room");
         let node = RegisteredOrSystem(registry);
         assert_eq!(node.try_since_epoch().expect("source").secs, 7);
@@ -515,8 +593,8 @@ mod tests {
     /// removing it again leaves the registry as it was.
     #[test]
     fn callbacks_are_registered_in_place_up_to_the_capacity() {
-        let registry: &'static ClockRegistry<ReadCallback, 1> =
-            Box::leak(Box::new(ClockRegistry::new()));
+        let registry: &'static ClockRegistry<'static, ReadCallback> =
+            Box::leak(Box::new(ClockRegistry::over(slots(1))));
         let at = AtomicU64::new(9);
         // SAFETY: as above; the source is removed before the local goes.
         let source = unsafe {
@@ -530,5 +608,59 @@ mod tests {
         );
         assert!(registry.unregister(id));
         assert!(registry.is_empty());
+    }
+    /// A registry lent no slots accepts no source and reads the system clock; lent slots, it
+    /// holds as many sources as they are; taking them back drops its sources, so it reads the
+    /// system clock again and accepts none, and slots lent again start empty, the standing as no
+    /// report has moved it. Turned red by a registry that keeps a source past the slots it lay
+    /// in, or a lending that keeps the old standing.
+    #[test]
+    fn a_registry_holds_sources_only_in_the_slots_it_is_lent() {
+        let registry: &'static ClockRegistry<'static, Scripted> =
+            Box::leak(Box::new(ClockRegistry::new()));
+        assert_eq!(registry.register(Scripted::at(1)).err(), Some(RegistryFull));
+        assert!(RegisteredOrSystem(registry)
+            .try_since_epoch()
+            .is_ok_and(|reading| reading.secs > 1_700_000_000));
+
+        registry.lend(slots(2));
+        registry.register(Scripted::at(5)).expect("room");
+        registry.register(Scripted::at(6)).expect("room");
+        assert_eq!(registry.register(Scripted::at(7)).err(), Some(RegistryFull));
+        assert_eq!(
+            RegisteredOrSystem(registry)
+                .try_since_epoch()
+                .map(|r| r.secs),
+            Ok(5)
+        );
+        assert!(registry.standing().report_sync_acquired());
+        assert!(registry.standing().is_trusted());
+
+        let back = registry.take_back().expect("the slots lent");
+        assert_eq!(back.len(), 2);
+        assert!(
+            back.iter().all(|slot| slot.0.is_none()),
+            "their sources dropped"
+        );
+        assert!(registry.is_empty());
+        assert!(registry.take_back().is_none(), "given back once");
+        assert_eq!(registry.register(Scripted::at(8)).err(), Some(RegistryFull));
+        assert!(RegisteredOrSystem(registry)
+            .try_since_epoch()
+            .is_ok_and(|reading| reading.secs > 1_700_000_000));
+
+        registry.lend(back);
+        assert!(registry.is_empty());
+        assert!(
+            !registry.standing().is_trusted(),
+            "a new lending forgets the reports"
+        );
+        assert_eq!(registry.standing().changes(), 0);
+        let id = registry.register(Scripted::at(9)).expect("room again");
+        assert_eq!(
+            id,
+            SourceId::from_raw(2),
+            "handles are not handed out twice"
+        );
     }
 }

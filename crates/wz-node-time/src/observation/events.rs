@@ -22,7 +22,7 @@ use crate::instruments::{with_log, Closed};
 use wz_session_core::event_ring::Pushed;
 
 /// Why a door of the log refused: its own, apart from the other instruments' `Refusal`, as the
-/// log is the one instrument that lies in the block an ABI's first object opens.
+/// log lies in the block an ABI's first object opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogRefusal {
     /// A full log under `drop-newest` refused the event; it was counted.

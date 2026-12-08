@@ -73,6 +73,10 @@ pub struct ProcessRows {
     /// (`event-ring`) alone: the slots its open carves from the process's block.
     #[cfg(feature = "event-ring")]
     pub event_ring_slots: usize,
+    /// The places of the clocks a program registers (`CLOCK_SOURCES`), in a build with the
+    /// registry (`clock-source`) alone: the places its open carves from the process's block.
+    #[cfg(feature = "clock-source")]
+    pub clock_sources: usize,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -113,6 +117,8 @@ impl ProcessRows {
             instances_per_message: 0,
             #[cfg(feature = "event-ring")]
             event_ring_slots: 0,
+            #[cfg(feature = "clock-source")]
+            clock_sources: 0,
         },
     };
 
@@ -225,6 +231,12 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        #[cfg(feature = "clock-source")]
+        let clock_sources =
+            match lent::<{ caps::CLOCK_SOURCES }>("CLOCK_SOURCES", limits.clock_sources()) {
+                Ok(rows) => rows,
+                Err(refused) => return Err(refused),
+            };
         Ok(Self {
             supervision_checkpoints,
             message_catalog_entries,
@@ -241,6 +253,8 @@ impl ProcessRows {
             instances_per_message,
             #[cfg(feature = "event-ring")]
             event_ring_slots,
+            #[cfg(feature = "clock-source")]
+            clock_sources,
         })
     }
 }
@@ -275,6 +289,9 @@ pub struct ProcessStatement {
     /// The records of the event log, where stated (`EVENT_RING_SLOTS`).
     #[cfg(feature = "event-ring")]
     pub event_ring_slots: Option<usize>,
+    /// The places of the registry of clocks, where stated (`CLOCK_SOURCES`).
+    #[cfg(feature = "clock-source")]
+    pub clock_sources: Option<usize>,
 }
 
 impl ProcessStatement {
@@ -310,6 +327,8 @@ impl ProcessStatement {
                 .then_some(rows.instances_per_message),
             #[cfg(feature = "event-ring")]
             event_ring_slots: stated("EVENT_RING_SLOTS").then_some(rows.event_ring_slots),
+            #[cfg(feature = "clock-source")]
+            clock_sources: stated("CLOCK_SOURCES").then_some(rows.clock_sources),
         })
     }
 
@@ -366,7 +385,17 @@ impl ProcessStatement {
                 true
             }
         };
-        quota && slots && keyer && log
+        let clocks = {
+            #[cfg(feature = "clock-source")]
+            {
+                self.clock_sources.is_none()
+            }
+            #[cfg(not(feature = "clock-source"))]
+            {
+                true
+            }
+        };
+        quota && slots && keyer && log && clocks
     }
 
     /// Whether `rows` holds every row it states.
@@ -416,6 +445,16 @@ impl ProcessStatement {
                 true
             }
         };
+        let clocks = {
+            #[cfg(feature = "clock-source")]
+            {
+                agrees(self.clock_sources, rows.clock_sources)
+            }
+            #[cfg(not(feature = "clock-source"))]
+            {
+                true
+            }
+        };
         agrees(self.supervision_checkpoints, rows.supervision_checkpoints)
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
@@ -428,6 +467,7 @@ impl ProcessStatement {
             && slots
             && keyer
             && log
+            && clocks
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -460,6 +500,8 @@ impl ProcessStatement {
                 .unwrap_or(rows.instances_per_message),
             #[cfg(feature = "event-ring")]
             event_ring_slots: self.event_ring_slots.unwrap_or(rows.event_ring_slots),
+            #[cfg(feature = "clock-source")]
+            clock_sources: self.clock_sources.unwrap_or(rows.clock_sources),
         }
     }
 }
@@ -505,6 +547,8 @@ mod tests {
                 instances_per_message: caps::INSTANCES_PER_MESSAGE,
                 #[cfg(feature = "event-ring")]
                 event_ring_slots: caps::EVENT_RING_SLOTS,
+                #[cfg(feature = "clock-source")]
+                clock_sources: caps::CLOCK_SOURCES,
             }
         );
         assert_eq!(
@@ -870,6 +914,42 @@ mod tests {
             assert_eq!(
                 ProcessRows::of(&over).map_err(|refused| refused.limit),
                 Err("EVENT_RING_SLOTS")
+            );
+        }
+    }
+
+    /// The registry's places are the runtime's value lent under the build's: one lowered is the
+    /// row an open carves, stated and held to as any row is, and one over the build's is refused
+    /// by the limit's name. Turned red by rows that read the build's value, or a row lent under no
+    /// ceiling.
+    #[cfg(feature = "clock-source")]
+    #[test]
+    fn the_registrys_places_are_lent_under_the_builds() {
+        let mut limits = RuntimeLimits::defaults();
+        if limits.select_clock_sources(Quota::at_most(0)).is_ok() {
+            assert_eq!(
+                ProcessRows::of(&limits).map(|rows| rows.clock_sources),
+                Ok(0)
+            );
+            let statement = ProcessStatement {
+                clock_sources: Some(0),
+                ..ProcessStatement::default()
+            };
+            assert!(!statement.is_empty());
+            assert_eq!(
+                statement.agrees_with(&ProcessRows::BUILD),
+                caps::CLOCK_SOURCES == 0
+            );
+            assert_eq!(statement.over(ProcessRows::BUILD).clock_sources, 0);
+        }
+        let mut over = RuntimeLimits::defaults();
+        if over
+            .select_clock_sources(Quota::at_most(caps::CLOCK_SOURCES + 1))
+            .is_ok()
+        {
+            assert_eq!(
+                ProcessRows::of(&over).map_err(|refused| refused.limit),
+                Err("CLOCK_SOURCES")
             );
         }
     }

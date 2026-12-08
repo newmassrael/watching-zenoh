@@ -252,12 +252,25 @@ typedef z_result_t ZEXT_CALL zext_snapshot_source_fn(zext_resource_reading_t *ou
  * z_timestamp_new fails; it does not fall back to the system clock of a clock
  * the program chose. out_handle receives the handle
  * zext_clock_source_unregister takes and may be NULL. Z_OK; ZEXT_ERR_NULL for
- * a NULL read; ZEXT_ERR_OVERFLOW when the build's CLOCK_SOURCES are all
- * taken. Since revision 11.
+ * a NULL read; ZEXT_ERR_OVERFLOW when the registry's places are all taken.
+ * Since revision 11.
+ *
+ * The registry is the process's instruments', its places laid in the block
+ * the process's first object reserves (z_config_default, or any other first
+ * object), after the event log's, as many as the runtime limits stated before
+ * it say (CLOCK_SOURCES, at most the build's). zext_object_pool_release gives
+ * the block back and the registry with it, its clocks too. Each of the three
+ * functions before the first object answers ZEXT_ERR_PROCESS_NOT_OPEN, and
+ * after the release, until a next first object opens a new registry,
+ * ZEXT_ERR_PROCESS_RELEASED: nothing is registered, removed or reported. With
+ * no clock registered, z_timestamp_new reads the system clock. A read runs
+ * while the library holds the registry, so the release waits for it: read
+ * makes and drops none of the library's objects. Since revision
+ * @abi-revision.
  *
  * zext_clock_source_unregister removes a clock registered earlier; the
  * library then no longer calls it. Z_OK; Z_EINVAL for a handle that is not
- * registered.
+ * registered, which a handle of a registry released is not.
  *
  * zext_clock_report tells the library about the registered clock. The library
  * cannot know whether the clock follows a reference; the program can. A build

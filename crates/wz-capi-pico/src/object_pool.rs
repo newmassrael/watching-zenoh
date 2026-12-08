@@ -433,10 +433,11 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
 }
 
 /// The bytes the pools of `counts` take, in `out` (zero on every error): what memory a
-/// program hands `zext_object_pool_place`. With the event log (`event-ring`) the region holds, after
-/// the pools, the slots of the process's event log as many as the process's runtime limits lend it
-/// now (`EVENT_RING_SLOTS`, which `zext_runtime_limits_apply_document` states before the first
-/// object), and the bytes count them. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
+/// program hands `zext_object_pool_place`. With the event log (`event-ring`) or the clock registry
+/// (`clock-source`) the region holds, after the pools, the slots of the process's event log and the
+/// places of its registry as many as the process's runtime limits lend them now
+/// (`EVENT_RING_SLOTS`, `CLOCK_SOURCES`, which `zext_runtime_limits_apply_document` states before
+/// the first object), and the bytes count them. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make no pool (a count left at zero whose limit
 /// holds no bound, or no slot at all); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for more than the address
 /// space holds; `Z_EINVAL` for a `struct_size` short of the counts up to `encodings`, or for a

@@ -92,7 +92,7 @@ use wz_session_core::limits::SessionLimits;
 
 use crate::object_slot::Kind;
 use crate::result::{ZResult, Z_ERR_SYSTEM_OUT_OF_MEMORY};
-#[cfg(feature = "event-ring")]
+#[cfg(any(feature = "event-ring", feature = "clock-source"))]
 use wz_node_time::instruments::{Instruments, Opened};
 
 /// How many slot sizes the pools are reported by, the smallest 16 bytes and each one twice the one
@@ -866,9 +866,10 @@ pub(crate) struct Pools {
     #[cfg(any(test, feature = "object-pool"))]
     by_pool: [ClassCount; POOLS],
     /// The process's instruments this region opened over its tail, and the token that lets them
-    /// go, which the region does before its memory goes (`event-ring`). `None` where they were
-    /// open already, by another ABI of the process, and this region's tail is not theirs.
-    #[cfg(feature = "event-ring")]
+    /// go, which the region does before its memory goes (`event-ring`, `clock-source`). `None`
+    /// where they were open already, by another ABI of the process, and this region's tail is not
+    /// theirs.
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     instruments: Option<(&'static Instruments, Opened)>,
 }
 
@@ -884,20 +885,21 @@ impl Pools {
             counts: [ClassCount::default(); CLASSES + 1],
             #[cfg(any(test, feature = "object-pool"))]
             by_pool: [ClassCount::default(); POOLS],
-            #[cfg(feature = "event-ring")]
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
             instruments: None,
         }
     }
 
     /// Open `instruments` over the region's tail, `tail` laid after pools of `pools` bytes: the
-    /// slots of the process's event log, carved from the region the first object reserved. Open
+    /// slots of the process's event log and the places of its registry of clocks, carved from the
+    /// region the first object reserved. Open
     /// already, by another ABI of the process, they are used as they are and the tail is left
     /// alone.
     ///
     /// # Safety
     /// The region's memory from `base` holds the pools' bytes and the tail after them
     /// ([`Tail::placed`]), the tail used by nothing else while the pools live.
-    #[cfg(feature = "event-ring")]
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     unsafe fn open_instruments(
         &mut self,
         instruments: &'static Instruments,
@@ -926,7 +928,7 @@ impl Pools {
 
     /// Let the process's instruments this region opened go: the doors are refused from here on,
     /// and none is in when this returns, so the tail may go with the region.
-    #[cfg(feature = "event-ring")]
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     fn let_go_of_instruments(&mut self) {
         if let Some((instruments, opened)) = self.instruments.take() {
             // Refused only for a token of another opening, which a region's own is not.
@@ -1162,7 +1164,7 @@ impl Pools {
 impl Drop for Pools {
     fn drop(&mut self) {
         // The instruments over the tail go first: none of their doors is in when the memory goes.
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         self.let_go_of_instruments();
         // SAFETY: the pools are gone, and with them every use of their memory.
         unsafe { self.origin.free(self.base) }
@@ -1173,8 +1175,9 @@ impl Drop for Pools {
 /// object and after a program's door gave it up (`release`).
 struct Reserved {
     pools: Option<Pools>,
-    /// The instruments the region opens over its tail: the process's (`event-ring`).
-    #[cfg(feature = "event-ring")]
+    /// The instruments the region opens over its tail: the process's (`event-ring`,
+    /// `clock-source`).
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     instruments: &'static Instruments,
 }
 
@@ -1182,7 +1185,7 @@ impl Reserved {
     /// None reserved, its region to open the process's instruments.
     const NONE: Self = Self {
         pools: None,
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         instruments: &wz_node_time::instruments::PROCESS,
     };
 
@@ -1192,7 +1195,7 @@ impl Reserved {
     fn apart() -> Self {
         Self {
             pools: None,
-            #[cfg(feature = "event-ring")]
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
             instruments: alloc::boxed::Box::leak(alloc::boxed::Box::new(Instruments::new())),
         }
     }
@@ -1225,7 +1228,7 @@ impl Reserved {
 
     /// Hold `plan` laid out over the memory at `base` as the region, laid where it is held rather
     /// than returned and copied in: what it fills is too large to be laid aside. The tail after
-    /// the pools opens the process's instruments (`event-ring`).
+    /// the pools opens the process's instruments (`event-ring`, `clock-source`).
     ///
     /// # Safety
     /// No region is held, `base` and `origin` are as [`Pools::lay`] asks, and the memory holds
@@ -1233,11 +1236,11 @@ impl Reserved {
     unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
         let pools = self.pools.insert(Pools::unlaid(base, origin));
         pools.lay(plan);
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         if let Ok(bytes) = plan.bytes() {
             pools.open_instruments(self.instruments, bytes, tail);
         }
-        #[cfg(not(feature = "event-ring"))]
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         let _ = tail;
     }
 
@@ -1381,32 +1384,33 @@ const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
     }
 }
 
-/// The block of the process's instruments the region holds after its pools (`event-ring`): the
-/// slots of the process's event log, as many as the process's runtime limits lend it.
-#[cfg(feature = "event-ring")]
+/// The block of the process's instruments the region holds after its pools (`event-ring`,
+/// `clock-source`): the slots of the process's event log and the places of its registry of
+/// clocks, as many as the process's runtime limits lend them.
+#[cfg(any(feature = "event-ring", feature = "clock-source"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tail {
-    slots: usize,
+    slots: wz_node_time::instruments::Slots,
 }
 
 /// The block of the process's instruments a region holds after its pools: none in a build without
-/// the event log.
-#[cfg(not(feature = "event-ring"))]
+/// any of them.
+#[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Tail;
 
 impl Tail {
-    /// The tail of the slots the process's runtime limits lend its log, read without taking them:
-    /// what a program sizes the memory it hands over by.
+    /// The tail of the slots the process's runtime limits lend its instruments, read without
+    /// taking them: what a program sizes the memory it hands over by.
     #[cfg(feature = "object-pool")]
     pub(crate) fn held() -> Self {
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         {
             Self {
-                slots: wz_session_core::process_limits::snapshot::held().event_ring_slots,
+                slots: wz_node_time::instruments::slots_held(),
             }
         }
-        #[cfg(not(feature = "event-ring"))]
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         {
             Self
         }
@@ -1415,22 +1419,22 @@ impl Tail {
     /// The tail a reservation lays: from it on, the process's runtime limits are taken, and a
     /// statement of them is refused.
     fn taken() -> Self {
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         {
             Self {
                 slots: wz_node_time::instruments::slots_to_open(),
             }
         }
-        #[cfg(not(feature = "event-ring"))]
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         {
             Self
         }
     }
 
-    /// Where the tail starts after pools of `pools` bytes, aligned to a slot of the log, and where
-    /// it ends: the region's bytes. `TooLarge` past what an address space holds.
+    /// Where the tail starts after pools of `pools` bytes, aligned as its slots ask, and where it
+    /// ends: the region's bytes. `TooLarge` past what an address space holds.
     fn placed(self, pools: usize) -> Result<(usize, usize), Unplanned> {
-        #[cfg(feature = "event-ring")]
+        #[cfg(any(feature = "event-ring", feature = "clock-source"))]
         {
             let layout =
                 wz_node_time::instruments::block_layout(self.slots).ok_or(Unplanned::TooLarge)?;
@@ -1440,7 +1444,7 @@ impl Tail {
             let end = at.checked_add(layout.size()).ok_or(Unplanned::TooLarge)?;
             Ok((at, end))
         }
-        #[cfg(not(feature = "event-ring"))]
+        #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
         {
             Ok((pools, pools))
         }
@@ -1896,7 +1900,7 @@ pub(crate) fn release() -> bool {
         } else {
             // Under the lock: an object that reserves the next region after it finds the
             // instruments released, and opens them over its own tail.
-            #[cfg(feature = "event-ring")]
+            #[cfg(any(feature = "event-ring", feature = "clock-source"))]
             if let Some(pools) = reserved.pools.as_mut() {
                 pools.let_go_of_instruments();
             }
@@ -3330,7 +3334,7 @@ mod tests {
     /// memory goes; a second region over instruments open already uses them and lets nothing go.
     /// Turned red by a region that opens nothing (`open_instruments` not called from `lay`), one
     /// whose drop leaves them open, or one that opens over another's.
-    #[cfg(feature = "event-ring")]
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
     #[test]
     fn a_region_opens_its_instruments_over_its_tail_and_lets_them_go_with_it() {
         use wz_node_time::instruments::Standing;
@@ -3344,13 +3348,17 @@ mod tests {
             .table
             .bytes();
         assert_eq!(instruments.standing(), Standing::Open);
-        let opened = instruments
-            .with_log(|log| log.capacity())
-            .expect("the doors reach the log");
+        #[cfg(feature = "event-ring")]
         assert_eq!(
-            opened,
-            Tail::taken().slots,
-            "as many slots as the limits lend"
+            instruments.with_log(|log| log.capacity()),
+            Ok(Tail::taken().slots.log),
+            "the doors reach the log, of as many slots as the limits lend"
+        );
+        #[cfg(feature = "clock-source")]
+        assert_eq!(
+            instruments.with_clocks(|clocks| clocks.is_empty()),
+            Ok(true),
+            "the doors reach the registry, laid empty"
         );
         let (at, _) = Tail::taken().placed(pools).expect("a tail");
         assert!(at >= pools, "the tail lies after the pools");
