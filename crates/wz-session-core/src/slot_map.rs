@@ -1092,6 +1092,13 @@ pub trait RowColumn<T> {
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         None
     }
+
+    /// The place of the column as one of the on-use policy, apart from its rows' type, where it is
+    /// one, so one body grows every table by its rows' size. `None` for a column that grows by its
+    /// own type.
+    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
+        None
+    }
 }
 
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
@@ -1123,6 +1130,10 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
 
     fn lent_rows(&mut self) -> Option<NonNull<LentSeq<u8>>> {
         self.as_lent().map(|seq| NonNull::from(seq).cast())
+    }
+
+    fn first_use_rows(&mut self) -> Option<NonNull<u8>> {
+        self.as_first_use()
     }
 }
 
@@ -1430,6 +1441,13 @@ pub trait SlotColumns<T> {
         None
     }
 
+    /// The places of the metadata column and the rows' as columns of the on-use policy, apart from
+    /// the rows' type, where both are: what the one body that adds a slot to every such table reads
+    /// (`add_free_first_use_slot`). `None` for columns of another policy.
+    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
+        None
+    }
+
     /// Drop every row the columns made, where it lies, the set lending `lend`, for columns whose
     /// rows their own drop does not reach (the lent and the region policies'); nothing for the
     /// others.
@@ -1503,6 +1521,10 @@ impl<T, const N: usize, P: SeqsGrow, R: RowColumn<Option<T>>> SlotColumns<T>
             return false;
         }
         self.rows.push(None).is_ok() && self.meta.push(Meta::FREED).is_ok()
+    }
+
+    fn first_use(&mut self) -> Option<[NonNull<u8>; 2]> {
+        Some([self.meta.as_first_use()?, self.rows.first_use_rows()?])
     }
 }
 
@@ -1812,6 +1834,88 @@ unsafe fn grow_region_slot(
     true
 }
 
+/// What the one body that adds a slot to every on-use table (`add_free_first_use_slot`) reads of
+/// its rows' type: one constant for each type ([`NoneRow::of`]), so a table hands it one address.
+#[cfg(feature = "alloc")]
+struct NoneRow {
+    /// The bytes of a row, an `Option<T>`, which are also the stride between two.
+    size: usize,
+    /// The alignment of a row.
+    align: usize,
+    /// The writer of a row's `None`.
+    write_none: unsafe fn(NonNull<u8>),
+}
+
+#[cfg(feature = "alloc")]
+impl NoneRow {
+    /// The facts of rows of `Option<T>`.
+    const fn of<T>() -> &'static Self {
+        const {
+            &Self {
+                size: core::mem::size_of::<Option<T>>(),
+                align: core::mem::align_of::<Option<T>>(),
+                write_none: write_none::<T>,
+            }
+        }
+    }
+}
+
+/// Add a free slot to a table of the on-use policy, whose columns take their rows at their first
+/// value, when it is under its limit and both columns have a place for one: its row's `None`
+/// written by `row`'s writer, its metadata a free slot's, put on the free list. The one body every
+/// such table adds a slot by, whatever its rows' type and bound, as `add_free_span_slot` is for
+/// the tables whose set lends them their rows. Both columns' room is made before either grows, so
+/// a column the allocator refuses its rows leaves the other as it was.
+///
+/// # Safety
+/// `meta` and `rows` are a table's columns ([`SlotColumns::first_use`]), of the build's bound `n`,
+/// reached by nothing else during the call, which hold `at` slots; its rows are `row`'s, of some
+/// bytes.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+unsafe fn add_free_first_use_slot(
+    core: &mut Core,
+    [meta, rows]: [NonNull<u8>; 2],
+    at: usize,
+    n: usize,
+    row: &NoneRow,
+) {
+    use crate::on_use::{push_one_erased, room_for_one_erased};
+    // A slot's index is a `u16` counted from one: the place past the last has none.
+    if core.held >= core.limit() || at >= MAX_SLOTS {
+        return;
+    }
+    let meta_size = core::mem::size_of::<Meta>();
+    // SAFETY: the caller's contract; the metadata column's rows are `Meta`s.
+    let room = unsafe {
+        room_for_one_erased(meta, n, meta_size, core::mem::align_of::<Meta>())
+            && room_for_one_erased(rows, n, row.size, row.align)
+    };
+    if !room {
+        return;
+    }
+    // SAFETY: room was made in both columns above and nothing put a value in either since; the
+    // writers write a whole `Option<T>` and a whole `Meta`.
+    let (first, slots) = unsafe {
+        push_one_erased(rows, row.size, row.write_none);
+        push_one_erased(meta, meta_size, write_freed)
+    };
+    // SAFETY: the metadata of the slots made, the one just added among them, reached through the
+    // table's mutable borrow alone.
+    let meta = unsafe { core::slice::from_raw_parts_mut(first.cast::<Meta>().as_ptr(), slots) };
+    core.adopt(meta, at);
+}
+
+/// Write a free slot's metadata at `at`.
+///
+/// # Safety
+/// `at` is valid for writes of a [`Meta`], aligned for it, and holds no value.
+#[cfg(feature = "alloc")]
+unsafe fn write_freed(at: NonNull<u8>) {
+    // SAFETY: the caller's contract.
+    unsafe { at.cast::<Meta>().as_ptr().write(Meta::FREED) }
+}
+
 /// Write the empty row a free slot holds, a `None` of `Option<T>`, at `at`.
 ///
 /// # Safety
@@ -2022,6 +2126,14 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
             return;
         }
         let at = self.cols.slots();
+        #[cfg(feature = "alloc")]
+        if let Some(cols) = self.cols.first_use() {
+            // SAFETY: the table's columns, which hold `at` slots, of the bound `N`; its rows are
+            // `Option<T>`s, which `NoneRow::of::<T>` describes, of some bytes: a row type with no
+            // value would make a table nothing is put in.
+            unsafe { add_free_first_use_slot(&mut self.core, cols, at, N, NoneRow::of::<T>()) };
+            return;
+        }
         // A slot's index is a `u16` counted from one: the place past the last has none.
         if self.core.held >= self.core.limit() || at >= MAX_SLOTS || !self.cols.grow(lend) {
             return;
