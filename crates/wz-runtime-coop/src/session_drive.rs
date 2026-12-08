@@ -508,6 +508,19 @@ pub trait LinkWaits: Send + Sync {
         let _ = on;
     }
 
+    /// Keep now, for as long as these waits live, what each of `links` handles the session's
+    /// waits may hold at once takes once they hold it ([`Self::attach`], a wait that names it):
+    /// asked once, as the session opens and before its first link or listener is placed, with every
+    /// handle its admission may hold at once (its links and its listeners). A stack that keeps
+    /// something of its own for each handle it registers takes it from what this kept and nothing
+    /// of the heap after; one that finds none left leaves the handle to be waited on as
+    /// [`Self::attach`] leaves one it cannot register. The provided form keeps nothing, for a
+    /// stack that registers nothing.
+    fn hold_links(&self, links: usize) -> Result<(), LinksRefused> {
+        let _ = links;
+        Ok(())
+    }
+
     /// Wait up to `timeout_us` microseconds for `on` to take more bytes: `true` once it will
     /// (or once it has failed or gone, which the send that follows reports), `false` when it
     /// still would not when the time is up.
@@ -591,6 +604,18 @@ pub trait ReadySet: Send + Sync {
     fn handle(&self) -> Option<usize> {
         None
     }
+}
+
+/// Why a stack's waits could not keep what the handles of a session's links take
+/// ([`LinkWaits::hold_links`]). Nothing was kept.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinksRefused {
+    /// The memory had none to give.
+    NoMemory {
+        /// The bytes asked for.
+        bytes: usize,
+    },
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,

@@ -200,15 +200,33 @@ poll before the read.
   is read from the port as any other).
 - **One receive posted a socket, into the row's buffer.** A stream posts `WSARecv` of the room after
   the part of a batch it holds (`held..len`), a datagram link and a group `WSARecvFrom` of the whole
-  buffer with room for the source. The `OVERLAPPED` lies in the face row beside the buffer, with the
-  row's link generation; the completion key is the row's place, so the key fits the 32-bit word of
-  x86 and the generation is read from the `OVERLAPPED` the completion names.
+  buffer with room for the source. The `OVERLAPPED` lies in the socket's slot (below), and the
+  completion key is the slot's address with its 8-bit generation in the low bits the slot's
+  256-byte alignment leaves, so the key fits the 32-bit word of x86.
+- **The slots: kept at the open, never given back.** The open keeps, through its links' waits
+  (`LinkWaits::hold_links`), one slot for each handle its links may hold at once (its links, its
+  listeners, two a group), as one run of the process's slot arena; a session that closes leaves
+  its run vacant and the next open takes the vacant run of the fewest slots that fit, as the
+  engine's row table keeps its rows. A socket the port holds takes a free slot of its session's
+  run and gives it back when it goes; holding, posting, dequeuing and letting go take nothing of
+  the heap, and a socket past the kept slots is refused and waited on by a look, never given a
+  slot of the heap.
+- **A slot is given again only once nothing of it is owed.** Each packet that will name a slot
+  (a posted operation that will complete to a port, a mark the port posts for it) is counted on
+  the slot before it is posted, and paid as it is dequeued, as its post fails, or as a completion
+  in place is read with no packet queued. A slot whose socket went returns to its run's free list
+  only when that count is 0, so a late completion of a closed socket, a cancel that did not
+  complete in time included, is always dequeued before the slot holds another socket; the slot's
+  life stays owing until then. This is the invariant that keeps the kernel from writing into a
+  slot a new socket holds. The generation, moved each time the slot is taken, is the second guard:
+  a packet whose key's generation is not the slot's breaks the invariant, is asserted against in a
+  debug build and dropped. It is not the guard itself, as 8 bits wrap after 256 reuses
+  (`posted.rs`, test `a_slot_is_given_to_no_other_socket_while_a_packet_of_its_socket_is_owed`).
 - **The wait is one dequeue.** `GetQueuedCompletionStatusEx` of up to `WAIT_SET_SOCKETS` entries,
-  timed by the earliest due time of the rows (W7). Each entry names a row, its byte count and its
+  timed by the earliest due time of the rows (W7). Each entry names a slot, its byte count and its
   status: a stream's bytes extend its part (`held += n`, zero bytes the peer's end), a datagram's is
   the stash the datagram link already keeps for a receive that waited (`UdpDriver::wait_for_datagram`,
-  `stash`), a group's datagram the group's kept datagram. A completion whose generation is not the
-  row's is a receive of a link that is gone and is dropped.
+  `stash`), a group's datagram the group's kept datagram.
 - **Read while ready.** After a row's records are handed out (so an answer the callback sent, whose
   own datagram the host loops back, is already queued), the row posts its receive again. With
   completion on success skipped, a post that completes in place queues no packet: its bytes are
