@@ -1034,7 +1034,7 @@ unsafe fn held_queryable(
 /// admin space's.
 #[cfg(feature = "admin-space")]
 pub(crate) fn shared_queryable(
-    call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static,
+    call: impl Fn(&QueryRef<'_>, QueryRow, wz_capi_port::QblId) + Send + Sync + 'static,
 ) -> crate::session::Queryable {
     {
         crate::callbacks::PicoQueryable::shared(call)
