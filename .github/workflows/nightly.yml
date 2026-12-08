@@ -379,9 +379,10 @@ jobs:
   # cancelled, 356 of the 593 units listed in 11,696 s and 237 never reached;
   # those are the lightest by the weights each shard was dealt, heaviest first.
   # Sixteen hold 18,352 s at 1,147 s a shard, about 28 s for each unit not yet
-  # measured past those 11,696. The time record its runs file
-  # (deploy/test-sets/times/C1cn.txt) weighs every unit once one run reached
-  # them all, and is what reads this count again. A shard LISTS its
+  # measured past those 11,696. The count is read again from the record's
+  # hosted tier alone (`test_sets.py --timed C1cn --tier hosted-ubuntu22
+  # --same-tier`, deploy/test-sets/times/C1cn.txt), the tier these jobs run
+  # on, once a run of them reached every unit. A shard LISTS its
   # units and judges nothing, since a member's units may lie in two shards; the
   # verdict is `nondefault-census-join`'s, below.
   #
@@ -492,7 +493,10 @@ jobs:
         uses: ./.github/actions/rocksdb-engine
 
       - name: Weigh the census's units by the layer's time record
-        run: python3 -I scripts/lib/test_sets.py --timed C1cn > "$RUNNER_TEMP/c1cn-times"
+        # The tier is the one the census names a hosted runner's times by (`census_tier` in
+        # nondefault-tests-gate.sh); a key this tier has not timed is converted from another
+        # tier by the ratio of the keys both hold (`test_sets.py --timed`).
+        run: python3 -I scripts/lib/test_sets.py --timed C1cn --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1cn-times"
 
       - name: Prerequisites ready
         id: ready
