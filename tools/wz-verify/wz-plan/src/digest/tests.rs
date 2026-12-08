@@ -1634,9 +1634,9 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
                 wrong.push(why);
             }
         }
-        (selected, units.len(), wrong)
+        (selected, units.len(), wrong, dg.spent.line())
     });
-    let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
+    let ((selected, units, wrong, spent), took) = read.unwrap_or_else(|took| {
         wz_corpus::hold::failed(
             "wz-plan",
             subject,
@@ -1647,7 +1647,7 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         )
     });
     wz_corpus::hold::note(&format!(
-        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}",
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}; spent: {spent}",
         selected.len(),
         took.as_secs_f64()
     ));

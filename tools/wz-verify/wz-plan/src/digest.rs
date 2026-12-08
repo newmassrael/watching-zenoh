@@ -862,8 +862,34 @@ fn program_environ() -> Env {
 type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
 /// The digest of one checkout's trees, with the Python module's caches.
+/// Where a digester's time goes: for each step, how many times it ran and its time, each time
+/// counted whole (a step inside another counts in both).
+#[derive(Debug, Default)]
+pub struct Spent(pub BTreeMap<&'static str, (u64, Duration)>);
+
+impl Spent {
+    fn add(&mut self, step: &'static str, since: Instant) {
+        let slot = self.0.entry(step).or_default();
+        slot.0 += 1;
+        slot.1 += since.elapsed();
+    }
+
+    /// One line: each step, its runs and its seconds, the longest first.
+    pub fn line(&self) -> String {
+        let mut steps: Vec<(&&'static str, &(u64, Duration))> = self.0.iter().collect();
+        steps.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+        steps
+            .iter()
+            .map(|(step, (runs, took))| format!("{step} {runs}x {:.1}s", took.as_secs_f64()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 pub struct Digester {
     pub root: PathBuf,
+    /// where its time has gone
+    pub spent: Spent,
     bases: HashMap<String, Rc<Base>>,
     analyses: HashMap<(String, String, String, Option<String>), Rc<Analysis>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
@@ -887,12 +913,20 @@ impl Digester {
             options: HashMap::new(),
             scans: HashMap::new(),
             unkeyed: HashMap::new(),
+            spent: Spent::default(),
         }
     }
 
     /// `context`: the tree of `rev` read once; with `decls_from`, a lane the tree does not declare
     /// is declared by that tree's entry.
     pub fn context(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Ctx, Error> {
+        let since = Instant::now();
+        let got = self.context_now(rev, decls_from);
+        self.spent.add("context", since);
+        got
+    }
+
+    fn context_now(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Ctx, Error> {
         let commit = git_line(
             &self.root,
             &[
@@ -905,7 +939,9 @@ impl Digester {
         let base = match self.bases.get(&commit) {
             Some(base) => base.clone(),
             None => {
+                let since = Instant::now();
                 let base = Rc::new(self.read_context(rev, &commit)?);
+                self.spent.add("context read", since);
                 self.bases.insert(commit.clone(), base.clone());
                 base
             }
@@ -983,7 +1019,9 @@ impl Digester {
         if let Some(found) = self.refs.get(&key) {
             return found.clone();
         }
+        let since = Instant::now();
         let got = pyrefs::python_refs(text, given.as_ref(), used.as_ref()).map(Rc::new);
+        self.spent.add("python_refs", since);
         self.refs.insert(key, got.clone());
         got
     }
@@ -1008,7 +1046,9 @@ impl Digester {
         if let Some(found) = self.options.get(text) {
             return found.clone();
         }
+        let since = Instant::now();
         let got = pyrefs::py_options(text);
+        self.spent.add("py_options", since);
         self.options.insert(text.to_string(), got.clone());
         got
     }
@@ -1106,7 +1146,9 @@ impl Digester {
         if let Some(found) = self.analyses.get(&key) {
             return Ok(found.clone());
         }
+        let since = Instant::now();
         let got = Rc::new(self.analyse_now(ctx, lane, part)?);
+        self.spent.add("analyse", since);
         self.analyses.insert(key, got.clone());
         Ok(got)
     }
@@ -1924,6 +1966,19 @@ impl Digester {
         reader: Option<EnvReader>,
         decls_from: Option<&str>,
     ) -> Result<J, Error> {
+        let since = Instant::now();
+        let got = self.record_now(rev, lane_id, reader, decls_from);
+        self.spent.add("record", since);
+        got
+    }
+
+    fn record_now(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+        decls_from: Option<&str>,
+    ) -> Result<J, Error> {
         let ctx = self.context(rev, decls_from)?;
         let (lane, part) = split_id(lane_id);
         let a = self.analyse(&ctx, &lane, part.as_deref())?;
@@ -2063,6 +2118,19 @@ impl Digester {
         decls_from: Option<&str>,
         judged: bool,
     ) -> Result<Vec<J>, Error> {
+        let since = Instant::now();
+        let got = self.lanes_now(rev, tables, decls_from, judged);
+        self.spent.add("lanes", since);
+        got
+    }
+
+    fn lanes_now(
+        &mut self,
+        rev: &str,
+        tables: &Tables,
+        decls_from: Option<&str>,
+        judged: bool,
+    ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
         let mut planned = planner_tables(tables);
@@ -2151,6 +2219,19 @@ impl Digester {
 
     /// `explain`: why the lane is or is not selected between two trees.
     pub fn explain(
+        &mut self,
+        base: &str,
+        head: &str,
+        lane_id: &str,
+        reader: Option<EnvReader>,
+    ) -> Result<String, Error> {
+        let since = Instant::now();
+        let got = self.explain_now(base, head, lane_id, reader);
+        self.spent.add("explain", since);
+        got
+    }
+
+    fn explain_now(
         &mut self,
         base: &str,
         head: &str,
