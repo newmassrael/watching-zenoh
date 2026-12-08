@@ -563,7 +563,7 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
                     .map(|read| format!("{} read {read} outside its {which}", run.argv.join(" "))),
             );
         }
-        if selftest_alone(argv) {
+        if selftest_alone(&run.argv) {
             selftest.extend(reads.iter().cloned());
         }
         every.extend(reads);
