@@ -429,7 +429,7 @@ impl ReplyMarshal {
 
     /// An INDEPENDENT copy, for `z_reply_take_from_loaned` to escape the
     /// callback with. Cached views stay UNBOUND until [`Self::bind`] runs at
-    /// the copy's final address — see [`SampleParts::kept`]. Refused when there is no
+    /// the copy's final address — see [`SampleParts::write_kept`]. Refused when there is no
     /// room for the bytes the view lent.
     #[cfg(test)]
     fn deep_copy(&self) -> Result<Self, crate::bytes::NoRoom> {
@@ -441,20 +441,22 @@ impl ReplyMarshal {
         }
     }
 
-    /// An INDEPENDENT copy written at `at`, where it stays, so no frame moves it there: the parts
-    /// that can be refused are made first, so a refusal leaves nothing written and lets go of what
-    /// was made, and then each field is written once in place.
+    /// An INDEPENDENT copy written at `at`, where it stays, so no frame moves it there: the error's
+    /// copy is made first and the parts are written where they lie after it, a kept sample's
+    /// way, so a refusal of either leaves nothing written and lets go of what was made; then each
+    /// other field is written once in place.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self`, aligned for one and holds none.
     unsafe fn deep_copy_into(&self, at: *mut Self) -> Result<(), crate::bytes::NoRoom> {
-        let parts = SampleParts::kept(&self.sample)?;
         let err_payload = self.err_payload.try_clone()?;
+        // SAFETY: the caller's: the parts' place in the copy holds nothing, and a refusal writes
+        // nothing there and drops the error's copy on its way out.
+        unsafe { SampleParts::write_kept(core::ptr::addr_of_mut!((*at).parts), &self.sample)? };
         // SAFETY: the caller's: each field is written once through a pointer to it.
         unsafe {
             core::ptr::addr_of_mut!((*at).is_ok).write(self.is_ok);
             core::ptr::addr_of_mut!((*at).sample).write(SampleMarshal::unbound());
-            core::ptr::addr_of_mut!((*at).parts).write(parts);
             core::ptr::addr_of_mut!((*at).err_payload).write(err_payload);
             core::ptr::addr_of_mut!((*at).loaned_err_payload).write(z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),
@@ -2657,6 +2659,40 @@ mod tests {
                 err.handle.is_null(),
                 "a refused clone leaves its destination null"
             );
+        }
+    }
+
+    /// A kept reply's parts are written where they lie in the copy and read back as the reply lent
+    /// them once the lent one is gone: its payload, its attachment and its timestamp. Turned red
+    /// by a copy that writes its parts anywhere but its own field (`ReplyMarshal::deep_copy_into`)
+    /// or reads one part for another.
+    #[test]
+    fn a_kept_reply_reads_back_the_parts_it_was_lent() {
+        let view = ReplyRef {
+            attachment: Some(wz_session_core::byte_run::RunRef::Flat(b"att")),
+            ..stamped(Some(42))
+        };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&view) };
+        marshal.bind();
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        let sample = kept.sample.as_loaned();
+        // SAFETY: the copy is bound and alive while it is read.
+        unsafe {
+            let bytes = |at| {
+                crate::bytes::bytes_ref(at)
+                    .expect("a part")
+                    .as_slice()
+                    .to_vec()
+            };
+            assert_eq!(bytes(crate::pubsub::z_sample_payload(sample)), b"v");
+            assert_eq!(bytes(crate::pubsub::z_sample_attachment(sample)), b"att");
+            let stamp = &*crate::pubsub::z_sample_timestamp(sample);
+            assert!(stamp.valid);
+            assert_eq!(stamp.time, 42);
+            assert_eq!(stamp.id.id[..2], [7, 8]);
         }
     }
 

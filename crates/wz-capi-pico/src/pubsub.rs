@@ -295,7 +295,7 @@ impl SampleMarshal {
     /// copied, converted or allocated, as zenoh-pico hands its callback the sample its receive
     /// decoded (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_sample_steal_data(&sample`).
     /// It holds nothing to let go of and no pointer into itself, so it needs no bind and no drop.
-    /// What is kept past the call is copied when it is kept ([`SampleParts::kept`]).
+    /// What is kept past the call is copied when it is kept ([`SampleParts::write_kept`]).
     ///
     /// # Safety
     /// The marshal is let go before the borrows `sample` holds end, and `sample` outlives it.
@@ -566,9 +566,8 @@ impl SampleParts {
         self.sample.link_peer
     }
 
-    /// [`Self::write_kept`] as a value, for a holder that lays its parts out beside a field of
-    /// its own (a reply's copy) and the tests.
-    #[cfg(any(test, feature = "query"))]
+    /// [`Self::write_kept`] as a value, for the tests.
+    #[cfg(test)]
     pub(crate) fn kept(marshal: &SampleMarshal) -> Result<Self, NoRoom> {
         let mut parts = MaybeUninit::<Self>::uninit();
         // SAFETY: a place of its own for the parts, which `write_kept` writes whole when it answers
@@ -590,7 +589,12 @@ impl SampleParts {
     ///
     /// # Safety
     /// `parts_at` is valid for writes of the parts and aligned for them, and holds nothing to drop.
-    unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
+    // Out of line: a kept sample and a kept reply write their parts through this one body.
+    #[inline(never)]
+    pub(crate) unsafe fn write_kept(
+        parts_at: *mut Self,
+        marshal: &SampleMarshal,
+    ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
         let lent = [

@@ -632,7 +632,7 @@ impl QueryMarshal {
     /// What a copy kept past the dispatch copies of this query: the bytes it reads that no row of
     /// the engine lends (its key, its parameters, its payload, its attachment and its encoding's
     /// schema), copied once into one block, as a kept sample's are
-    /// ([`crate::pubsub::SampleParts::kept`]). Made before the hold is taken, so that no room for
+    /// ([`crate::pubsub::SampleParts::write_kept`]). Made before the hold is taken, so that no room for
     /// them holds nothing open; refused as zenoh-pico refuses a copy it cannot allocate.
     fn escaped_parts(&self) -> Result<EscapedParts, crate::bytes::NoRoom> {
         let lent = [
