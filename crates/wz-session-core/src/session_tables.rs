@@ -4965,7 +4965,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
-            if usable(id) && !self.keyexpr_rows().any(|(_, row)| row.id() == id) {
+            if usable(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
         }
