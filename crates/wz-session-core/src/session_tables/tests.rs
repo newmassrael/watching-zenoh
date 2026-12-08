@@ -3366,6 +3366,7 @@ const ASKED_AT: usize = 0;
 
 /// A key gate that takes every key: what the admission tests read a Response through, so a build
 /// whose key set is closed admits their keys all the same.
+#[cfg(any(feature = "storage-profile", feature = "key-set-closed"))]
 fn open_keys() -> crate::reply::ReplyReceive {
     let mut keys = crate::reply::ReplyReceive::default();
     keys.set_key_gate(crate::key_gate::KeyGate::open());
