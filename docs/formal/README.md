@@ -608,6 +608,13 @@ samples and queries onto the life promise that section 7 said was not written. I
 `RefinesData` and `RefinesLife`, run by Layer FM (section 6a); the judge's first record writes
 their state counts.
 
+`WzApi_liveliness.cfg` runs one liveliness subscriber. With two, TLC passed 36 million distinct
+states and 5.6 GB with the threads' nestings still unexplored, and was stopped: a run of two is
+owed, debt `wzapi-liveliness-two-subscribers`. It is read again by Apalache's symbolic run of the
+invariants, or by TLC with the two subscribers a symmetry set (sound for the invariants; the two
+refinements are temporal, where TLC's symmetry is not), and paid when a run of two subscribers
+ends in Layer FM's time.
+
 **The run of the code** (level 5): `api-trace/README.md`. The trace of the first defect is the
 control: `api-trace/traces/refuse_close_returns_inside_query.jsonl` is refused at the close's
 return; the second's, `refuse_settle_with_sample_owed.jsonl`, at the settle.
