@@ -663,21 +663,31 @@ mod tests {
     #[test]
     fn a_capabilitys_rows_are_held_only_with_its_machines() {
         use crate::limits::{
-            E2eSenderSlots, InstanceKeyFields, InstancesPerMessage, SerializeQuotaBytes,
+            ClockSources, E2eSenderSlots, EventRingSlots, InstanceKeyFields, InstancesPerMessage,
+            SerializeQuotaBytes,
         };
         let quota = cfg!(feature = "serialize-quota");
         let judges = cfg!(feature = "e2e-sender-demux");
         let keyers = cfg!(feature = "instance-key");
+        let log = cfg!(feature = "event-ring");
+        let clocks = cfg!(feature = "clock-source");
         assert_eq!(
             (
                 SerializeQuotaBytes::READ_FROM_SNAPSHOT,
                 E2eSenderSlots::READ_FROM_SNAPSHOT,
                 InstanceKeyFields::READ_FROM_SNAPSHOT,
-                InstancesPerMessage::READ_FROM_SNAPSHOT
+                InstancesPerMessage::READ_FROM_SNAPSHOT,
+                EventRingSlots::READ_FROM_SNAPSHOT,
+                ClockSources::READ_FROM_SNAPSHOT
             ),
-            (quota, judges, keyers, keyers)
+            (quota, judges, keyers, keyers, log, clocks)
         );
-        let words = 5 + usize::from(quota) + usize::from(judges) + 2 * usize::from(keyers);
+        let words = 5
+            + usize::from(quota)
+            + usize::from(judges)
+            + 2 * usize::from(keyers)
+            + usize::from(log)
+            + usize::from(clocks);
         assert_eq!(
             core::mem::size_of::<ProcessRows>(),
             words * core::mem::size_of::<usize>()
