@@ -119,8 +119,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 MARKER = re.compile(r"^[ \t]*(?://!|///|//|#|\*/|\*|--)[ \t]?")
 
 # The subject, as this tree writes it. It names no crate: the crate is the one
-# whose directory the file is in, which is what `owner_of` resolves.
-SELF = re.compile(r"\b(?:this|the)\s+(?:crate|package)\b", re.I)
+# whose directory the file is in, which is what `owner_of` resolves. A
+# possessive ("the crate's tree") is no subject: the verb after it belongs to
+# the noun it qualifies, so "the crate's version when the build has no git, as
+# the build script asks it" says nothing about whether the crate has a script.
+SELF = re.compile(r"\b(?:this|the)\s+(?:crate|package)\b(?!['\u2019]s\b)", re.I)
 
 # A verb that says what a BUILD brings in. `depends on` is deliberately absent:
 # that spelling names a manifest edge and is `prose_dep_graph_gate.py`'s arm.
@@ -560,6 +563,12 @@ def _fixture() -> dict[str, str]:
         "beta/ok_denial.rs": "// this crate pulls no libgone2 at all.\n",
         "beta/ok_stated.rs": "// this crate pulls libtool2 for codegen.\n",
         "alpha/ok_break.rs": "// this crate is small. Nothing pulls libtool2.\n",
+        # a possessive qualifies another noun, whose verb is no claim about the
+        # crate: alpha has a script, so read as a subject this is a finding
+        "alpha/ok_possessive.rs": (
+            "// the crate's version when the build has no git, as the build"
+            " script asks it.\n"
+        ),
         # the R2161 counterexample: a round correcting the false sentence has
         # to be able to QUOTE it, and the quoted form must not be a finding
         "alpha/ok_quoted.rs": (
@@ -622,8 +631,9 @@ def selftest() -> int:
             f"prose-build-closure: SELFTEST FAIL -- the fixture offers four "
             f"build-script claims, three denials and two stated pulls, and the "
             f"scan counted {counts}. A sentence owned by no workspace member, "
-            f"one broken by a full stop, and one QUOTED so a round can retract "
-            f"it must none of them be counted."
+            f"one broken by a full stop, one QUOTED so a round can retract "
+            f"it, and one whose subject is a possessive must none of them be "
+            f"counted."
         )
         return 1
     if any(f.startswith("alpha/ok_quoted.rs") for f in findings):
@@ -664,8 +674,8 @@ def selftest() -> int:
         "closure reaches through a CHAIN, a `no longer` denial, a stated pull "
         "of a package nothing reaches and a denial naming no package at all; "
         "spares both true polarities, a clause a full stop breaks, a false "
-        "claim QUOTED so a round can retract it, and a file no workspace "
-        "member owns"
+        "claim QUOTED so a round can retract it, a possessive that is no "
+        "subject, and a file no workspace member owns"
     )
     return 0
 
