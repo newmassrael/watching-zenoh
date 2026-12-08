@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 
 #: The order the rows are printed in; a row not named here follows, by name.
-ROW_ORDER = ("P", "R0", "R1", "R2", "R3", "R4", "R5")
+ROW_ORDER = ("P", "R0", "R1", "R2", "R3", "R4", "R5", "R6")
 MODES = ("client", "peer")
 SCENARIOS = ("S0", "S1", "S2", "S3", "S4", "S5")
 
@@ -69,6 +69,10 @@ GROUP_COLUMNS = (
     ("be received", ("s5", "be", "received")),
     ("be lost", ("s5", "be", "lost")),
     ("be disorder", ("s5", "be", "disorder")),
+    # The transports the subscriber's session lost and gained while the group was impaired: the
+    # publisher let go of and admitted again, read from both libraries by the same code.
+    ("member lost", ("s5", "members", "left")),
+    ("member rejoined", ("s5", "members", "arrived")),
 )
 
 
@@ -256,12 +260,23 @@ def summary(runs: list[dict]) -> list[str]:
     return lines
 
 
+def retries(runs: list[dict]) -> list[str]:
+    """One line per row whose puts stated a retry: the row, the library and the retry, and that
+    the control states none, since zenoh-pico has no door to state one."""
+    stated = sorted({(row_name(run), str(run.get("library", "?")), run["retry"]) for run in runs
+                     if isinstance(run.get("retry"), str)}, key=lambda key: (row_key(key[0]), key[1]))
+    return [f"- retry: row {name} ({library}) puts drop and drop64 with a retry of {retry} "
+            f"(attempts,delay_ms); zenoh-pico has no door to state one, so the row measures "
+            f"{library} alone" for name, library, retry in stated]
+
+
 def render(runs: list[dict], meta: dict) -> str:
     lines = ["## Link policy effects", ""]
     lines.append(f"- commit: {meta.get('commit', '?')}")
     lines.append(f"- host: {meta.get('host', '?')}")
     lines.append(f"- command: {' '.join(meta.get('command', []))}")
     lines.append(f"- repeats: {meta.get('repeats', '?')}")
+    lines.extend(retries(runs))
     lines.append("")
     lines.extend(summary(runs))
     for scenario in SCENARIOS:
@@ -382,6 +397,35 @@ def selftest() -> int:
     text = render(fixture, {"commit": "abc", "host": "h", "command": ["x", "--rows", "R0"],
                             "repeats": 3})
     check("the error is listed", "- R0 client S3 #3: no match within 10 s" in text, True)
+    check("no retry line when no run stated one", "- retry:" in text, False)
+    retried = [{"row": "R6", "library": "wz", "mode": "client", "scenario": "S0", "repeat": 1,
+                "retry": "10,1"},
+               {"row": "R6", "library": "wz", "mode": "peer", "scenario": "S0", "repeat": 1,
+                "retry": "10,1"},
+               {"row": "R0", "library": "wz", "mode": "client", "scenario": "S0", "repeat": 1,
+                "retry": None}]
+    check("one retry line a row that stated one", retries(retried),
+          ["- retry: row R6 (wz) puts drop and drop64 with a retry of 10,1 (attempts,delay_ms); "
+           "zenoh-pico has no door to state one, so the row measures wz alone"])
+
+    def group(row, library, repeat, members):
+        return {"row": row, "library": library, "mode": "client", "scenario": "S5",
+                "repeat": repeat, "s5": {"members": members}}
+
+    s5 = table("S5", [group("R5", "wz", 1, {"left": 1, "arrived": 2}),
+                      group("R5", "wz", 2, {"left": 3, "arrived": 4}),
+                      group("R0", "zenoh-pico", 1, {"left": 1, "arrived": 1}),
+                      group("R6", "wz", 1, None)])
+    header = next((line for line in s5 if line.startswith("| row")), "").strip("| ").split(" | ")
+    check("S5 carries the member columns", header[-3:-1], ["member lost", "member rejoined"])
+    r5 = next((line for line in s5 if line.startswith("| R5")), "").strip("| ").split(" | ")
+    check("member lost and rejoined of R5", r5[-3:-1], ["2 (1-3)", "3 (2-4)"])
+    p = next((line for line in s5 if line.startswith("| P")), "").strip("| ").split(" | ")
+    check("the control's members", p[-3:-1], ["1", "1"])
+    r6 = next((line for line in s5 if line.startswith("| R6")), "").strip("| ").split(" | ")
+    check("a run without a count leaves its cells empty", r6[-3:-1], ["-", "-"])
+    check("R6 is printed after R5", [line.split(" | ")[0] for line in s5 if line.startswith("| ")][1:],
+          ["| P", "| R5", "| R6"])
 
     for failure in failures:
         print(f"link-policy-table selftest FAIL: {failure}", file=sys.stderr)

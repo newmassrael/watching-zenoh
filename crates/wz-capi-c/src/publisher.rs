@@ -1097,7 +1097,7 @@ pub unsafe extern "C" fn z_publisher_put(
         }) {
             let publish = overrides.apply(state.base.clone());
             return match crate::put::publish_promoted(
-                &*state.engine,
+                state.engine.as_ref(),
                 &state.keyexpr.keyexpr,
                 state.wire_mapping(),
                 handle,
@@ -1133,7 +1133,7 @@ pub unsafe extern "C" fn z_publisher_put(
         // A payload that is a chunk of shared memory goes out as its descriptor on
         // either key (R3059).
         let sent = crate::bytes::publish_outbound(
-            &*state.engine,
+            state.engine.as_ref(),
             &state.keyexpr.keyexpr,
             state.wire_mapping(),
             payload,
@@ -1196,7 +1196,7 @@ pub unsafe extern "C" fn z_publisher_delete(
         };
         let sent = match held {
             PublisherHandle::Registry(state) => crate::bytes::delete_outbound(
-                &*state.engine,
+                state.engine.as_ref(),
                 &state.keyexpr.keyexpr,
                 state.wire_mapping(),
                 &options,

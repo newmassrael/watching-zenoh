@@ -3020,12 +3020,22 @@ mod tests {
         }
     }
 
-    /// The `standard` profile states every policy once, each at a value the policy has.
+    /// The rows of `POLICIES` a document or a profile may state, in their order: every one but
+    /// those the build alone decides (`Binding::Build`), which `select_at` refuses by name.
+    fn stated_by_documents() -> impl Iterator<Item = &'static PolicyEntry> {
+        POLICIES
+            .iter()
+            .filter(|entry| entry.binding() != Binding::Build)
+    }
+
+    /// The `standard` profile states every policy a document may state once, each at a value the
+    /// policy has, and none the build alone decides. Turned red by a profile that leaves a
+    /// document's policy out, or states one only the build decides.
     #[test]
     fn the_standard_profile_states_every_policy_once() {
         let standard = Profile::find("standard").expect("declared");
-        assert_eq!(standard.statements.len(), POLICY_COUNT);
-        for (statement, entry) in standard.statements.iter().zip(POLICIES.iter()) {
+        assert_eq!(standard.statements.len(), stated_by_documents().count());
+        for (statement, entry) in standard.statements.iter().zip(stated_by_documents()) {
             assert_eq!(statement.policy, entry.id());
             assert!(entry.values().contains(statement.value), "{statement:?}");
         }
@@ -3090,19 +3100,19 @@ mod tests {
         ("write-filter-scope", "off"),
     ];
 
-    /// `fixed-keys` states every policy once, as `standard` does, and differs from it in the
-    /// seven values of its class and in no other: a value moved in the declaration, or a policy
-    /// added to one profile and not the other, turns this red.
+    /// `fixed-keys` states every policy a document may state once, as `standard` does, and
+    /// differs from it in the seven values of its class and in no other: a value moved in the
+    /// declaration, or a policy added to one profile and not the other, turns this red.
     #[test]
     fn the_fixed_keys_profile_is_standard_but_for_its_seven_values() {
         let standard = Profile::find("standard").expect("declared");
         let fixed = Profile::find("fixed-keys").expect("declared");
-        assert_eq!(fixed.statements.len(), POLICY_COUNT);
+        assert_eq!(fixed.statements.len(), stated_by_documents().count());
         let rows = fixed
             .statements
             .iter()
             .zip(standard.statements.iter())
-            .zip(POLICIES.iter());
+            .zip(stated_by_documents());
         for ((statement, base), entry) in rows {
             assert_eq!(statement.policy, entry.id());
             assert_eq!(base.policy, entry.id());

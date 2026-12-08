@@ -23,8 +23,6 @@
 // so the tables are not copied, and the entities that read them (publishers, subscribers, queries,
 // liveliness and matching) arrive with slices Z2 to Z6, and the three other channel sizes with Z3.
 
-#[cfg(feature = "engine-tokio")]
-use std::sync::atomic::AtomicU64;
 use std::{
     fmt,
     sync::{
@@ -53,6 +51,8 @@ use zenoh_runtime::ZRuntime;
 
 #[cfg(feature = "unstable")]
 use crate::api::cancellation::CancellationToken;
+#[cfg(feature = "declaration-watch")]
+use crate::api::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatchBuilder};
 #[cfg(feature = "unstable")]
 use crate::api::info::{Face, FaceLedger, FaceSink, Link, LinkEvent, Transport, TransportEvent};
 #[cfg(feature = "unstable")]
@@ -227,8 +227,6 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) keeps: Arc<dyn Send + Sync>,
     /// The id of the session, which the replies say they come from.
     pub(crate) zid: ZenohId,
-    /// The entity id of the queryable, which the replies say they come from.
-    pub(crate) eid: Id,
     /// What records on the timestamp stack of a query it receives and of the replies it sends.
     #[cfg(feature = "unstable")]
     pub(crate) timestamps: Arc<TimestampSource>,
@@ -545,7 +543,9 @@ struct RouterEngine {
     /// Counted, so that a query a queryable of the node keeps is answered through the node as the
     /// port's engine, which it holds weakly.
     node: Arc<wz_capi_core::drive::RouterState>,
-    ids: AtomicU64,
+    /// The liveliness subscribers of the session, by the entity id each was declared under, each
+    /// with the id the node's own face subscribes it under.
+    liveliness: std::sync::Mutex<std::collections::HashMap<Id, u64>>,
     /// The key expressions declared on the session, by the id each was given and the number of
     /// holders. A node names every key whole on the wire, so a declaration costs it nothing and
     /// is kept only so that `Session::undeclare` finds what `Session::declare_keyexpr` made, as
@@ -705,17 +705,12 @@ pub(crate) struct RouterAdminViews {
 
 #[cfg(feature = "engine-tokio")]
 impl RouterEngine {
-    /// The mark of the id of a liveliness subscriber among the ids the engine undeclares as
-    /// subscribers: the hosted subscribers of a router count up from one and never reach it.
-    const LIVELINESS_ID: Id = 1 << 31;
-
-    /// A number for a declaration that holds nothing in the router: a publisher or a querier,
-    /// whose matching is read from the tables the router holds.
+    /// The entity id of a declaration of the session: the node's one count, which the node's data
+    /// plane holds what it hosts under too, as upstream's runtime numbers every entity from one
+    /// counter (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`).
     fn entity_id(&self) -> ZResult<Id> {
-        let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
-        Id::try_from(id).map_err(|_| {
-            zerror!("the router numbered an entity {id}, more than an id holds").into()
-        })
+        wz_capi_port::SessionApi::next_entity_id(&*self.node)
+            .ok_or_else(|| zerror!("the router has no entity id left").into())
     }
 
     /// Refuse an entity that is limited to some links: the router forwards by the tables it
@@ -946,7 +941,7 @@ impl Engine {
                 .map_err(|error| tokio_engine::open_error(error, scope))?;
             let engine = Engine::Router(Box::new(RouterEngine {
                 node: Arc::new(node),
-                ids: AtomicU64::new(0),
+                liveliness: std::sync::Mutex::default(),
                 keys: std::sync::Mutex::new(RouterKeys::default()),
             }));
             return Ok((engine, zid));
@@ -1231,10 +1226,17 @@ impl Engine {
 
         match self {
             Engine::Router(router) => {
+                let Ok(id) = router.entity_id() else {
+                    tracing::error!("Unable to serve the admin space: no entity id is left");
+                    return;
+                };
                 router.node.forwarder().register_local_queryable(
+                    id,
                     key,
                     ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| handler(view, out)),
+                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _: Id| {
+                        handler(view, out)
+                    }),
                 );
             }
             Engine::Tokio(state) => {
@@ -1243,13 +1245,14 @@ impl Engine {
                 // held weakly, as the queryable lives in it.
                 let engine = state.shared.as_engine();
                 let answering = Arc::downgrade(&engine);
-                let sink = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-                    if let Some(engine) = answering.upgrade() {
-                        let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
-                            handler(view, out);
-                        });
-                    }
-                });
+                let sink =
+                    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, _queryable| {
+                        if let Some(engine) = answering.upgrade() {
+                            let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
+                                handler(view, out);
+                            });
+                        }
+                    });
                 let _ = engine.declare_entity_on_wire(
                     key,
                     port_glue::wire_key_of(0, None),
@@ -1390,15 +1393,14 @@ impl Engine {
                     #[cfg(feature = "unstable")]
                     timestamps,
                 );
-                let id = router.node.forwarder().host_subscriber_from(
+                let id = router.entity_id()?;
+                router.node.forwarder().host_subscriber_from(
+                    id,
                     key,
                     port_glue::engine_locality(origin),
                     Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a subscriber {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let Subscription {
@@ -1450,13 +1452,18 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                if id & RouterEngine::LIVELINESS_ID != 0 {
-                    router
-                        .node
-                        .liveliness()
-                        .unsubscribe(u64::from(id & !RouterEngine::LIVELINESS_ID));
-                } else {
-                    router.node.forwarder().unhost_subscriber(u64::from(id));
+                let face = router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
+                match face {
+                    Some(face) => {
+                        router.node.liveliness().unsubscribe(face);
+                    }
+                    None => {
+                        router.node.forwarder().unhost_subscriber(id);
+                    }
                 }
             }
         }
@@ -1542,7 +1549,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1550,6 +1556,7 @@ impl Engine {
                     ..
                 } = queryable;
                 RouterEngine::refuse_links(links)?;
+                let id = router.entity_id()?;
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
@@ -1565,7 +1572,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1574,16 +1580,14 @@ impl Engine {
                 // The node hands each query to the one sink with the row of its call, which the
                 // sink keeps the query by.
                 let handler = router.node.query_handler(sink);
-                let id = router.node.forwarder().host_queryable_from(
+                router.node.forwarder().host_queryable_from(
+                    id,
                     key,
                     complete,
                     port_glue::engine_locality(origin),
                     handler,
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a queryable {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let QueryableDeclaration {
@@ -1597,7 +1601,6 @@ impl Engine {
                     notifier,
                     keeps,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1630,7 +1633,6 @@ impl Engine {
                                 callback,
                                 notifier,
                                 zid,
-                                eid,
                                 #[cfg(feature = "unstable")]
                                 timestamps,
                                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1653,7 +1655,7 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                router.node.forwarder().unhost_queryable(u64::from(id));
+                router.node.forwarder().unhost_queryable(id);
             }
         }
     }
@@ -1808,6 +1810,46 @@ impl Engine {
         }
     }
 
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Engine::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        kind: DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        match self {
+            Engine::Router(router) => port_glue::declare_decl_watch(
+                &*router.node.as_engine(),
+                kind,
+                key,
+                callback,
+                notifier,
+            ),
+            Engine::Tokio(state) => port_glue::declare_decl_watch(
+                state.shared.engine_ref(),
+                kind,
+                key,
+                callback,
+                notifier,
+            ),
+        }
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, row: u64) {
+        match self {
+            Engine::Router(router) => {
+                port_glue::undeclare_decl_watch(&*router.node.as_engine(), row)
+            }
+            Engine::Tokio(state) => port_glue::undeclare_decl_watch(state.shared.engine_ref(), row),
+        }
+    }
+
     /// Announce a liveliness token on `key` to every peer, now and later, until
     /// [`Engine::undeclare_liveliness_token`] is called with the id returned.
     fn declare_liveliness_token(
@@ -1820,11 +1862,9 @@ impl Engine {
         match self {
             Engine::Router(router) => {
                 RouterEngine::refuse_links(links)?;
-                let id = router.node.declare_token(key);
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a token {id}, which is more than an id holds")
-                        .into()
-                })
+                let id = router.entity_id()?;
+                router.node.declare_token(id, key);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let wire = port_glue::wire_key_of(scope, suffix);
@@ -1851,7 +1891,7 @@ impl Engine {
     /// Retract the liveliness token `id`, which tells the peers it is gone.
     fn undeclare_liveliness_token(&self, id: Id) {
         match self {
-            Engine::Router(router) => router.node.undeclare_token(u64::from(id)),
+            Engine::Router(router) => router.node.undeclare_token(id),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
@@ -1878,25 +1918,20 @@ impl Engine {
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
+                let id = router.entity_id()?;
                 let leg = port_glue::liveliness_legs(callback, notifier)();
-                let id = router.node.liveliness().subscribe(
+                let face = router.node.liveliness().subscribe(
                     key,
                     history,
                     Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
                 );
-                // The ids of a router's subscribers and of its liveliness subscribers are
-                // undeclared through the same call, so the second are marked.
-                u32::try_from(id)
-                    .ok()
-                    .filter(|id| id & RouterEngine::LIVELINESS_ID == 0)
-                    .map(|id| id | RouterEngine::LIVELINESS_ID)
-                    .ok_or_else(|| {
-                        zerror!(
-                            "the router numbered a liveliness subscriber {id}, which is more \
-                             than an id holds"
-                        )
-                        .into()
-                    })
+                // Undeclared through the subscribers' call, which finds it here by its id.
+                router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, face);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let LivelinessSubscription {
@@ -1985,8 +2020,11 @@ impl Engine {
                         Ok(shared.liveliness_get_on_links(
                             key,
                             wire,
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            wz_capi_core::runtime::session::LivelinessGetOptions::default()
+                                .with_timeout_ms(timeout_ms)
+                                .with_deadline_told(
+                                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                                ),
                             links,
                             fan,
                             &mut leg,
@@ -2168,6 +2206,22 @@ impl Engine {
     }
 
     fn undeclare_matching_listener(&self, _id: Id) {
+        match *self {}
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        _kind: DeclarationKind,
+        _key: Option<&str>,
+        _callback: Callback<DeclarationEvent>,
+        _notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        match *self {}
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, _row: u64) {
         match *self {}
     }
 
@@ -2416,6 +2470,23 @@ impl Engine {
 
     fn undeclare_matching_listener(&self, id: Id) {
         self.coop().undeclare_matching_listener(id)
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        kind: DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        self.coop()
+            .declare_decl_watch(kind, key, callback, notifier)
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, row: u64) {
+        self.coop().undeclare_decl_watch(row)
     }
 
     fn declare_liveliness_token(
@@ -3335,9 +3406,9 @@ pub(crate) struct SessionInner {
     subscriptions: std::sync::Mutex<Vec<Id>>,
     /// The publishers declared on the session and not undeclared, which a close lets go of.
     publishers: std::sync::Mutex<Vec<Id>>,
-    /// The queryables declared on the session and not undeclared, the entity id of each beside the
-    /// engine's id for it, which a close lets go of.
-    queryables: std::sync::Mutex<Vec<(Id, Id)>>,
+    /// The queryables declared on the session and not undeclared, by the one id the engine
+    /// declared each under, which a close lets go of.
+    queryables: std::sync::Mutex<Vec<Id>>,
     /// The queriers declared on the session and not undeclared, which a close lets go of, each
     /// with the queries it has asked that may still be under way.
     queriers: std::sync::Mutex<Vec<QuerierEntry>>,
@@ -3553,6 +3624,39 @@ impl SessionInner {
         Ok(())
     }
 
+    /// Declare a declaration watch on the engine, which lets go of it at its undeclaration or at
+    /// the close of the session, so the session keeps no record of it. The engine's word for it.
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch_inner(
+        &self,
+        kind: DeclarationKind,
+        key_expr: Option<&KeyExpr>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        if self.is_closed() {
+            return Err(SessionClosedError.into());
+        }
+        tracing::trace!("declare_declaration_watch({kind:?}: {key_expr:?})");
+        self.engine.declare_decl_watch(
+            kind,
+            key_expr.map(|key_expr| key_expr.as_str()),
+            callback,
+            notifier,
+        )
+    }
+
+    /// Undeclare the declaration watch the engine named `row`. A close has let go of every watch,
+    /// so undeclaring on a closed session is no error.
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch_inner(&self, row: u64) -> ZResult<()> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        self.engine.undeclare_decl_watch(row);
+        Ok(())
+    }
+
     #[cfg(feature = "unstable")]
     fn transport_listeners(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
         self.transport_listeners
@@ -3764,7 +3868,7 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<(Id, Id)>> {
+    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
         self.queryables
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3773,8 +3877,8 @@ impl SessionInner {
     /// Undeclare every queryable that is left: those of a session that has closed.
     fn release_queryables(&self) {
         let left = std::mem::take(&mut *self.queryables());
-        for (_, engine_id) in left {
-            self.engine.undeclare_queryable(engine_id);
+        for id in left {
+            self.engine.undeclare_queryable(id);
         }
     }
 
@@ -3891,11 +3995,11 @@ impl SessionInner {
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
-        let eid = self
-            .engine
-            .next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a queryable"))?;
-        let engine_id = self.engine.declare_queryable(QueryableDeclaration {
+        // The engine numbers the queryable, and that one id is what the wire declares, what the
+        // API names it by and what its replies say they come from, as upstream's session takes
+        // one `runtime.next_id()` for all three (`zenoh/src/api/session.rs` @
+        // `let qable_state = Arc::new(QueryableState {`).
+        let id = self.engine.declare_queryable(QueryableDeclaration {
             key: key_expr.as_str(),
             scope: wire.scope,
             suffix,
@@ -3908,19 +4012,18 @@ impl SessionInner {
             // records it, whoever else holds the key.
             keeps: Arc::new(key_expr.clone().into_owned()),
             zid: self.zid,
-            eid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.clone(),
         })?;
-        self.queryables().push((eid, engine_id));
+        self.queryables().push(id);
         // A close that ran between the check and the record has not seen this queryable.
         if self.is_closed() {
             self.release_queryables();
             return Err(SessionClosedError.into());
         }
-        Ok(eid)
+        Ok(id)
     }
 
     /// Undeclare every subscription that is left: those of a session that has closed.
@@ -4551,6 +4654,26 @@ impl Session {
     }
 }
 
+/// The door to what the peers of the session's links declare and retract, wz's beyond upstream's
+/// surface (`crate::declaration_watch`).
+#[cfg(feature = "declaration-watch")]
+impl Session {
+    /// A watch of the declarations of `kind` that the peers of the session's links make and
+    /// retract, each told with the id it was declared under, its key and the peer: first what the
+    /// peers hold now, then what they declare and retract from here on.
+    pub fn declare_declaration_watch(
+        &self,
+        kind: DeclarationKind,
+    ) -> DeclarationWatchBuilder<'_, '_, DefaultHandler> {
+        DeclarationWatchBuilder {
+            session: self,
+            kind,
+            key_expr: None,
+            handler: DefaultHandler::default(),
+        }
+    }
+}
+
 impl Clone for Session {
     fn clone(&self) -> Self {
         self.0.strong_counter.fetch_add(1, Ordering::Relaxed);
@@ -4803,14 +4926,14 @@ impl WeakSession {
         if self.0.is_closed() {
             return Ok(());
         }
-        let engine_id = {
+        let held = {
             let mut queryables = self.0.queryables();
-            let position = queryables.iter().position(|(id, _)| *id == qid);
-            position.map(|at| queryables.remove(at).1)
+            let position = queryables.iter().position(|id| *id == qid);
+            position.map(|at| queryables.remove(at))
         };
-        match engine_id {
-            Some(engine_id) => {
-                self.0.engine.undeclare_queryable(engine_id);
+        match held {
+            Some(id) => {
+                self.0.engine.undeclare_queryable(id);
                 Ok(())
             }
             None => Err(zerror!("Unable to find queryable").into()),
@@ -4849,6 +4972,25 @@ impl WeakSession {
     /// no error; an id the session does not hold is one.
     pub(crate) fn undeclare_matches_listener_inner(&self, id: Id) -> ZResult<()> {
         self.0.undeclare_matches_listener_inner(id)
+    }
+
+    /// Declare a declaration watch ([`SessionInner::declare_decl_watch_inner`]).
+    #[cfg(feature = "declaration-watch")]
+    pub(crate) fn declare_decl_watch_inner(
+        &self,
+        kind: DeclarationKind,
+        key_expr: Option<&KeyExpr>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        self.0
+            .declare_decl_watch_inner(kind, key_expr, callback, notifier)
+    }
+
+    /// Undeclare a declaration watch ([`SessionInner::undeclare_decl_watch_inner`]).
+    #[cfg(feature = "declaration-watch")]
+    pub(crate) fn undeclare_decl_watch_inner(&self, row: u64) -> ZResult<()> {
+        self.0.undeclare_decl_watch_inner(row)
     }
 
     /// The locators on which the session listens, without the loopback ones, as upstream's runtime
@@ -6184,6 +6326,9 @@ mod tests {
     use zenoh_core::Wait;
 
     use super::*;
+
+    #[cfg(feature = "declaration-watch")]
+    mod declaration_watch;
 
     /// A peer that listens on a port of its own, says who it is, and looks for nobody.
     fn peer(id: &str) -> Config {
@@ -10323,6 +10468,40 @@ mod tests {
                 assert_eq!(reply.replier_id(), Some(queryable.id()));
             }
             drop(queryable);
+        }
+
+        /// A node's queryable is hosted under the id the program is given, from the node's one
+        /// count: the query the node hands it names it by that id, which its replies carry, and
+        /// its undeclaration retracts what the node hosts under that id.
+        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
+        #[cfg(all(feature = "engine-tokio", feature = "unstable"))]
+        #[test]
+        fn a_nodes_queryable_is_hosted_and_named_under_the_id_the_program_is_given() {
+            let session = with_the_node(|| open(peer("a1b2fe41")).wait().expect("opens"));
+            let Engine::Router(router) = &*session.0.engine else {
+                panic!("a peer that listens and does not scout is a node");
+            };
+            let queryable = session
+                .declare_queryable("demo/one/id")
+                .callback(|query| {
+                    query.reply("demo/one/id", "v").wait().expect("replies");
+                })
+                .wait()
+                .expect("declares");
+            let id = queryable.id().eid();
+            let replies = session.get("demo/one/id").wait().expect("asks");
+            let all = answers(&replies);
+            assert_eq!(all.len(), 1, "the one queryable answers");
+            assert_eq!(
+                all[0].replier_id(),
+                Some(queryable.id()),
+                "the reply names the queryable by the id the program was given"
+            );
+            queryable.undeclare().wait().expect("undeclares");
+            assert!(
+                !router.node.forwarder().unhost_queryable(id),
+                "the undeclaration retracted what the node hosted under the program's id"
+            );
         }
 
         #[test]

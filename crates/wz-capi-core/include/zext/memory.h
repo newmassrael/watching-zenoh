@@ -111,6 +111,9 @@ extern "C" {
  * heap's in either build. */
 #define ZEXT_OBJECT_POOL_CLASSES ((size_t)11)
 
+/* How many of each object the program holds at once (THE COUNTS, above), a
+ * sized struct (THE SIZE), read by the doors that size and reserve the
+ * pools. */
 typedef struct zext_object_pool_counts_t {
   size_t struct_size; /* sizeof(zext_object_pool_counts_t), set by the
                        * program */
@@ -145,6 +148,10 @@ typedef struct zext_object_pool_counts_t {
   size_t large_payload_blocks;
 } zext_object_pool_counts_t;
 
+/* The report of one size class of the pools, written by
+ * zext_object_pool_get_class: the bytes of its largest slot, its slots, those
+ * in use, the most in use at once, the objects it refused and the bytes its
+ * slots take. */
 typedef struct zext_object_pool_class_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -372,6 +379,8 @@ zext_internal_channel_sample_null(zext_owned_channel_sample_t *channel);
 ZEXT_API bool ZEXT_CALL
 zext_internal_channel_sample_check(const zext_owned_channel_sample_t *channel);
 
+/* The same doors for a channel of queries, which a queryable's closure
+ * fills: the answers above hold for each. */
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_channel_query_storage_size(
     const zext_channel_options_t *options, size_t *out);
@@ -400,6 +409,8 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_channel_query_check(const zext_owned_channel_query_t *channel);
 #endif
 
+/* The same doors for a channel of replies, which a get's closure fills:
+ * the answers above hold for each. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
 ZEXT_API z_result_t ZEXT_CALL zext_channel_reply_storage_size(
     const zext_channel_options_t *options, size_t *out);
@@ -451,6 +462,8 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK ((size_t)25)
 #define ZEXT_OBJECT_POOL_KINDS ((size_t)26)
 
+/* The report of the pool of one kind, written by zext_object_pool_get_kind
+ * (below), in the members of a size class's report. */
 typedef struct zext_object_pool_kind_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t slot_bytes;
@@ -537,6 +550,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
  * closures' captures) is sized by no limit and is outside the rows, as are
  * the objects behind the handles a program holds. */
 
+/* The report of what a session holds, written by zext_session_get_memory:
+ * the bytes of its bounded rows, how many rows there are, and whether every
+ * row is bounded and enforced. */
 typedef struct zext_session_memory_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t total_bytes; /* the sum of the rows that are bounded */
@@ -547,6 +563,9 @@ typedef struct zext_session_memory_t {
   uint8_t reserved[6]; /* zero */
 } zext_session_memory_t;
 
+/* One row of that report, written by zext_session_get_memory_row: what holds
+ * the bytes, the limit or build value that sizes it, and its count and
+ * bytes. */
 typedef struct zext_session_memory_row_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   const char *part;   /* what holds the bytes; static */
@@ -806,6 +825,8 @@ ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
 #define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
 #define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
 
+/* The library's record of a region, written by zext_session_region_get_state:
+ * what the last open asked of it and what a session's arena holds of it now. */
 typedef struct zext_session_region_state_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t asked_bytes; /* what the last open asked of the region, head

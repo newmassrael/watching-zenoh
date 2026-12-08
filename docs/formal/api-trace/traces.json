@@ -1,0 +1,165 @@
+{
+  "v": 1,
+  "traces": [
+    {
+      "trace": "accept_close_waits_for_query.jsonl",
+      "expect": "accepted",
+      "about": "a queryable callback runs on another thread while its session closes; the close returns after the callback, its reply, the Final and the drop",
+      "altered": [
+        {
+          "seq": 1,
+          "ev": "open",
+          "field": "th",
+          "value": 2,
+          "refused_at": 2,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 2,
+          "ev": "open_ret",
+          "field": "rc",
+          "value": -1,
+          "refused_at": 6,
+          "why": "an open that failed is read where the first declaration needs the session open"
+        },
+        {
+          "seq": 5,
+          "ev": "declare",
+          "field": "th",
+          "value": 2,
+          "refused_at": 6,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 6,
+          "ev": "declare_ret",
+          "field": "rc",
+          "value": -73
+        },
+        {
+          "seq": 9,
+          "ev": "undeclare",
+          "field": "th",
+          "value": 2,
+          "refused_at": 11,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 10,
+          "ev": "drop",
+          "field": "e",
+          "value": 1
+        },
+        {
+          "seq": 11,
+          "ev": "undeclare_ret",
+          "field": "rc",
+          "value": -73
+        },
+        {
+          "seq": 12,
+          "ev": "get",
+          "field": "th",
+          "value": 2,
+          "refused_at": 13,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 13,
+          "ev": "get_ret",
+          "field": "rc",
+          "value": -73
+        },
+        {
+          "seq": 14,
+          "ev": "cb",
+          "field": "d",
+          "value": "g9"
+        },
+        {
+          "seq": 15,
+          "ev": "close",
+          "field": "th",
+          "value": 3,
+          "refused_at": 21,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 16,
+          "ev": "reply",
+          "field": "h",
+          "value": 9,
+          "refused_at": 17,
+          "why": "a call's begin is read with its return, which pairs it on its thread"
+        },
+        {
+          "seq": 17,
+          "ev": "reply_ret",
+          "field": "h",
+          "value": 9
+        },
+        {
+          "seq": 18,
+          "ev": "cb_ret",
+          "field": "th",
+          "value": 3
+        },
+        {
+          "seq": 19,
+          "ev": "final",
+          "field": "h",
+          "value": 9
+        },
+        {
+          "seq": 20,
+          "ev": "drop",
+          "field": "e",
+          "value": 2
+        },
+        {
+          "seq": 21,
+          "ev": "close_ret",
+          "field": "th",
+          "value": 2
+        }
+      ]
+    },
+    {
+      "trace": "refuse_close_returns_inside_query.jsonl",
+      "expect": "refused",
+      "refused_at": 11,
+      "about": "the control of the close defect: the close returns while the queryable callback it ended still runs on another thread"
+    },
+    {
+      "trace": "accept_delivered_by_settle.jsonl",
+      "expect": "accepted",
+      "about": "a reliable BLOCK sample of another session reaches a known subscriber before the next settle; a session put follows, the link stated up",
+      "altered": [
+        {
+          "seq": 10,
+          "ev": "put",
+          "field": "d",
+          "value": "p9",
+          "refused_at": 12,
+          "why": "a put's begin is read where its sample is given"
+        },
+        {
+          "seq": 11,
+          "ev": "put_ret",
+          "field": "e",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "trace": "refuse_settle_with_sample_owed.jsonl",
+      "expect": "refused",
+      "refused_at": 12,
+      "about": "the control of the unanswered Interest defect: a settle passes while a reliable BLOCK sample put to a known subscriber was never given"
+    }
+  ],
+  "unaltered": {
+    "settle": "a settle carries no field; refuse_settle_with_sample_owed.jsonl is the trace a settle is refused in",
+    "link": "a link's state is the environment's, taken at any time; what it changes is read by the deliveries after it"
+  }
+}

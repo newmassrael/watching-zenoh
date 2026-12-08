@@ -1210,6 +1210,18 @@ pub const APP_LINK_QUEUE_BYTES: LimitBinding = LimitBinding {
     wire: Wire::Timing,
 };
 
+/// Where [`super::SERIALIZE_QUOTA_BYTES`] is bound.
+pub const SERIALIZE_QUOTA_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((0, 4294967295)),
+    storage: Storage::Quota,
+    scope: &[Scope::Message],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
 /// Where [`super::EVENT_RING_SLOTS`] is bound.
 pub const EVENT_RING_SLOTS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,

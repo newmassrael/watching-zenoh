@@ -1,0 +1,243 @@
+[[entry]]
+id = "intro"
+source = "cb9cc743c56e2828"
+text = '''
+zext/transport.h 는 시스템 소켓 대신 프로그램이 공급하는 전송을 선언합니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "971d002ec2b36f8d"
+title = '''상수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_link_kind_t"
+source = "9bf21ac04a6aa6d2"
+text = '''
+세션이 프로그램의 open 에 열어 달라고 요청하는 링크의 종류입니다.
+'''
+
+[[entry]]
+id = "zext_link_result_t"
+source = "65e4b4ea6183f646"
+text = '''
+프로그램의 open 과 send 가 돌려주는 값입니다(WHAT THE PROGRAM'S ANSWERS DO).
+'''
+
+[[entry]]
+id = "zext_link_event_t"
+source = "ae79438c6ee6fff4"
+text = '''
+프로그램이 링크에 대해 알리는 것입니다(zext_transport_event).
+'''
+
+[[entry]]
+id = "zext_link_cause_kind_t"
+source = "551acf802a25f9de"
+text = '''
+링크가 사라진 이유입니다(zext_link_cause_t).
+'''
+
+[[entry]]
+id = "zext_link_address_family_t"
+source = "78f8cf52022966e2"
+text = '''
+그룹 바인딩 주소의 주소 체계입니다(zext_link_address_t).
+'''
+
+[[entry]]
+id = "section:the-program-s-transport"
+source = "7bfea28e6addb15f"
+title = '''프로그램의 전송'''
+text = '''
+프로그램이 공급하는 전송입니다. 자체 네트워크 스택(자체 TCP/IP 와 UDP)이 있는 프로그램은 시스템 소켓 대신 그 스택을 세션에 줍니다. 세션은 프로그램의 open, send, close 를 부르고, 프로그램은 스택에 알릴 것이 생기면 zext_transport_received, _event, _accepted 를 부릅니다.
+
+전송이 다루는 것(WHAT IT CARRIES). 전송을 건네받은 config(zext_config_set_transport)는 세션의 모든 링크를
+건네받은 전송 위에서 열고, 시스템 소켓 위에서는 하나도 열지 않습니다:
+  tcp/ connect   세션이 접속하는 스트림             ZEXT_LINK_STREAM_DIAL
+  tcp/ listen    스트림 리스너                      ZEXT_LINK_STREAM_LISTEN
+  udp/ connect   유니캐스트 데이터그램 링크         ZEXT_LINK_DATAGRAM
+  udp/ listen    #iface= 가 있으면 멀티캐스트 그룹  ZEXT_LINK_GROUP
+  udp/ listen    없으면 데이터그램 리스너           ZEXT_LINK_DATAGRAM_LISTEN
+두 종류의 리스너 모두에서 프로그램은 각 스트림, 또는 리스너에 데이터그램을 보내는 각 출발지를
+zext_transport_accepted 로 알리고, 이 함수가 돌려준 링크에 도착한 것을 건넵니다.
+라이브러리의 두 엔진 모두 이 전송 위에서 세션을 실행합니다. z_open 은 전송이 다룰 수 없는 것을 밝힌 config 를
+거부합니다. 다른 스킴(tls/, serial/, ...), 또는 이 빌드에 링크가 없는 종류(udp 링크가 없는 tokio 엔진의
+udp/ 접속이나 데이터그램 리스너, multicast-transport 기능이 없는 빌드의 그룹. 아무것도 이름으로 대지 않은
+빌드에는 이 기능이 있으며, 협력형 엔진은 시스템 소켓 위에서처럼 프로그램의 전송 위에서도 그룹에 참여합니다)는
+시스템 소켓 위의 같은 로케이터처럼
+ZEXT_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
+(-92)로 거부합니다. connect 도 listen 도 없는 config(시스템 소켓으로 스카우팅하게 됨)는
+ZEXT_ERR_UNSUPPORTED(-10)로 거부합니다. 세션은 스트림을 TCP 소켓과 똑같이 프레임으로 나누므로(각 배치
+앞의 2 바이트 길이), 프로그램은 평범한 바이트를 다룹니다. 데이터그램은 배치 하나이며 전부 받거나 전혀
+받지 않습니다. 건넨 것보다 적은 바이트를 돌려준 send 는 그 데이터그램을 실패시킵니다. 그룹의
+데이터그램은 각각 출발한 로케이터("udp/<address>:<port>")와 함께 건네며, 이것으로 구성원을 구분합니다.
+그룹을 떠나는 것은 링크의 close 입니다.
+
+여러 그룹(SEVERAL GROUPS). 세션의 각 그룹은 별도의 링크이며, ZEXT_LINK_GROUP 과 그룹 자신의 로케이터로 열립니다. 목적지를 건네지 않는 전송은 각 그룹 링크에 그 그룹의 데이터그램만 건네야 합니다(권장: 그룹마다 다른 포트). z_open 은 그런 전송 위의 한 포트에 있는 두 그룹, 그리고 두 인터페이스에 있는 한 그룹을 ZEXT_ERR_GROUP_DESTINATION_UNKNOWN(-31)으로 거부합니다. 목적지를 건네는 전송은 여러 그룹이 포트를 공유해도 됩니다. 목적지를 건네는 전송의 표는 ZEXT_DATAGRAM_FACT_DESTINATION 을(두 인터페이스의 한 그룹이면 ZEXT_DATAGRAM_FACT_INTERFACE 도) 밝히고, 모든 그룹 데이터그램을 zext_transport_received_meta 로 건네며 데이터그램을 보낸 대상 주소를 밝힙니다. 그런 데이터그램은 어느 그룹 링크로 건넸든, 그 목적지를 보관하는 전송의 모든 열린 그룹 링크로 갑니다. 그래서 포트마다 소켓 하나를 읽는 프로그램은 데이터그램이 어느 그룹의 것인지 몰라도 됩니다. 링크는 자기 그룹과 각 #join= 그룹의 "udp/<group>:<port>" 를 보관합니다. 주소는 정준 텍스트(IPv4 는 점으로 구분한 십진수, IPv6 는 소문자이고 가장 긴 0 그룹 연속을 줄여 대괄호로 묶음), 포트는 앞자리 0 없는 십진수이며, 바이트 단위로 비교합니다. 포트 0 으로 밝힌 그룹은 프로그램의 스택이 준 포트에서 주소를 보관합니다. 어떤 열린 그룹 링크도 보관하지 않는 데이터그램(다른 그룹, 다른 텍스트, 아직 열리지 않았거나 닫히는 중인 링크)은 버려지고 호출은 Z_OK 를 돌려줍니다. 프로그램의 전송 위 로케이터에 있는 #iface= 값은 프로그램이 해석합니다. 세션은 그 값을 읽지 않고 넘기며, 데이터그램과 함께 건넨 인터페이스와 둘 다 인터페이스를 밝힌 경우에만 비교합니다. 수신이 목적지를 주지 않는 소켓 계층도 목적지를 건넬 수 있습니다. 각 그룹 링크의 소켓을 그 그룹 자신의 주소에 바인드하면 그 소켓은 그 그룹의 데이터그램만 받으므로, 프로그램은 그 링크의 그룹을 각 데이터그램의 목적지로 사실대로 건네고, 여러 그룹이 포트를 공유하게 할 수 있습니다.
+
+수신 상한(THE RECEIVE BOUND). 링크는 세션이 읽지 않은 바이트를 최대 APP_LINK_QUEUE_BYTES(빌드의 한도) 만큼 큐에 보관하며, 저장소는 링크가 만들어질 때 확보하므로 바이트가 도착할 때는 아무것도 할당하지 않습니다. 상한을 넘거나, 큐에 있는 데이터그램의 로케이터가 차지하는 저장소까지 넘는 호출은 ZEXT_ERR_LINK_FULL 을 돌려주고 아무것도 받지 않습니다. 세션이 큐를 절반까지 읽으면 전송은 세션 스레드에서 프로그램의 drained(context, link) 를 부르고, 프로그램은 같은 바이트를 다시 건넵니다. drained 를 주지 않은 프로그램은 스스로 다시 시도합니다. 빈 큐는 상한까지의 어떤 호출이든 받습니다. 상한보다 긴 호출(또는 65,535 바이트를 넘는 데이터그램)이나 254 바이트보다 긴 로케이터는 링크의 어떤 큐도 받을 수 없으므로 Z_EINVAL 로 거부합니다. 스트림의 바이트는 더 작은 호출로 나누어 다시 건넵니다.
+
+소유 관계(WHO OWNS WHAT). 프로그램이 전송을 만들고(zext_transport_new) 자신의 모든 호출에서 전송을 밝히므로, z_open 이 아직 접속의 핸드셰이크를 진행하는 동안에도 바이트를 건넬 수 있습니다. 전송을 건네받은 config 는 참조 하나를 보유하고, 그 config 로 연 세션도 링크가 있는 동안 참조를 보유합니다. 프로그램 자신의 참조는 zext_transport_drop 으로 해제합니다. 프로그램의 drop(context) 은 NULL 이 아니면, open, send, close 의 마지막 호출 뒤 마지막 참조가 해제될 때 한 번 실행됩니다.
+
+핸들(HANDLES). 세션이 모든 링크를 식별합니다. open 은 자기가 여는 링크의 핸들을 받으며, 핸들은 open 이 불리기 전부터 유효하므로, 프로그램은 open 이 돌아오기 전에 자기 스레드에서 링크의 연결을 알리거나 첫 바이트를 건넬 수 있습니다. 프로그램이 리스너에서 받아들인 스트림은 zext_transport_accepted 가 식별하며, 이 함수가 그 핸들을 돌려줍니다. 핸들은 0 이 아니고, 전송이 존재하는 동안 다시 쓰이지 않습니다. 세션이 링크를 놓아줄 때는 프로그램 쪽의 링크를 닫습니다(close). close 가 돌아오기 전까지 그 링크를 가리키는 호출은 ZEXT_ERR_LINK_CLOSED 를 돌려주고, close 가 돌아온 뒤에는 전송이 더 이상 그 핸들을 보유하지 않으므로 호출은 ZEXT_ERR_LINK_UNKNOWN 을 돌려줍니다. 수신을 자기 스레드에서 실행하는 프로그램은 close 가 실행되는 동안 둘 중 어느 것이든 받을 수 있으며, 둘 다 링크의 끝으로 읽습니다.
+
+버퍼(BUFFERS). send 의 바이트는 그 호출 동안만 유효하므로 프로그램은 보관할 것을 복사합니다. zext_transport_received 의 바이트는 이 함수가 돌아오기 전에 복사되므로 버퍼는 곧바로 다시 프로그램의 것이 됩니다. 양쪽이 넘기는 모든 문자열은 NUL 로 끝나며 그 호출 동안만 유효합니다.
+
+프로그램의 반환값이 하는 일(WHAT THE PROGRAM'S ANSWERS DO).
+  open  OK           링크가 지금 열려 있음
+        WOULD_BLOCK  진행 중: CONNECTED 를 알리거나, 실패하면 CLOSED 를 알림
+                     (라이브러리가 진행시키는 세션은 open 안에서 알림을
+                     기다리고, 애플리케이션이 진행시키는 세션은 돌아온 뒤
+                     step 에서 알림을 받음. session.h 의 THE DRIVE OF A
+                     SESSION 참고)
+        CLOSED, FAILED, 그 밖의 값
+                     open 실패. 세션은 이것을 열리지 않은 링크로 알림
+                     (접속은 자기 일정에 따라 다시 시도함)
+  send  OK, *written = n (0 < n <= len)
+                     n 바이트를 받음. 세션은 n 부터 나머지를 보냄
+        OK 이고 *written = 0, 또는 WOULD_BLOCK
+                     아무것도 받지 않음. 세션은 프로그램이 WRITABLE 을 알릴
+                     때까지 그 링크로 더 보내지 않고, 그 뒤 같은 바이트로
+                     다시 시작함
+        CLOSED       링크가 닫힘. 세션은 피어가 닫은 소켓을 닫듯 링크를 닫고,
+                     접속한 세션은 재접속 일정에 따라 다시 접속함
+        FAILED, 그 밖의 값, 또는 *written > len
+                     링크가 실패해 닫힘. CLOSED 와 같음
+프로그램의 이벤트:
+  CONNECTED          세션이 열어 달라고 요청한 링크가 열림
+  CLOSED             링크가 사라짐(또는 open 이 실패함). 이미 건넨 바이트는
+                     여전히 읽히고, 이후 그 링크에 대한 모든 호출은 거부됨
+  WRITABLE           send 가 막혔던 링크가 다시 바이트를 받음
+send 의 WOULD_BLOCK 과 세션이 그것을 알게 되는 사이에 도착한 WRITABLE 은
+사라지지 않습니다. 막혔던 send 를 즉시 다시 합니다.
+
+스레드(THREADS). 세션은 open, send, close, drained 를 자기 스레드(협력형 엔진에서는 세션을 진행시키는 스레드)에서, 링크마다 한 번에 한 호출씩, 그리고 자기 잠금을 보유하지 않은 상태에서 부릅니다. 그래서 호출 안에서 전송을 다시 부를 수 있습니다(close 안에서 CLOSED 를 알리거나, send 안에서 다른 링크에 바이트를 건네는 것). 프로그램의 호출은 open, send, close 안을 포함해 어느 스레드에서든 와도 됩니다. 각 호출은 복사 한 번 동안만 전송의 표를 잡고, 세션을 기다리지 않으며, 표를 놓은 뒤 세션의 작업을 깨웁니다. open, send, close 는 오래 막혀서는 안 됩니다. 지금 바이트를 받을 수 없는 send 는 WOULD_BLOCK 을 돌려줍니다.
+'''
+
+[[entry]]
+id = "zext_link_t"
+source = "4b74465c65bb3971"
+text = '''
+세션이 프로그램 전송의 링크를 식별하는 핸들입니다(위의 HANDLES). 0 이 아니고, 전송이 존재하는 동안 다시 쓰이지 않습니다.
+'''
+
+[[entry]]
+id = "note:zext_link_t"
+source = "219bcaecd89e72d7"
+text = '''
+프로그램이 전송에 하는 호출이 Z_OK, ZEXT_ERR_NULL, Z_EINVAL(-75) 밖에 돌려주는 값은 ZEXT_ERR_LINK_* 입니다(errors.h).
+'''
+
+[[entry]]
+id = "zext_datagram_facts_t"
+source = "5f646b7f79ec4a4f"
+text = '''
+프로그램이 모든 그룹 데이터그램과 함께 건네는 정보(SEVERAL GROUPS)로, 표의 datagram_facts 에 밝힙니다.
+'''
+
+[[entry]]
+id = "zext_transport_t"
+source = "f18b041292a6df16"
+text = '''
+프로그램이 공급하는 호출입니다. open, send, close 는 반드시 있어야 하고, drained 와 drop 은 NULL 이어도 됩니다. struct_size 는 프로그램의 헤더가 선언한 sizeof(zext_transport_t) 이며, 표는 그 크기를 넘어 읽히지 않습니다(아래 THE SIZE OF A TABLE). 선택 항목인 datagram_facts 는 프로그램이 모든 그룹 데이터그램과 함께 건네는 정보이며, 이 필드 이전에 만든 표에서는 0(없음)입니다. 정보를 밝혔으면, 그 정보 없이 건넨 그룹 데이터그램은 Z_EINVAL 로 거부됩니다. reserved 는 0 입니다. reserved 는 64비트 대상이 datagram_facts 뒤에 패딩으로 남길 바이트를 차지하므로 표의 모든 바이트가 라이브러리가 읽는 멤버이며, reserved 를 설정한 표는 거부됩니다(ZEXT_ERR_UNSUPPORTED).
+'''
+
+[[entry]]
+id = "zext_transport_new"
+source = "fb94192b19de891e"
+text = '''
+transport 의 호출 위에 전송을 만들며, transport 는 복사됩니다. 오류가 나면 this_ 는 언제나 null 상태입니다. Z_OK; this_ 나 transport 가 NULL 이거나 open, send, close 가 NULL 이면 ZEXT_ERR_NULL; struct_size 가 close 의 끝에 못 미치거나 datagram_facts 에 ZEXT_DATAGRAM_FACT_* 가 정의하지 않은 비트가 있으면 Z_EINVAL; reserved 가 0 이 아니거나, struct_size 가 이 라이브러리의 표를 넘고 그 너머의 바이트가 모두 0 이 아니면 ZEXT_ERR_UNSUPPORTED.
+
+표의 크기(THE SIZE OF A TABLE). 프로그램 호출의 표(이것과 zext_time_base_t)는 struct_size 를 넘어 읽히지 않습니다. struct_size 를 넘는 호출은 NULL 로 읽히므로, 선택 호출이 추가되기 전에 빌드한 프로그램도 온전한 표를 건넵니다. 표의 기준 크기, 즉 모든 프로그램이 적어도 주는 struct_size 는 마지막 필수 호출 뒤에서 끝나며, 나중에 추가된 호출은 선택 항목입니다. 라이브러리의 것보다 긴 표는 라이브러리 표 너머의 바이트가 모두 0 일 때 받아들입니다. 프로그램이 설정했지만 라이브러리에 없는 호출은 부르지 않은 채 두지 않고 거부합니다. 필요 조건: app-transport(프로그램 전송의 모든 확장 함수). 실험 단계입니다.
+'''
+
+[[entry]]
+id = "zext_config_set_transport"
+source = "a33d02ae3041f378"
+text = '''
+config 로 연 세션은 connect 와 listen 로케이터가 밝히는 모든 링크에 transport 를 씁니다. 두 번째 호출은 첫 호출을 대신합니다. config 는 자기 참조를 보유합니다. Z_OK; config 나 transport 가 NULL 이거나 null 상태이면 ZEXT_ERR_NULL. 필요 조건: app-transport. 실험 단계입니다.
+'''
+
+[[entry]]
+id = "zext_transport_received"
+source = "ee9df88128091e5e"
+text = '''
+link 에 도착한 바이트이며, 이 함수가 돌아오기 전에 복사됩니다. source 는 데이터그램이 출발한 로케이터이거나 NULL 입니다(그룹의 데이터그램에는 반드시 있어야 함). Z_OK; transport 가 NULL 이거나, 길이가 있는데 data 가 NULL 이거나, 그룹의 데이터그램에 source 가 없으면 ZEXT_ERR_NULL; source 가 UTF-8 이 아니거나 링크가 한 번에 보관할 수 있는 양을 넘으면(THE RECEIVE BOUND) Z_EINVAL; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED, _KIND; 수신 상한을 넘으면 ZEXT_ERR_LINK_FULL 이며 아무것도 받지 않음.
+'''
+
+[[entry]]
+id = "zext_datagram_meta_t"
+source = "0e70d7667b3e45ee"
+text = '''
+프로그램이 데이터그램 하나와 함께 건네는 정보입니다: 출발한 로케이터, 보낸 대상 주소("udp/<group>:<port>", SEVERAL GROUPS), 그리고 도착한 인터페이스(프로그램이 #iface= 를 읽는 방식으로 이름을 댐)이며, 각각 NUL 로 끝나거나 NULL 입니다. 모든 zext 구조체처럼 프로그램이 크기를 밝힙니다. struct_size 가 첫 필드이고 쓸 때는 sizeof(zext_datagram_meta_t) 입니다. 기준 크기는 source 뒤에서 끝나며, struct_size 가 더 짧으면 destination 과 iface 는 NULL 로 읽힙니다. Windows SDK 헤더가 interface 를 매크로로 정의하므로 필드 이름은 interface 가 아니라 iface 입니다.
+'''
+
+[[entry]]
+id = "zext_transport_received_meta"
+source = "a501e234a5438728"
+text = '''
+zext_transport_received 에, meta 가(struct_size 를 넘지 않게 읽음) 바이트와 함께 건네는 정보를 더한 것입니다. 그룹 링크에서 목적지가 있는 데이터그램은 어느 그룹 링크로 건넸든, 그 목적지를 보관하는 전송의 모든 열린 그룹 링크로 가며, 둘 다 인터페이스를 밝혔으면 도착한 인터페이스의 링크로 갑니다. 어떤 링크도 보관하지 않는 데이터그램은 버려지고 Z_OK 를 돌려줍니다(SEVERAL GROUPS). 다른 링크에서는 destination 과 interface 를 읽지 않습니다. Z_OK; transport 나 meta 가 NULL 이거나, 길이가 있는데 data 가 NULL 이거나, 그룹의 데이터그램에 source 가 없으면 ZEXT_ERR_NULL; struct_size 가 source 에 못 미치거나, 문자열이 UTF-8 이 아니거나, 그룹의 데이터그램에 표의 datagram_facts 가 밝힌 정보가 없거나, 링크가 한 번에 보관할 수 있는 양을 넘으면 Z_EINVAL; 이 라이브러리의 것보다 긴 구조체에서 그 너머에 설정된 바이트가 있으면 ZEXT_ERR_UNSUPPORTED; 건넨 링크에 대해 ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED, _KIND; 데이터그램을 보관하는 링크가 수신 상한을 넘었으면 ZEXT_ERR_LINK_FULL 이며 어느 링크도 아무것도 받지 않음. 정보를 밝힌 표의 그룹 링크에서 zext_transport_received 를 부르면 Z_EINVAL 로 거부됩니다.
+'''
+
+[[entry]]
+id = "zext_transport_event"
+source = "ba61d70a4fc05a00"
+text = '''
+link 에 일어난 일: ZEXT_LINK_EVENT_CONNECTED, _CLOSED, _WRITABLE 중 하나입니다. Z_OK; transport 가 NULL 이면 ZEXT_ERR_NULL; 다른 이벤트이면 Z_EINVAL; ZEXT_ERR_LINK_UNKNOWN, 또는 이미 닫힌 링크이면 ZEXT_ERR_LINK_CLOSED.
+'''
+
+[[entry]]
+id = "zext_link_cause_t"
+source = "2c8cc9f06d8ec93d"
+text = '''
+링크가 사라진 이유로, 종류 하나와 그에 대한 스택 자신의 번호(errno, Winsock 코드, 프로그램 자신의 번호)이며 없으면 0 입니다. 두 엔진 모두 소켓의 실패를 표 하나로 종류에 대응시키며, 번호는 스택이 준 그대로 보관합니다. 모든 zext 구조체처럼 프로그램이 크기를 밝힙니다. struct_size 가 첫 필드이고 쓸 때는 sizeof(zext_link_cause_t) 입니다.
+'''
+
+[[entry]]
+id = "zext_transport_failed"
+source = "64abe49badb71e33"
+text = '''
+link 가 cause(struct_size 를 넘지 않게 읽음) 때문에 실패했음을 알립니다. 링크는 zext_transport_event(.., ZEXT_LINK_EVENT_CLOSED) 가 닫듯 닫히며, 세션이 읽지 않은 바이트는 그보다 먼저 읽히고, 세션은 cause 를 링크가 끝난 이유로 알립니다(zext_link_event_get_cause). ZEXT_LINK_EVENT_CLOSED 만으로 닫은 링크는 피어가 닫은 것으로 끝납니다. Z_OK; transport 나 cause 가 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작거나 종류가 ZEXT_LINK_CAUSE_* 가 정의하지 않은 값이면 Z_EINVAL; 이 라이브러리의 것보다 긴 구조체에서 그 너머에 설정된 바이트가 있으면 ZEXT_ERR_UNSUPPORTED; ZEXT_ERR_LINK_UNKNOWN, 또는 이미 닫힌 링크이면 ZEXT_ERR_LINK_CLOSED 이며 cause 는 받지 않음.
+'''
+
+[[entry]]
+id = "zext_transport_accepted"
+source = "2ac050cf19f25235"
+text = '''
+프로그램이 listener 에서 받아들인 스트림이며, 상대 끝점의 이름은 remote 입니다("tcp/<address>:<port>" 같은 로케이터). out_link 는 새 링크의 핸들을 받고, 오류가 나면 언제나 0 을 받습니다. Z_OK; transport, remote, out_link 가 NULL 이면 ZEXT_ERR_NULL; remote 가 UTF-8 이 아니면 Z_EINVAL; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN(아직 듣지 않음), _CLOSED, _KIND(리스너가 아님).
+'''
+
+[[entry]]
+id = "zext_link_address_t"
+source = "98a1c080dd0cde4e"
+text = '''
+그룹 링크의 로컬 바인딩으로, 프로그램의 스택을 위해 읽습니다. ZEXT_LINK_GROUP 에 대한 프로그램의 open 은 그룹의 로케이터를 받으며, 로케이터의 키가 링크가 어디에 바인드하는지(bind=, 송신 쪽 주소)와 어느 인터페이스에서 참여하는지(iface=, 수신 쪽, 이름이나 주소)를 밝힙니다. zext_group_binding_from_locator 는 세션이 시스템 소켓 위에서 그룹에 참여할 때 쓰는 것과 같은 그룹 엔드포인트 판독기로 이 키들을 읽으므로, 프로그램의 스택은 소켓이 하듯 링크를 바인드합니다. 아무것도 저장하거나 할당하지 않습니다.
+'''
+
+[[entry]]
+id = "zext_group_binding_t"
+source = "c3d4b956ec0a3fc1"
+text = '''
+zext_group_binding_from_locator 가 쓰는 그룹 링크의 바인딩입니다: 그룹의 주소, 송신 쪽 주소, 수신 쪽 주소, 그리고 로케이터가 밝힌 그대로의 인터페이스입니다.
+'''
+
+[[entry]]
+id = "zext_group_binding_from_locator"
+source = "8e75196be6d0afa9"
+text = '''
+locator 가 밝히는 그룹의 바인딩을 out 에, struct_size 를 넘지 않게 읽어 씁니다. iface 는 locator 안을 가리키며 locator 가 유효한 동안 유효합니다. Z_OK; locator 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 쓰지 않음; locator 가 UTF-8 이 아니거나 세션이 참여하는 그룹을 밝히지 않으면 Z_EINVAL; 빌드가 읽지 않는 키(multicast-locator-keys 기능이 없는 빌드의 bind=)와 UDP 가 아닌 종류의 그룹은 ZEXT_ERR_UNSUPPORTED. 거부하면 아무것도 쓰지 않습니다. 필요 조건: app-transport. 실험 단계입니다.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''

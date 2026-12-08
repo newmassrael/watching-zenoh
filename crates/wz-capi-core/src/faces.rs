@@ -129,10 +129,10 @@ use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
+use wz_session_core::entity_ids::NodeIds;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::link_restriction::{FaceLink, LinkRestriction, LinkSlot, RowLinks};
 use wz_session_core::policy::{SessionPolicy, WriteFilterScope};
-use wz_session_core::session_actions::NodeIds;
 use wz_session_core::session_tables::{
     KeyexprHandle, KeyexprHolds, KeyexprRef, RowCallbacks, SessionTables, KEY_LOAN_WORDS,
 };
@@ -399,8 +399,14 @@ impl SinkRelease {
 /// The session is handed as a [`TokioQueryHolder`] rather than a `TokioSession` because a
 /// group face's session is a multicast one, and a query that came over the group escapes on
 /// the group (open-debt item 913).
+///
+/// The factory is handed the id the session declared the queryable under with each holder, so
+/// every callback it mints names the queryable by the one id its declaration carries.
 pub type QueryableSink = Arc<
-    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
+    dyn Fn(
+            &TokioQueryHolder,
+            QblId,
+        ) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
         + Send
         + Sync,
 >;
@@ -1499,6 +1505,22 @@ mod receiving_from_tests {
         assert_eq!(receiving_from(str::to_owned), "aa");
         drop(outer);
         assert_eq!(receiving_from(str::to_owned), "local");
+    }
+}
+
+/// The rows of the declarations an entry names, none held yet ([`SharedSession::hold_entry`]),
+/// and the one whose hold the ABI hands the entry.
+struct NamedRows {
+    rows: [Option<KeyexprHandle>; 2],
+    handed: Option<KeyexprHandle>,
+}
+
+impl NamedRows {
+    /// Each row held in the session's count of its holders, but the one whose hold the ABI hands,
+    /// which the entry keeps as its own; a row no longer declared holds nothing.
+    fn held(self, guard: &mut Inner) -> [Option<KeyexprHandle>; 2] {
+        let Self { rows, handed } = self;
+        rows.map(|row| row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row)))
     }
 }
 
@@ -3664,7 +3686,10 @@ impl SharedSession {
         actions.share_node_ids(node_ids.clone());
         // The node's one application half, held to the node's limits where it is made; the plane
         // registers what the program declares in it and drains its one queue.
-        let half = wz_runtime_tokio::observer::shared_half_limited(&session_limits);
+        // It numbers its subscribers and queryables from that space too, so every id the node hands
+        // the program is one it holds once.
+        let half =
+            wz_runtime_tokio::observer::shared_half_limited(&session_limits, node_ids.clone());
         let observer = Arc::new(WzMutex::new(ApplicationLayerObserver::sharing(
             half.lock(),
             &session_limits,
@@ -4162,6 +4187,33 @@ impl SharedSession {
         named: [KeyexprRef; 2],
         handed: KeyexprRef,
     ) -> Result<(EntityId, [Option<KeyexprHandle>; 2]), wz_capi_port::Refusal> {
+        let rows = Self::rows_named(guard, named, handed)?;
+        let id = guard
+            .take_entity_id()
+            .ok_or(wz_capi_port::Refusal::NoEntityId)?;
+        Ok((id, rows.held(guard)))
+    }
+
+    /// [`Self::admit_entry`] of an entry whose id is the one its row in the node's half is given
+    /// where it is registered (a subscriber's, a queryable's, which the half numbers from the
+    /// node's count): the declarations it names held and refused as `admit_entry` holds and
+    /// refuses them, and no id taken here. The rows held, for the entry to keep, or to let go of
+    /// ([`Self::release_named`]) when its row is refused.
+    fn hold_entry(
+        guard: &mut Inner,
+        named: [KeyexprRef; 2],
+        handed: KeyexprRef,
+    ) -> Result<[Option<KeyexprHandle>; 2], wz_capi_port::Refusal> {
+        Ok(Self::rows_named(guard, named, handed)?.held(guard))
+    }
+
+    /// The rows of the declarations an entry names, none of them held yet: refused as
+    /// `KeyHoldsFull` when one it would take a hold of has as many holders as its count holds.
+    fn rows_named(
+        guard: &Inner,
+        named: [KeyexprRef; 2],
+        handed: KeyexprRef,
+    ) -> Result<NamedRows, wz_capi_port::Refusal> {
         let rows = named.map(|declared| guard.tables.keyexpr_at(declared));
         let handed = guard.tables.keyexpr_at(handed);
         // Every count is read before any is taken, so a refusal has no hold to give back.
@@ -4178,15 +4230,7 @@ impl SharedSession {
         {
             return Err(wz_capi_port::Refusal::KeyHoldsFull);
         }
-        let id = guard
-            .take_entity_id()
-            .ok_or(wz_capi_port::Refusal::NoEntityId)?;
-        Ok((
-            id,
-            rows.map(|row| {
-                row.filter(|&row| Some(row) == handed || guard.tables.retain_keyexpr(row))
-            }),
-        ))
+        Ok(NamedRows { rows, handed })
     }
 
     /// Let go of what an entry taken out of the registry held ([`Self::admit_entry`]), after its
@@ -6634,8 +6678,8 @@ impl SharedSession {
     /// by a declaration where the key was declared, as a query's leg does. A multicast group is
     /// not asked, as the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
     /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
-    /// that its `timeout_ms` ends is told so as `told` says. The number of legs that were issued
-    /// on a face.
+    /// ends at the timeout of `opts` and is told so as `opts` says. The number of legs that
+    /// were issued on a face.
     ///
     /// With [`LinkRestriction::Any`] this is the walk the snapshot get has always made: the
     /// same faces, in the same order.
@@ -6644,15 +6688,11 @@ impl SharedSession {
         &self,
         keyexpr: &str,
         wire: &WireKey,
-        timeout_ms: u32,
-        told: wz_session_core::reply_sink::DeadlineTold,
+        opts: crate::runtime::session::LivelinessGetOptions,
         links: LinkRestriction,
         fan: Option<&crate::cancellation::TokenLink>,
         leg: &mut dyn FnMut() -> ReplyCallback,
     ) -> usize {
-        let opts = crate::runtime::session::LivelinessGetOptions::default()
-            .with_timeout_ms(timeout_ms)
-            .with_deadline_told(told);
         let mut issued = 0;
         // The leg no face is behind: the tokens of this session itself, which upstream's get
         // finds beside those of its peers. It answers at once, and its end is the leg being
@@ -7597,9 +7637,13 @@ impl SharedSession {
     /// only, so it hears nothing that arrives over the others, and a link that comes up later
     /// is declared to only if its slot is named. The local plane is not a link and always
     /// holds it. A multicast group is joined when the set names its group slot, as a link is.
-    /// Refused, recording and sending nothing, by its cause (`Self::admit_entry`): no entity id
-    /// left, or a declaration its key names with no room for one more holder; or by the node's
-    /// half, whose subscriber table has no room for its row (the session's `MAX_SUBSCRIPTIONS`).
+    /// The id it is declared under is its row's, which the node's half numbers from the node's
+    /// count: the one id the program is handed, every link is told and the subscription is
+    /// undeclared by.
+    ///
+    /// Refused, recording and sending nothing, by its cause: a declaration its key names with no
+    /// room for one more holder (`Self::hold_entry`); or by the node's half, whose subscriber table
+    /// has no room for its row (the session's `MAX_SUBSCRIPTIONS`) or no id left to number it by.
     /// Every `_on_links` declaration of this registry answers so.
     pub(crate) fn declare_subscriber_on_links(
         &self,
@@ -7613,7 +7657,7 @@ impl SharedSession {
         // Opened before the lock, so an early return runs what was staged after the lock is gone.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(
+        let held = Self::hold_entry(
             &mut guard,
             declarations_named(&wire, retraction),
             declaration_handed(&wire),
@@ -7645,29 +7689,34 @@ impl SharedSession {
         // opened over that half, so the row hears each link its restriction admits. Each link the
         // restriction names is then told of it, the plane's as a face's; a link that refuses the
         // announcement goes untold and the row stays, for the links that took it.
-        let row = match guard.local_face.as_ref().map(|plane| {
-            plane.session.register_subscriber_row_watched(
-                &keyexpr,
-                options,
-                sink(),
-                reception_watch(self.zid),
-            )
-        }) {
-            // The row is the declaration: every face reaches it in the node's half and holds none
-            // of its own, so a declaration the half has no room for is refused by its cause, and
-            // not kept where nothing delivers to it or announces it.
-            Some(Err(refused)) => {
+        let registered = match guard.local_face.as_ref() {
+            Some(plane) => plane
+                .session
+                .register_subscriber_row_watched(
+                    &keyexpr,
+                    options,
+                    sink(),
+                    reception_watch(self.zid),
+                )
+                .map_err(wz_capi_port::Refusal::from),
+            // The plane is there from the session's making to its end (`Inner::local_face`).
+            None => Err(wz_capi_port::Refusal::Closed),
+        };
+        // The row is the declaration: every face reaches it in the node's half and holds none of
+        // its own, so a declaration the half has no room for is refused by its cause, and not kept
+        // where nothing delivers to it or announces it.
+        let row = match registered {
+            Ok(row) => row,
+            Err(refused) => {
                 drop(guard);
                 self.release_named(held);
-                return Err(refused.into());
+                return Err(refused);
             }
-            row => row.and_then(Result::ok),
         };
-        if let Some(row) = &row {
-            for face in guard.declaration_targets_on(links) {
-                if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {
-                    face.subs.insert(id, sub);
-                }
+        let id = row.id().entity_id();
+        for face in guard.declaration_targets_on(links) {
+            if let Some(sub) = announce_subscriber_on(&face.session, &row, &keyexpr, &wire) {
+                face.subs.insert(id, sub);
             }
         }
         let entry = SubEntry {
@@ -7681,7 +7730,7 @@ impl SharedSession {
             retraction,
             #[cfg(feature = "multicast-transport")]
             sink,
-            row,
+            row: Some(row),
             loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined that its links allow, by
@@ -8909,7 +8958,9 @@ impl SharedSession {
     /// library does (`None` retracts by id alone): the registry's half of the port's one
     /// declaration of a queryable ([`wz_capi_port::SessionApi::declare_entity_on_wire`]), with
     /// the same declare-before-peer semantics as a subscriber's (no face yet → the entry is still
-    /// recorded and every future face replays it).
+    /// recorded and every future face replays it), and declared under its row's id as a
+    /// subscriber is: its handler is made with that id, so what it names its queryable by is the
+    /// id the program holds and every link is told.
     ///
     /// Per-face rid independence makes cross-face request-id collision
     /// unrepresentable rather than merely unlikely: each face's wz session
@@ -8931,7 +8982,7 @@ impl SharedSession {
         // Opened before the lock, as a subscriber's is.
         let staging = self.local.registration_staging();
         let mut guard = self.lock();
-        let (id, held) = Self::admit_entry(
+        let held = Self::hold_entry(
             &mut guard,
             declarations_named(&wire, retraction),
             declaration_handed(&wire),
@@ -8949,29 +9000,38 @@ impl SharedSession {
         // The entry's row, registered once as a subscription's is. Its handler is minted over the
         // plane's session, and a query a face delivers is answered on that face's link and held
         // there when it escapes (the session it arrives on, `TokioQueryHolder::arrived`).
-        let row = match guard.local_face.as_ref().map(|plane| {
-            let callback = sink(&TokioQueryHolder::Unicast(plane.session.clone()));
-            plane.session.register_queryable_row(
-                keyexpr.as_str(),
-                options().with_links(RowLinks::of(links)),
-                callback,
-            )
-        }) {
-            // The row is the declaration: every face reaches it in the node's half and holds none
-            // of its own, so a declaration the half has no room for is refused by its cause, and
-            // not kept where nothing delivers to it or announces it.
-            Some(Err(refused)) => {
+        let registered = match guard.local_face.as_ref() {
+            Some(plane) => plane
+                .session
+                .register_queryable_row(
+                    keyexpr.as_str(),
+                    options().with_links(RowLinks::of(links)),
+                    |row_id| {
+                        sink(
+                            &TokioQueryHolder::Unicast(plane.session.clone()),
+                            row_id.entity_id(),
+                        )
+                    },
+                )
+                .map_err(queryable_row_refusal),
+            // The plane is there from the session's making to its end (`Inner::local_face`).
+            None => Err(wz_capi_port::Refusal::Closed),
+        };
+        // The row is the declaration: every face reaches it in the node's half and holds none of
+        // its own, so a declaration the half has no room for is refused by its cause, and not kept
+        // where nothing delivers to it or announces it.
+        let row = match registered {
+            Ok(row) => row,
+            Err(refused) => {
                 drop(guard);
                 self.release_named(held);
-                return Err(queryable_row_refusal(refused));
+                return Err(refused);
             }
-            row => row.and_then(Result::ok),
         };
-        if let Some(row) = &row {
-            for face in guard.declaration_targets_on(links) {
-                if let Some(qbl) = announce_queryable_on(&face.session, row, &keyexpr, &wire) {
-                    face.qbls.insert(id, qbl);
-                }
+        let id = row.id().entity_id();
+        for face in guard.declaration_targets_on(links) {
+            if let Some(qbl) = announce_queryable_on(&face.session, &row, &keyexpr, &wire) {
+                face.qbls.insert(id, qbl);
             }
         }
         let entry = QblEntry {
@@ -8986,7 +9046,7 @@ impl SharedSession {
             retraction,
             #[cfg(feature = "multicast-transport")]
             sink,
-            row,
+            row: Some(row),
             loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
         };
         // Open-debt item 913 — and on every group the session joined: a member's query
@@ -9809,7 +9869,7 @@ mod matching_aggregate_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
             },
         )
         .expect("a session with ids left declares");
@@ -10003,7 +10063,7 @@ mod matching_aggregate_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
                 },
             )
             .is_err(),
@@ -10043,6 +10103,123 @@ mod matching_aggregate_tests {
         assert!(guard.tokens.is_empty() && guard.live_subs.is_empty());
         assert!(guard.filters.is_empty());
         assert_eq!(guard.node_ids.next(), None, "a spent space stays spent");
+    }
+
+    /// A C subscriber and a C queryable are declared under the ids their rows in the node's half
+    /// are given, numbered from the node's one space, and the queryable's handler is made with
+    /// that id: the id the program holds is the one every link is told and the entity is
+    /// undeclared by. Red when a declaration hands the program an id of the registry's own apart
+    /// from its row's (`admit_entry` in `declare_subscriber_on_links`), or the node's half
+    /// numbers from a count of its own (`shared_half_limited` given no `node_ids`).
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_c_subscriber_and_queryable_hold_the_ids_their_rows_are_declared_under() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        shared.lock().node_ids.hand_out_from(Some(40));
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
+        let sub = shared
+            .port_subscriber("wz/rows/s".to_owned(), Locality::Any, no_op)
+            .expect("the id space has room");
+        let handed = Arc::new(AtomicU32::new(0));
+        let seen = Arc::clone(&handed);
+        let sink: QueryableSink = Arc::new(move |_holder, id| {
+            seen.store(id, Ordering::SeqCst);
+            Box::new(|_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {})
+        });
+        let qbl = shared
+            .declare_queryable_on_links(
+                "wz/rows/q".to_owned(),
+                WireKey::literal(),
+                false,
+                Locality::Any,
+                LinkRestriction::Any,
+                None,
+                sink,
+            )
+            .expect("the id space has room")
+            .id;
+        assert_eq!(
+            (sub, qbl),
+            (40, 41),
+            "both are numbered from the node's space"
+        );
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            qbl,
+            "the handler names the declared id"
+        );
+        assert_eq!(shared.next_entity_id(), Some(42));
+
+        let guard = shared.lock();
+        let sub_row = guard.subs[0].row.as_ref().map(|row| row.id().entity_id());
+        let qbl_row = guard.qbls[0].row.as_ref().map(|row| row.id().entity_id());
+        assert_eq!(
+            sub_row,
+            Some(sub),
+            "the subscriber's row is declared under its id"
+        );
+        assert_eq!(
+            qbl_row,
+            Some(qbl),
+            "the queryable's row is declared under its id"
+        );
+    }
+
+    /// A node with no id left refuses a C queryable by want of one, its handler never made and
+    /// nothing recorded, and the hold its retraction's declaration took given back. Red on a
+    /// refusal that keeps that hold, or on a handler made before the half has an id for its row.
+    #[cfg(feature = "queryable")]
+    #[test]
+    fn a_c_queryable_with_no_id_left_is_refused_and_makes_no_handler() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
+        let hold = shared
+            .acquire_keyexpr("wz/spent".to_owned())
+            .expect("a fresh session declares a key");
+        let row = hold.row().expect("a hold names its row");
+        let holds = shared.lock().tables.keyexpr(row).map(|row| row.holds());
+        shared.lock().node_ids.hand_out_from(None);
+        let made = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&made);
+        let sink: QueryableSink = Arc::new(move |_holder, _id| {
+            seen.store(true, Ordering::SeqCst);
+            Box::new(|_query: &QueryRef<'_>, _out: &mut dyn ReplyOut| {})
+        });
+        assert_eq!(
+            shared
+                .declare_queryable_on_links(
+                    "wz/spent/q".to_owned(),
+                    WireKey::literal(),
+                    false,
+                    Locality::Any,
+                    LinkRestriction::Any,
+                    Some(RetractionKey::declared(hold.mapping_id(), "/q")),
+                    sink,
+                )
+                .map(|declared| declared.id),
+            Err(wz_capi_port::Refusal::NoEntityId)
+        );
+        assert!(!made.load(Ordering::SeqCst), "no handler was made");
+        let guard = shared.lock();
+        assert!(guard.qbls.is_empty(), "nothing is recorded");
+        assert_eq!(
+            guard.tables.keyexpr(row).map(|row| row.holds()),
+            holds,
+            "the key's hold is given back"
+        );
     }
 
     /// zenoh-pico with its local subscriber switch on: a write filter and a matching
@@ -13389,8 +13566,9 @@ mod face_up_order_tests {
             let faces = shared.liveliness_get_on_links(
                 "wz/link/live",
                 &WireKey::literal(),
-                1000,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(1000)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 links,
                 None,
                 &mut mint,
@@ -13472,8 +13650,9 @@ mod face_up_order_tests {
             let legs = shared.liveliness_get_on_links(
                 "wz/alias/x",
                 wire,
-                1000,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(1000)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 LinkRestriction::Any,
                 None,
                 &mut mint,
@@ -14301,7 +14480,7 @@ mod sink_release_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
                 },
             )
             .expect("an open session declares")
@@ -14431,7 +14610,7 @@ mod sink_release_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _| {
+                sink: wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
                         wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
@@ -15223,7 +15402,7 @@ mod send_deferral_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_, _| {}),
+                sink: QueryableSink::shared(|_, _, _queryable| {}),
             },
             2 => EntityOrder::Token,
             _ => EntityOrder::LivelinessSubscriber {
@@ -15757,7 +15936,7 @@ mod plane_half_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
             },
         )
         .expect("the id space has room")
@@ -16738,8 +16917,9 @@ mod dispatch_wake_tests {
             let asked = shared.liveliness_get_on_links(
                 "wz/wake/steady",
                 &WireKey::literal(),
-                STEADY_DEADLINE_MS,
-                wz_session_core::reply_sink::DeadlineTold::Reply,
+                crate::runtime::session::LivelinessGetOptions::default()
+                    .with_timeout_ms(STEADY_DEADLINE_MS)
+                    .with_deadline_told(wz_session_core::reply_sink::DeadlineTold::Reply),
                 LinkRestriction::Any,
                 None,
                 &mut leg,

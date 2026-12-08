@@ -4245,8 +4245,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     fn write_listener(
         self,
         id: EntityId,
-        callback: SubscriberCallback<F>,
+        mut callback: SubscriberCallback<F>,
     ) -> Declared<kind::Subscriber> {
+        callback.numbered(id);
         let Self {
             place,
             facts,
@@ -7720,12 +7721,12 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             .map(|(_, row)| text(&row.key.key))
     }
 
-    fn next_entity_id(&self) -> Option<u32> {
-        self.next_entity.next()
+    fn take_entity_id(&mut self) -> Option<u32> {
+        SessionTables::take_entity_id(self)
     }
 
-    fn consume_entity_id(&mut self) {
-        let _ = self.take_entity_id();
+    fn give_back_entity_id(&mut self, id: u32) {
+        self.next_entity.give_back(id);
     }
 
     fn has_local_matching(&self, key: &str) -> bool {

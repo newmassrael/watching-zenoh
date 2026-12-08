@@ -151,6 +151,9 @@ wz-auth = { path = "../wz-auth" }
 # digest), named by the storage tests; their features come from the runtime's storage-* below,
 # which turn the same-named wz-storage features on.
 wz-storage = { path = "../wz-storage" }
+# The durable volume over a directory tree, which the filesystem tests host a storage on
+# (`wz_storage_filesystem_serves_pico_zget.rs`, `wz_fs_backend_shares_a_directory_with_upstream.rs`).
+wz-storage-filesystem = { path = "../wz-storage-filesystem" }
 wz-session-core = { path = "../wz-session-core", features = [
     "transport-link-serial",
     # R311y579 (G9) — tests/raweth_framing_pico_layout.rs compares wz's raweth
@@ -407,16 +410,6 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", features = [
     # coverage (the strip lib tests also run there), the same note the pins above
     # carry.
     "storage-mgr-strip-prefix",
-    # R311y361 (pico cross-impl leg) — the storage filesystem-backend serve
-    # interop e2e (tests/wz_storage_filesystem_serves_pico_zget.rs) declares an
-    # in-process wz StorageService over a FilesystemVolume rooted at a tempdir
-    # (volume_id `fs`), seeds a value (write-through to disk), and a foreign
-    # zenoh-pico z_get reads it back. FilesystemVolume/FilesystemStorage live in
-    # the `filesystem_storage` module, which is `#[cfg(feature =
-    # "storage-backend-filesystem")]` (lib.rs) and OPT-IN (never in default), so
-    # this pin is what compiles it in reach. Same additive-unification note as
-    # the storage-mgr-* pins above; the fs backend adds no third-party dep.
-    "storage-backend-filesystem",
     # R311y362 (pico cross-impl leg) — the multi-storage-host serve interop e2e
     # (tests/wz_storage_multi_host_serves_pico_zget.rs) hosts TWO named storages
     # (a/** and b/**) on one session via RuntimeStorageManager::add_storage, and a

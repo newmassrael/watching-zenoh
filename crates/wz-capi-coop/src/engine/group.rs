@@ -3714,6 +3714,17 @@ impl<
         self.pending = Some(pending);
     }
 
+    /// What a wait waits on for the group socket's input while the slot holds a session past its
+    /// join: the receive half's own entry, which a thread of the read team holds in its set where
+    /// the row is given to it. `None` where the stack gives none or the join is under way.
+    #[cfg(wz_owners)]
+    pub(super) fn input_on(&self) -> Option<WaitOn> {
+        if !self.holds_session() || self.waiting().is_some() {
+            return None;
+        }
+        self.place().receive().and_then(|rx| rx.input_wait())
+    }
+
     /// Whether the group's receive half waits in its receive (`Self::await_input`).
     pub(super) fn awaits_input(&self) -> bool {
         self.place().receive().is_some_and(|rx| rx.awaits_input())

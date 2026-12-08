@@ -147,17 +147,18 @@ Carried in every build, as upstream's (`zenoh-ext/src/lib.rs:63`):
 |---|---|---|
 | `z_serialize`, `z_deserialize`, `Serialize`, `Deserialize`, `ZSerializer`, `ZDeserializer`, `ZReadIter`, `ZDeserializeError`; `VarInt` with `internal` | `zenoh-ext/src/serialization.rs:132`, `:152`, `:47`, `:92`, `:178`, `:245`, `:282`, `:28`, `:577` | upstream's file over the zenoh crate's `ZBytesWriter` and `ZBytesReader`, the same bytes (section 5.4) |
 
-Not carried by this lane:
+The group, carried (all `unstable`, as upstream's):
 
-| upstream item | where upstream has it | state |
+| upstream item | where upstream has it | here |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 25 of section 3.8; 51 lines of upstream's `unstable` surface, to be carried |
+| `Member`, `MemberLiveliness` and the builders of a member | `zenoh-ext/src/group.rs:101`, `:94`, `:111` | upstream's items; a member's record on the wire is the session core's (`wz_session_core::group_membership`), its priority kept out of it as upstream's `#[serde(skip)]` keeps it |
+| `GroupEvent`, `JoinEvent`, `LeaveEvent`, `LeaseExpiredEvent`, `NewLeaderEvent` | `zenoh-ext/src/group.rs:85`, `:46` | upstream's items, read off the events of the hosted group |
+| `Group`: `join`, `subscribe`, `group_id`, `local_member_id`, `view`, `wait_for_view_size`, `size`, `leader` | `zenoh-ext/src/group.rs:174`, `:368` | the group the C ABIs join over the session's engine (`wz_ext_pubsub::group::HostedGroup`): its event subscriber, its member's queryable, its beacon and its watchdog are the engine's entities and jobs, where upstream runs four tasks of its own over the session's API; `wait_for_view_size` waits on a thread of the blocking pool, so the caller's task holds no worker; the events of a receiver the program dropped go nowhere, where upstream's task panics |
 
-The row is the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (51 lines of the
-`unstable` arm, none of the `default` one): every other line of upstream's surface is the crate's,
-and the crate has no line upstream has not. The ratchet is the count of what is still to be carried,
-not a place the crate rests at: a line of upstream's `unstable` surface is the preset's contract,
-whether or not upstream deprecates the item it describes.
+The crate's ratchet in `scripts/lib/rust_api_surface.py` is 0 on every arm: every line of
+upstream's surface is the crate's, and the crate has no line upstream has not. A line of upstream's
+`unstable` surface is the preset's contract, whether or not upstream deprecates the item it
+describes.
 
 ### 5.1 The publisher
 
@@ -223,7 +224,11 @@ Upstream's `serialization.rs` is carried as a file of this crate over the zenoh 
 items are typed in `ZBytes` (`zenoh-ext/src/serialization.rs:132`, `:249`, `:320`), and a user's
 type implements upstream's traits against `ZSerializer`. The session core's codec writes the same
 format into a `Vec<u8>` without the standard library, for an application of the session core; its
-traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here.
+traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here. The rules
+under both are one: a number's bytes, a run of them, a length and a `bool` are written and read by
+`wz_session_core::serde_format`, the SCE documents of the format, into `ZBytes` through a private
+sink over `ZBytesWriter` and from it through a private source over `ZBytesReader`, so no public
+item of upstream's gains an implementation.
 
 The bytes are upstream's: the tests of `crates/wz-zenoh-ext/src/serialization/tests.rs` hold the
 vectors of upstream's `binary_format` test (`zenoh-ext/src/serialization.rs:681-699`), the bytes
@@ -231,9 +236,12 @@ upstream's rules give for the other types, and the session core's codec writing 
 the same values. Where this file differs, a payload upstream reads to a value or an error reads to
 the same one here:
 
-- A length is written and read as unsigned LEB128 by two functions of the file, where upstream
+- A length is written and read as unsigned LEB128 by the session core's rules, where upstream
   calls the `leb128` crate (`zenoh-ext/src/serialization.rs:580`, `:585`): the same bytes, and the
-  same refusal of a tenth byte past 64 bits, without a third-party crate for two loops.
+  same refusal of a tenth byte past 64 bits, without a third-party crate.
+- A length that is cut short, or passes 64 bits, is refused with the reader where it was before the
+  length, where upstream's has read the bytes it tried (`zenoh-ext/src/serialization.rs:585`):
+  intended, so the state after a failed read is the state before it, and the same refusal.
 - A sequence whose count is more than the bytes left is read one element at a time, so its first
   missing element fails the read, where upstream reserves the count first
   (`zenoh-ext/src/serialization.rs:400`) and a count from the payload panics or aborts the process.

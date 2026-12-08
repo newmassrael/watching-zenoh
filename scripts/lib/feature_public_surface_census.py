@@ -574,17 +574,6 @@ FACADE = "wz"
 # is the facade's, so THAT row is where the question belongs.
 #: package -> the features of its `OFF_AXIS` row reached only through the facade
 FACADE_ONLY: dict[str, frozenset[str]] = {
-    # R2680 — `wz-rest` gained its first feature to gate a public item
-    # (`RestAdmin::plugin_record` / `status_leaves`, behind
-    # `adminspace-plugins-handlers`), which is what put it in this file's
-    # population at all. MEASURED against `cargo metadata`, not asserted: the
-    # workspace holds exactly ONE edge into the crate, `wz` -> `wz-rest`
-    # (normal, optional), and `wz`'s own `OFF_AXIS` row names
-    # `rest-http-bridge`, whose definition opens with `dep:wz-rest`. The facade
-    # re-exports the whole crate (`pub use wz_rest as rest;`), so the path a
-    # caller names is `wz::rest::..` and the consumer-facing surface is the
-    # facade's.
-    "wz-rest": frozenset({"adminspace-plugins-handlers"}),
     # R2829 — the two admin features join, and the row is whole again: the
     # facade's `adminspace-core` / `adminspace-write` now weak-forward to this
     # crate, so they are reached through the facade exactly as
@@ -783,6 +772,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "admission-retry",
             "advanced-host",
             "atomic-publish",
+            "declaration-watch",
             "link-restriction",
             "open-policies",
             "program-driver",
@@ -867,6 +857,10 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 #
 # `wz-shm-host` too: who links it (both engines, the zenoh-c ABI and the top crate) and who turns
 # its `session-extshm` on is a claim no predicate above holds a row to.
+#
+# `wz-storage-volumes` as well: who names it (the tokio engine's storage manager, the Rust API's
+# storage host and the demo) and who turns its features on is a claim no predicate above holds a
+# row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
@@ -880,6 +874,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-open-plan",
         "wz-platform",
         "wz-shm-host",
+        "wz-storage-volumes",
         "wz-tls-mbedtls",
     }
 )

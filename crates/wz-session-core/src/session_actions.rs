@@ -64,110 +64,8 @@ fn take_interest_id(counter: &AtomicU64) -> Option<crate::wire_id::InterestId> {
     ))
 }
 
-/// The ids a node numbers its entities and its interests by, from one counter every link of the
-/// node takes them from ([`SessionLinkActions::share_node_ids`]): no two links of the node hand
-/// out one id, and a row of the application half the node's faces share is named alike on every
-/// link. zenoh's runtime issues entity and interest ids from one space
-/// (`zenoh/src/net/runtime/mod.rs` @ `next_id: AtomicU32::new(1), // 0 is reserved for routing core`):
-/// from 1, and here refused once every `u32` has been handed out rather than wrapped onto an id a
-/// live declaration holds.
 #[cfg(feature = "shared-application-half")]
-#[derive(Debug)]
-pub struct NodeIds {
-    next: AtomicU64,
-}
-
-#[cfg(feature = "shared-application-half")]
-impl NodeIds {
-    /// Ids from 1.
-    pub const fn new() -> Self {
-        Self {
-            next: AtomicU64::new(1),
-        }
-    }
-
-    /// The next id, now handed out; `None` once every one has been.
-    pub fn take(&self) -> Option<crate::wire_id::EntityId> {
-        take_u32_id(&self.next)
-    }
-
-    /// The next id as an Interest's, now handed out: `None` once the node's ids have reached the
-    /// snapshots' ([`crate::wire_id::SNAPSHOT_INTERESTS`]), which no Interest but a snapshot's takes;
-    /// the node's entities go on numbering past it.
-    pub fn take_interest(&self) -> Option<crate::wire_id::InterestId> {
-        take_interest_id(&self.next)
-    }
-
-    /// The id the next [`Self::take`] hands out, `None` once every one has been handed out.
-    pub fn next(&self) -> Option<crate::wire_id::EntityId> {
-        u32::try_from(self.next.load(Ordering::Relaxed)).ok()
-    }
-
-    /// Hand out ids from `next` on, or none with `None`: for a test that reaches the end of the
-    /// space. No id is 0, so ids from 0 are ids from 1.
-    pub fn hand_out_from(&self, next: Option<crate::wire_id::EntityId>) {
-        let at = match next {
-            Some(next) => u64::from(next.max(1)),
-            None => u64::from(u32::MAX).saturating_add(1),
-        };
-        self.next.store(at, Ordering::Relaxed);
-    }
-}
-
-#[cfg(feature = "shared-application-half")]
-impl Default for NodeIds {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(all(test, feature = "shared-application-half"))]
-mod node_ids_tests {
-    use super::*;
-
-    /// Red on a `NodeIds::new` that starts anywhere but 1 (0 is the routing core's).
-    #[test]
-    fn a_node_hands_out_its_ids_from_one() {
-        let ids = NodeIds::new();
-        assert_eq!(ids.next(), Some(1));
-        assert_eq!(ids.take(), Some(1));
-        assert_eq!(ids.take(), Some(2));
-        assert_eq!(ids.next(), Some(3));
-    }
-
-    /// Red on a `hand_out_from` whose `None` arm leaves an id to take, or whose `Some(0)`
-    /// hands out 0.
-    #[test]
-    fn a_node_hands_out_its_last_id_and_then_nothing() {
-        let ids = NodeIds::new();
-        ids.hand_out_from(Some(u32::MAX));
-        assert_eq!(ids.take(), Some(u32::MAX));
-        assert_eq!(ids.take(), None);
-        assert_eq!(ids.next(), None, "a spent space stays spent");
-        ids.hand_out_from(None);
-        assert_eq!(ids.take(), None);
-        ids.hand_out_from(Some(0));
-        assert_eq!(ids.take(), Some(1), "ids from 0 are ids from 1");
-    }
-
-    /// A node hands out no Interest an id of the snapshots' range, while its entities go on
-    /// numbering into it. Red on a `take_interest` that takes as `take` does.
-    #[test]
-    fn a_node_hands_out_no_interest_a_snapshots_id() {
-        let ids = NodeIds::new();
-        let first = crate::wire_id::SNAPSHOT_INTERESTS;
-        ids.hand_out_from(Some(first - 1));
-        assert_eq!(ids.take_interest(), Some(first - 1));
-        assert_eq!(
-            ids.take_interest(),
-            None,
-            "the snapshots' first id is refused"
-        );
-        assert_eq!(ids.next(), Some(first), "and the counter did not move");
-        assert_eq!(ids.take(), Some(first), "an entity takes it");
-        assert_eq!(ids.take_interest(), None);
-    }
-}
+use crate::entity_ids::NodeIds;
 
 #[cfg(test)]
 mod take_u32_id_tests {
@@ -6455,11 +6353,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
         #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
-        self.tx.shape_lanes(self.params.tx_queue.shape(
-            self.negotiated_qos(),
-            self.negotiated_batch_mtu(),
-            self.params.effective_batch_size() as usize,
-        ));
+        self.tx.shape_lanes(self.tx_queue_shape());
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
@@ -6504,13 +6398,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // bounded by is counted in the session's CONFIGURED batch size
         // (`TxQueueShape::queue_unit_bytes` says why).
         if let Some(link) = self.link.tx.hold() {
-            link.shape_tx_queue(self.params.tx_queue.shape(
-                self.negotiated_qos(),
-                self.negotiated_batch_mtu(),
-                self.params.effective_batch_size() as usize,
-            ));
+            link.shape_tx_queue(self.tx_queue_shape());
             link.set_lease(self.adopted_lease_ms());
         }
+    }
+
+    /// The shape this session's link takes at Established: the configured queue at what the
+    /// handshake negotiated, its close waiting the session's keep-alive interval.
+    pub fn tx_queue_shape(&self) -> crate::link::TxQueueShape {
+        self.params.tx_queue.shape(
+            self.negotiated_qos(),
+            self.negotiated_batch_mtu(),
+            self.params.effective_batch_size() as usize,
+            self.keepalive_interval_ms().saturating_mul(1_000),
+        )
     }
 
     /// Let data through a link no handshake runs over, with no peer at its far end: the
@@ -6866,6 +6767,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return false;
         }
         self.tx.conduits.keeps_chain_for(sender)
+    }
+
+    /// How many fragments left of the chain a send place of this session keeps for `sender`
+    /// ([`Self::keeps_chain_for`]), `None` where none is kept for it: what a droppable message's
+    /// wait for room is extended by, as upstream extends it for each fragment that went out
+    /// ([`crate::tx_deadline::PushDeadline::drop_wait_us`]).
+    #[cfg(feature = "alloc")]
+    pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        if sender == 0 {
+            return None;
+        }
+        self.tx.conduits.kept_chain_sent(sender)
     }
 
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
@@ -17637,6 +17550,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
+    }
+
+    /// Tell this link's peer, from outside the session machine, that the link ends: its Close of
+    /// `reason` goes behind everything staged ([`Self::send_close_with_reason`]), and no data
+    /// frame opens on the link after it (its send gate closes, as the machine's `release_link`
+    /// closes it). The link writes it as it writes what it owes; whoever ends the link drains it
+    /// ([`Self::end_link`] for this link alone). A link whose gate is closed already was told,
+    /// by this or by the machine's own close, or was lost: it is told nothing again.
+    pub fn tell_link_end(&self, reason: CloseReason) {
+        if !self.link.tx.transport_available.is_open() {
+            return;
+        }
+        self.send_close_with_reason(reason);
+        self.link.tx.transport_available.close();
+    }
+
+    /// End this link from outside the session machine as the machine's own close ends it: the
+    /// peer is told ([`Self::tell_link_end`]), and the link then writes what it holds and ends its
+    /// stream behind it ([`BoxedLinkDriver::close_blocking`], carried as the machine's close
+    /// intent is, [`Self::carry_link_intents`]). Upstream's link drains its pipeline onto the wire
+    /// before it goes (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    pub fn end_link(&self, reason: CloseReason) {
+        self.tell_link_end(reason);
+        self.link
+            .intents
+            .record(crate::link_intent::LinkIntent::Close);
+        self.carry_link_intents();
     }
 
     /// R311kx — emit one KeepAlive transport message (the bare MID 0x04

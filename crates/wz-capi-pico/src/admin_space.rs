@@ -63,7 +63,7 @@
 
 use alloc::sync::Arc;
 
-use wz_capi_port::QueryRow;
+use wz_capi_port::{QblId, QueryRow};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
@@ -163,11 +163,17 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
         let identity = Identity {
             zid: zid_string(&handle.drive.zid()),
             mode: ext.mode,
-            link: ext
-                .admin_space
-                .transport_endpoint
-                .as_deref()
-                .and_then(TransportLink::parse),
+            // A session whose config states no locator reports the one its lookup found and its
+            // link is up on, as pico reports the link its transport opened
+            // (`vendor/zenoh-pico/src/api/admin_space.c` @
+            // `return _ze_admin_space_encode_link(je, common->_link);`).
+            link: match &ext.admin_space.transport_endpoint {
+                Some(stated) => TransportLink::parse(stated),
+                None => crate::session::engine_ref(handle)
+                    .dialled_text()
+                    .as_deref()
+                    .and_then(TransportLink::parse),
+            },
         };
         let key = queryable_key(&identity.zid);
         #[cfg(feature = "resource-snapshot")]
@@ -179,9 +185,11 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             session: crate::session::EngineHold::downgrade(engine_held(handle)),
             identity,
         });
-        let sink = crate::query::shared_queryable(move |query: &QueryRef<'_>, row: QueryRow| {
-            answerer.answer(query, row)
-        });
+        let sink = crate::query::shared_queryable(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+                answerer.answer(query, row)
+            },
+        );
         let pico = match PlainQueryable::declare(
             PicoSession::of(handle),
             &key,
@@ -222,20 +230,24 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let declared = key.clone();
     // Weak, as the admin space's own queryable holds its session.
     let session = crate::session::EngineHold::downgrade(engine_held(handle));
-    let sink = crate::query::shared_queryable(move |query: &QueryRef<'_>, row: QueryRow| {
-        // A session that is gone answers nothing, and nothing before the first snapshot.
-        let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json()) else {
-            return;
-        };
-        // The queryable is declared on this one key, so every query it is handed reaches it.
-        let _ = wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                &key,
-                body.as_bytes(),
-                Some((&EncodingHint::APPLICATION_JSON).into()),
-            ));
-        });
-    });
+    let sink = crate::query::shared_queryable(
+        move |query: &QueryRef<'_>, row: QueryRow, _queryable: QblId| {
+            // A session that is gone answers nothing, and nothing before the first snapshot.
+            let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json())
+            else {
+                return;
+            };
+            // The queryable is declared on this one key, so every query it is handed reaches it.
+            let _ =
+                wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+                        &key,
+                        body.as_bytes(),
+                        Some((&EncodingHint::APPLICATION_JSON).into()),
+                    ));
+                });
+        },
+    );
     PlainQueryable::declare(
         PicoSession::of(handle),
         &declared,
@@ -323,7 +335,7 @@ impl Answerer {
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        let faces = EngineRows(&*engine);
+        let faces = EngineRows(&engine);
         let write =
             |out: &mut dyn PieceOut| write_replies(out, &self.identity, &faces, query.keyexpr);
         let _ = with_written(&write, |records| {

@@ -652,77 +652,6 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
     }
 }
 
-/// A client's lookup where the build holds no face beside the dial role's: a session opened to
-/// each node the engine's lookup hands over (`wz_capi_coop::scout::lookup`), the first that
-/// opens kept. A build that does (`peer`) attaches the face to the node it finds to the session it
-/// opened (`wz_capi_coop::scout::scouted`), and compiles this for its tests alone.
-#[cfg(all(feature = "scout", any(not(feature = "peer"), test)))]
-mod lookup {
-    #[cfg(not(feature = "peer"))]
-    use wz_capi_coop::scout::lookup;
-    #[cfg(not(feature = "peer"))]
-    use wz_open_plan::scouting_plan::ScoutingPlan;
-    #[cfg(not(feature = "peer"))]
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::scouting_host::ScoutedHello;
-
-    #[cfg(not(feature = "peer"))]
-    use super::{host, NotOpened};
-    use super::{open_planned, plan_of, LeaseBesideRead, SessionHandle, ShmClients};
-    use crate::config::ConfigState;
-
-    /// Scout as `scouting` says, under `policy`, and open a session to the first node that
-    /// answers and can be opened to, as zenoh's `connect_first` does
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.connect(&hello.zid, &hello.locators).await {`);
-    /// a node none of whose locators opens to it is passed over and the lookup goes on. A lookup
-    /// that outlives `scouting/timeout` fails the open, as zenoh's does, as a session that could
-    /// not be established. Each session reads shared memory through `shm_clients` and sends its
-    /// keep-alives where `lease` says.
-    #[cfg(not(feature = "peer"))]
-    pub(super) fn open_first(
-        cfg: &ConfigState,
-        scouting: &ScoutingPlan,
-        policy: &SessionPolicy,
-        shm_clients: ShmClients,
-        lease: Option<LeaseBesideRead>,
-    ) -> Result<SessionHandle, NotOpened> {
-        lookup::first::<host::Multicast, _, _>(
-            &host::clock(),
-            lookup::ask_of(scouting, policy, lookup::budget_ms(scouting)),
-            lookup::sockets_of(scouting, policy),
-            |hello, node| open_to(cfg, hello, node, shm_clients.clone(), lease),
-        )
-        .map_err(|_| NotOpened::NoneFound)
-    }
-
-    /// The session `cfg` states, opened to the node `node` that `hello` names, over its
-    /// locators, each dialled for the node, so one another node answers at opens nothing; `None`
-    /// when none reaches it. It reads shared memory through `shm_clients` and sends its
-    /// keep-alives where `lease` says.
-    pub(super) fn open_to(
-        cfg: &ConfigState,
-        hello: &ScoutedHello,
-        node: [u8; 16],
-        shm_clients: ShmClients,
-        lease: Option<LeaseBesideRead>,
-    ) -> Option<SessionHandle> {
-        let mut plan = plan_of(cfg).ok()?;
-        plan.connect = hello.locators.clone();
-        open_planned(
-            plan,
-            super::ConfigKeeps::of(cfg),
-            shm_clients,
-            lease,
-            Some(node),
-        )
-        .ok()
-    }
-}
-
-/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
-#[cfg(feature = "scout")]
-const SCOUT_DATAGRAM_BYTES: usize = 65_535;
-
 /// Scout as `ask` says over the host's sockets and clock, lending each Hello to `each` until it
 /// declines or the budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which
 /// `z_scout` runs.
@@ -732,7 +661,7 @@ pub(crate) fn survey(
     sockets: wz_capi_coop::scout::AskSockets<'_>,
     each: impl FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 ) {
-    let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+    let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
     wz_capi_coop::scout::survey::<host::Multicast, _>(
         &host::clock(),
         ask,
@@ -805,11 +734,8 @@ enum NotOpened {
     SecureListener,
     /// The session's read task did not start.
     ReadTask,
-    /// A client's lookup found no node it could open a session to within `scouting/timeout`.
-    #[cfg(feature = "scout")]
-    NoneFound,
-    /// The session's scouting could not take the sockets or the thread it connects on, as zenoh's
-    /// open fails on a scouting socket it cannot bind.
+    /// The session's scouting could not take the thread it connects on, as zenoh's open fails on a
+    /// scouting socket it cannot bind.
     #[cfg(feature = "peer")]
     Scouting,
     /// The client storage the program gave lists more protocols than an auth segment has slots
@@ -873,8 +799,6 @@ impl NotOpened {
             // give what it runs on.
             #[cfg(feature = "queryable")]
             Self::AdminSpace => Z_ENETWORK,
-            #[cfg(feature = "scout")]
-            Self::NoneFound => Z_ENETWORK,
             #[cfg(feature = "peer")]
             Self::Scouting => Z_ENETWORK,
             #[cfg(all(
@@ -930,18 +854,20 @@ fn declare_admin_space(
         .to_owned();
     let session = <EngineHold as EngineHolder>::downgrade(engine);
     let answered = Arc::clone(&config);
-    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-        // A session that is gone answers nothing.
-        if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-            // Taken apart from the configuration, so a write that arrives while the answer is
-            // sent waits for no reply.
-            let stated = answered
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .statement();
-            let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
-        }
-    });
+    let sink = QueryableSink::shared(
+        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+            // A session that is gone answers nothing.
+            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                // Taken apart from the configuration, so a write that arrives while the answer is
+                // sent waits for no reply.
+                let stated = answered
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .statement();
+                let _ = space.answer_stated(&*engine, query, row, AdminStated::of(&stated));
+            }
+        },
+    );
     engine
         .declare_entity_on_wire(
             &key,
@@ -991,15 +917,17 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
     for (advertised, key) in [false, true].into_iter().zip(admin.queryable_keys()) {
         let session = <EngineHold as EngineHolder>::downgrade(engine);
         let admin = admin.clone();
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            // A session that is gone answers nothing.
-            if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
-                let faces = engine.face_snapshots();
-                let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
-                    admin.answer(&faces, query.keyexpr, advertised, out);
-                });
-            }
-        });
+        let sink = QueryableSink::shared(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                // A session that is gone answers nothing.
+                if let Some(engine) = <EngineHold as EngineHolder>::upgrade(&session) {
+                    let faces = engine.face_snapshots();
+                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| {
+                        admin.answer(&faces, query.keyexpr, advertised, out);
+                    });
+                }
+            },
+        );
         let _ = engine.declare_entity_on_wire(
             &key,
             WireKey::literal(),
@@ -1053,7 +981,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
 
 /// Open the session `cfg` states: everything the document decides, and every refusal, before
 /// anything is bound or dialled. A client with no endpoint to dial that scouts opens to the first
-/// node it finds (`scout`).
+/// node it finds, which the engine's dial walk looks up (`scout`, `wz_capi_coop::look_up`).
 fn open_config(cfg: Box<ConfigState>, shm_clients: ShmClients) -> Result<SessionHandle, NotOpened> {
     open_keeping(cfg, shm_clients, Some(LeaseBesideRead))
 }
@@ -1067,14 +995,9 @@ fn open_keeping(
 ) -> Result<SessionHandle, NotOpened> {
     let plan = plan_of(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
-    // A build that attaches the face its lookup finds looks the node up behind the open.
-    #[cfg(all(feature = "scout", not(feature = "peer")))]
-    if let Some(scouting) = wz_capi_coop::open_plan::lookup_of(&plan) {
-        return lookup::open_first(&cfg, scouting, &plan.session_policy, shm_clients, lease);
-    }
     let keeps = ConfigKeeps::of(&cfg);
     drop(cfg);
-    open_planned(plan, keeps, shm_clients, lease, None)
+    open_planned(plan, keeps, shm_clients, lease)
 }
 
 /// What a session finds over the host's sockets for its life, the engine's own
@@ -1085,14 +1008,11 @@ mod scouted {
     pub(super) use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
     use wz_session_core::policy::SessionPolicy;
 
-    use wz_capi_coop::scout::scouted::NotStarted;
-
     use super::{host, EngineHold, NotOpened};
 
     /// Start what `plan` states for the session `engine` holds, under `policy`, and hold the
-    /// open for its window: a client's lookup ends here, with a face to the node it found or the
-    /// open failed. A thread the system refuses fails the open, as zenoh's open fails on a
-    /// scouting socket it cannot bind.
+    /// open for its window. A thread the system refuses fails the open, as zenoh's open fails on
+    /// a scouting socket it cannot bind.
     pub(super) fn start(
         plan: ScoutedPlan,
         policy: &SessionPolicy,
@@ -1104,10 +1024,7 @@ mod scouted {
             policy,
             engine,
         )
-        .map_err(|refused| match refused {
-            NotStarted::Thread(_) => NotOpened::Scouting,
-            NotStarted::NoneFound(_) => NotOpened::NoneFound,
-        })
+        .map_err(|_| NotOpened::Scouting)
     }
 }
 
@@ -1131,14 +1048,12 @@ impl ConfigKeeps {
 }
 
 /// Open the session `plan` states over the host, with what `keeps` kept of its config, reading
-/// shared memory through `shm_clients` and its keep-alives sent where `lease` says: to the node
-/// `found` names alone where a lookup found it (`CoopChoices::found`).
+/// shared memory through `shm_clients` and its keep-alives sent where `lease` says.
 fn open_planned(
     plan: OpenPlan,
     keeps: ConfigKeeps,
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
-    found: Option<[u8; 16]>,
 ) -> Result<SessionHandle, NotOpened> {
     // The certificate material the plan read, which makes the `tls/` links' channel once the
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
@@ -1190,7 +1105,6 @@ fn open_planned(
         liveliness_to_self: None,
         clock_moves,
         lease_beside_read: lease,
-        found,
     };
     #[cfg(feature = "peer")]
     let scouting = scouted::ScoutedPlan::of(&plan);
@@ -1480,19 +1394,14 @@ mod tests {
         );
     }
 
-    /// A port of the loopback nobody listens on: bound, read and let go.
-    fn refused_port() -> u16 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-        listener.local_addr().expect("its address").port()
-    }
-
     /// A client of zenoh's default document (`z_config_default`, its batch zenoh's own) whose one
     /// endpoint refuses its dial is a session that could not be established: the engine dialled
     /// it and reached nothing. Turned red by a build whose links hold less than the document's
     /// batch (the open is refused before it dials), and by an open that answers without a link.
     #[test]
     fn a_client_of_the_default_document_whose_endpoint_refuses_it_opens_nothing() {
-        let endpoint = CString::new(format!("[\"tcp/127.0.0.1:{}\"]", refused_port())).unwrap();
+        let dead = wz_host_test_support::refusing_port();
+        let endpoint = CString::new(format!("[\"tcp/{}\"]", dead.addr())).unwrap();
         let (mode, client) = (
             CString::new("mode").unwrap(),
             CString::new("\"client\"").unwrap(),
@@ -1675,89 +1584,15 @@ mod tests {
         .is_err());
     }
 
-    /// A client's lookup opens to the node that answered only through a locator that reaches that
-    /// node: a Hello naming the node at the locator opens a session to it, and one naming another
-    /// node opens none, its link closed at the InitAck. Turned red by a lookup that opened to
-    /// whoever answered at the locator.
-    #[cfg(all(feature = "peer", feature = "scout"))]
-    #[test]
-    fn a_lookup_opens_to_the_node_that_answered_and_to_no_other() {
-        use wz_session_core::scouting_host::ScoutedHello;
-        use wz_session_core::session_zid::SessionZid;
-
-        let endpoint = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
-        let listed = format!("[\"{endpoint}\"]");
-        // SAFETY: the session is a local of the test's, dropped by move.
-        let (code, mut peer) = unsafe {
-            open_stating(&[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", listed.clone()),
-            ])
-        };
-        assert_eq!(code, Z_OK, "the peer listens");
-        // The peer's zid as a session that reaches it reads it, the form a Hello names it in.
-        let zid = open_config(
-            stating(&[
-                ("mode", "\"client\""),
-                ("connect/endpoints", listed.as_str()),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .expect("CONTROL: a client reaches the peer at its endpoint")
-        .peer_identities()
-        .first()
-        .expect("one peer")
-        .0
-        .clone();
-        let mut other = zid.clone();
-        if let Some(last) = other.last_mut() {
-            *last ^= 0x01;
-        }
-        let hello = |zid: &[u8], locators: Vec<String>| ScoutedHello {
-            version: 0x09,
-            whatami: None,
-            zid: SessionZid::new(zid).expect("a zid"),
-            locators,
-        };
-        let node = |zid: &[u8]| {
-            wz_session_core::credential_identity::zid_from_wire(zid).expect("a node's zid")
-        };
-        let cfg = stating(&[("mode", "\"client\"")]);
-        assert!(
-            lookup::open_to(
-                &cfg,
-                &hello(&other, vec![endpoint.clone()]),
-                node(&other),
-                NO_SHM_CLIENTS,
-                Some(LeaseBesideRead)
-            )
-            .is_none(),
-            "another node answers at the locator"
-        );
-        let found = lookup::open_to(
-            &cfg,
-            &hello(&zid, vec![endpoint]),
-            node(&zid),
-            NO_SHM_CLIENTS,
-            Some(LeaseBesideRead),
-        )
-        .expect("the node that answered is opened to");
-        assert_eq!(found.peer_identities().len(), 1);
-        drop(found);
-        // SAFETY: the session is the test's own, dropped once.
-        unsafe {
-            z_session_drop(
-                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
-            )
-        };
-    }
-
     /// A client's lookup that finds nobody within `scouting/timeout` fails its open as a session
-    /// that could not be established, once the timeout has passed. Turned red by a lookup that
-    /// gave up early or opened a session to nothing.
+    /// that could not be established, once the timeout has passed, refused as no node found at the
+    /// dial walk's first row, the lookup's. Turned red by a lookup that gave up early, opened a
+    /// session to nothing, or was refused as a dial.
     #[cfg(feature = "scout")]
     #[test]
     fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+
         let started = std::time::Instant::now();
         let refused = open_config(
             stating(&[
@@ -1769,7 +1604,16 @@ mod tests {
         )
         .err();
         let took = started.elapsed();
-        assert!(matches!(refused, Some(NotOpened::NoneFound)), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Some(NotOpened::Engine(OpenError::Unreachable(EndpointRefusal {
+                    endpoint: EndpointAt::Dial(0),
+                    why: Refusal::NoNodeFound,
+                })))
+            ),
+            "{refused:?}"
+        );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
         assert!(
             took >= std::time::Duration::from_millis(199),
@@ -4222,7 +4066,7 @@ mod tests {
                 "refused by the key"
             );
         }
-        assert!(!CoopBuild::CARRIES.multicast_compression);
+        const { assert!(!CoopBuild::CARRIES.multicast_compression) };
     }
 
     #[cfg(feature = "queryable")]
@@ -5313,13 +5157,11 @@ mod tests {
     #[cfg(not(feature = "queryable"))]
     #[test]
     fn a_build_without_the_queryable_refuses_an_enabled_admin_space() {
+        let dead = wz_host_test_support::refusing_port();
         let client = |stated: &[(&str, String)]| {
             let mut entries = stated.to_vec();
             entries.push(("mode", "\"client\"".to_owned()));
-            entries.push((
-                "connect/endpoints",
-                format!("[\"tcp/127.0.0.1:{}\"]", refused_port()),
-            ));
+            entries.push(("connect/endpoints", format!("[\"tcp/{}\"]", dead.addr())));
             // SAFETY: the session is a local handed on by move.
             unsafe {
                 let (code, mut session) = open_stating(&entries);

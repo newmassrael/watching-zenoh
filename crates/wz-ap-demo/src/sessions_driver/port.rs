@@ -357,7 +357,7 @@ impl DriverSession for TokioSession {
         self.declare_liveliness_subscriber(
             key,
             LivelinessSubscriberOptions::default().with_history(history),
-            move |sample| on_change(&sample.keyexpr, liveliness_kind(sample.kind)),
+            move |sample| on_change(sample.keyexpr, liveliness_kind(sample.kind)),
         )
         .map(|held| Box::new(held) as Held)
         .map_err(|e| e.to_string())

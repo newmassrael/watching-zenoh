@@ -64,6 +64,9 @@
 #          and what a selftest may reach is read from its code there
 #          (python_selftest_layer_gate); two runs of one that differ wait for the night
 #          (python-determinism).
+#   FM     no push builds the judge and runs TLC; every model of docs/formal is judged at night
+#          (formal-models), by the judge of the SCE revision wz pins (docs/formal/README.md,
+#          section 6).
 #
 #
 # scripts/lib/lanes_gate.py (CADENCE) holds every job of this workflow to a nightly lane and every
@@ -1727,6 +1730,66 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+  # Layer FM -- every model of docs/formal judged by the judge of the SCE revision wz pins,
+  # `sce-codegen formal models --manifest` for each manifest (docs/formal/README.md, section 6). The
+  # job builds that sce-codegen from vendor/sce (scripts/build-sce.sh, no cache of its own: the
+  # build set is codegen-verify's, whose cache class is its alone), and the lane has the judge
+  # install TLC and Apalache, each with the Java it runs on, admitted by the digests of
+  # vendor/sce/sce-build/src/formal/toolchain.json (WZ_FORMAL_INSTALL). WZ_SCE_ORACLE_REQUIRE=1: a
+  # binary or a tool that cannot be had is a FAIL, never a SKIP.
+  #
+  # THREE SHARDS. Measured 2026-12-08 on a 32-core workstation: the runs TLC judges take about
+  # 22 minutes (docs/formal/app-transport 490 s, docs/formal/conn-events 556 s, the rest under 300
+  # s), which a four-core runner takes several times over. Each job judges the part K+1 of 3 of
+  # every manifest (`--shard`, spread by the states each run records). PREDICTION, for the first
+  # run to judge: each shard under 45 of its 60 minutes with the cold build of sce-codegen; the
+  # margin step prints each.
+  #
+  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_FM_SHARDS-1]
+  # (`scripts/lib/shard_matrix_binding.py`).
+  formal-models:
+    name: formal models, judged by SCE's judge (Layer FM, shard ${{ matrix.shard }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      WZ_FM_SHARDS: "3"
+      WZ_FM_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        # vendor/sce is the judge's source and holds the toolchain its tools are pinned by.
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install system dependencies
+        # What the sce-codegen build needs, as codegen-verify's list records it, without what only
+        # the xtask of Layers B and B2 needs (libxml2-dev, perl).
+        run: |
+          bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Build sce-codegen (vendor/sce)
+        run: bash scripts/build-sce.sh
+
+      - name: Layer FM — every model of docs/formal, judged
+        env:
+          WZ_FORMAL_INSTALL: "1"
+          WZ_SCE_ORACLE_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer FM
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
 
   # The superseded generations of this workflow's saved classes, deleted as soon as the savers
   # finish. The why, the least-privilege argument and the rule are written once, on the

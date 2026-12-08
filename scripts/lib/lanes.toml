@@ -104,6 +104,16 @@ reason = "it compiles with the Arm GNU Toolchain release SCE pins and runs vecto
 decl = ["sources/*/*.scxml", "deploy/codec_node.yaml", "deploy/c11/*.tsv"]
 
 [[lane]]
+id = "FM"
+fn = "layer_fm_formal_models"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (formal-models) builds the pinned sce-codegen and installs the TLA+ tools its judge runs, which the key does not hold"
+# The judge reads the manifests and every module and configuration beside them.
+decl = ["docs/formal/**"]
+
+[[lane]]
 id = "C0"
 fn = "layer_c0_test_discipline"
 class = "E"

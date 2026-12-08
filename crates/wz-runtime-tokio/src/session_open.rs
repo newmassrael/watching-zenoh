@@ -7473,7 +7473,12 @@ mod tests {
                 &wz_session_core::policy::SessionPolicy::defaults(),
                 &wz_session_core::limits::SessionLimits::BUILD,
             )
-            .shape(true, batch, batch);
+            .shape(
+                true,
+                batch,
+                batch,
+                wz_session_core::link::DEFAULT_KEEP_ALIVE_US,
+            );
             BoxedLinkDriver::shape_tx_queue(&**outbound, shape);
         };
         let endpoint = format!("tcp/127.0.0.1:{port}");

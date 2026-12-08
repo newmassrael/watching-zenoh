@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A bool read back as the serialization format writes it (docs/design/sce-generic-instances.md,
+  section 6): 1 is true and 0 is false. Any other byte is refused, failing `precondition`: the
+  format writes no other.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_bool_value"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="byte" type="uint8"/>
+    <sce:return type="bool" may-fail="true"/>
+  </sce:signature>
+  <sce:body>
+    <sce:require cond="byte &lt; 2"/>
+    <sce:return expr="byte === 1"/>
+  </sce:body>
+</scxml>

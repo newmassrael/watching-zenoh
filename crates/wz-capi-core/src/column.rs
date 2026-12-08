@@ -236,7 +236,7 @@ impl Router {
     ) -> wz_capi_port::SubscriberSink {
         match sink.column_route() {
             Some(route) => wz_capi_port::SubscriberSink::shared(move |sample| {
-                self.walk(route.row, Entry::Side(route.side, &*sample));
+                self.walk(route.row, Entry::Side(route.side, sample));
             }),
             None => sink,
         }

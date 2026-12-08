@@ -193,7 +193,9 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                         history: false,
                         allowed_origin: Locality::Any,
                         sink: QueryableSink::shared(
-                            |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                            |_query: &QueryRef<'_>,
+                             _row: wz_capi_port::QueryRow,
+                             _queryable: wz_capi_port::QblId| {},
                         ),
                     },
                 )
@@ -255,7 +257,9 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                             history: false,
                             allowed_origin: Locality::Any,
                             sink: QueryableSink::shared(
-                                |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                                |_query: &QueryRef<'_>,
+                                 _row: wz_capi_port::QueryRow,
+                                 _queryable: wz_capi_port::QblId| {},
                             ),
                         },
                     )

@@ -150,6 +150,7 @@ fn make_transport(net: &Arc<Net>, facts: zext_datagram_facts_t) -> *mut zext_own
         drained: Some(on_drained),
         drop: Some(on_drop),
         datagram_facts: facts,
+        reserved: 0,
     };
     let owned = net.transports.make(0, &calls);
     assert!(unsafe { zext_internal_transport_check(owned) });

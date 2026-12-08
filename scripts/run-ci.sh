@@ -4151,6 +4151,11 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
+    # documents, the register and the examples: every public declaration commented, every name
+    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
+    _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -5412,6 +5417,53 @@ layer_c0det_python_selftest_determinism() {
     _runci_legs_close
 }
 
+# ─── Layer FM — every model of docs/formal, judged by SCE's judge ──────────
+#
+# The models of docs/formal are wz's promises (docs/formal/README.md). Each manifest
+# (docs/formal/models.json and docs/formal/*/models.json) is judged by the judge of the SCE revision
+# wz pins, `sce-codegen formal models --manifest` (SCE ADR 0146), the binary reached as every other
+# consumer reaches it (`sce_codegen_ensure`): every module and configuration declared, each run
+# answering as declared and a holding run exploring the states it records, each part taken out by a
+# run that fails without it. Exit 1 is a verdict; 15 is "a pinned tool is missing" (`sce-codegen
+# formal install` fetches them), a FAIL where WZ_SCE_ORACLE_REQUIRE=1 and a SKIP elsewhere.
+#
+# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 has the judge
+# fetch TLC and Apalache, each with the Java it runs on, before it judges. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
+# (0 <= K < N) judges the part K+1 of N of each manifest's runs (`--shard`), as each job of the
+# matrix does; every part checks each declaration whole.
+layer_fm_formal_models() {
+    sce_codegen_ensure "Layer FM"
+    case $? in
+        0) ;;
+        2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+        *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
+    esac
+    local bin manifest rc failed=0 shard=()
+    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        "$bin" formal install --tool tlc || return 1
+        "$bin" formal install --tool apalache || return 1
+    fi
+    if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
+        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    for manifest in docs/formal/models.json docs/formal/*/models.json; do
+        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        rc=$?
+        case $rc in
+            0) ;;
+            15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
+                fi ;;
+            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+        esac
+    done
+    return "$failed"
+}
+
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
 #
 # R311y726 (N14) — the behavioural half of the `VerdictReason` discipline, and
@@ -5646,21 +5698,34 @@ layer_c0i_impact_ref_gate() {
         return 1
     fi
 
+    # Each negative arm holds the refusal it exists for by its own sentence: the script also
+    # runs a build (`scripts/wz-verify.sh`), and a build that fails is a refusal too, so an
+    # arm that read only the exit status would pass on a broken build and show nothing of it.
+    local c0i_neg
+    c0i_neg="$(mktemp)"
+
     # NEGATIVE — Round 1811's actual mistake must still be caught.
-    if bash scripts/append-round.sh --check-only --impact "5.4-session" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: '5.4-session' was ACCEPTED — that is the exact id" \
-            "Round 1811 cited, and accepting it re-opens a class that has leaked" \
-            "six times (193, y327, y503 x2, y579, 1811)" >&2
+    if bash scripts/append-round.sh --check-only --impact "5.4-session" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "impact ref names no section: '5.4-session'" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: '5.4-session' was not refused as an id that names no" \
+            "section — that is the exact id Round 1811 cited, and accepting it re-opens" \
+            "a class that has leaked six times (193, y327, y503 x2, y579, 1811)" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
 
     # NEGATIVE — an absent --impact is its own refusal (workflow rule: empty
     # impact_refs signal incomplete planning), and it is a SEPARATE arm because
     # a matcher bug and an argument-parsing bug are different defects.
-    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: an append with NO --impact was accepted" >&2
+    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "FAIL no --impact given" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: an append with NO --impact was not refused for it" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
 
     # THE TWO PROSE PRECONDITIONS WERE CALLED (open-debt item 797). Both can
     # skip by design on a runner (`$HOME` is a shared CI home; no pinned
@@ -5707,10 +5772,12 @@ layer_c0i_impact_ref_gate() {
     if [[ "$c0i_home_state" -eq 0 ]]; then
         printf 'A Layer C0i fixture naming %s/somewhere.\n' "$HOME" >"$c0i_prose"
         if bash scripts/append-round.sh --check-only --impact "$real" \
-            --decision-file "$c0i_prose" >/dev/null 2>&1; then
+            --decision-file "$c0i_prose" >"$c0i_out" 2>&1 \
+            || ! grep -Fq "names this machine's home directory" "$c0i_out"; then
             echo "  Layer C0i FAIL: prose naming this machine's home directory was" \
-                "accepted, and a frozen entry naming it costs a push that can" \
-                "never pass (pre-push gate 0b)" >&2
+                "not refused for it, and a frozen entry naming it costs a push that" \
+                "can never pass (pre-push gate 0b)" >&2
+            wz_build_evidence "$c0i_out" 20 >&2
             rm -f "$c0i_prose" "$c0i_out"
             return 1
         fi
@@ -5762,10 +5829,16 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
-    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
+    c0i_neg="$(mktemp)"
+    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "no-such-round.toml is not a file" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a descriptor that is" \
+            "not a file for being none" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -14579,9 +14652,11 @@ layer_c1nh_no_heap_after_open() {
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
+    wz_test_args wz-capi-pico no_heap_after_open \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
-        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+        -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
         env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
@@ -19658,9 +19733,9 @@ layer_c1bnl_all_nondefault_test_legs() {
 # ─── Layer C1bg — storage-backend-filesystem: durable fs Volume/Storage ─
 #
 # R311y279: `storage-backend-filesystem` (OFF in the default set) is a durable,
-# filesystem-backed Volume/StorageBackend (the `filesystem_storage` module in
-# wz-runtime-tokio), forwarding ONLY the no_std storage seam (the wz-storage
-# crate since the server-layer split), NOT the runtime storage driver. C1bf's
+# filesystem-backed Volume/StorageBackend (the `wz-storage-filesystem` crate,
+# which names no engine; wz-runtime-tokio's feature of that name takes it for
+# the `fs` backend its storage manager builds), over ONLY the no_std storage seam. C1bf's
 # `--all-features` clippy already COMPILES the module; what no lane does is
 # EXECUTE the durability tests (the atom's whole claim). This lane runs them:
 #   1. cargo TEST the module's unit tests under the feature (put/get/delete, the
@@ -19701,9 +19776,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # and one retired with the name-based rooting it tested.
     # R2804: 35 -> 36, the volume's own status (`{"root", "version"}`).
     # PRINTED by `guarded_count_gate.py --range 69a8d5da..715e936a`.
+    # The crate's own tests, by module: the store at its root, and the two modules
+    # below it, which the root's run skips.
     _runci_guarded_test "C1bg filesystem_storage" 36 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_storage --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib --quiet -- --skip datainfo:: --skip keypath:: || return 1
     # R2801 — the two modules the store now stands on, which no named lane ran:
     # the `.zenoh_datainfo` sidecar (upstream's row, byte for byte, and the
     # lock that refuses a second store) and the key <-> path rules (R2573's six
@@ -19711,11 +19788,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # datainfo 9 -> 10, the ExprId, RequestId and schema bytes carried through (d34329edfc),
     # printed by hosted run 43914611055 and pc5.
     _runci_guarded_test "C1bg filesystem_datainfo" 10 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_datainfo --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib datainfo:: --quiet || return 1
     _runci_guarded_test "C1bg filesystem_keypath" 9 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_keypath --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib keypath:: --quiet || return 1
     # R311y280 — the live-driver composition + durability proof (+ its discriminator).
     _runci_guarded_test "C1bg manager_restart" 2 \
         cargo test -p wz-runtime-tokio \
@@ -19724,8 +19801,7 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features storage-backend-filesystem --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features \
-            --features storage-backend-filesystem --quiet -- -D warnings)
+        && cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings)
 }
 # ─── Layer C1bh — wz-ap-demo storage-host durable backing (--storage-host-dir) ─
 #
@@ -21070,7 +21146,10 @@ layer_e_ap_demo_round_trip() {
         # hosted lane that can SKIP green on a missing wz binary would make the number lie.
         # The workflow still builds the demo explicitly before this lane; that step is now a
         # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+        # With `engine-coop`, which keeps the tokio run the demo's default and adds
+        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
+        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
+        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -21312,13 +21391,29 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
-        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+        # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
+        # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
+        # the tokio run is deleted, and the two forms read one verdict, the same demo against the
+        # same peers. Those forms are counted: the number the sweep selects is derived by the one
+        # reader of the `--skip` list below (`layer_e_oracle_scope_gate.py --selected`), which
+        # refuses a family it selects none of, and the sweep must pass exactly that many, so a
+        # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
+        # libtest names each test it runs only when it is not quiet, so the sweep is not.
+        local coop_legs out coop_ran
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
+        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            | tee /dev/stderr )" || return 1
+        coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
+        if [[ "$coop_ran" != "$coop_legs" ]]; then
+            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            return 1
+        fi
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
@@ -23027,7 +23122,7 @@ layer_s_pico_stability() {
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 9 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
@@ -29900,13 +29995,15 @@ layer_c1bv_dynamic_volume_loading() {
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
     _runci_guarded_test "C1bv host" + \
-        cargo test -p wz-runtime-tokio --no-default-features \
+        cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume:: || return 1
     # The WIRE half: the storage-add payload's volume selection, which is what
     # makes a loaded volume reachable from a foreign client at all.
     _runci_guarded_test "C1bv wire" + \
         cargo test -p wz-admin --features adminspace-config-hotreload \
         --lib --quiet adminspace::tests::config_hotreload:: || return 1
+    (cd crates && cargo clippy -p wz-storage-volumes \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
@@ -31461,6 +31558,7 @@ run_layer A5 layer_a5_apfull_membership || overall=1
 run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
+run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1

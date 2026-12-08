@@ -21,7 +21,9 @@ use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
 use wz::zenoh_family::zenoh;
+use zenoh::internal::runtime::ZRuntime;
 use zenoh::session::ZenohId;
 use zenoh::{Config, Session, Wait};
 
@@ -127,18 +129,6 @@ impl CoopRun {
             "--aggregation-subscribers/--aggregation-publishers",
         );
         refuse(declare.group_join.is_some(), "--group-join");
-        refuse(
-            self.remote_log.on_remote_subscriber,
-            "--on-remote-subscriber-log",
-        );
-        refuse(
-            self.remote_log.on_remote_queryable,
-            "--on-remote-queryable-log",
-        );
-        refuse(
-            self.remote_log.on_remote_liveliness,
-            "--on-remote-liveliness-log",
-        );
         refuse(
             !tuning_is_carried(&self.tuning),
             "--link-config, --stats-filters, and wz's policies and runtime limits",
@@ -766,6 +756,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         publisher,
         query_role,
         declare,
+        remote_log,
         reply_log,
         zid,
         tuning,
@@ -822,6 +813,9 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         (attached, engine)
     };
 
+    // Declared before the session's own entities, as the tokio run installs its observers before
+    // it declares anything.
+    let _observers = declare_observers(&session, &remote_log)?;
     let _subscriber = match &key {
         Some(filter) => Some(declare_subscriber(&session, filter)?),
         None => None,
@@ -843,7 +837,11 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
         Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
             let (trigger, triggered) = tokio::sync::oneshot::channel();
-            let late = tokio::spawn(late_liveliness(session.clone(), filter.clone(), triggered));
+            let late = ZRuntime::Application.spawn(late_liveliness(
+                session.clone(),
+                filter.clone(),
+                triggered,
+            ));
             (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
         }
         _ => (None, None),
@@ -872,9 +870,9 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             _ => None,
         };
     let matching_polling = match (&matching, &publisher) {
-        (Some((watched, _)), Some(spec)) if spec.matching_poll => Some(tokio::spawn(
-            poll_matching(session.clone(), watched.clone()),
-        )),
+        (Some((watched, _)), Some(spec)) if spec.matching_poll => {
+            Some(ZRuntime::Application.spawn(poll_matching(session.clone(), watched.clone())))
+        }
         _ => None,
     };
     let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
@@ -923,14 +921,16 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
-    let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
-    let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
-    let asking_liveliness =
-        liveliness_get_spec.map(|spec| tokio::spawn(liveliness_get(session.clone(), spec)));
+    let publishing = publisher
+        .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
+    let asking =
+        query.map(|spec| ZRuntime::Application.spawn(ask(session.clone(), spec, reply_log)));
+    let asking_liveliness = liveliness_get_spec
+        .map(|spec| ZRuntime::Application.spawn(liveliness_get(session.clone(), spec)));
     #[cfg(feature = "advanced")]
     let advanced_publishing = declare
         .advanced_publish
-        .map(|spec| tokio::spawn(advanced_publish(session.clone(), spec)));
+        .map(|spec| ZRuntime::Application.spawn(advanced_publish(session.clone(), spec)));
     #[cfg(not(feature = "advanced"))]
     let advanced_publishing: Option<tokio::task::JoinHandle<()>> = {
         if let Some(spec) = &declare.advanced_publish {
@@ -1002,6 +1002,57 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     #[cfg(feature = "switchboard")]
     machine.0.undeclare().map_err(io::Error::other)?;
     session.close().wait().map_err(io::Error::other)
+}
+
+/// The watches the `--on-remote-*-log` flags ask of wz's declaration watch, which upstream's API
+/// has no counterpart of, each logging what it is told ([`observed_line`]).
+fn declare_observers(
+    session: &Session,
+    asked: &RemoteLogSpec,
+) -> io::Result<Vec<DeclarationWatch<()>>> {
+    [
+        (asked.on_remote_subscriber, DeclarationKind::Subscriber),
+        (asked.on_remote_queryable, DeclarationKind::Queryable),
+        (asked.on_remote_liveliness, DeclarationKind::Token),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, kind)| {
+        session
+            .declare_declaration_watch(kind)
+            .callback(move |event| {
+                if let Some(line) = observed_line(kind, &event) {
+                    log::info!("{line}");
+                }
+            })
+            .wait()
+            .map_err(io::Error::other)
+    })
+    .collect()
+}
+
+/// The line the run logs for `event` of a watch of `kind`: a declaration and a retraction in the
+/// tokio run's words (`runner::install_observer_callbacks`), with the id the peer declared under,
+/// and a loss of events, which only a watch is told, in the same form. A peer's end of its initial
+/// declarations is no line, as the tokio run logs none.
+fn observed_line(kind: DeclarationKind, event: &DeclarationEvent) -> Option<String> {
+    let noun = match kind {
+        DeclarationKind::Subscriber => "SUBSCRIBER",
+        DeclarationKind::Queryable => "QUERYABLE",
+        DeclarationKind::Token => "TOKEN",
+    };
+    match event {
+        DeclarationEvent::Declared { id, key_expr, .. } => Some(format!(
+            "wz-ap-demo: REMOTE {noun} DECLARED id={id} keyexpr='{key_expr}'"
+        )),
+        DeclarationEvent::Undeclared { id, .. } => {
+            Some(format!("wz-ap-demo: REMOTE {noun} UNDECLARED id={id}"))
+        }
+        DeclarationEvent::Lost { count } => Some(format!(
+            "wz-ap-demo: REMOTE {noun} EVENTS LOST count={count}"
+        )),
+        _ => None,
+    }
 }
 
 fn declare_subscriber(
@@ -1673,6 +1724,47 @@ async fn ask(session: Arc<Session>, spec: QueryEmitSpec, answers: ReplyConsumerS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A watch's events are logged in the tokio run's words, the id the peer declared under in
+    /// both lines of one entity, and a loss in a line of its own; a sync is no line. Turned red by
+    /// a line whose noun or shape differs from the tokio run's, which the legs read either run by.
+    #[test]
+    fn a_watch_logs_its_events_in_the_tokio_runs_words() {
+        let declared = DeclarationEvent::Declared {
+            id: 7,
+            key_expr: "demo/sub".to_owned(),
+            peer: None,
+            initial: false,
+        };
+        assert_eq!(
+            observed_line(DeclarationKind::Subscriber, &declared).as_deref(),
+            Some("wz-ap-demo: REMOTE SUBSCRIBER DECLARED id=7 keyexpr='demo/sub'")
+        );
+        assert_eq!(
+            observed_line(DeclarationKind::Queryable, &declared).as_deref(),
+            Some("wz-ap-demo: REMOTE QUERYABLE DECLARED id=7 keyexpr='demo/sub'")
+        );
+        let undeclared = DeclarationEvent::Undeclared {
+            id: 7,
+            key_expr: None,
+            peer: None,
+        };
+        assert_eq!(
+            observed_line(DeclarationKind::Token, &undeclared).as_deref(),
+            Some("wz-ap-demo: REMOTE TOKEN UNDECLARED id=7")
+        );
+        assert_eq!(
+            observed_line(DeclarationKind::Token, &DeclarationEvent::Lost { count: 3 }).as_deref(),
+            Some("wz-ap-demo: REMOTE TOKEN EVENTS LOST count=3")
+        );
+        assert_eq!(
+            observed_line(
+                DeclarationKind::Subscriber,
+                &DeclarationEvent::Synced { peer: None }
+            ),
+            None
+        );
+    }
 
     /// Only a build whose features turn the cooperative engine on and the tokio one off runs on
     /// it. Turned red by a check that reads `engine-coop` alone, which would let a build whose

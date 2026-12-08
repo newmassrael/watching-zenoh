@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-storage-filesystem -- the durable storage volume over a directory tree, the wz counterpart of
+# zenoh's `zenoh-backend-filesystem`.
+#
+# It implements wz-storage's `Volume` and `StorageBackend` seam and names no engine, so a storage
+# host on either engine registers it: the tokio engine's storage manager, and a storage hosted on a
+# session of wz's Rust API (`wz-storage-host`). It is a crate of its own, as upstream's backend is,
+# because it is std (`std::fs`), which the no_std kernel cannot carry, and because a runtime crate
+# that carried it would make every program that keeps durable storages name that runtime.
+
+[package]
+name = "wz-storage-filesystem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "A durable wz storage volume over a directory tree, upstream's filesystem backend's format."
+
+[dependencies]
+# The seam the volume implements and the storage config a storage is created from.
+wz-storage = { path = "../wz-storage" }
+# The sample's encoding and timestamp, the JSON5 values of a storage's properties, and the keyexpr
+# matcher the walk admits a key by (its default features carry the wildcards).
+wz-session-core = { path = "../wz-session-core" }
+# The warnings an operator reads of an entry the walk skips or a write that is not committed.
+log = "0.4"
+# Each at the version zenoh-backend-filesystem declares, since the format on disk is upstream's.
+# `rocksdb` is the `.zenoh_datainfo` sidecar that holds each value's encoding and timestamp.
+#
+# One codec, snappy: upstream opens the sidecar with `DB::open_default`, which leaves RocksDB's
+# default compression, snappy when snappy is compiled in, so snappy is the one codec a sidecar
+# zenohd wrote can hold; the other codecs would bring system-library probes for blocks upstream
+# never writes. `bindgen-runtime` is the other default upstream builds with.
+#
+# `librocksdb-sys` is named only to choose the engine, since `rocksdb 0.23` accepts any `^0.17.1`.
+# It is `=0.17.3` (RocksDB 10.4.2) rather than the 9.9.3 upstream's lock holds, because 9.9.3 does
+# not build under GCC 15; a sidecar 10.4.2 writes the way upstream writes it was measured to open,
+# take writes and reopen under 9.9.3. The CI engine is one shared library and
+# `scripts/lib/rocksdb_engine.py` refuses two, so the oracle workspace's lock moves with this one.
+#
+# `mime_guess` is the guess behind `keep_mime_types` and `walkdir` the walk behind `follow_links`:
+# upstream's own, because their tables and link semantics are the behaviour. `dunce` canonicalizes
+# the volume root as upstream's plugin does, and the root's spelling is part of the format, since
+# the sidecar keys each row by the file's full path.
+#
+# None is in a target table: the code names no unix-only API outside its tests, and `keypath`
+# carries the windows separator rule. Whether it runs correctly off unix is open: nothing builds or
+# runs it there.
+rocksdb = { version = "0.23.0", default-features = false, features = ["snappy", "bindgen-runtime"] }
+librocksdb-sys = { version = "=0.17.3", default-features = false }
+mime_guess = "2.0.5"
+walkdir = "2.5.0"
+dunce = "1.0.3"
+
+[dev-dependencies]
+# Each test's directory.
+tempfile = "3"
+
+[lints]
+workspace = true

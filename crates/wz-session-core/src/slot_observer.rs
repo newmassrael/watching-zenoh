@@ -59,6 +59,7 @@ use crate::declare::queryable::RemoteQueryableTable;
 use crate::declare::subscriber::RemoteSubscriberTable;
 use crate::declare::{DefaultMatchingReport, MatchingReport};
 use crate::driver_loop::IterationEvent;
+use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 use crate::limit_binding::{Quota, UnlentRows};
 use crate::peer_tables::PeerTables;
 /// The session's own subscribers as the observer's paths read them, from the table of either
@@ -771,6 +772,22 @@ pub trait ObserverSinks {
 #[cfg(feature = "alloc")]
 pub struct HeapSinks;
 
+/// The count the heap profile's tables of one session number from: one their subscriber table and
+/// their queryable registry share, so neither declares under an id the other holds, or the node's
+/// own where the session is a face of a node whose faces share one half
+/// ([`RegistryTables::number_from`]). A target with no shared pointer or no 64-bit atomics gives
+/// each table a count of its own.
+#[cfg(all(feature = "alloc", target_has_atomic = "ptr", target_has_atomic = "64"))]
+pub type SessionEntityIds = alloc::sync::Arc<crate::entity_ids::NodeIds>;
+
+/// The count the heap profile's tables of one session number from: on a target with no shared
+/// pointer or no 64-bit atomics, a count of each table's own.
+#[cfg(all(
+    feature = "alloc",
+    not(all(target_has_atomic = "ptr", target_has_atomic = "64"))
+))]
+pub type SessionEntityIds = OwnEntityIds;
+
 #[cfg(feature = "alloc")]
 impl ObserverSinks for HeapSinks {
     type Subscriber = crate::sink::BoxedSink;
@@ -778,8 +795,13 @@ impl ObserverSinks for HeapSinks {
     type QueryableId = crate::query::QueryableId;
     type LivelinessSubscriberId = u64;
     type Delivery = ();
-    type Tables<P: Storage> =
-        RegistryTables<Self::Subscriber, Self::Queryable, Self::LivelinessSubscriber, P>;
+    type Tables<P: Storage> = RegistryTables<
+        Self::Subscriber,
+        Self::Queryable,
+        Self::LivelinessSubscriber,
+        P,
+        SessionEntityIds,
+    >;
     type Queryable = crate::query_sink::BoxedQuerySink;
     type LivelinessSubscriber = crate::declare::liveliness_sample::BoxedLivelinessSampleSink;
     type Declared = crate::decl_sink::BoxedDeclSink;
@@ -939,12 +961,12 @@ pub trait CountedTables: ObserverTables + crate::bounded::ZeroEmpty {
 /// The application's tables of the storage policies: the subscriber table, the queryable registry,
 /// the liveliness subscribers' table and the session's own tokens, each the record of its kind.
 /// `S` is a subscription's sink, `Q` a queryable's, `L` a liveliness subscriber's.
-pub struct RegistryTables<S, Q, L: LivelinessSampleSink, P: Storage = Profile> {
+pub struct RegistryTables<S, Q, L: LivelinessSampleSink, P: Storage = Profile, I = OwnEntityIds> {
     /// The local subscriptions.
-    pub subscribers: SubscriberTable<S, P>,
+    pub subscribers: SubscriberTable<S, P, I>,
     /// The local queryables.
     #[cfg(feature = "query-queryable")]
-    pub queryables: QueryableRegistry<Q, P>,
+    pub queryables: QueryableRegistry<Q, P, I>,
     #[cfg(not(feature = "query-queryable"))]
     queryables: core::marker::PhantomData<fn() -> Q>,
     /// The local liveliness subscribers.
@@ -957,8 +979,24 @@ pub struct RegistryTables<S, Q, L: LivelinessSampleSink, P: Storage = Profile> {
     pub local_tokens: LocalTokenRegistry<P>,
 }
 
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone>
+    RegistryTables<S, Q, L, P, I>
+{
+    /// Number the subscriber table and the queryable registry from `ids` from here on: what a
+    /// node whose faces share one half gives the half, so that its subscribers and queryables are
+    /// declared under the ids the node numbers everything else by. Given before the tables declare
+    /// anything ([`SubscriberTable::number_from`]).
+    pub fn number_from(&mut self, ids: I) {
+        #[cfg(feature = "query-queryable")]
+        self.queryables.number_from(ids.clone());
+        self.subscribers.number_from(ids);
+    }
+}
+
 /// The subscriptions are the subscriber table's: every read is its own.
-impl<S, Q, L: LivelinessSampleSink, P: Storage> LocalSubscribers for RegistryTables<S, Q, L, P> {
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LocalSubscribers
+    for RegistryTables<S, Q, L, P, I>
+{
     type Sink = S;
     type RowId = SubscriptionId;
     type OwnPolicy = P;
@@ -991,12 +1029,12 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LocalSubscribers for RegistryTab
         LocalSubscribers::pattern_of(&self.subscribers, id)
     }
 
-    fn next_entity_id(&self) -> Option<u32> {
-        LocalSubscribers::next_entity_id(&self.subscribers)
+    fn take_entity_id(&mut self) -> Option<u32> {
+        LocalSubscribers::take_entity_id(&mut self.subscribers)
     }
 
-    fn consume_entity_id(&mut self) {
-        LocalSubscribers::consume_entity_id(&mut self.subscribers);
+    fn give_back_entity_id(&mut self, id: u32) {
+        LocalSubscribers::give_back_entity_id(&mut self.subscribers, id);
     }
 
     fn has_local_matching(&self, key: &str) -> bool {
@@ -1040,7 +1078,12 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> LocalSubscribers for RegistryTab
     }
 }
 
-impl<S, Q, L: LivelinessSampleSink, P: Storage> ObserverTables for RegistryTables<S, Q, L, P> {
+/// The subscriber table and the queryable registry number from clones of one source
+/// ([`EntityIdSource`]): a shared count, where the source is one, numbers both from one space, and
+/// an own count gives each its own.
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource + Clone + Default> ObserverTables
+    for RegistryTables<S, Q, L, P, I>
+{
     unsafe fn init_empty_at(at: *mut Self) {
         use core::ptr::{self, addr_of_mut};
         // A field added to the tables and not written below would be read uninitialised. This
@@ -1055,14 +1098,22 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> ObserverTables for RegistryTable
                     local_tokens: _,
             } = tables;
         };
+        // The two tables number from clones of one source.
+        let ids = I::default();
         // Each gated statement opens with the path `ptr::write(`, not with the `addr_of_mut!`
         // macro, as `SlotObserverOf::init_in_place` says why.
         // SAFETY: the caller's; each field the list above names is written once through a pointer
         // to it.
         unsafe {
-            ptr::write(addr_of_mut!((*at).subscribers), SubscriberTable::default());
             #[cfg(feature = "query-queryable")]
-            ptr::write(addr_of_mut!((*at).queryables), QueryableRegistry::default());
+            ptr::write(
+                addr_of_mut!((*at).queryables),
+                QueryableRegistry::numbered_by(ids.clone()),
+            );
+            ptr::write(
+                addr_of_mut!((*at).subscribers),
+                SubscriberTable::numbered_by(ids),
+            );
             #[cfg(not(feature = "query-queryable"))]
             ptr::write(addr_of_mut!((*at).queryables), core::marker::PhantomData);
             #[cfg(feature = "liveliness-subscriber")]
@@ -1115,21 +1166,21 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> ObserverTables for RegistryTable
     }
 }
 
-impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::QueryableId>
-    for RegistryTables<S, Q, L, P>
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource>
+    QueryTables<Q, crate::query::QueryableId> for RegistryTables<S, Q, L, P, I>
 {
     #[cfg(feature = "query-queryable")]
-    type Queryables = QueryableRegistry<Q, P>;
+    type Queryables = QueryableRegistry<Q, P, I>;
     #[cfg(feature = "query-queryable")]
     type QueriesMut<'a>
-        = &'a mut QueryableRegistry<Q, P>
+        = &'a mut QueryableRegistry<Q, P, I>
     where
         Self: 'a;
     #[cfg(feature = "query-queryable")]
     type QueryOwnPolicy = P;
 
     #[cfg(feature = "query-queryable")]
-    fn queryables(&self) -> &QueryableRegistry<Q, P> {
+    fn queryables(&self) -> &QueryableRegistry<Q, P, I> {
         &self.queryables
     }
 
@@ -1138,7 +1189,7 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::Que
         &mut self,
     ) -> (
         Option<crate::wireexpr_resolve::OwnSpace<'_, P>>,
-        &mut QueryableRegistry<Q, P>,
+        &mut QueryableRegistry<Q, P, I>,
     ) {
         (
             LocalSubscribers::own_space(&self.subscribers),
@@ -1148,8 +1199,8 @@ impl<S, Q, L: LivelinessSampleSink, P: Storage> QueryTables<Q, crate::query::Que
 }
 
 /// The liveliness subscribers' slots are named by their Interest's id.
-impl<S, Q, L: LivelinessSampleSink, P: Storage> LivelinessTables<L, u64>
-    for RegistryTables<S, Q, L, P>
+impl<S, Q, L: LivelinessSampleSink, P: Storage, I: EntityIdSource> LivelinessTables<L, u64>
+    for RegistryTables<S, Q, L, P, I>
 {
     #[cfg(feature = "liveliness-subscriber")]
     type LivelinessSubscribers = LivelinessSubscriberTable<L, P>;

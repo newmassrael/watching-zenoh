@@ -6,9 +6,9 @@
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
 //! test_double_knob_gate`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; that script is deleted, and the rule is this file's. The script's own comment scanner
-//! (not `rust_comments`) is ported with it, because which text it blanks decides which fields are
-//! found.
+//! for byte; that script is deleted, and the rule is this file's. The source is read through the
+//! shared scanner with the bodies of literals blanked (`wz_corpus::strip`, as `rust_comments`
+//! blanks them), so a module written inside a string is data and not a test scope.
 //!
 //! # The rule
 //!
@@ -27,14 +27,15 @@
 //! 1. The population is the corpus's `.rs` files outside `vendor/`: the tracked ones and the
 //!    untracked ones git does not ignore, where the script asks `git ls-files '*.rs'`. A path
 //!    holding whitespace is read whole here; the script's `split()` cuts it.
-//! 2. Offsets are byte offsets: a multi-byte character inside a comment is blanked as one
-//!    space per byte. Only line numbers leave the gate, and they are the same.
+//! 2. Offsets are byte offsets, and a comment is blanked in place where the script's scanner
+//!    drops its text and keeps its line breaks. Only line numbers leave the gate, and they are
+//!    the same.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus};
+use wz_corpus::{py, Corpus, Literals};
 
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
@@ -142,70 +143,6 @@ fn struct_fields(scope: &str) -> Vec<(String, bool)> {
     fields
 }
 
-/// `text` with `//` and `/* */` comments blanked, offsets and newlines kept; a string literal
-/// is skipped whole.
-pub fn strip_comments(text: &str) -> String {
-    let src = text.as_bytes();
-    let mut out = src.to_vec();
-    let n = src.len();
-    let mut i = 0;
-    while i < n {
-        let c = src[i];
-        if c == b'"' {
-            i += 1;
-            while i < n {
-                if src[i] == b'\\' {
-                    i += 2;
-                    continue;
-                }
-                if src[i] == b'"' {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if c == b'/' && i + 1 < n && src[i + 1] == b'/' {
-            while i < n && src[i] != b'\n' {
-                out[i] = b' ';
-                i += 1;
-            }
-            continue;
-        }
-        if c == b'/' && i + 1 < n && src[i + 1] == b'*' {
-            let mut depth = 0;
-            while i < n {
-                if src[i] == b'/' && i + 1 < n && src[i + 1] == b'*' {
-                    depth += 1;
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    i += 2;
-                    continue;
-                }
-                if src[i] == b'*' && i + 1 < n && src[i + 1] == b'/' {
-                    depth -= 1;
-                    out[i] = b' ';
-                    out[i + 1] = b' ';
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                    continue;
-                }
-                if src[i] != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    // Every byte of a blanked character was blanked, so the bytes are UTF-8 still.
-    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
 /// `(start, end)` of the body whose `{` is at `open`, exclusive of it.
 fn span_from_brace(text: &str, open: usize) -> (usize, usize) {
     let bytes = text.as_bytes();
@@ -262,7 +199,7 @@ type Record = (String, usize);
 
 /// `(findings, knobs, records)` for one file.
 fn scan_file(text: &str) -> (Vec<Finding>, Vec<Knob>, Vec<Record>) {
-    let stripped = strip_comments(text);
+    let stripped = wz_corpus::strip(text, Literals::Blank);
     let mut findings = Vec::new();
     let mut knobs_seen = Vec::new();
     let mut records_seen = Vec::new();
@@ -517,6 +454,13 @@ mod tests {
 
 /// The selftest's cases, in its order: the name, the source, the finding kinds and the knob
 /// count it must give.
+/// The vacuous module held in an ordinary and in a raw string, as a gate's fixtures are held.
+fn selftest_in_a_literal() -> String {
+    format!(
+        "const FIXTURE: &str = \"{SELFTEST_VACUOUS}\";\nconst RAW: &str = r#\"{SELFTEST_VACUOUS}\"#;\n"
+    )
+}
+
 fn cases() -> Vec<(&'static str, String, Vec<&'static str>, usize)> {
     let witnessed = selftest_witnessed();
     vec![
@@ -562,6 +506,8 @@ fn cases() -> Vec<(&'static str, String, Vec<&'static str>, usize)> {
             1,
         ),
         ("bool-record", SELFTEST_BOOL_RECORD.to_string(), vec![], 1),
+        // A module written inside a string is data: a gate's own fixture is not a test.
+        ("in-a-literal", selftest_in_a_literal(), vec![], 0),
     ]
 }
 
@@ -727,7 +673,7 @@ impl Gate for TestDoubleKnob {
 
 #[cfg(test)]
 mod tests {
-    use super::{case_failure, cases, check, scan_file, strip_comments, TestDoubleKnob};
+    use super::{case_failure, cases, check, scan_file, TestDoubleKnob};
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
@@ -792,16 +738,13 @@ mod tests {
     fn test_double_knob_gate_selftest_prints_every_case_ok() {
         let report = TestDoubleKnob.selftest(&Context::new(PathBuf::from("/nonexistent")));
         assert_eq!(report.code, 0);
-        assert_eq!(report.stdout.lines().count(), 9);
+        assert_eq!(report.stdout.lines().count(), 10);
         assert!(report.stdout.starts_with("  selftest vacuous: ok\n"));
     }
 
     #[test]
-    fn test_double_knob_gate_blanks_comments_but_not_strings() {
-        assert_eq!(
-            strip_comments("a // b\n\"//x\" /* c\n */d"),
-            "a     \n\"//x\"     \n   d"
-        );
+    fn test_double_knob_gate_reads_no_module_written_inside_a_literal() {
+        holds("in-a-literal");
     }
 
     #[test]

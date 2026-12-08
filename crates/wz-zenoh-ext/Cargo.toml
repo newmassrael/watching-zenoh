@@ -44,7 +44,6 @@ unstable = [
     "zenoh/unstable",
     "zenoh/advanced-host",
     "dep:wz-ext-pubsub",
-    "dep:wz-session-core",
     "dep:tracing",
     "dep:futures",
     "dep:tokio",
@@ -54,6 +53,9 @@ unstable = [
     "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/periodic-jobs-per-source",
     "wz-ext-pubsub/advanced-retention",
+    "wz-ext-pubsub/group-membership",
+    "dep:serde",
+    "dep:flume",
 ]
 
 [dependencies]
@@ -61,8 +63,9 @@ zenoh = { path = "../wz-zenoh", default-features = false }
 zenoh-macros = { path = "../wz-zenoh-macros" }
 # The advanced entities' rules and their hosts on an engine, which the C ABIs run.
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
-# The error a hosted put is refused with, which the put's send answers in.
-wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc"] }
+# The serialization format's rules, which this crate's serializer writes into `ZBytes`; and the
+# error a hosted put is refused with, which the put's send answers in.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
 # What a sample a hosted subscriber could not read is reported by, as the plain subscriber's.
 tracing = { version = "0.1.41", optional = true }
 # The stream and the sink of `SubscriberForward`, whose `Output` names futures' types as upstream's.
@@ -70,12 +73,14 @@ futures = { version = "0.3.31", optional = true }
 # The publication cache's task waits on its two channels and its cancellation at once, as
 # upstream's (`zenoh-ext/src/publication_cache.rs:289`); the task itself is `zenoh-task`'s.
 tokio = { version = "1.47.1", default-features = false, features = ["macros"], optional = true }
+# The group's items are upstream's, serialisable as upstream's are, and its events come on
+# upstream's channel.
+serde = { version = "1.0.225", default-features = false, features = ["derive", "std"], optional = true }
+flume = { version = "0.11.1", optional = true }
 
 [dev-dependencies]
 # A port the tests' sessions listen on, which no other socket was handed.
 wz-host-test-support = { path = "../wz-host-test-support" }
-# The session core's codec, which the serialization's tests hold to the same bytes.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
 
 [lints]
 workspace = true

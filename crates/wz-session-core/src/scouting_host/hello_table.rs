@@ -291,6 +291,98 @@ fn advertised_locators(bytes: &[u8], chains: ScoutingExtRule, rules: ChainRules)
     )
 }
 
+/// The bytes a lookup keeps the Hello of the node it found in ([`FirstHello`]): one Hello of
+/// `SCOUT_HELLO_LOCATORS` locators of the build's `MAX_LOCATOR_LEN`, the largest a row of a
+/// table is sized for.
+pub const FIRST_HELLO_BYTES: usize =
+    hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN);
+
+/// The record of a window that looks for one node: the first Hello it takes, kept whole as it
+/// arrived, and every later one passed over. What a dial walk that looks its node up lends its
+/// window, in fixed storage of one Hello: a Hello longer than [`FIRST_HELLO_BYTES`] does not
+/// advance the window, so a window that ends at its first Hello waits for one it can keep, where a
+/// table's would end with nothing kept.
+pub struct FirstHello {
+    bytes: [u8; FIRST_HELLO_BYTES],
+    /// The length of the Hello kept, zero for none.
+    kept: usize,
+    /// The length of the Hello staged, zero for none.
+    staged: usize,
+    chains: ScoutingExtRule,
+    rules: ChainRules,
+}
+
+impl Default for FirstHello {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FirstHello {
+    /// A record of no Hello, whose chains are read as zenoh-pico's scout reads them until its host
+    /// asks otherwise ([`Self::read_chains_by`]).
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; FIRST_HELLO_BYTES],
+            kept: 0,
+            staged: 0,
+            chains: ScoutingExtRule::Refuse,
+            rules: ChainRules::Pico,
+        }
+    }
+
+    /// Read each Hello's chain by `chains` and judge it by `rules`, as a table does
+    /// ([`HelloTable::read_chains_by`]). A cleared record keeps them.
+    pub fn read_chains_by(&mut self, chains: ScoutingExtRule, rules: ChainRules) {
+        self.chains = chains;
+        self.rules = rules;
+    }
+
+    /// No Hello kept, for the next window.
+    pub fn clear(&mut self) {
+        self.kept = 0;
+        self.staged = 0;
+    }
+
+    /// The Hello kept, lent where the record keeps it; `None` before a window took one.
+    pub fn hello(&self) -> Option<TableHello<'_>> {
+        if self.kept == 0 {
+            return None;
+        }
+        Some(TableHello {
+            bytes: self.bytes.get(..self.kept)?,
+            chains: self.chains,
+            rules: self.rules,
+        })
+    }
+}
+
+impl HelloRecord for FirstHello {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.staged = 0;
+        if self.kept != 0 {
+            return false;
+        }
+        let Some(advertised) = advertised_locators(bytes, self.chains, self.rules) else {
+            return false;
+        };
+        if !hello_advances_window(exit_on_first, advertised) {
+            return false;
+        }
+        let Some(room) = self.bytes.get_mut(..bytes.len()) else {
+            return false;
+        };
+        room.copy_from_slice(bytes);
+        self.staged = bytes.len();
+        true
+    }
+
+    fn commit(&mut self) {
+        self.kept = self.staged;
+        self.staged = 0;
+    }
+}
+
 /// One Hello a table recorded, lent where the table keeps it.
 #[derive(Clone, Copy, Debug)]
 pub struct TableHello<'a> {

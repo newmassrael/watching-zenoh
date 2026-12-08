@@ -30,6 +30,13 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z
 
 /// pico `Z_CONFIG_MODE_KEY` (config.h.in:84).
 pub const Z_CONFIG_MODE_KEY: u8 = 0x40;
+/// pico `Z_CONFIG_MODE_CLIENT`, the value of [`Z_CONFIG_MODE_KEY`] for a client
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MODE_CLIENT "client"`).
+pub const Z_CONFIG_MODE_CLIENT: &str = "client";
+/// pico `Z_CONFIG_MODE_DEFAULT`, the mode of a config that states none
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_MODE_DEFAULT Z_CONFIG_MODE_CLIENT`).
+pub const Z_CONFIG_MODE_DEFAULT: &str = Z_CONFIG_MODE_CLIENT;
 /// pico `Z_CONFIG_CONNECT_KEY` (config.h.in:95).
 pub const Z_CONFIG_CONNECT_KEY: u8 = 0x41;
 /// pico `Z_CONFIG_LISTEN_KEY` (config.h.in:103).
@@ -414,7 +421,7 @@ mod entries {
             values: impl Iterator<Item = (u8, V)> + Clone,
         ) -> ZResult {
             // The keys written, by their number, decided before any row moves.
-            let mut writes = KeySet::default();
+            let mut writes = KeyNumbers::default();
             let mut need = 0usize;
             let mut rows = self.held;
             for (at, (key, _)) in values.clone().enumerate() {
@@ -581,13 +588,14 @@ mod entries {
         held: usize,
     }
 
-    /// A set of key numbers.
+    /// A set of key numbers. Not the policy value `KeySet`, which names a closed set of key
+    /// expressions.
     #[cfg(feature = "config-document")]
     #[derive(Default)]
-    struct KeySet([u64; 4]);
+    struct KeyNumbers([u64; 4]);
 
     #[cfg(feature = "config-document")]
-    impl KeySet {
+    impl KeyNumbers {
         fn add(&mut self, key: u8) {
             if let Some(word) = self.0.get_mut(usize::from(key / 64)) {
                 *word |= 1u64 << (key % 64);

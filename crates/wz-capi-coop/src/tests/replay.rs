@@ -955,7 +955,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |_query, row| {
+                sink: QueryableSink::shared(move |_query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
                 }),
