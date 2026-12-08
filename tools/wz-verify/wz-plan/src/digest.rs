@@ -1196,6 +1196,7 @@ impl Digester {
             let mut seeds: BTreeSet<String> = spelled(&b.preamble);
             seeds.insert(func.clone());
             seeds.insert("run_layer".into());
+            let since = Instant::now();
             functions = function_closure(&funcs, seeds.iter().map(String::as_str));
             let reached = std::iter::once(("the code outside its functions", &b.preamble))
                 .chain(functions.iter().map(|n| (n.as_str(), &funcs[n])));
@@ -1206,6 +1207,7 @@ impl Digester {
                     ));
                 }
             }
+            self.spent.add("analyse: closure", since);
         }
         let mut runci;
         let texts: Vec<String>;
@@ -1308,7 +1310,10 @@ impl Digester {
                 String::new(),
             ));
         }
+        let since = Instant::now();
         self.walk(&b, queue, &mut r)?;
+        self.spent.add("analyse: walk", since);
+        let since = Instant::now();
         let Reach {
             scripts,
             mut files,
@@ -1384,6 +1389,8 @@ impl Digester {
         if !unresolved.is_empty() && entry.packages.is_empty() && entry.legs.is_empty() {
             opaque.extend(unresolved);
         }
+        self.spent.add("analyse: dirs, globs, packages", since);
+        let since = Instant::now();
         let mut lock: BTreeSet<String> = BTreeSet::new();
         let mut roots: Vec<(&String, &BTreeSet<String>)> = builds.iter().collect();
         roots.sort();
@@ -1394,8 +1401,11 @@ impl Digester {
             links.extend(ws_links);
             lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
         }
+        self.spent.add("analyse: inputs", since);
+        let since = Instant::now();
         let (dropped, views) =
             lane_graph::test_free(tree, &b.spaces, &builds, &built, &mut self.scans)?;
+        self.spent.add("analyse: test_free", since);
         // A file the lane names itself is read whole, whatever else builds it.
         let mut views: BTreeMap<String, String> = views
             .into_iter()
@@ -1547,7 +1557,9 @@ impl Digester {
                     reach_gate(tree, m.g(1), r, selftest_alone(&words), &reading)?;
                 }
             }
+            let since = Instant::now();
             let named = self.names_in(b, &text, &base, kind, &modes, &used);
+            self.spent.add("walk: names_in", since);
             for link in &named.links {
                 r.links.insert(link.clone(), gitlinks[link].clone());
             }
