@@ -1,0 +1,10 @@
+summary = '''
+The process's runtime states three more limits through `zext_runtime_limits_apply_document`,
+each at most the build's value: the sender slots one receiving judge keeps (`E2E_SENDER_SLOTS`)
+and the key fields and instances one instance keyer names and tells apart (`INSTANCE_KEY_FIELDS`,
+`INSTANCES_PER_MESSAGE`). A receiver, a keyer and a message catalog are made under the stated
+values. `zext_runtime_facts_t` reports them in three members appended after
+`e2e_supervised_streams`, and `ZEXT_INTERFACE_MINOR` is 7; a caller of minor version 6 is
+answered its three words as before.
+'''
+change = "addition"
