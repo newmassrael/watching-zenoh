@@ -179,12 +179,12 @@
       }
     },
     "pico-api-coop-nostd": {
-      "ratio_at_most": 1.4685,
+      "ratio_at_most": 1.2977,
       "debt": "debt-pico-host-size-ceiling",
       "reading": {
-        "date": "2026-11-28",
-        "wz_text": 740907,
-        "pico_text": 504559,
+        "date": "2026-12-08",
+        "wz_text": 687525,
+        "pico_text": 529817,
         "pico_pin": "6a881c21dad1",
         "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2"
       }
