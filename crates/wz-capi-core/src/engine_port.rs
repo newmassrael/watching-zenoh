@@ -1313,7 +1313,10 @@ impl SharedSession {
             _place: place,
         });
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(keyexpr, wire, timeout_ms, told, links, fan, &mut leg))
+        let opts = crate::runtime::session::LivelinessGetOptions::default()
+            .with_timeout_ms(timeout_ms)
+            .with_deadline_told(told);
+        Ok(self.liveliness_get_on_links(keyexpr, wire, opts, links, fan, &mut leg))
     }
 }
 
