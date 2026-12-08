@@ -60,7 +60,7 @@ const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 /// it declares (`src/engine/router_role.rs`) and which axes of the sessions it routes between it was
 /// built for; of the session core, the Interests it answers and keeps; of the open plan, which
 /// capabilities' keys the reader of a document reads.
-pub(crate) const STATEMENTS: [Statement; 43] = [
+pub(crate) const STATEMENTS: [Statement; 45] = [
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         cfg: Some("wz_router_transport_stats"),
@@ -88,11 +88,22 @@ pub(crate) const STATEMENTS: [Statement; 43] = [
         cfg: Some("wz_router_close_ingress"),
         asked_by: Asker::Nobody,
     },
-    // The engine's admin space reads the session's own faces, not the router's view of them.
+    // A node's admin space answers from the router's tables: each face's row, the declarations,
+    // the routes, the limits and the graphs.
     Statement {
         var: "DEP_WZ_ROUTER_CORE_ADMINSPACE_CORE",
         cfg: Some("wz_router_adminspace"),
-        asked_by: Asker::Nobody,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ADMIN_SPACE"]),
+    },
+    Statement {
+        var: "DEP_WZ_ROUTER_CORE_ADMINSPACE_INTROSPECTION_HANDLERS",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ADMIN_SPACE"]),
+    },
+    Statement {
+        var: "DEP_WZ_ROUTER_CORE_ADMINSPACE_ROUTER_LINKSTATE",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ADMIN_SPACE"]),
     },
     // No group of the engine is a face of its router.
     Statement {

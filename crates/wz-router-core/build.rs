@@ -20,7 +20,8 @@
 //! lifecycle verbs, under the key `session_close_ingress`: the engine's own features cannot say it
 //! for the same reason, and a direct dependent reads each as `DEP_WZ_ROUTER_CORE_<KEY>`. It states
 //! the same way which axes of the sessions it routes between it was built for ([`SESSION_AXES`]),
-//! so an engine whose sessions carry an axis can refuse a build whose router was not built for it.
+//! so an engine whose sessions carry an axis can refuse a build whose router was not built for it,
+//! and which views of its tables an admin space can answer from ([`ADMIN_VIEWS`]).
 
 /// The session core's metadata variable for each fact, and the cfg this crate reads it as.
 const FACTS: [(&str, &str); 3] = [
@@ -53,6 +54,19 @@ const IMPLEMENTED_ITEMS: [(&str, &str); 7] = [
     ("CARGO_FEATURE_SHARED_KEY_IDS", "shared_key_ids"),
 ];
 
+/// The features of this crate under which the views of the tables a node's admin space answers
+/// from are built (`router_forward::RouterAdminViews`), and the metadata key each is stated as.
+const ADMIN_VIEWS: [(&str, &str); 2] = [
+    (
+        "CARGO_FEATURE_ADMINSPACE_INTROSPECTION_HANDLERS",
+        "adminspace_introspection_handlers",
+    ),
+    (
+        "CARGO_FEATURE_ADMINSPACE_ROUTER_LINKSTATE",
+        "adminspace_router_linkstate",
+    ),
+];
+
 /// The features of this crate that build the router for an axis of the sessions it routes between,
 /// each handing the session core (the node's clock for `time-hlc`) its feature of the same name,
 /// and the metadata key each is stated as.
@@ -78,7 +92,11 @@ const SESSION_AXES: [(&str, &str); 14] = [
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    for (feature, key) in IMPLEMENTED_ITEMS.into_iter().chain(SESSION_AXES) {
+    for (feature, key) in IMPLEMENTED_ITEMS
+        .into_iter()
+        .chain(ADMIN_VIEWS)
+        .chain(SESSION_AXES)
+    {
         println!(
             "cargo:{key}={}",
             u8::from(std::env::var_os(feature).is_some())

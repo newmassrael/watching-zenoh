@@ -19,6 +19,11 @@ mod joined_link_tests;
 mod router_engine;
 
 pub use engine_face::TokioFace;
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+pub use forwarder::RouterAdmin;
 #[cfg(feature = "adminspace-introspection-handlers")]
 pub use forwarder::RouterDeclarations;
 #[cfg(feature = "adminspace-core")]

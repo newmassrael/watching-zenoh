@@ -2958,6 +2958,35 @@ where
         Self::bucket_interests(&tables, &tables.future_qabls)
     }
 
+    /// Every declaration the node knows, as the admin space lists them: the subscribers, then
+    /// the publishers, the queryables, the queriers and the tokens, each kind in its key's order.
+    /// One fold for every host that answers from a router's tables, so two engines over the same
+    /// tables list the same entities in the same order.
+    pub fn admin_declarations(&self) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+        use wz_admin::adminspace::{AdminDeclaration, AdminEntityKind};
+
+        let kinds = [
+            (AdminEntityKind::Subscriber, self.subscribers()),
+            (AdminEntityKind::Publisher, self.publishers()),
+            (AdminEntityKind::Queryable, self.queryables()),
+            (AdminEntityKind::Querier, self.queriers()),
+        ]
+        .into_iter();
+        #[cfg(feature = "routing-token-tables")]
+        let kinds = kinds.chain([(AdminEntityKind::Token, self.tokens())]);
+        kinds
+            .flat_map(|(kind, entries)| {
+                entries
+                    .into_iter()
+                    .map(move |(keyexpr, sources)| AdminDeclaration {
+                        kind,
+                        keyexpr,
+                        sources,
+                    })
+            })
+            .collect()
+    }
+
     /// Fold one plane's stored future interests into keyexpr -> `Sources`, the tier of each
     /// being the kind of hat that owns the face it came from.
     fn bucket_interests<V: Copy + PartialEq>(
@@ -4624,6 +4653,70 @@ where
     }
 }
 
+/// Every view of the router's tables a node's admin space answers from, held by the handler of
+/// its queries, which cannot borrow the router ([`RouterSessionsView`] says why).
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+pub struct RouterAdminViews<F: FaceIo, L: RouterEngine> {
+    sessions: RouterSessionsView<F, L>,
+    declarations: RouterDeclarationsView<F, L>,
+    routers: LinkstateNetView,
+    limits: RouterTableLimitsView<F, L>,
+    linkstate: LinkstateRegionsView<F, L>,
+}
+
+/// What a node's admin space answers from its router's tables at one query: the documents of the
+/// root's `sessions`, of each declared entity, of each route successor, of each plane's limit
+/// and of each region's graph.
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouterAdminFacts {
+    /// One row for each face the router holds ([`RouterSessionsView::admin_sessions`]).
+    pub sessions: Vec<wz_admin::adminspace::AdminSession>,
+    /// Each declaration by kind ([`RouterDeclarationsView::admin_declarations`]).
+    pub declarations: Vec<wz_admin::adminspace::AdminDeclaration>,
+    /// Each `(source, destination, successor)` of the routers' graph, for a router; none for
+    /// another node, whose hats hold no successor routes.
+    pub successors: Vec<(String, String, String)>,
+    /// Each plane of the tables ([`RouterTableLimitsView::planes`]).
+    pub limits: Vec<wz_admin::adminspace::AdminTableLimit>,
+    /// `(region, graph)` for each region the node answers a `linkstate` query for.
+    pub linkstate: Vec<(String, String)>,
+}
+
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+impl<F: FaceIo, L: RouterEngine> RouterAdminViews<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
+    /// The facts as the tables stand now, for a node that is a router (`is_router`) or not.
+    /// The one assembly every engine's admin space answers a node's documents from, so two
+    /// engines over the same tables answer the same bytes.
+    pub fn facts(&self, is_router: bool) -> RouterAdminFacts {
+        RouterAdminFacts {
+            sessions: self.sessions.admin_sessions(),
+            declarations: self.declarations.admin_declarations(),
+            // Only a router's hats hold successor routes (`zenoh/src/net/runtime/adminspace.rs` @
+            // `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`).
+            successors: if is_router {
+                self.routers.route_successors_hex()
+            } else {
+                Vec::new()
+            },
+            limits: self.limits.planes(),
+            linkstate: self.linkstate.regions_text(),
+        }
+    }
+}
+
 /// The router with its [`Tables`] held for the length of one operation: the forwarder, and the
 /// tables as the caller holds them (`T` is a reference or a lock guard, anything that derefs to
 /// `Tables`).
@@ -5196,6 +5289,11 @@ router_entry_points! { shared on_tables:
     fn routers_net_view(&self) -> LinkstateNetView;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn peers_net_view(&self) -> LinkstateNetView;
+    #[cfg(all(
+        feature = "adminspace-introspection-handlers",
+        feature = "adminspace-router-linkstate"
+    ))]
+    fn admin_views(&self) -> RouterAdminViews<F, L>;
 }
 
 /// The entry points of a local publish. They are not in the lists above because a put must not
@@ -16017,6 +16115,21 @@ where
             })
             .collect();
         crate::net_handle::NodeLocators::new(nets)
+    }
+
+    /// Every view a node's admin space answers from ([`RouterAdminViews`]).
+    #[cfg(all(
+        feature = "adminspace-introspection-handlers",
+        feature = "adminspace-router-linkstate"
+    ))]
+    pub fn admin_views(&self) -> RouterAdminViews<F, L> {
+        RouterAdminViews {
+            sessions: self.sessions_view(),
+            declarations: self.declarations_view(),
+            routers: self.routers_net_view(),
+            limits: self.table_limits_view(),
+            linkstate: self.linkstate_regions_view(),
+        }
     }
 
     /// A read-only [`LinkstateNetView`] over the ROUTER-tier graph (`routers_net`)

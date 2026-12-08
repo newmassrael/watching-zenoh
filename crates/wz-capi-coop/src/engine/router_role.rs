@@ -2041,6 +2041,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router.get().map(|role| &*role.router)
     }
 
+    /// What the admin space answers of the node from its router's tables, for a router
+    /// (`is_router`) or another node, by the assembly the tokio engine's node answers from too
+    /// (`RouterAdminViews::facts`); `None` while no router is made.
+    #[cfg(feature = "admin-space")]
+    pub(crate) fn router_admin_facts(
+        &self,
+        is_router: bool,
+    ) -> Option<wz_router_core::router_forward::RouterAdminFacts> {
+        self.router()
+            .map(|router| router.admin_views().facts(is_router))
+    }
+
     /// Whether the router's wake rang since its last turn: what the session's own entry is read
     /// as owed by besides its due (`direct::Session::session_came`), since a ring from another
     /// thread writes no due of the session's.

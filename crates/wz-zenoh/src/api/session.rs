@@ -636,14 +636,15 @@ impl AdminViews {
         }
     }
 
-    /// The `sessions[]` rows of the root document: one for each transport the session holds.
-    /// A face is filed under the peer its handshake named, as the Session host files its one
-    /// (`SessionAdminRow::admin_session_of_peer`).
-    pub(crate) fn admin_sessions(&self) -> Vec<wz_runtime_tokio::adminspace::AdminSession> {
+    /// The `sessions[]` rows of the root document of a registry of faces: one for each transport
+    /// the session holds. A face is filed under the peer its handshake named, as the Session host
+    /// files its one (`SessionAdminRow::admin_session_of_peer`). A node lists none here: its rows
+    /// are its router's (`RouterAdminViews::admin`).
+    pub(crate) fn registry_sessions(&self) -> Vec<wz_runtime_tokio::adminspace::AdminSession> {
         use wz_runtime_tokio::adminspace::SessionAdminRow;
 
         match self {
-            AdminViews::Node(views) => views.sessions.admin_sessions(),
+            AdminViews::Node(_) => Vec::new(),
             AdminViews::Faces { transports, .. } => transports
                 .upgrade()
                 .map(|cell| {
@@ -694,14 +695,8 @@ impl AdminViews {
 /// them as they are when a query asks, and the locators its listeners got.
 #[cfg(feature = "engine-tokio")]
 pub(crate) struct RouterAdminViews {
-    /// The sessions the router holds, one for each face.
-    pub(crate) sessions: wz_runtime_tokio::router_forward::RouterSessions,
-    /// What the faces declared, by kind, folded by tier as the pin folds them.
-    pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
-    /// The graph of the north region: the routers.
-    pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
-    /// Each plane of the router's tables: its limit, its rows and its refusals.
-    pub(crate) limits: wz_runtime_tokio::router_forward::RouterTableLimits,
+    /// The sessions, the declarations, the routes, the limits and the graphs the router holds.
+    pub(crate) admin: wz_runtime_tokio::router_forward::RouterAdmin,
     /// Where the router's listeners can be reached.
     pub(crate) locators: Vec<String>,
 }
@@ -1201,10 +1196,7 @@ impl Engine {
             Engine::Router(router) => {
                 let forwarder = router.node.forwarder();
                 AdminViews::Node(RouterAdminViews {
-                    sessions: forwarder.sessions_view(),
-                    declarations: forwarder.declarations_view(),
-                    routers: forwarder.routers_net_view(),
-                    limits: forwarder.table_limits_view(),
+                    admin: forwarder.admin_views(),
                     locators: router.node.listen_locators().to_vec(),
                 })
             }
@@ -6407,6 +6399,7 @@ mod tests {
 
     use super::*;
 
+    mod admin_bytes;
     #[cfg(feature = "declaration-watch")]
     mod declaration_watch;
 

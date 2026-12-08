@@ -183,6 +183,17 @@ impl RouterForwarder {
             view: ManuallyDrop::new(self.router.table_limits_view()),
         }
     }
+
+    /// The router's `admin_views`.
+    #[cfg(all(
+        feature = "adminspace-introspection-handlers",
+        feature = "adminspace-router-linkstate"
+    ))]
+    pub fn admin_views(&self) -> RouterAdmin {
+        RouterAdmin {
+            views: ManuallyDrop::new(self.router.admin_views()),
+        }
+    }
 }
 
 /// The router's methods another crate calls, each the router's own method of the same name.
@@ -352,6 +363,37 @@ impl Drop for HeldQuery {
     fn drop(&mut self) {
         // SAFETY: this is the value's drop, and the field is not used after it.
         unsafe { ManuallyDrop::drop(&mut self.held) }
+    }
+}
+
+/// What a node's admin space answers from the router's tables, read when asked.
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+pub struct RouterAdmin {
+    views: ManuallyDrop<super::RouterAdminViews<TokioFace, PlainLocks>>,
+}
+
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+impl RouterAdmin {
+    /// The views' `facts`.
+    pub fn facts(&self, is_router: bool) -> super::RouterAdminFacts {
+        self.views.facts(is_router)
+    }
+}
+
+#[cfg(all(
+    feature = "adminspace-introspection-handlers",
+    feature = "adminspace-router-linkstate"
+))]
+impl Drop for RouterAdmin {
+    fn drop(&mut self) {
+        // SAFETY: this is the value's drop, and the field is not used after it.
+        unsafe { ManuallyDrop::drop(&mut self.views) }
     }
 }
 

@@ -932,8 +932,10 @@ transport-closed-whole = ["connectivity", "wz-session-core/transport-closed-whol
 # The runtime admin space (`admin_space`), off as upstream's `adminspace/enabled` is: a session
 # whose document enables it answers `@/<zid>/<whatami>/**` with upstream's documents, read off the
 # faces it stands on (`connectivity`), the ports it listens on and the entities the session and its
-# faces' peers declared (`adminspace-introspection-handlers`), through a queryable the ABI
-# declares (`queryable`). Without it an open whose plan enables the admin space is refused.
+# faces' peers declared (`adminspace-introspection-handlers`), and its build's metrics, through a
+# queryable the ABI declares (`queryable`). A node with a router (`router`) answers its sessions,
+# its entities, its routes, its tables' limits and its graphs from the router's tables, as the
+# tokio engine's node does. Without it an open whose plan enables the admin space is refused.
 admin-space = [
     "std",
     "connectivity",
@@ -942,6 +944,10 @@ admin-space = [
     "wz-admin/adminspace-core",
     "wz-admin/adminspace-router-linkstate",
     "wz-admin/adminspace-introspection-handlers",
+    "wz-admin/adminspace-metrics",
+    "wz-router-core?/adminspace-core",
+    "wz-router-core?/adminspace-introspection-handlers",
+    "wz-router-core?/adminspace-router-linkstate",
     "dep:wz-host-net",
 ]
 # What a connectivity reader is told of one link beside its row
