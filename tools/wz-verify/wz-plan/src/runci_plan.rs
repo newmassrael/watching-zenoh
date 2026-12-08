@@ -29,6 +29,20 @@ pub const SANDBOX: &str = "scripts/lib/netns-sandbox.sh";
 pub const SANDBOX_CAPABILITY: &str = "userns-netns";
 pub const RO_TREE_SANDBOX: &str = "scripts/lib/read-only-tree.sh";
 pub const OFFLINE_BUILD_SANDBOX: &str = "scripts/lib/offline_build.py --build";
+/// `KCONFIG_TOOL`: what a lane that runs the pinned Kconfig interpreter's provisioner asks: the
+/// bx tool the same script installs, whose entry in bx.toml carries what making a venv takes.
+pub const KCONFIG_TOOL: &str = "kconfiglib";
+
+/// `KCONFIG_PROVISIONER`: a line of a lane's function that runs the provisioner and is no comment.
+fn kconfig_provisioner_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib\.sh\b",
+            pyre::M,
+        )
+    })
+}
 pub const BUILD_TUNING_PREFIX: &str = "CARGO_";
 pub const EXCLUSIVE: &str = "run-ci-lane";
 
@@ -66,13 +80,9 @@ pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
 
 pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
     ("C1ob", &["libclang-dev"]),
-    ("C1p32", &["gcc-multilib", "python3-venv"]),
-    ("C1st", &["python3-venv"]),
-    ("E", &["python3-venv"]),
-    ("Qz", &["python3-venv"]),
-    ("Vcov", &["python3-venv"]),
-    ("Vtsan", &["libclang-dev", "python3-venv"]),
-    ("Vasan", &["libclang-dev", "python3-venv"]),
+    ("C1p32", &["gcc-multilib"]),
+    ("Vtsan", &["libclang-dev"]),
+    ("Vasan", &["libclang-dev"]),
     (
         "C1bnl",
         &[
@@ -83,6 +93,15 @@ pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
             "zlib1g-dev",
         ],
     ),
+];
+
+/// `LANE_TOOLS`: tools of bx.toml (`[tools.<name>]`) a lane asks by name that its function does
+/// not say: a lane whose function runs the Kconfig provisioner asks its tool by
+/// `KCONFIG_PROVISIONER`, and these lanes run it by another way (`scripts/verify.sh`).
+pub const LANE_TOOLS: &[(&str, &[&str])] = &[
+    ("Vcov", &[KCONFIG_TOOL]),
+    ("Vtsan", &[KCONFIG_TOOL]),
+    ("Vasan", &[KCONFIG_TOOL]),
 ];
 
 /// Lanes cut into parts: the env key the lane reads its part from, and the listing command.
@@ -392,6 +411,7 @@ pub struct Asks {
     pub needs: Vec<String>,
     pub packages: Vec<String>,
     pub capabilities: Vec<String>,
+    pub tools: Vec<String>,
 }
 
 /// `census.armings(text)`.
@@ -441,6 +461,7 @@ pub fn lane_asks(
     text: &str,
     commands: &Table,
     packages_by_lane: &Table,
+    tools_by_lane: &Table,
 ) -> Result<IndexMap<String, Asks>, String> {
     let mut out = IndexMap::new();
     for (lane, body) in lane_bodies(text) {
@@ -456,10 +477,19 @@ pub fn lane_asks(
             .unwrap_or_default()
             .into_iter()
             .collect();
+        let mut tools: std::collections::BTreeSet<String> = tools_by_lane
+            .get(&lane)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         for flag in armings(&body) {
             let (progs, pkgs) = requirements(&flag)?;
             needs.extend(progs);
             packages.extend(pkgs);
+        }
+        if kconfig_provisioner_re().search(&body).is_some() {
+            tools.insert(KCONFIG_TOOL.to_string());
         }
         let sandboxed = body.contains(SANDBOX)
             || body.contains(RO_TREE_SANDBOX)
@@ -475,6 +505,7 @@ pub fn lane_asks(
                 needs: needs.into_iter().collect(),
                 packages: packages.into_iter().collect(),
                 capabilities,
+                tools: tools.into_iter().collect(),
             },
         );
     }
@@ -793,6 +824,7 @@ pub fn unit(lane: &str, asks: &Asks, part: Option<&str>) -> J {
         ("needs", &asks.needs),
         ("packages", &asks.packages),
         ("capabilities", &asks.capabilities),
+        ("tools", &asks.tools),
     ] {
         if !words.is_empty() {
             u.set(key, J::strs(words.clone()));
@@ -816,6 +848,7 @@ pub fn plan(
     hosted: &IndexMap<String, Hosted>,
     commands: &Table,
     packages_by_lane: &Table,
+    tools_by_lane: &Table,
     parted: &Parted,
     cwd: &Path,
     build_checkout: Option<&Path>,
@@ -833,6 +866,7 @@ pub fn plan(
     let stale: std::collections::BTreeSet<&String> = commands
         .keys()
         .chain(packages_by_lane.keys())
+        .chain(tools_by_lane.keys())
         .chain(parted.keys())
         .filter(|l| !ids.contains(l))
         .collect();
@@ -855,7 +889,8 @@ pub fn plan(
             deaf.into_iter().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
-    let asks = lane_asks(text, commands, packages_by_lane).map_err(PlanError::Uncaught)?;
+    let asks =
+        lane_asks(text, commands, packages_by_lane, tools_by_lane).map_err(PlanError::Uncaught)?;
     let mut units = vec![];
     for i in &ids {
         if let Some((_, argv)) = parted.get(i) {
@@ -871,8 +906,11 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::{leg_parts, leg_slice, parse_runci, read_parts};
+    use super::{
+        lane_asks, leg_parts, leg_slice, parse_runci, read_parts, unit, Table, KCONFIG_TOOL,
+    };
     use std::path::Path;
+    use wz_corpus::py::J;
 
     const LEDGER: &str = concat!(
         "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n",
@@ -884,6 +922,35 @@ mod tests {
         "    _runci_leg c --after c.selftest,d -- python3 scripts/lib/c.py\n",
         "    _runci_legs_close\n",
     );
+
+    #[test]
+    fn runci_plan_a_lane_that_runs_the_kconfig_provisioner_asks_its_venv() {
+        let text = "layer_k() {\n    bash scripts/provision-kconfiglib.sh || return 1\n}\nlayer_l() {\n    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh\n}\nlayer_m() {\n    # scripts/provision-kconfiglib.sh is not run here\n    true\n}\nrun_layer K layer_k || overall=1\nrun_layer L layer_l || overall=1\nrun_layer M layer_m || overall=1\n";
+        let mut packages = Table::new();
+        packages.insert("M".to_string(), vec!["zlib1g-dev".to_string()]);
+        let asks = lane_asks(text, &Table::new(), &packages, &Table::new()).expect("the asks");
+        // Red if a lane that provisions the Kconfig interpreter is placed on a machine without its
+        // tool, or asks the venv package itself, which the tool's entry carries.
+        for lane in ["K", "L"] {
+            assert_eq!(
+                (asks[lane].tools.clone(), asks[lane].packages.clone()),
+                (vec![KCONFIG_TOOL.to_string()], vec![])
+            );
+        }
+        // Red if a lane that only names the provisioner in a comment is held to the tool.
+        assert_eq!(
+            (asks["M"].tools.clone(), asks["M"].packages.clone()),
+            (vec![], vec!["zlib1g-dev".to_string()])
+        );
+        let mut tools = Table::new();
+        tools.insert("M".to_string(), vec![KCONFIG_TOOL.to_string()]);
+        let by_table = lane_asks(text, &Table::new(), &Table::new(), &tools).expect("the asks");
+        // Red if a lane that provisions by another way loses the tool its table row gives it.
+        assert_eq!(by_table["M"].tools, vec![KCONFIG_TOOL]);
+        let unit = unit("M", &by_table["M"], None);
+        // Red if a unit leaves out the tools it asks: bx would give it a machine without them.
+        assert_eq!(unit.get("tools"), Some(&J::strs([KCONFIG_TOOL])));
+    }
 
     #[test]
     fn runci_plan_leg_parts_join_the_legs_one_leans_on() {

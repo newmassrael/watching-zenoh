@@ -182,6 +182,7 @@ pub struct Tables {
     pub commands: Option<Table>,
     pub packages: Option<Table>,
     pub parted: Option<Parted>,
+    pub tools: Option<Table>,
 }
 
 fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
@@ -714,7 +715,7 @@ pub fn own_parting(text: &str, parted: &Parted) -> Parted {
 }
 
 /// The tables the planner runs with when no selftest overrides them.
-fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
+fn planner_tables(tables: &Tables) -> (Table, Table, Parted, Table) {
     (
         tables
             .commands
@@ -728,6 +729,10 @@ fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
             .parted
             .clone()
             .unwrap_or_else(runci_plan::parted_lanes),
+        tables
+            .tools
+            .clone()
+            .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_TOOLS)),
     )
 }
 
@@ -1743,6 +1748,7 @@ impl Digester {
                 &b.text,
                 &runci_plan::lane_commands(),
                 &runci_plan::table(runci_plan::LANE_PACKAGES),
+                &runci_plan::table(runci_plan::LANE_TOOLS),
             )
             .map_err(Error::Uncaught)?;
             self.asks.insert(commit_of(&b.tree).to_string(), asks);
@@ -1903,7 +1909,7 @@ impl Digester {
     ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
-        let (commands, packages, mut parted) = planner_tables(tables);
+        let (commands, packages, mut parted, tools) = planner_tables(tables);
         if !judged {
             parted = own_parting(&b.text, &parted);
         }
@@ -1938,6 +1944,7 @@ impl Digester {
             &b.hosted,
             &commands,
             &packages,
+            &tools,
             &parted,
             &cwd,
             build_checkout.as_deref(),
