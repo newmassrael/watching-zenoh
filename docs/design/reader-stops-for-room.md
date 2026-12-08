@@ -73,9 +73,13 @@ and the read goes on from the kept batch.
 - A Final the link had no room for stays in its query's row (stage `Unsent`), as now.
 - A reply a callback makes on the reader with no room is written whole, as the network message its
   link is handed, into a fixed store made in the engine's place at the open
-  (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): `MAX_PENDING_REPLIES` replies of
-  `MAX_REPLY_PAYLOAD_BYTES` and their head, each named by its query (link generation, request id,
-  place). The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
+  (`OwedAnswers` in `crates/wz-capi-coop/src/engine/owed.rs`): the bytes of one reply of
+  `MAX_REPLY_PAYLOAD_BYTES` and its head, shared in the order held by at most
+  `MAX_PENDING_REPLIES` replies, each named by its query (link generation, request id, place). A
+  read stops at the record that left it owing, so what is held is what is left of one callback's
+  replies on each link that stopped: one reply of any size the session allows is held where
+  nothing else is, and smaller ones share the same bytes; one let go of moves those after it down.
+  The query's Final stays in its row while a reply of it is held, and leaves after them. A reply
   past the store is refused to the callback with an explicit error and counted (ruling D2); a
   program that answers more on the reader takes the query and answers it outside the callback,
   where a send may wait.

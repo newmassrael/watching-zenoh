@@ -1910,8 +1910,8 @@ pub unsafe extern "C" fn z_query_attachment(
 ///
 /// Inside the callback, on the thread that reads the session's links, a reply its link has no
 /// room for is held for that link, and the read of the link stops until it left, the query's
-/// Final after it. The session holds at most `MAX_PENDING_REPLIES` such replies, each of at most
-/// `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
+/// Final after it. The session holds at most `MAX_PENDING_REPLIES` such replies, together the
+/// bytes of one reply of `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
 /// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
 /// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
 ///

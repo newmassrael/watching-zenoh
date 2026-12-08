@@ -10885,10 +10885,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hold the reply of `parts` to the query `to` names, behind what the reader holds for its
     /// place, or send it, over `actions`, its link's, for a reader that waits for no room (`reads`):
-    /// whether it is sent or held, `false` where its link had no room and no place was left to
-    /// hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told to, its reply
-    /// unsent, while a reply of its query is held, so the query's replies leave in the order they
-    /// were made.
+    /// whether it is sent or held, `false` where its link had no room and the store had no head
+    /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
+    /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
+    /// the order they were made.
     #[cfg(wz_finals_kept)]
     pub(super) fn reply_behind_owed(
         &self,
