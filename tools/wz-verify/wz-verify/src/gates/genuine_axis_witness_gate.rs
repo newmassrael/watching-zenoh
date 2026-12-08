@@ -61,7 +61,14 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// Measured, not chosen: the number this gate prints. Raise it in the commit that adds the next
 /// witness; the gate reds in both directions.
-pub const GENUINE_AXIS_FLOOR: usize = 8;
+///
+/// 8 -> 7: `body:batch_size` went. Its foreign witnesses were the fragmentation legs against
+/// zenohd (`wz_fragment_rx_zenohd_interop.rs`, `wz_fragment_tx_zenohd_interop.rs`,
+/// `wz_channel_reassembly_zenohd_interop.rs`), which read the negotiated batch off
+/// `negotiated_batch_mtu()`; their coop-client forms state the batch in the
+/// client's configuration and judge the split on the wire, and read no negotiated value. Restoring
+/// it is a leg that reads the batch a genuine zenohd answered below the one wz offered.
+pub const GENUINE_AXIS_FLOOR: usize = 7;
 
 /// The log macros a driven binary reports through.
 static LOG_OPEN_RE: LazyLock<Re> =

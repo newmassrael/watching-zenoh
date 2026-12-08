@@ -122,6 +122,16 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "A direction's small segment leaves the queue of segments awaiting their acknowledgement when an acknowledgement covers it (round 4535): it was queued only to time that answer, and the gap is kept in `gaps` or counted in `gaps_more` beside the removal. Two answers give no gap: an acknowledgement stamped before its segment, a capture clock that stepped back, and an acknowledging packet the capture gave no time; neither is a time of the connection.",
     ),
     (
+        "wz-capture/tcp_facts.rs",
+        "self.resent.pop_front();",
+        "A direction remembers its last RESENT_HELD retransmissions only so a D-SACK can mark the one it names; the oldest leaves when a new one comes. The retransmission itself is counted in `retransmits` and kept in `events` or counted in `more` beside the removal, so nothing read from the capture goes; a D-SACK naming a retransmission older than those marks nothing, as the module doc states.",
+    ),
+    (
+        "wz-capture/tcp_facts.rs",
+        "self.sent.pop_front();",
+        "A direction remembers the first transmissions of its last SENT_HELD unacknowledged segments only to time a resend of them: a segment leaves when the peer acknowledges it, and the oldest when a new one comes. Neither is evidence read from the capture; a resend of data no longer remembered is untimed (`since_sent_ns` None), so it is neither a probe nor early, as the module doc states.",
+    ),
+    (
         "wz-capture/segment_chain.rs",
         "let _ = self.closed.remove(&key);",
         "The segment chain lets go of what a query's final closed, kept for the rows a ceiling has taken from the front of its list (round 4485), on the reason of the `judged` entry below: the row is no longer held, so no later document can read it again, and the transfers it ended were written as `ended_transfers` when the row was written.",
