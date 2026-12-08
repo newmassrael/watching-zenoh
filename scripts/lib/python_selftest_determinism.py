@@ -23,8 +23,11 @@ The POPULATION is every tracked `.py` file below `scripts/` whose code reads `--
 command line. A file whose code carries `--selftest` as a string constant (AST, so a mention in a
 comment or a docstring is not one) is read for the shape that takes it (`ARMS`): an
 `add_argument` call, a comparison (`==`, `in`, against the constant or a list, tuple or set
-holding it), a key of a dict of modes, or a `case` of a `match`. A file that names the constant
-in no such shape is a finding, never skipped: `changed_gate_selftests.py` measured that a rule
+holding it), a key of a dict of modes, or a `case` of a `match`. An `add_argument` is read through
+a name the file assigns once, and through a loop that adds what it runs over: its iterable a
+literal written there or named once, its target a name or a tuple, aliased in its body. A file
+that names the constant in no such shape is a finding, never skipped, and says why: the loop that
+adds what this cannot read, or that runs over the constant and adds something else: `changed_gate_selftests.py` measured that a rule
 made of the shapes its author thought of missed four real selftests, so a shape this does not
 know is to be added here, loudly. A file that does not parse is a member, and its runs fail.
 
@@ -147,27 +150,108 @@ def _adds_argument(node: ast.AST, reads: Callable[[ast.AST], bool]) -> bool:
             and node.func.attr == "add_argument" and any(reads(a) for a in node.args))
 
 
-def _adds_each_flag(node: ast.AST) -> bool:
-    """A loop over a literal holding the constant whose body adds its variable as an argument
-    (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`): the same reading
-    as an `add_argument` per flag, written once."""
-    if not (isinstance(node, ast.For) and isinstance(node.target, ast.Name)
-            and _holds_flag(node.iter)):
-        return False
-    name = node.target.id
-
-    def is_target(arg: ast.AST) -> bool:
-        return isinstance(arg, ast.Name) and arg.id == name
-
-    return any(_adds_argument(inner, is_target) for stmt in node.body for inner in ast.walk(stmt))
-
-
-def arms_in(tree: ast.AST) -> set:
-    """The shapes of `ARMS` in which a tree reads the constant."""
-    found = set()
+def _bindings(tree: ast.AST) -> Dict[str, ast.AST]:
+    """Each name the file assigns exactly once, by a plain `name = value`, with that value: what a
+    loop's iterable or an argument may be read through. A name assigned twice is none of them, as
+    which value reaches a use is not read here."""
+    seen: Dict[str, List[ast.AST]] = {}
     for node in ast.walk(tree):
-        if _adds_argument(node, _flag) or _adds_each_flag(node):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    seen.setdefault(target.id, []).append(node.value)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            seen.setdefault(node.target.id, []).append(node.value)
+        elif isinstance(node, (ast.For, ast.comprehension)):
+            for name in ast.walk(node.target):
+                if isinstance(name, ast.Name):
+                    seen.setdefault(name.id, []).append(node)
+    return {name: values[0] for name, values in seen.items() if len(values) == 1}
+
+
+def _resolved(node: ast.AST, bound: Dict[str, ast.AST]) -> ast.AST:
+    """`node`, or the value of the name it is, followed through names assigned once."""
+    hops = 0
+    while isinstance(node, ast.Name) and node.id in bound and hops < len(bound):
+        value = bound[node.id]
+        if isinstance(value, (ast.For, ast.comprehension)):
+            break
+        node, hops = value, hops + 1
+    return node
+
+
+def _flag_names(target: ast.AST, iterable: ast.AST) -> Optional[set]:
+    """The names of a loop's target that some element of `iterable`, a literal collection, binds
+    to the constant: the target itself for an element that is it, the place of a tuple target
+    for a tuple element that holds it there. None when `iterable` is no literal collection."""
+    if not isinstance(iterable, (ast.List, ast.Tuple, ast.Set)):
+        return None
+    names = set()
+    for element in iterable.elts:
+        if isinstance(target, ast.Name) and _flag(element):
+            names.add(target.id)
+        elif (isinstance(target, (ast.Tuple, ast.List)) and isinstance(element, (ast.Tuple, ast.List))
+              and len(target.elts) == len(element.elts)):
+            names |= {t.id for t, e in zip(target.elts, element.elts)
+                      if isinstance(t, ast.Name) and _flag(e)}
+    return names
+
+
+def _loop_reading(node: ast.For, bound: Dict[str, ast.AST]) -> Tuple[bool, Optional[str]]:
+    """Whether a loop adds the constant as an argument, each value it runs over added once
+    (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`, the iterable
+    written there or named once elsewhere, a tuple target, a name the body aliases to it), and
+    otherwise the reason it is not read, when the loop runs over the constant or adds what it runs
+    over: None for a loop that does neither."""
+    target_names = {n.id for n in ast.walk(node.target) if isinstance(n, ast.Name)}
+    iterable = _resolved(node.iter, bound)
+    carrying = _flag_names(node.target, iterable)
+    # A name the body assigns from a carrying name carries what it does.
+    aliases: Dict[str, str] = {}
+    for stmt in node.body:
+        for inner in ast.walk(stmt):
+            if (isinstance(inner, ast.Assign) and len(inner.targets) == 1
+                    and isinstance(inner.targets[0], ast.Name) and isinstance(inner.value, ast.Name)):
+                aliases[inner.targets[0].id] = inner.value.id
+
+    def origin(name: str) -> str:
+        hops = 0
+        while name in aliases and hops <= len(aliases):
+            name, hops = aliases[name], hops + 1
+        return name
+
+    added = [arg for stmt in node.body for inner in ast.walk(stmt)
+             if _adds_argument(inner, lambda _: True) for arg in inner.args]
+    names_added = [arg.id for arg in added if isinstance(arg, ast.Name)]
+    if carrying and any(origin(name) in carrying for name in names_added):
+        return True, None
+    where = f"the loop at line {node.lineno}"
+    over = ast.unparse(node.iter)
+    if carrying is None and any(origin(name) in target_names for name in names_added):
+        return False, (f"{where} adds what `{over}` holds, which is no literal collection this "
+                       f"reads, so whether it holds {SELFTEST} is not known")
+    if carrying:
+        shown = ", ".join(f"`{ast.unparse(arg)}`" for arg in added) or "nothing"
+        return False, (f"{where} runs over {SELFTEST} and adds {shown}, which it does not take "
+                       f"from what it runs over")
+    return False, None
+
+
+def readings(tree: ast.AST) -> Tuple[set, List[str]]:
+    """The shapes of `ARMS` in which a tree reads the constant, and the reason each loop near
+    one of them is not read."""
+    found = set()
+    reasons: List[str] = []
+    bound = _bindings(tree)
+    for node in ast.walk(tree):
+        if _adds_argument(node, lambda arg: _flag(_resolved(arg, bound))):
             found.add("argparse")
+        elif isinstance(node, ast.For):
+            reads, why = _loop_reading(node, bound)
+            if reads:
+                found.add("argparse")
+            elif why:
+                reasons.append(why)
         elif isinstance(node, ast.Compare) and any(
                 _holds_flag(side) for side in [node.left, *node.comparators]):
             found.add("compare")
@@ -176,35 +260,46 @@ def arms_in(tree: ast.AST) -> set:
         elif isinstance(node, ast.match_case) and any(
                 isinstance(p, ast.MatchValue) and _flag(p.value) for p in ast.walk(node.pattern)):
             found.add("match")
-    return found
+    return found, reasons
+
+
+def arms_in(tree: ast.AST) -> set:
+    """The shapes of `ARMS` in which a tree reads the constant."""
+    return readings(tree)[0]
 
 
 def arm_of(source: str) -> Optional[str]:
     """The first shape of `ARMS` in which a file's code reads `--selftest`; `UNPARSED` for a
     file that does not parse, `UNREAD` for code that carries the constant in no such shape, and
     None for code that does not carry it."""
+    return reading_of(source)[0]
+
+
+def reading_of(source: str) -> Tuple[Optional[str], str]:
+    """`arm_of` and, for `UNREAD`, why: the loops that come near the constant and are not read,
+    or that no shape of `ARMS` takes it."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return UNPARSED
+        return UNPARSED, ""
     if not any(_flag(node) for node in ast.walk(tree)):
-        return None
-    found = arms_in(tree)
+        return None, ""
+    found, reasons = readings(tree)
     for arm in ARMS:
         if arm in found:
-            return arm
-    return UNREAD
+            return arm, ""
+    return UNREAD, "; ".join(reasons) or f"no shape of ARMS ({', '.join(ARMS)}) reads it"
 
 
-def members(sources: Dict[str, str]) -> Tuple[List[str], List[str]]:
-    """The members of a population (path to text) and the files that carry the constant in no
-    shape this reads, each sorted."""
+def members(sources: Dict[str, str]) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """The members of a population (path to text), and each file that carries the constant in no
+    shape this reads with why, each sorted."""
     member: List[str] = []
-    unread: List[str] = []
+    unread: List[Tuple[str, str]] = []
     for path, source in sorted(sources.items()):
-        arm = arm_of(source)
+        arm, why = reading_of(source)
         if arm == UNREAD:
-            unread.append(path)
+            unread.append((path, why))
         elif arm is not None:
             member.append(path)
     return member, unread
@@ -402,10 +497,10 @@ def counts_of(results: List[Result], tabled: set) -> Dict[str, int]:
     }
 
 
-def unread_findings(unread: List[str]) -> List[str]:
-    return [f"`{path}` carries {SELFTEST} in its code and no shape of ARMS "
-            f"({', '.join(ARMS)}) reads it: add the shape it uses, or take the constant out"
-            for path in unread]
+def unread_findings(unread: List[Tuple[str, str]]) -> List[str]:
+    return [f"`{path}` carries {SELFTEST} in its code and is not read: {why}: add the shape it "
+            f"uses, or take the constant out"
+            for path, why in unread]
 
 
 def check(root: Path = REPO_ROOT, guard: float = STALL_S) -> int:
@@ -483,6 +578,17 @@ def selftest() -> int:
                                   '    p.add_argument(flag, action="store_true")\n'),
         "scripts/lib/a_loop_other.py": ('for flag in ("--selftest", "--check"):\n'
                                         '    p.add_argument(other, action="store_true")\n'),
+        "scripts/lib/a_loop_named.py": ('FLAGS = ("--selftest", "--check")\n'
+                                        'for flag in FLAGS:\n    p.add_argument(flag)\n'),
+        "scripts/lib/a_loop_pairs.py": ('for name, text in (("--selftest", "run"), ("--check", "judge")):\n'
+                                        '    p.add_argument(name, help=text)\n'),
+        "scripts/lib/a_loop_alias.py": ('for flag in ("--selftest",):\n    option = flag\n'
+                                        '    p.add_argument(option)\n'),
+        "scripts/lib/a_loop_unknown.py": ('import m\nX = "--selftest"\nfor flag in m.flags():\n'
+                                          '    p.add_argument(flag)\n'),
+        "scripts/lib/a_named_flag.py": 'SELF = "--selftest"\np.add_argument(SELF)\n',
+        "scripts/lib/a_named_twice.py": ('SELF = "--selftest"\nSELF = "--check"\n'
+                                         'p.add_argument(SELF)\n'),
         "scripts/lib/a_in.py": 'import sys\nif "--selftest" in sys.argv:\n    pass\n',
         "scripts/lib/a_list.py": 'import sys\nif sys.argv[1:] == ["--selftest"]:\n    pass\n',
         "scripts/lib/a_dispatch.py": 'modes = {"--check": 1, "--selftest": 2}\n',
@@ -498,10 +604,26 @@ def selftest() -> int:
            members(sources)[0],
            ["scripts/lib/a_argparse.py", "scripts/lib/a_broken.py", "scripts/lib/a_dispatch.py",
             "scripts/lib/a_in.py", "scripts/lib/a_list.py", "scripts/lib/a_loop.py",
-            "scripts/lib/a_match.py"])
-    expect("the constant in no shape this reads is a finding, never skipped, and a loop over it "
-           "that adds another name reads no flag",
-           members(sources)[1], ["scripts/lib/a_loop_other.py", "scripts/lib/a_passes.py"])
+            "scripts/lib/a_loop_alias.py", "scripts/lib/a_loop_named.py",
+            "scripts/lib/a_loop_pairs.py", "scripts/lib/a_match.py", "scripts/lib/a_named_flag.py"])
+    unread = dict(members(sources)[1])
+    expect("the constant in no shape this reads is a finding, never skipped",
+           sorted(unread), ["scripts/lib/a_loop_other.py", "scripts/lib/a_loop_unknown.py",
+                            "scripts/lib/a_named_twice.py", "scripts/lib/a_passes.py"])
+    expect("a loop over the constant that adds a name it does not take from it says so",
+           unread["scripts/lib/a_loop_other.py"],
+           "the loop at line 1 runs over --selftest and adds `other`, which it does not take "
+           "from what it runs over")
+    expect("a loop that adds what an iterable it cannot read holds says so",
+           unread["scripts/lib/a_loop_unknown.py"],
+           "the loop at line 3 adds what `m.flags()` holds, which is no literal collection this "
+           "reads, so whether it holds --selftest is not known")
+    expect("a file with no loop near the constant says no shape reads it",
+           unread["scripts/lib/a_passes.py"], f"no shape of ARMS ({', '.join(ARMS)}) reads it")
+    expect("the finding names the file and why",
+           unread_findings([("scripts/lib/a_passes.py", "why")]),
+           ["`scripts/lib/a_passes.py` carries --selftest in its code and is not read: why: add "
+            "the shape it uses, or take the constant out"])
     expect("the shapes are named", [arm_of(sources[p]) for p in (
         "scripts/lib/a_argparse.py", "scripts/lib/a_loop.py", "scripts/lib/a_in.py",
         "scripts/lib/a_list.py",

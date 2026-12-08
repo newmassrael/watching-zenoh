@@ -93,6 +93,10 @@ impl<Row> Board<Row> {
     }
 
     /// The places of the rows told and not withdrawn.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     fn places(&self) -> Vec<usize> {
         self.rows.iter().map(|(place, _)| *place).collect()
     }

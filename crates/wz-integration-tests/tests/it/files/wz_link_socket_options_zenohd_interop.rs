@@ -82,12 +82,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::localhost_cert_key_pem;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, next_datagram_tos_and_source_v4, opening_segment_tos_v4,
     peer_window_scale, read_captured, tcp_socket_buffers, tos_recording_listener_v4,
     wz_ap_demo_binary, zenohd_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 /// Long enough for a dialer to start and send its first packet; the rows that
 /// expect NOTHING spend all of it.
