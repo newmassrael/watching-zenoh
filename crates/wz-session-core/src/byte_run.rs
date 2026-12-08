@@ -42,8 +42,9 @@ impl<'a> RunRef<'a> {
 
     /// The bytes of the run.
     // Out of line where a run may be walked: every reader asks a run its length, most of them for
-    // several runs.
+    // several runs. A slice's length where it is not.
     #[cfg_attr(feature = "advanced-cache", inline(never))]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(bytes) => bytes.len(),
@@ -53,6 +54,7 @@ impl<'a> RunRef<'a> {
     }
 
     /// Whether the run holds no byte.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -61,12 +63,14 @@ impl<'a> RunRef<'a> {
     // Out of line where a run may be walked: a reader of a run, one slice or walked, that walks it
     // through a callback of its own walks it through this one body.
     #[cfg_attr(feature = "advanced-cache", inline(never))]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn each(&self, f: &mut dyn FnMut(&[u8])) {
         self.slices(f);
     }
 
     /// Hand each slice of the run to `f`, in order: a call of `f` itself for a run of one slice,
     /// so a reader of one slice reads it with no call through a callback.
+    #[inline]
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         match self {
             Self::Flat(bytes) => f(bytes),
@@ -77,6 +81,7 @@ impl<'a> RunRef<'a> {
 
     /// The bytes, when they lie in one slice the run lends for `'a`; `None` for a walked run,
     /// which a reader takes slice by slice ([`Self::each`]).
+    #[inline]
     pub const fn flat(&self) -> Option<&'a [u8]> {
         match self {
             Self::Flat(bytes) => Some(bytes),
@@ -90,6 +95,7 @@ impl<'a> RunRef<'a> {
     /// run where it has room for it makes, whichever form the run lies in.
     // Out of line where a run may be walked: as `each`.
     #[cfg_attr(feature = "advanced-cache", inline(never))]
+    #[cfg_attr(not(feature = "advanced-cache"), inline)]
     pub fn copy_into(&self, out: &mut [u8]) -> usize {
         let mut rest = out;
         let mut copied = 0usize;
@@ -124,6 +130,7 @@ impl<'a> RunRef<'a> {
     }
 
     /// Whether the bytes from `at` are `bytes`, wherever the run's slices break.
+    #[inline]
     fn holds_at(&self, at: usize, bytes: &[u8]) -> bool {
         let mut start = 0usize;
         let mut same = true;
@@ -143,12 +150,14 @@ impl<'a> RunRef<'a> {
 }
 
 impl<'a> From<&'a [u8]> for RunRef<'a> {
+    #[inline]
     fn from(bytes: &'a [u8]) -> Self {
         Self::Flat(bytes)
     }
 }
 
 impl<'a, const N: usize> From<&'a [u8; N]> for RunRef<'a> {
+    #[inline]
     fn from(bytes: &'a [u8; N]) -> Self {
         Self::Flat(bytes)
     }
@@ -156,6 +165,7 @@ impl<'a, const N: usize> From<&'a [u8; N]> for RunRef<'a> {
 
 /// Two runs are equal where their bytes are, whatever their forms.
 impl PartialEq for RunRef<'_> {
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         if self.len() != other.len() {
             return false;
@@ -173,24 +183,28 @@ impl PartialEq for RunRef<'_> {
 impl Eq for RunRef<'_> {}
 
 impl PartialEq<[u8]> for RunRef<'_> {
+    #[inline]
     fn eq(&self, other: &[u8]) -> bool {
         self.len() == other.len() && self.holds_at(0, other)
     }
 }
 
 impl PartialEq<&[u8]> for RunRef<'_> {
+    #[inline]
     fn eq(&self, other: &&[u8]) -> bool {
         *self == **other
     }
 }
 
 impl<const N: usize> PartialEq<[u8; N]> for RunRef<'_> {
+    #[inline]
     fn eq(&self, other: &[u8; N]) -> bool {
         *self == other[..]
     }
 }
 
 impl<const N: usize> PartialEq<&[u8; N]> for RunRef<'_> {
+    #[inline]
     fn eq(&self, other: &&[u8; N]) -> bool {
         *self == other[..]
     }

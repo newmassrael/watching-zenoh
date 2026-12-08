@@ -258,9 +258,9 @@ impl Block {
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
     /// what was lent to it, each part one slice or walked across its lender's memory, which then
     /// reads its parts there. `None` when there is no room for all of them.
-    // Out of line: a kept sample, a kept query and a reply lent walked copy their parts through
-    // this one body.
-    #[inline(never)]
+    // Out of line where a reply may be lent walked, which only a cache of the session's own lends:
+    // a kept sample, a kept query and such a reply copy their parts through this one body.
+    #[cfg_attr(feature = "advanced", inline(never))]
     pub(crate) fn kept_parts(
         parts: &[wz_session_core::byte_run::RunRef<'_>],
         starts: &mut [*const u8],
