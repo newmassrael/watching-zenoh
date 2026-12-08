@@ -10,8 +10,9 @@
 //! its first free chunk, how many are held, where it starts and the index of its first chunk) is
 //! a record in the table's value, not in the span: a span of the classes' chunks is exactly the
 //! sum of their bytes ([`ChunkTable::span`]). Where a class starts and its first index are the
-//! sums of the classes before it: kept when the table is laid, so a take reads its own class's
-//! record and no other, and summed again by a give or a find, which walks the classes anyway.
+//! sums of the classes before it: kept when the plan is made ([`ChunkPlan`]), so a take and a find
+//! read where a class lies without summing the classes before it; a give by index sums them again,
+//! walking the classes anyway.
 //!
 //! # One body for every table
 //!
@@ -203,36 +204,31 @@ impl<const N: usize> ChunkTable<N> {
     }
 
     /// The bytes a span of `classes` takes, every class's chunks one after another; `None` for
-    /// a plan no table is laid by: a chunk of no link, of a size that is not a whole number of
-    /// links or past a `u32`, more chunks than an index names, or more bytes than the address
-    /// space holds.
+    /// a plan no table is laid by ([`ChunkPlan::of`]).
     pub const fn span(classes: &[ChunkClass; N]) -> Option<usize> {
-        span_of(classes)
+        match ChunkPlan::of(classes) {
+            Some(plan) => Some(plan.bytes),
+            None => None,
+        }
     }
 
-    /// Lay the table over the zeroed span at `base` by `classes`, every chunk free and none
-    /// written, where the table is held: a table of many classes is laid in place rather than made
-    /// aside and copied in. `false`, leaving a table of no chunk, for a plan [`Self::span`]
-    /// refuses or a `base` not aligned to a link.
+    /// Lay the table over the zeroed span at `base` by `plan`, every chunk free and none
+    /// written: the plan's records, checked and laid when it was made, copied into the table where
+    /// it is held. `false`, leaving a table of no chunk, for a `base` not aligned to a link.
     ///
     /// # Safety
-    /// The [`Self::span`] bytes from `base` are zero, valid for reads and writes, used by
-    /// nothing but the table and the chunks it hands out, and stay so while the table or a chunk
-    /// it handed out lives. The table holds no chunk handed out.
-    pub unsafe fn lay(&mut self, base: NonNull<u8>, classes: &[ChunkClass; N]) -> bool {
-        let aligned = (base.as_ptr() as usize) % LINK_BYTES == 0;
-        match lay(&mut self.classes, classes, aligned) {
-            Some(bytes) => {
-                self.base = base;
-                self.bytes = bytes;
-                true
-            }
-            None => {
-                self.base = NonNull::dangling();
-                self.bytes = 0;
-                false
-            }
+    /// The plan's bytes ([`ChunkPlan::bytes`]) from `base` are zero, valid for reads and writes,
+    /// used by nothing but the table and the chunks it hands out, and stay so while the table or a
+    /// chunk it handed out lives. The table holds no chunk handed out.
+    pub unsafe fn lay(&mut self, base: NonNull<u8>, plan: &ChunkPlan<N>) -> bool {
+        if (base.as_ptr() as usize) % LINK_BYTES != 0 {
+            *self = Self::none();
+            return false;
         }
+        self.base = base;
+        self.bytes = plan.bytes;
+        self.classes = plan.classes;
+        true
     }
 
     /// [`Self::lay`] over a span whose bytes may be anything: the link of each chunk is written
@@ -240,35 +236,35 @@ impl<const N: usize> ChunkTable<N> {
     ///
     /// # Safety
     /// As [`Self::lay`], but for the bytes being zero.
-    pub unsafe fn lay_dirty(&mut self, base: NonNull<u8>, classes: &[ChunkClass; N]) -> bool {
+    pub unsafe fn lay_dirty(&mut self, base: NonNull<u8>, plan: &ChunkPlan<N>) -> bool {
         // SAFETY: the caller's, but for the zeroes, which are written below before any take.
-        let laid = unsafe { self.lay(base, classes) };
+        let laid = unsafe { self.lay(base, plan) };
         if laid {
             clear_links(self.base, &self.classes);
         }
         laid
     }
 
-    /// The table of `classes` over the zeroed span at `base`, made aside ([`Self::lay`]);
-    /// `None` where that refuses.
+    /// The table of `plan` over the zeroed span at `base`, made aside ([`Self::lay`]); `None`
+    /// where that refuses.
     ///
     /// # Safety
     /// As [`Self::lay`].
-    pub unsafe fn over(base: NonNull<u8>, classes: &[ChunkClass; N]) -> Option<Self> {
+    pub unsafe fn over(base: NonNull<u8>, plan: &ChunkPlan<N>) -> Option<Self> {
         let mut table = Self::none();
         // SAFETY: the caller's.
-        unsafe { table.lay(base, classes) }.then_some(table)
+        unsafe { table.lay(base, plan) }.then_some(table)
     }
 
-    /// The table of `classes` over the span at `base` of any bytes, made aside
+    /// The table of `plan` over the span at `base` of any bytes, made aside
     /// ([`Self::lay_dirty`]); `None` where that refuses.
     ///
     /// # Safety
     /// As [`Self::lay_dirty`].
-    pub unsafe fn over_dirty(base: NonNull<u8>, classes: &[ChunkClass; N]) -> Option<Self> {
+    pub unsafe fn over_dirty(base: NonNull<u8>, plan: &ChunkPlan<N>) -> Option<Self> {
         let mut table = Self::none();
         // SAFETY: the caller's.
-        unsafe { table.lay_dirty(base, classes) }.then_some(table)
+        unsafe { table.lay_dirty(base, plan) }.then_some(table)
     }
 
     /// The bytes of the table's span.
@@ -384,20 +380,58 @@ impl<const N: usize> ChunkTable<N> {
     }
 }
 
-/// [`ChunkTable::span`] over a plan of any length.
-const fn span_of(classes: &[ChunkClass]) -> Option<usize> {
-    let mut total: usize = 0;
-    let mut chunks: usize = 0;
-    let mut rest: &[ChunkClass] = classes;
-    while let [class, tail @ ..] = rest {
-        let Some((bytes, all)) = add_class(class, total, chunks) else {
-            return None;
-        };
-        total = bytes;
-        chunks = all;
-        rest = tail;
+/// A plan of a table of `N` classes, checked and laid once: the record of each class as a laid
+/// table holds it, and the bytes of the span. Made where the classes are known, which for a plan
+/// of constants is when the program is compiled, so laying a table ([`ChunkTable::lay`]) is a
+/// copy of its records and checks nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkPlan<const N: usize> {
+    classes: [Laid; N],
+    bytes: usize,
+}
+
+impl<const N: usize> ChunkPlan<N> {
+    /// The plan of no chunk, which lays a table of none.
+    pub const NONE: Self = Self {
+        classes: [Laid::NONE; N],
+        bytes: 0,
+    };
+
+    /// The plan of `classes`, every class's chunks one after another in the order listed; `None`
+    /// for a plan no table is laid by: a chunk of no link, of a size that is not a whole number of
+    /// links or past a `u32`, more chunks than an index names, or more bytes than the address
+    /// space holds.
+    pub const fn of(classes: &[ChunkClass; N]) -> Option<Self> {
+        let mut plan = Self::NONE;
+        let (mut total, mut chunks) = (0usize, 0usize);
+        let mut rows: (&mut [Laid], &[ChunkClass]) = (&mut plan.classes, classes);
+        while let ([laid, laid_rest @ ..], [class, class_rest @ ..]) = rows {
+            let Some((after, all)) = add_class(class, total, chunks) else {
+                return None;
+            };
+            // `add_class` holds the size, the count and the chunks before the class below a
+            // `u32`'s end.
+            *laid = Laid {
+                size: class.size as u32,
+                count: class.count as u32,
+                free: 0,
+                word: Lies {
+                    held: 0,
+                    first: chunks as u32,
+                    start: total,
+                },
+            };
+            (total, chunks) = (after, all);
+            rows = (laid_rest, class_rest);
+        }
+        plan.bytes = total;
+        Some(plan)
     }
-    Some(total)
+
+    /// The bytes of the span the plan lays: every class's chunks and nothing beside them.
+    pub const fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 /// The bytes and the chunks of a plan after `class`, those before it being `total` and `chunks`;
@@ -423,51 +457,6 @@ const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(u
         return None;
     }
     Some((total, all))
-}
-
-/// [`ChunkTable::lay`]'s classes, laid by `plan` of as many; the span's bytes, or `None`, every
-/// class left of no chunk, for a plan [`span_of`] refuses or a span not `aligned` to a link. One body for every table, a class
-/// checked and written in the same step, so the plan is read once.
-#[inline(never)]
-fn lay(classes: &mut [Laid], plan: &[ChunkClass], aligned: bool) -> Option<usize> {
-    if !aligned || plan.len() != classes.len() {
-        clear(classes);
-        return None;
-    }
-    let (mut total, mut chunks) = (0usize, 0usize);
-    for (laid, class) in classes.iter_mut().zip(plan) {
-        // `add_class` holds the size, the count and the chunks before the class below a `u32`'s
-        // end.
-        *laid = match add_class(class, total, chunks) {
-            Some(after) => {
-                let word = Lies {
-                    held: 0,
-                    first: chunks as u32,
-                    start: total,
-                };
-                (total, chunks) = after;
-                Laid {
-                    size: class.size as u32,
-                    count: class.count as u32,
-                    free: 0,
-                    word,
-                }
-            }
-            None => {
-                clear(classes);
-                return None;
-            }
-        };
-    }
-    Some(total)
-}
-
-/// Every class of `classes` made a class of no chunk, [`Laid::NONE`]: one write of zeroes, where a
-/// fill writes record by record around the gap a record of a `usize` word leaves.
-fn clear(classes: &mut [Laid]) {
-    // SAFETY: the records are the slice's, and every field of one is an integer, so a record of
-    // zeroes is [`Laid::NONE`].
-    unsafe { core::ptr::write_bytes(classes.as_mut_ptr(), 0, classes.len()) };
 }
 
 /// Write the link of every chunk of `classes` as a zeroed span holds it: one body for every
@@ -541,29 +530,28 @@ fn locate(classes: &[Laid], id: u32) -> Option<Found> {
 }
 
 /// The chunk whose first byte is `place`, in a span of `bytes` from `base`; `None` for a
-/// place that is no chunk's start.
+/// place that is no chunk's start. The classes lie in order and a class of no chunk starts where
+/// the next one does, so the class a place in the span lies in is the last that starts at or before
+/// it, found by halves over where each starts, as laid: no class's bytes are summed again.
 fn find(base: NonNull<u8>, bytes: usize, classes: &[Laid], place: NonNull<u8>) -> Option<Found> {
     let offset = (place.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
     if offset >= bytes {
         return None;
     }
-    let (mut start, mut first) = (0usize, 0u32);
-    for (class, laid) in classes.iter().enumerate() {
-        let within = offset.wrapping_sub(start);
-        if offset >= start && within < laid.bytes() {
-            let size = laid.size as usize;
-            let at = within.checked_div(size)?;
-            return (at.wrapping_mul(size) == within).then_some(Found {
-                id: first.wrapping_add(at as u32),
-                class,
-                at: at as u32,
-                start,
-            });
-        }
-        start = start.wrapping_add(laid.bytes());
-        first = first.wrapping_add(laid.count);
-    }
-    None
+    let class = classes
+        .partition_point(|laid| laid.word.start <= offset)
+        .checked_sub(1)?;
+    let laid = classes.get(class)?;
+    let start = laid.word.start;
+    let within = offset.wrapping_sub(start);
+    let size = laid.size as usize;
+    let at = within.checked_div(size)?;
+    (at.wrapping_mul(size) == within).then_some(Found {
+        id: laid.word.first.wrapping_add(at as u32),
+        class,
+        at: at as u32,
+        start,
+    })
 }
 
 /// A free chunk of class `class`, its index and its first byte; `None` when the class has
@@ -572,7 +560,7 @@ fn find(base: NonNull<u8>, bytes: usize, classes: &[Laid], place: NonNull<u8>) -
 fn take(base: NonNull<u8>, classes: &mut [Laid], class: usize) -> Option<(u32, NonNull<u8>)> {
     let laid = classes.get_mut(class)?;
     let first = chunk_at(base, laid.word.start, laid, 0);
-    // SAFETY: the class's chunks lie from `first`, each at least a link (`span_of`), and the
+    // SAFETY: the class's chunks lie from `first`, each at least a link (`ChunkPlan::of`), and the
     // table is reached through `&mut` alone.
     let (at, chunk) = unsafe { pop(first, laid.size, laid.count, &mut laid.free) }?;
     laid.word.held = laid.word.held.wrapping_add(1);
@@ -703,6 +691,41 @@ mod tests {
         ChunkClass { size, count }
     }
 
+    /// The plan of `classes`, which the test lays.
+    fn plan<const N: usize>(classes: [ChunkClass; N]) -> ChunkPlan<N> {
+        ChunkPlan::of(&classes).expect("a plan of whole links")
+    }
+
+    /// A plan of constants is made when the program is compiled, and a table laid by it holds the
+    /// classes as listed, each starting past the ones before it; a plan no table is laid by is
+    /// never made. Turned red by a plan that lays its classes in another order or at other places.
+    #[test]
+    fn a_plan_of_constants_is_laid_when_compiled_and_lays_its_classes_in_order() {
+        const PLAN: Option<ChunkPlan<3>> =
+            ChunkPlan::of(&[class(16, 2), class(0, 0), class(32, 1)]);
+        const REFUSED: Option<ChunkPlan<1>> = ChunkPlan::of(&[class(6, 1)]);
+        let plan = PLAN.expect("a plan of whole links");
+        assert_eq!((plan.bytes(), REFUSED), (64, None));
+        let mut span = Span::zeroed();
+        let base = span.base();
+        // SAFETY: the array is aligned, zeroed, holds the span and is used by nothing else.
+        let mut table = unsafe { ChunkTable::over(base, &plan) }.expect("an aligned span");
+        assert_eq!(
+            (table.capacity(0), table.capacity(1), table.capacity(2)),
+            (2, 0, 1)
+        );
+        let large = table.take_place(2).expect("the large chunk");
+        // SAFETY: the large chunk lies past the two small ones.
+        assert_eq!(large, unsafe {
+            NonNull::new_unchecked(base.as_ptr().add(32))
+        });
+        assert_eq!(table.give_place(large), Some(2));
+        assert_eq!(
+            ChunkTable::<3>::span(&[class(16, 2), class(0, 0), class(32, 1)]),
+            Some(64)
+        );
+    }
+
     /// A span is its classes' chunks and nothing beside them; a plan of a chunk shorter than a
     /// link, of a size that is no whole number of links, or past the address space lays none.
     /// Turned red by a table that keeps anything of its own in the span.
@@ -735,13 +758,13 @@ mod tests {
         let mut span = Span::dirty();
         let base = span.base();
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let table = unsafe { ChunkTable::over(base, &[class(16, 3), class(32, 2)]) };
+        let table = unsafe { ChunkTable::over(base, &plan([class(16, 3), class(32, 2)])) };
         assert_eq!(table.map(|table| table.bytes()), Some(112));
         assert!(span.0.iter().all(|&word| word == DIRTY));
         // SAFETY: as above; the place is one byte in.
         let off = unsafe { NonNull::new_unchecked(base.as_ptr().add(1)) };
         // SAFETY: refused before it is laid.
-        assert!(unsafe { ChunkTable::over(off, &[class(16, 1)]) }.is_none());
+        assert!(unsafe { ChunkTable::over(off, &plan([class(16, 1)])) }.is_none());
     }
 
     /// A class hands out its chunks never handed out lowest first, a chunk given back before any
@@ -753,8 +776,8 @@ mod tests {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over(base, &[class(16, 3), class(32, 2)]) }
-            .expect("a plan of whole links");
+        let mut table = unsafe { ChunkTable::over(base, &plan([class(16, 3), class(32, 2)])) }
+            .expect("an aligned span");
         assert_eq!(
             (table.free_in(0), table.free_in(1), table.free_in(2)),
             (3, 2, 0)
@@ -809,8 +832,8 @@ mod tests {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over(base, &[class(16, 2), class(0x20, 1)]) }
-            .expect("a plan of whole links");
+        let mut table = unsafe { ChunkTable::over(base, &plan([class(16, 2), class(0x20, 1)])) }
+            .expect("an aligned span");
         assert!(!table.give(ChunkId(0)), "a class that holds none");
         assert!(!table.give(ChunkId(3)), "no chunk");
         let chunk = table.take_in(1).expect("the one large chunk");
@@ -836,10 +859,10 @@ mod tests {
         let table = unsafe {
             ChunkTable::over(
                 base,
-                &[class(64, 1), class(16, 0), class(32, 2), class(24, 1)],
+                &plan([class(64, 1), class(16, 0), class(32, 2), class(24, 1)]),
             )
         }
-        .expect("a plan of whole links");
+        .expect("an aligned span");
         assert_eq!(table.class_for(1), Some(3));
         assert_eq!(table.class_for(24), Some(3));
         assert_eq!(table.class_for(25), Some(2));
@@ -856,8 +879,9 @@ mod tests {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over(base, &[class(16, 4), class(LINK_BYTES, 1)]) }
-            .expect("a plan of whole links");
+        let mut table =
+            unsafe { ChunkTable::over(base, &plan([class(16, 4), class(LINK_BYTES, 1)])) }
+                .expect("an aligned span");
         let held = table.take_in(0).expect("a free chunk");
         assert_eq!(
             table.take_chain(0, 3 * 12 + 1),
@@ -895,8 +919,8 @@ mod tests {
         );
     }
     /// A table of no chunk takes and gives back nothing; one laid in place over a span that is
-    /// not aligned to a link, or by a plan no span holds, is left a table of no chunk, and one
-    /// laid again replaces what it held. Turned red by a refused lay that keeps a class.
+    /// not aligned to a link is left a table of no chunk, a plan no span holds is never made, and
+    /// a table laid again replaces what it held. Turned red by a refused lay that keeps a class.
     #[test]
     fn a_table_laid_in_place_is_laid_whole_or_left_of_none() {
         let mut span = Span::zeroed();
@@ -909,7 +933,7 @@ mod tests {
         assert_eq!(table.take_place(0), None);
         assert_eq!(table.give_place(base), None);
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        assert!(unsafe { table.lay(base, &[class(16, 3), class(32, 2)]) });
+        assert!(unsafe { table.lay(base, &plan([class(16, 3), class(32, 2)])) });
         assert_eq!(
             (table.bytes(), table.free_in(0), table.free_in(1)),
             (112, 3, 2)
@@ -917,19 +941,18 @@ mod tests {
         // SAFETY: as above; the place is one byte in.
         let off = unsafe { NonNull::new_unchecked(base.as_ptr().add(1)) };
         // SAFETY: refused before it is laid.
-        assert!(!unsafe { table.lay(off, &[class(16, 3), class(32, 2)]) });
+        assert!(!unsafe { table.lay(off, &plan([class(16, 3), class(32, 2)])) });
         assert_eq!(
             (table.bytes(), table.free_in(0), table.free_in(1)),
             (0, 0, 0)
         );
         // SAFETY: as above.
-        assert!(unsafe { table.lay(base, &[class(16, 1), class(32, 1)]) });
-        // SAFETY: refused before it is laid.
-        assert!(!unsafe { table.lay(base, &[class(6, 1), class(32, 1)]) });
+        assert!(unsafe { table.lay(base, &plan([class(16, 1), class(32, 1)])) });
         assert_eq!(
             (table.bytes(), table.capacity(0), table.capacity(1)),
-            (0, 0, 0)
+            (48, 1, 1)
         );
+        assert_eq!(ChunkPlan::of(&[class(6, 1), class(32, 1)]), None);
     }
 
     /// A table laid again over its span finds its chunks where the new plan lays them, by index
@@ -940,11 +963,11 @@ mod tests {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, zeroed, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over(base, &[class(16, 2), class(32, 1)]) }
-            .expect("a plan of whole links");
+        let mut table = unsafe { ChunkTable::over(base, &plan([class(16, 2), class(32, 1)])) }
+            .expect("an aligned span");
         assert_eq!(table.take_in(1).map(ChunkId::index), Some(2));
         // SAFETY: as above; the chunk taken is given up with the table laid before.
-        assert!(unsafe { table.lay(base, &[class(32, 1), class(16, 3)]) });
+        assert!(unsafe { table.lay(base, &plan([class(32, 1), class(16, 3)])) });
         let small = table.take_in(1).expect("a free chunk");
         assert_eq!((small.index(), table.class_of(small)), (1, Some(1)));
         let at = table.place(small).expect("a chunk's place");
@@ -967,8 +990,8 @@ mod tests {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, zeroed, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over(base, &[class(16, 2), class(32, 2)]) }
-            .expect("a plan of whole links");
+        let mut table = unsafe { ChunkTable::over(base, &plan([class(16, 2), class(32, 2)])) }
+            .expect("an aligned span");
         let small = table.take_place(0).expect("a free chunk");
         // SAFETY: the first large chunk's start, past the two small ones.
         let first_large = unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) };
@@ -1014,8 +1037,9 @@ mod tests {
         let mut span = Span::dirty();
         let base = span.base();
         // SAFETY: the array is aligned, holds the span and is used by nothing else.
-        let mut table = unsafe { ChunkTable::over_dirty(base, &[class(16, 3), class(32, 1)]) }
-            .expect("a plan of whole links");
+        let mut table =
+            unsafe { ChunkTable::over_dirty(base, &plan([class(16, 3), class(32, 1)])) }
+                .expect("an aligned span");
         for (word, value) in span.0.iter().enumerate().take(20) {
             let link = [0, 4, 8, 12].contains(&word);
             assert_eq!(*value == 0, link, "word {word}");
@@ -1043,16 +1067,16 @@ mod tests {
         let mut table = unsafe {
             ChunkTable::over(
                 base,
-                &[
+                &plan([
                     class(0, 0),
                     class(16, 2),
                     class(0, 0),
                     class(32, 1),
                     class(16, 0),
-                ],
+                ]),
             )
         }
-        .expect("a plan of whole links");
+        .expect("an aligned span");
         assert_eq!(table.take_place(0), None);
         assert_eq!(table.take_place(2), None);
         assert_eq!(table.take_place(4), None);
