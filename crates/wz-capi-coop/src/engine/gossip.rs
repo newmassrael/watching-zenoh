@@ -314,9 +314,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.router().is_some() {
             return;
         }
-        let send =
-            |actions: &LinkActions<C, SinkOf<L>>| actions.send_linkstate_list(list, true).is_ok();
-        self.send_gossip_on(face, &send);
+        self.send_gossip_on(face, &ControlMsg::LinkState(list));
     }
 
     /// Send what `send` writes on the face `face`, the one leg of a plan of its own: nothing to a
