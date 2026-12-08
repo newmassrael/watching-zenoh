@@ -3811,6 +3811,11 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
+    # documents, the register and the examples: every public declaration commented, every name
+    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
+    _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
