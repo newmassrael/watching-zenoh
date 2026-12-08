@@ -109,6 +109,12 @@ THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a s
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
 and every scenario still has its line and the run its tally.
 
+THE COMPILER is looked for before anything is built: `cc` (and `c++` for a C++ program) on Linux,
+MSVC's `cl` in the environment `vcvarsall.bat` sets up on Windows (`Host.compiler_missing`). A host
+without it cannot judge the library: every scenario is NOT-MEASURED with the reason, and nothing is
+built. A program that does not compile or link is said with the last `COMPILE_TAIL_LINES` lines the
+compiler and the linker printed under its verdict line, on the library and on the control alike.
+
 ## What a run provides itself
 
 A host library's run provides what it builds over, each where it first needs it, by the one script
@@ -133,7 +139,8 @@ script case passes when every check its script makes holds, and nothing else is 
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
-when that is set, with the tail of each process's output under a line that is not PASS. Exit 0 every
+when that is set, with the tail of each process's output (or of the compiler's, for a program that
+did not build) under a line that is not PASS. Exit 0 every
 scenario passed on the library or is NOT-CARRIED, 1 one failed or was not measured, 2 a refusal (an
 input that is not what it claims, or a build that did not happen).
 """
@@ -224,6 +231,9 @@ TEST_BOUND_S = 400.0
 # What the stub `main` of a test or an example prints when its header lacks a switch it needs.
 STUB_MARKERS = ("Missing config token to build this test", "ERROR: Zenoh pico was compiled without")
 TAIL_LINES = 40
+# What a program that did not compile or link is read with: the end of what the compiler and the
+# linker printed, which holds their error and the command that failed.
+COMPILE_TAIL_LINES = 20
 # The namespace sandbox (scripts/lib/netns-sandbox.sh, over netns-topology.sh): a network
 # namespace of its own with `lo` up and one multicast-capable interface the default route leaves
 # by, made without sudo. On Linux every scenario plays inside one when the host gives it, so the
@@ -1794,6 +1804,15 @@ def tail(text: str, lines: int = TAIL_LINES) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
+def compiler_said(path: str, label: str, said: str) -> str:
+    """What a program that did not build against the library `label` is read with: the last
+    `COMPILE_TAIL_LINES` lines the compiler and the linker printed, or that they printed nothing."""
+    head = f"--- {path} against {label}: "
+    if not said.strip():
+        return head + "the compiler and the linker printed nothing"
+    return head + f"the compiler's and the linker's last {COMPILE_TAIL_LINES} lines\n{tail(said, COMPILE_TAIL_LINES)}"
+
+
 def diagnostics(sc: Scenario | ScriptCase, tag: str, records: list[Record], router_log: str | None) -> str:
     """What a line that is not a pass is read with: the last lines each process of the play printed
     (its standard output and error, as one stream, or apart when a script reads them apart), and the
@@ -1997,11 +2016,28 @@ def units_of(program: Program, lib: Library) -> list[pathlib.Path]:
     return [UNBUFFERED] + ([TASK_CALLS] if program.task_calls and lib.letter == LIBRARY else [])
 
 
+@dataclass
+class Compiled:
+    """A program's executable, or None where it did not compile or link, with what the compiler and
+    the linker printed for the failing call (empty for a program that built)."""
+
+    exe: pathlib.Path | None
+    said: str = ""
+
+
 class Linux:
     name = "linux"
     width = os.uname().machine if hasattr(os, "uname") else ""
 
-    def compile(self, program: Program, lib: Library, work: pathlib.Path) -> pathlib.Path | None:
+    def compiler_missing(self, work: pathlib.Path, cxx: bool) -> str | None:
+        """Why this host cannot compile the run's programs (None where it can): `cc`, and `c++` where a
+        program of the run is C++, each on the PATH."""
+        missing = [c for c in ("cc", "c++") if (c == "cc" or cxx) and shutil.which(c) is None]
+        if not missing:
+            return None
+        return f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not on this host's PATH"
+
+    def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
         src = prepared(program, work)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
         includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
@@ -2021,9 +2057,8 @@ class Linux:
         built = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                encoding="utf-8", errors="replace")
         if built.returncode != 0:
-            print(built.stdout, flush=True)
-            return None
-        return exe
+            return Compiled(None, built.stdout)
+        return Compiled(exe)
 
     def imports(self, exe: pathlib.Path, work: pathlib.Path) -> set[str] | None:
         listed = subprocess.run(["nm", "--undefined-only", str(exe)], stdout=subprocess.PIPE,
@@ -2035,7 +2070,13 @@ class Windows:
     name = "windows"
 
     def __init__(self, vcvars: str, width: str):
-        self.vs = pwp.vs_root()
+        # A host with no Visual Studio is one that cannot judge the library (`compiler_missing`), not a
+        # refused run.
+        try:
+            self.vs: pathlib.Path | None = pwp.vs_root()
+            self.no_vs = ""
+        except pwp.Refusal as err:
+            self.vs, self.no_vs = None, str(err)
         self.vcvars = vcvars
         self.width = width
         self.adapters: str | None = None
@@ -2061,7 +2102,20 @@ class Windows:
         bat.write_text(text + "exit /b 0\r\n", encoding="ascii")
         return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
 
-    def compile(self, program: Program, lib: Library, work: pathlib.Path) -> pathlib.Path | None:
+    def compiler_missing(self, work: pathlib.Path, cxx: bool) -> str | None:
+        """Why this host cannot compile the run's programs (None where it can): no Visual Studio, or no
+        `cl` in the environment `vcvarsall.bat` sets up for the width (`pwp.cl_missing`), which compiles
+        C and C++ alike."""
+        if self.vs is None:
+            return self.no_vs
+        return pwp.cl_missing(self.vs, self.vcvars, work)
+
+    def cl(self, work: pathlib.Path, name: str, args: str, std: str = pwp.C_STD) -> tuple[bool, str]:
+        """One `cl` call of a program's build, with what it printed (`pwp.run_cl_said`)."""
+        assert self.vs is not None, "a run with no Visual Studio compiles nothing (compiler_missing)"
+        return pwp.run_cl_said(self.vs, self.vcvars, work, name, args, std)
+
+    def compile(self, program: Program, lib: Library, work: pathlib.Path) -> Compiled:
         src = prepared(program, work, self.loopback() if program.iface_lo else None)
         crypto = lib.crypto if program.crypto and lib.crypto is not None else Crypto([], [])
         includes = (list(lib.includes) + ([PICO / "tests"] if program.set == "tests" else [])
@@ -2081,23 +2135,29 @@ class Windows:
         links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
         if not program.cxx:
             words = common + c_words + [f'"{src}"'] + units + links
-            if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words)) or not exe.is_file():
-                return None
+            calls = [(program.name, " ".join(words), pwp.C_STD)]
         else:
             # Each object is written in `work`, where cl runs, under its source's stem.
             objects = []
+            calls = []
             for lang, std, words, sources in (("cxx", CXX_STD, ["/EHsc", "/TP"], [src]),
                                               ("c", pwp.C_STD, c_words + ["/TC"], units_of(program, lib))):
+                if not sources:
+                    continue
                 args = common + words + ["/c"] + [f'"{s}"' for s in sources]
-                if not pwp.run_cl(self.vs, self.vcvars, work, f"{program.name}-{lang}", " ".join(args), std):
-                    return None
+                calls.append((f"{program.name}-{lang}", " ".join(args), std))
                 objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
-            if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(["/MD"] + objects + links)) \
-                    or not exe.is_file():
-                return None
+            calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+        said = ""
+        for name, args, std in calls:
+            ok, said = self.cl(work, name, args, std)
+            if not ok:
+                return Compiled(None, said)
+        if not exe.is_file():
+            return Compiled(None, f"cl ended 0 and wrote no {exe.name}\n{said}")
         for dll in lib.runtime:
             shutil.copy2(dll, work / dll.name)
-        return exe
+        return Compiled(exe)
 
     def imports(self, exe: pathlib.Path, work: pathlib.Path) -> set[str] | None:
         listing = work / "imports.txt"
@@ -3375,6 +3435,9 @@ class Built:
     exe: pathlib.Path | None
     why: str = ""
     measured: bool = True
+    # Under the verdict line of a program that did not build: the end of what the compiler and the
+    # linker printed, headed by what it is.
+    said: str = ""
 
 
 class Runner:
@@ -3416,9 +3479,12 @@ class Runner:
                                f"beside {self.libs[letter].label}", measured=False)
             self.built[key] = done
             return done
-        exe = self.host.compile(program, self.libs[letter], work)
+        compiled = self.host.compile(program, self.libs[letter], work)
+        exe = compiled.exe
         if exe is None:
-            done = Built(None, f"{program.path} did not compile or link against {self.libs[letter].label}")
+            label = self.libs[letter].label
+            done = Built(None, f"{program.path} did not compile or link against {label}",
+                         said=compiler_said(program.path, label, compiled.said))
         elif program.body is None:
             done = Built(exe)
         else:
@@ -3447,7 +3513,7 @@ class Runner:
         for role, proc in order_of(sc):
             built = self.build(proc.program, letters[role])
             if built.exe is None:
-                return built.why, letters[role] == LIBRARY and built.measured, ""
+                return built.why, letters[role] == LIBRARY and built.measured, built.said
             exes[role] = built.exe
         reason = sc.own_network_reason
         if reason is not None and self.network.mode == "shared":
@@ -3468,7 +3534,7 @@ class Runner:
         for proc in case.procs:
             built = self.build(proc.program, letter)
             if built.exe is None:
-                return built.why, letter == LIBRARY and built.measured, ""
+                return built.why, letter == LIBRARY and built.measured, built.said
             exes[proc.role] = built.exe
         if case.own_network is not None and self.network.mode == "shared":
             return (f"it needs a network of its own ({case.own_network}), and {self.network.why}", False, "")
@@ -3611,6 +3677,12 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         say(f"pico-upstream on {host.name} {host.width}: the scenarios play "
             + {"sandbox": "each in a network namespace of its own", "own": "on this process's own network",
                "shared": f"on the host's shared network; {network.why}"}[network.mode])
+        # A host that cannot compile judges nothing: each scenario is not measured, nothing is built.
+        missing = host.compiler_missing(scratch, any(PROGRAMS[p].cxx for p in programs_of(scenarios)))
+        if missing is not None:
+            tally = unmeasured_all(host, subject, scenarios, missing)
+            say_tally(host, subject, scenarios, tally, args.no_control)
+            return 0 if run_passed(tally, len(scenarios)) else 1
         # The control is built at the numbers of the library's own value switches, so a script that
         # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
         values = library_values(subject)
@@ -3624,11 +3696,31 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
                         library_group_batch(wz_config.load_decl(), values), args.until)
         tally = runner.tally(scenarios)
-        say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
-            f"pass on {subject.label}; {tally['FAIL']} fail, "
-            f"{tally['NOT-MEASURED']} not measured, {tally['NOT-CARRIED']} not carried by this host as declared"
-            + ("" if not args.no_control else " (no control was run)"))
+        say_tally(host, subject, scenarios, tally, args.no_control)
         return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+def programs_of(scenarios: list[Scenario | ScriptCase]) -> set[str]:
+    """The paths of every program the scenarios start."""
+    return {path for sc in scenarios
+            for path in (sc.programs if isinstance(sc, ScriptCase) else [proc.program for _, proc in order_of(sc)])}
+
+
+def unmeasured_all(host, subject: Library, scenarios: list[Scenario | ScriptCase], why: str) -> dict[str, int]:
+    """The tally of a run on a host that cannot compile (`compiler_missing`): every scenario's line
+    NOT-MEASURED with `why`, none played."""
+    for sc in scenarios:
+        say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: NOT-MEASURED: this host "
+            f"cannot compile the programs, so it cannot judge the library ({why})")
+    return {"PASS": 0, "FAIL": 0, "NOT-MEASURED": len(scenarios), "NOT-CARRIED": 0}
+
+
+def say_tally(host, subject: Library, scenarios: list[Scenario | ScriptCase], tally: dict[str, int],
+              no_control: bool) -> None:
+    say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
+        f"pass on {subject.label}; {tally['FAIL']} fail, "
+        f"{tally['NOT-MEASURED']} not measured, {tally['NOT-CARRIED']} not carried by this host as declared"
+        + ("" if not no_control else " (no control was run)"))
 
 
 def run_passed(tally: dict[str, int], scenarios: int) -> bool:
@@ -3738,6 +3830,69 @@ def selftest() -> int:
            run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
            and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)
            and not run_passed({"PASS": 3, "FAIL": 1, "NOT-MEASURED": 0, "NOT-CARRIED": 0}, 4))
+    # Red if a program that did not build is said without the compiler's own words, or with more of
+    # them than the tail, on the library or on the control.
+    cl_said = "\n".join(f"cl line {i}" for i in range(1, 26))
+
+    class Uncompiled(Runner):
+        """A runner whose host compiles nothing and prints `cl_said` each time."""
+
+        def __init__(self, control: bool, scratch: pathlib.Path):
+            host = types.SimpleNamespace(name="linux", width="x86_64",
+                                         compile=lambda program, lib, work: Compiled(None, cl_said))
+            super().__init__(host, Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                             pathlib.Path("zenohd"), scratch, control)
+            self.lines = []
+
+        def line(self, sc, lib, verdict):
+            self.lines.append(f"{lib.label}: {verdict}")
+
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as tmp:
+        built = Uncompiled(False, pathlib.Path(tmp)).build(carried.subject.program, LIBRARY)
+        kept = built.said.splitlines()
+        expect("a program that did not build keeps the compiler's last lines, and no more",
+               built.exe is None and "did not compile or link against w" in built.why
+               and kept[1:] == [f"cl line {i}" for i in range(26 - COMPILE_TAIL_LINES, 26)]
+               and kept[0].startswith(f"--- {carried.subject.program} against w"), kept)
+        for control, label, verdict in ((False, "w", "FAIL"), (True, "p", "NOT-MEASURED")):
+            runner, out = Uncompiled(control, pathlib.Path(tmp) / str(control)), io.StringIO()
+            with contextlib.redirect_stdout(out):
+                got = runner.scenario(carried)
+            expect(f"the compiler's words are printed under the verdict line ({'with' if control else 'without'} "
+                   "the control)", got == verdict and "cl line 25" in out.getvalue()
+                   and f"--- {carried.subject.program} against {label}" in out.getvalue()
+                   and "cl line 5\n" not in out.getvalue(), (got, runner.lines, out.getvalue()))
+    expect("a compiler that printed nothing is said so", compiler_said("t.c", "w", " \n").endswith("printed nothing"))
+    # Red if a host without a compiler fails the library, or plays anything. Its lines are said, and a
+    # selftest run in a hosted step does not write them to that step's summary.
+    summary_was = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tally = unmeasured_all(types.SimpleNamespace(name="windows", width="x64"),
+                                   Library(LIBRARY, "w", [], [], []), [carried, uncarried], "MSVC's cl is not on the PATH")
+    finally:
+        if summary_was is not None:
+            os.environ["GITHUB_STEP_SUMMARY"] = summary_was
+    expect("a host with no compiler leaves every scenario not measured, and the run not passed",
+           tally == {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 2, "NOT-CARRIED": 0} and not run_passed(tally, 2)
+           and out.getvalue().count("NOT-MEASURED: this host cannot compile") == 2, (tally, out.getvalue()))
+    path_was = os.environ.get("PATH")
+    with tempfile.TemporaryDirectory(prefix="pico-upstream-selftest-") as empty:
+        os.environ["PATH"] = empty
+        try:
+            no_cc, no_cxx = Linux().compiler_missing(pathlib.Path(empty), False), Linux().compiler_missing(
+                pathlib.Path(empty), True)
+        finally:
+            if path_was is None:
+                os.environ.pop("PATH", None)
+            else:
+                os.environ["PATH"] = path_was
+    expect("a Linux host with no cc, and no c++ for a C++ program, cannot compile, and says which",
+           no_cc == "cc is not on this host's PATH" and no_cxx == "cc and c++ are not on this host's PATH",
+           (no_cc, no_cxx))
+    finds = pwp.cl_script_finds(pathlib.Path("C:/VS"), "x64", pathlib.Path("C:/w"))
+    expect("the Windows host asks for cl where vcvarsall.bat set the width up",
+           "vcvarsall.bat\" x64" in finds and finds.endswith("where cl\r\n"), finds)
     calls = {wf.name: wf.read_text(encoding="utf-8") for wf in sorted(WORKFLOWS.glob("*.yml"))}
     found = [f for rel, text in calls.items() for f in action_call_findings(text, rel)]
     expect("every workflow step that runs zenoh-pico's programs hands the action its own timeout-minutes",
