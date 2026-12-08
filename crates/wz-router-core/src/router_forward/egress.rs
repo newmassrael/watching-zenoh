@@ -97,7 +97,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_session_core::encoded_push::EncodedPush;
@@ -415,6 +415,12 @@ impl<L: RouterLocks> Drop for LaneGuard<'_, L> {
 pub(super) struct Queues<L: RouterLocks> {
     data: LaneQueue<L>,
     control: LaneQueue<L>,
+    /// Raised by the destination's link when it has room again, from the hold that began what the
+    /// destination holds; taken by the next message routed to it ([`OnTables::offered_room`]).
+    room: Arc<AtomicBool>,
+    /// What the destination's link is handed to tell that room: [`Self::room`] raised and the
+    /// loop woken. Made at the destination's first hold, the first time the loop's wake is at hand.
+    room_waker: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl<L: RouterLocks> Default for Queues<L> {
@@ -422,6 +428,8 @@ impl<L: RouterLocks> Default for Queues<L> {
         Self {
             data: LaneQueue::default(),
             control: LaneQueue::default(),
+            room: Arc::new(AtomicBool::new(false)),
+            room_waker: std::sync::OnceLock::new(),
         }
     }
 }
@@ -736,7 +744,7 @@ impl<
         express: bool,
         priority: Priority,
     ) -> Credited {
-        if behind_held(face, Lane::of(&msg)) {
+        if behind_held(face, Lane::of(&msg)) && !self.offered_room(dest, face, Lane::of(&msg)) {
             self.hold_and_recheck(dest, face, msg, reliable, express, priority);
             return Credited::Held;
         }
@@ -788,7 +796,7 @@ impl<
                     msg
                 })
         };
-        if behind_held(face, Lane::Data) {
+        if behind_held(face, Lane::Data) && !self.offered_room(dest, face, Lane::Data) {
             let Some(msg) = message() else {
                 return Credited::Refused;
             };
@@ -997,9 +1005,19 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 // The link tells the router when it has room, for as long as it holds something.
                 // Room may have been made between the probe that found none and this call, which
                 // the link cannot have told it of, so the loop is woken once to look.
+                let held = &face.runtime.held;
+                held.room.store(false, Ordering::SeqCst);
+                let waker = held.room_waker.get_or_init(|| {
+                    let room = Arc::clone(&held.room);
+                    let wake = Arc::clone(&self.credit.room_waker);
+                    Arc::new(move || {
+                        room.store(true, Ordering::SeqCst);
+                        wake();
+                    })
+                });
                 face.runtime
                     .actions
-                    .watch_link_room(Some(Arc::clone(&self.credit.room_waker)));
+                    .watch_link_room(Some(Arc::clone(waker)));
                 L::wake(&self.credit.loop_wake);
             }
             L::with(&self.credit.holding, |holding| holding.insert(dest));
@@ -1085,24 +1103,7 @@ impl<
                 L::with(&self.credit.holding, |holding| holding.remove(&id));
                 continue;
             };
-            // Both lanes, data first (see [`Credit`]), and both taken until the face is let go of
-            // below: a message held for it between a check of one lane and a check of the other
-            // would otherwise find the face gone from `holding` and never be offered room.
-            let mut data = state.runtime.held.data.guard();
-            let mut control = state.runtime.held.control.guard();
-            took |= self.drain_queue(state, Lane::Data, &mut data);
-            took |= self.drain_queue(state, Lane::Control, &mut control);
-            if data.is_empty() && control.is_empty() {
-                wz_session_core::diag_debug!(
-                    "router: node={} destination={} peer={} drained: its link has room again",
-                    self.own_zid,
-                    id.0,
-                    peer_label(state.peer_zid)
-                );
-                L::with(&self.credit.holding, |holding| holding.remove(&id));
-                // Nothing held, so nothing to be told: the writer stops paying for the call.
-                state.runtime.actions.watch_link_room(None);
-            }
+            took |= self.drain_destination(id, state.send_face());
         }
         // Only a pass that moved something can have brought a destination under its threshold.
         if took {
@@ -1110,17 +1111,52 @@ impl<
         }
     }
 
+    /// Whether `face` holds nothing in `lane` once what it holds was offered the room its link
+    /// told of since it began holding. A message routed to a destination that holds others goes
+    /// behind them only while the link has had no room: a link that was busy for a moment (a
+    /// writer of its session that held the face's place) then costs the messages routed in that
+    /// moment, where waiting for the loop's pass would hold every message the face being routed
+    /// carries until its frame ends, and gate it.
+    fn offered_room(&self, dest: FaceId, face: SendFace<'_, F, L>, lane: Lane) -> bool {
+        if !face.runtime.held.room.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        if self.drain_destination(dest, face) {
+            self.release_gates();
+        }
+        !behind_held(face, lane)
+    }
+
+    /// Offer what destination `id` holds the room its link has now, and stop watching the link
+    /// once it holds nothing. Whether anything left.
+    fn drain_destination(&self, id: FaceId, face: SendFace<'_, F, L>) -> bool {
+        // Both lanes, data first (see [`Credit`]), and both taken until the face is let go of
+        // below: a message held for it between a check of one lane and a check of the other
+        // would otherwise find the face gone from `holding` and never be offered room.
+        let mut data = face.runtime.held.data.guard();
+        let mut control = face.runtime.held.control.guard();
+        let mut took = self.drain_queue(face, Lane::Data, &mut data);
+        took |= self.drain_queue(face, Lane::Control, &mut control);
+        if data.is_empty() && control.is_empty() {
+            wz_session_core::diag_debug!(
+                "router: node={} destination={} peer={} drained: its link has room again",
+                self.own_zid,
+                id.0,
+                peer_label(face.peer_zid)
+            );
+            L::with(&self.credit.holding, |holding| holding.remove(&id));
+            // Nothing held, so nothing to be told: the writer stops paying for the call.
+            face.runtime.actions.watch_link_room(None);
+        }
+        took
+    }
+
     /// Offer one lane of a destination the room it may have now, oldest first, until it has none.
     /// Whether anything left. A lane whose chain is still being sent is not offered anything:
     /// what it holds waits behind the chain, and the chain's end wakes the loop for it.
-    fn drain_queue(
-        &self,
-        state: &RouterFaceState<F, L>,
-        lane: Lane,
-        queue: &mut EgressQueue,
-    ) -> bool {
+    fn drain_queue(&self, face: SendFace<'_, F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
         let mut took = false;
-        if state.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst) {
+        if face.runtime.chain_in_flight[lane.index()].load(Ordering::SeqCst) {
             return took;
         }
         while let Some(held) = queue.pop_front() {
@@ -1133,7 +1169,7 @@ impl<
                 cost,
             } = held;
             let was_push = matches!(msg, NetworkMessage::Push(_));
-            match state
+            match face
                 .runtime
                 .actions
                 .try_send_network_message_qos(&msg, reliable, express, priority)
@@ -1162,7 +1198,7 @@ impl<
                 Err(Unsent::Chain) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
-                    self.send_chain_off_thread(&state.runtime, msg, reliable, express, priority);
+                    self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
                     self.credit.released.bump();
                     self.note_sent(was_push);
                     took = true;
@@ -1173,7 +1209,7 @@ impl<
                         "router: node={} destination peer={} dropped a held message its \
                          session could not send: {e:?}",
                         self.own_zid,
-                        peer_label(state.peer_zid)
+                        peer_label(face.peer_zid)
                     );
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
