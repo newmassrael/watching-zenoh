@@ -434,8 +434,9 @@ pub use engine::{
     DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
     OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
-    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge,
-    SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
+    SessionSampleJudge, SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd,
+    StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
