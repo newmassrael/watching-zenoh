@@ -39,13 +39,6 @@ use wz_session_core::query_sink::{AnswerParts, ReplyOut};
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 use wz_session_core::WhatAmI;
 
-/// The highest priority and the lowest, as the wire numbers them (`Priority::MAX` and
-/// `Priority::MIN`, `commons/zenoh-protocol/src/core/mod.rs` @
-/// `pub const MIN: Self = Self::Background;`): the band upstream gives a
-/// link of a transport that negotiated QoS when its endpoint names none
-/// (`zenoh/src/api/info.rs` @ `let priorities = if is_qos {`).
-const ALL_PRIORITIES: (u8, u8) = (0, 7);
-
 /// Upstream's priorities by their number, as its derived `Serialize` names them
 /// (`commons/zenoh-protocol/src/core/mod.rs` @ `pub enum Priority {`).
 const PRIORITY_NAMES: [&str; 8] = [
@@ -100,13 +93,6 @@ impl LinkFields {
     /// reliability QoS gives a link that names neither.
     fn of(face: &FaceSnapshot, link: &LinkSnapshot) -> Self {
         let qos = face.is_qos;
-        let reliable = || {
-            if link.reliable.or_else(|| link.is_reliable()) == Some(true) {
-                RELIABLE
-            } else {
-                BEST_EFFORT
-            }
-        };
         if let Some(group) = &link.group {
             return Self {
                 zid: face.zid,
@@ -117,7 +103,7 @@ impl LinkFields {
                 is_streamed: false,
                 interfaces: Vec::new(),
                 auth_identifier: None,
-                priorities: qos.then_some(ALL_PRIORITIES),
+                priorities: wz_session_core::qos::reported_priorities(qos, None),
                 // A UDP group delivers best effort, which is what zenoh reads off its locator.
                 reliability: qos.then_some(BEST_EFFORT),
             };
@@ -131,8 +117,14 @@ impl LinkFields {
             is_streamed: link.is_streamed(),
             interfaces: link.interfaces.clone().unwrap_or_default(),
             auth_identifier: link.auth_identifier().map(str::to_owned),
-            priorities: qos.then(|| link.priorities.unwrap_or(ALL_PRIORITIES)),
-            reliability: qos.then(reliable),
+            priorities: link.reported_priorities(qos),
+            reliability: link.reported_reliable(qos).map(|reliable| {
+                if reliable {
+                    RELIABLE
+                } else {
+                    BEST_EFFORT
+                }
+            }),
         }
     }
 

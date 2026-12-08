@@ -138,6 +138,9 @@ default = [
     # One transport to a node, a second link to a node the session holds refused in its
     # handshake, as zenoh-c's session holds one (`deploy/wz-config.toml`, `link-admission`).
     "link-admission",
+    # Each link's auth identifier and priorities, which zenoh-c's link doors answer
+    # (`deploy/wz-config.toml`, `link-accessors`).
+    "link-accessors",
     # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
     # its own (`deploy/wz-config.toml`, `concurrent-reads`).
     "concurrent-reads",
@@ -320,6 +323,14 @@ accept-pending-close = [
 # tokio engine reads neither, so they forward to no engine.
 tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
 tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
+# Each link names what zenoh-c's link doors answer of it beyond its ends (`z_link_auth_identifier`,
+# `z_link_priorities`): the common name of the certificate a `tls/` or `quic/` link's peer
+# presented, which the cooperative engine reads only with it (`wz-capi-coop`'s
+# `peer-cert-names`), and the band its transport's handshake settled, both kept in the link's
+# value. On in zenoh-c's preset, as zenoh-c answers both. Off, the build reads no certificate for
+# it, the value keeps neither, and the two doors answer as for a link of neither. The tokio engine
+# names every secure link's peer whatever is named, so it forwards nothing to it.
+link-accessors = ["wz-capi-coop?/peer-cert-names"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
 # handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being

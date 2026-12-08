@@ -56,20 +56,22 @@
 //! - `mtu` is the negotiated batch budget, the same value the fragmenter sizes
 //!   against.
 //!
-//! ## What is honestly UNKNOWN, and says so
+//! ## What a transport and a switch decide
 //!
-//! One accessor reports absence rather than a plausible number, and upstream's
-//! own signature is what makes that expressible: `z_link_priorities` returns
-//! `bool`. wz binds a priority band to a link only under `transport-multilink` +
-//! `transport-qos`, and reads it back through no public accessor at all; with no
-//! band installed there is no range to report, and `false` is the measured answer.
+//! The priorities and the reliability are the transport's to state: on one that negotiated QoS,
+//! the band and the class its handshake settled, every priority and what the link's kind delivers
+//! where it settled none; on one that did not, neither, which `z_link_priorities` and
+//! `z_link_reliability` answer with `false` (`zenoh/src/api/info.rs` @
+//! `let priorities = if is_qos {`).
 //!
-//! `z_link_group` writes the group of a group member's link and an empty string for
-//! a unicast link, which has no group (open-debt item 913).
+//! `z_link_group` writes the group of a group member's link and the null string for a unicast
+//! link, which has none (open-debt item 913); `z_link_auth_identifier` the common name of the
+//! certificate a `tls/` or `quic/` link's peer presented and the null string for every other
+//! link, as zenoh-c writes an absent text.
 //!
-//! `z_link_auth_identifier` is empty for another reason: it
-//! is empty because wz's auth extension records no per-link identity string, not
-//! because the link lacks one.
+//! The name and the band are kept in a link's value only with `link-accessors`, on in zenoh-c's
+//! preset as zenoh-c answers both. Without it the build reads no certificate and keeps neither, and
+//! the two accessors answer as for a link that has none.
 
 use std::ffi::c_void;
 use std::sync::Arc;
@@ -288,6 +290,7 @@ fn whatami_c_from_wire(wire: u8) -> u8 {
 /// handed to, and a link whose accessors reached into a face would answer
 /// differently — or crash — once that face went down. A link value is a reading,
 /// and a reading does not change.
+#[derive(Clone)]
 struct LinkState {
     src: String,
     dst: String,
@@ -298,15 +301,35 @@ struct LinkState {
     is_streamed: bool,
     reliability: Option<z_reliability_t>,
     zid: [u8; 16],
+    /// The common name of the end certificate a `tls/` or `quic/` link's peer presented
+    /// ([`LinkSnapshot::auth_identifier`]).
+    #[cfg(feature = "link-accessors")]
+    auth_identifier: Option<String>,
+    /// The priorities the link serves, as upstream's link reports them
+    /// ([`LinkSnapshot::reported_priorities`]).
+    #[cfg(feature = "link-accessors")]
+    priorities: Option<(u8, u8)>,
 }
 
 impl LinkState {
-    fn from_snapshot(link: &LinkSnapshot, zid: [u8; 16]) -> Self {
+    /// The link `link` of the transport `face`, as zenoh's link reads one: what a transport that
+    /// negotiated QoS states of its priorities and its reliability is the transport's to say
+    /// (`zenoh/src/api/info.rs` @ `pub(crate) fn new(zid: ZenohId, link: &zenoh_link_commons::Link, is_qos: bool) -> Self {`).
+    fn from_snapshot(link: &LinkSnapshot, face: &FaceSnapshot) -> Self {
+        let zid = face.zid;
+        let reliability = link.reported_reliable(face.is_qos).map(|reliable| {
+            if reliable {
+                Z_RELIABILITY_RELIABLE
+            } else {
+                Z_RELIABILITY_BEST_EFFORT
+            }
+        });
         if let Some(group) = &link.group {
             // Open-debt item 913 — a group member's link, as zenoh builds one from its
             // multicast link: this node's locator to the member's, over the group, with the
-            // link's MTU, no interfaces, no priorities and no reliability
-            // (`io/zenoh-link-commons/src/lib.rs` @ `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
+            // link's MTU, no interfaces, no auth identifier, and the priorities and reliability its
+            // transport states (`io/zenoh-link-commons/src/lib.rs` @
+            // `pub fn new_multicast(link: &LinkMulticast) -> Self {`).
             return Self {
                 src: link.src.clone(),
                 dst: link.dst.clone(),
@@ -314,8 +337,12 @@ impl LinkState {
                 interfaces: Vec::new(),
                 mtu: ZENOH_UDP_MTU,
                 is_streamed: false,
-                reliability: None,
+                reliability,
                 zid,
+                #[cfg(feature = "link-accessors")]
+                auth_identifier: None,
+                #[cfg(feature = "link-accessors")]
+                priorities: link.reported_priorities(face.is_qos),
             };
         }
         Self {
@@ -333,14 +360,12 @@ impl LinkState {
             // R2794 — read off the link's KIND. The rule protocol cannot answer
             // this: the datagram link is `quic` to a rule and still unstreamed.
             is_streamed: link.kind.map(|k| k.is_streamed()).unwrap_or(false),
-            reliability: link.kind.map(|k| {
-                if k.is_reliable() {
-                    Z_RELIABILITY_RELIABLE
-                } else {
-                    Z_RELIABILITY_BEST_EFFORT
-                }
-            }),
+            reliability,
             zid,
+            #[cfg(feature = "link-accessors")]
+            auth_identifier: link.auth_identifier().map(String::from),
+            #[cfg(feature = "link-accessors")]
+            priorities: link.reported_priorities(face.is_qos),
         }
     }
 }
@@ -380,6 +405,24 @@ unsafe fn write_string(str_out: *mut z_owned_string_t, text: &str) {
     }
     // SAFETY: the caller's contract.
     unsafe { *str_out = crate::string::owned_string_from(text.as_bytes()) };
+}
+
+/// Write `text` into `str_out`, or the null string where there is none, as zenoh-c writes an
+/// optional text of a link (`src/info.rs` @ `.unwrap_or(CStringOwned::gravestone()),`).
+///
+/// # Safety
+/// `str_out` must be null or valid and writable.
+#[inline]
+unsafe fn write_optional_string(str_out: *mut z_owned_string_t, text: Option<&str>) {
+    if str_out.is_null() {
+        return;
+    }
+    let value = match text {
+        Some(text) => crate::string::owned_string_from(text.as_bytes()),
+        None => crate::string::null_string(),
+    };
+    // SAFETY: the caller's contract.
+    unsafe { *str_out = value };
 }
 
 // ---------------------------------------------------------------------------
@@ -708,18 +751,8 @@ pub unsafe extern "C" fn z_link_clone(this_: *mut z_owned_link_t, link: *const z
         unsafe { *this_ = z_owned_link_t::null_value() };
         // SAFETY: the caller's contract, delegated.
         if let Some(state) = unsafe { link_state(link) } {
-            let copy = LinkState {
-                src: state.src.clone(),
-                dst: state.dst.clone(),
-                group: state.group.clone(),
-                interfaces: state.interfaces.clone(),
-                mtu: state.mtu,
-                is_streamed: state.is_streamed,
-                reliability: state.reliability,
-                zid: state.zid,
-            };
             // SAFETY: the caller's contract.
-            unsafe { *this_ = owned_link(copy) };
+            unsafe { *this_ = owned_link(state.clone()) };
         }
     });
 }
@@ -804,8 +837,8 @@ pub unsafe extern "C" fn z_link_dst(link: *const z_loaned_link_t, str_out: *mut 
 }
 
 /// Write this link's multicast GROUP (zenoh-c `z_link_group`): the group locator of a group
-/// member's link (open-debt item 913), and the empty string for a unicast link, which has
-/// none.
+/// member's link (open-debt item 913), and the null string for a unicast link, which has none,
+/// as zenoh-c writes it (`src/info.rs` @ `link.group()`).
 ///
 /// # Safety
 /// `link` must be null or live; `str_out` must be null or writable.
@@ -816,18 +849,19 @@ pub unsafe extern "C" fn z_link_group(
 ) {
     guard_val((), || {
         // SAFETY: the caller's contract, delegated.
-        let text = unsafe { link_state(link) }
-            .and_then(|s| s.group.as_deref())
-            .unwrap_or("");
+        let group = unsafe { link_state(link) }.and_then(|s| s.group.as_deref());
         // SAFETY: the caller's contract.
-        unsafe { write_string(str_out, text) };
+        unsafe { write_optional_string(str_out, group) };
     });
 }
 
-/// Write this link's AUTH IDENTIFIER (zenoh-c `z_link_auth_identifier`).
-///
-/// Always empty: wz's auth extension authenticates the handshake but records no
-/// per-link identity string to report back.
+/// Write this link's AUTH IDENTIFIER (zenoh-c `z_link_auth_identifier`): with `link-accessors`,
+/// the common name of the end certificate a `tls/` or `quic/` link's peer presented, as zenoh
+/// names it (`zenoh/src/api/info.rs` @
+/// `LinkAuthId::Tls(Some(s)) | LinkAuthId::Quic(Some(s)) => Some(s.clone()),`). The null string,
+/// as zenoh-c writes a link of none (`src/info.rs` @ `link.auth_identifier()`), for every other
+/// link, for a peer that presented none or a certificate whose subject names none, and for every
+/// link of a build without the switch, which keeps no name.
 ///
 /// # Safety
 /// `link` must be null or live; `str_out` must be null or writable.
@@ -837,9 +871,16 @@ pub unsafe extern "C" fn z_link_auth_identifier(
     str_out: *mut z_owned_string_t,
 ) {
     guard_val((), || {
-        let _ = link;
+        #[cfg(feature = "link-accessors")]
+        // SAFETY: the caller's contract, delegated.
+        let name = unsafe { link_state(link) }.and_then(|s| s.auth_identifier.as_deref());
+        #[cfg(not(feature = "link-accessors"))]
+        let name = {
+            let _ = link;
+            None
+        };
         // SAFETY: the caller's contract.
-        unsafe { write_string(str_out, "") };
+        unsafe { write_optional_string(str_out, name) };
     });
 }
 
@@ -891,7 +932,11 @@ pub unsafe extern "C" fn z_link_mtu(link: *const z_loaned_link_t) -> u16 {
     })
 }
 
-/// This link's reliability, when it has one (zenoh-c `z_link_reliability`).
+/// This link's reliability (zenoh-c `z_link_reliability`), as zenoh-c answers it (`src/info.rs` @
+/// `if let Some(reliability) = link.reliability() {`): on a transport that negotiated QoS, the
+/// class its handshake settled, else what the link's kind delivers, written with `true`; `false`,
+/// nothing written, on a transport that negotiated none (`zenoh/src/api/info.rs` @
+/// `let reliability = if is_qos {`).
 ///
 /// # Safety
 /// `link` must be null or live; `reliability_out` must be null or writable.
@@ -916,11 +961,12 @@ pub unsafe extern "C" fn z_link_reliability(
     })
 }
 
-/// This link's priority band, when one is bound (zenoh-c `z_link_priorities`).
-///
-/// Reports absence: wz binds a band only under multilink + QoS and reads it back
-/// through no public accessor, so there is no range to report. See this module's
-/// header for why that is written as `false` rather than as `0..7`.
+/// This link's priority range (zenoh-c `z_link_priorities`). With `link-accessors`, as zenoh-c
+/// answers it (`src/info.rs` @ `if let Some((min, max)) = link.priorities() {`): on a transport
+/// that negotiated QoS, the band its handshake settled, or every priority from `Control` (0) to
+/// `Background` (7) where it settled none, written to `min_out` and `max_out` with `true`;
+/// `false`, nothing written, on a transport that negotiated none. Without the switch, and for a
+/// null link or a null out, `false` and nothing written.
 ///
 /// # Safety
 /// `link` must be null or live; both outputs must be null or writable.
@@ -931,6 +977,19 @@ pub unsafe extern "C" fn z_link_priorities(
     max_out: *mut u8,
 ) -> bool {
     guard_val(false, || {
+        #[cfg(feature = "link-accessors")]
+        if !min_out.is_null() && !max_out.is_null() {
+            // SAFETY: the caller's contract, delegated.
+            if let Some((min, max)) = unsafe { link_state(link) }.and_then(|s| s.priorities) {
+                // SAFETY: the caller's contract.
+                unsafe {
+                    *min_out = min;
+                    *max_out = max;
+                }
+                return true;
+            }
+        }
+        #[cfg(not(feature = "link-accessors"))]
         let _ = (link, min_out, max_out);
         false
     })
@@ -1931,8 +1990,7 @@ fn deliver_link_event(
     for link in &snapshot.links {
         let state = LinkEventState {
             loaned: z_loaned_link_t::from_handle(Box::into_raw(Box::new(LinkState::from_snapshot(
-                link,
-                snapshot.zid,
+                link, snapshot,
             ))) as Handle),
             kind: kind_of(kind),
         };
@@ -2555,8 +2613,7 @@ pub unsafe extern "C" fn z_info_links(
                             continue;
                         }
                         for link in &snapshot.links {
-                            let mut owned =
-                                owned_link(LinkState::from_snapshot(link, snapshot.zid));
+                            let mut owned = owned_link(LinkState::from_snapshot(link, &snapshot));
                             // SAFETY: a live owned link this frame built.
                             unsafe {
                                 call((&mut owned as *mut z_owned_link_t).cast(), held.context)
@@ -2624,6 +2681,50 @@ const _: () = {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A unicast transport to the peer `zid`, QoS negotiated on it where `is_qos`, listing no link.
+    fn transport(zid: u8, is_qos: bool) -> FaceSnapshot {
+        FaceSnapshot {
+            zid: [zid; 16],
+            whatami: 1,
+            is_qos,
+            is_multicast: false,
+            is_shm: false,
+            links: Vec::new(),
+            closed_whole: false,
+        }
+    }
+
+    /// The text an owned string holds, `None` for the null string; the string is dropped.
+    fn text_of(mut out: z_owned_string_t) -> Option<String> {
+        let text = (!out.ptr.is_null()).then(|| {
+            // SAFETY: a live owned string of this crate holds `len` bytes at `ptr`.
+            let bytes = unsafe { std::slice::from_raw_parts(out.ptr.cast::<u8>(), out.len) };
+            String::from_utf8(bytes.to_vec()).expect("a text of UTF-8")
+        });
+        let mut moved = z_moved_string_t {
+            _this: std::mem::replace(&mut out, crate::string::null_string()),
+        };
+        // SAFETY: the string is this test's, dropped once.
+        unsafe { crate::string::z_string_drop(&mut moved) };
+        text
+    }
+
+    /// What the string accessor `read` writes of `link`.
+    fn read_text(
+        link: *const z_loaned_link_t,
+        read: unsafe extern "C" fn(*const z_loaned_link_t, *mut z_owned_string_t),
+    ) -> Option<String> {
+        let stale = crate::string::owned_string_from(b"stale");
+        // SAFETY: a bitwise copy the accessor writes over without reading, so the stale text,
+        // which shows that it wrote, is still `stale`'s alone to drop.
+        let mut out = unsafe { std::ptr::read(&stale) };
+        // SAFETY: the out is a local the accessor writes.
+        unsafe { read(link, &mut out) };
+        assert_ne!(out.ptr, stale.ptr, "the accessor writes its out");
+        assert_eq!(text_of(stale).as_deref(), Some("stale"));
+        text_of(out)
+    }
 
     /// A transport built through upstream's own constructor reads back through
     /// every accessor, INCLUDING the two booleans a session never sets.
@@ -2726,7 +2827,7 @@ mod tests {
             priorities: None,
             reliable: None,
         };
-        let owned = owned_link(LinkState::from_snapshot(&snapshot, [9u8; 16]));
+        let owned = owned_link(LinkState::from_snapshot(&snapshot, &transport(9, true)));
         assert!(unsafe { z_internal_link_check(&owned) });
 
         let mut clone = z_owned_link_t::null_value();
@@ -2748,10 +2849,18 @@ mod tests {
         let mut reliability = 0;
         assert!(unsafe { z_link_reliability(loaned, &mut reliability) });
         assert_eq!(reliability, Z_RELIABILITY_BEST_EFFORT);
-        // And the honest absence, which upstream's `bool` return is what makes
-        // expressible.
-        let (mut min, mut max) = (0u8, 0u8);
-        assert!(!unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+        // Its transport negotiated QoS and settled no band: every priority with the switch,
+        // which reads them, and none without it.
+        let (mut min, mut max) = (9u8, 9u8);
+        assert_eq!(
+            unsafe { z_link_priorities(loaned, &mut min, &mut max) },
+            cfg!(feature = "link-accessors")
+        );
+        if cfg!(feature = "link-accessors") {
+            assert_eq!((min, max), (0, 7));
+        } else {
+            assert_eq!((min, max), (9, 9), "nothing written");
+        }
 
         let mut moved = z_moved_link_t { _this: clone };
         unsafe { z_link_drop(&mut moved) };
@@ -2784,7 +2893,7 @@ mod tests {
             priorities: None,
             reliable: None,
         };
-        let state = LinkState::from_snapshot(&snapshot, [5u8; 16]);
+        let state = LinkState::from_snapshot(&snapshot, &transport(5, false));
         assert_eq!(state.group.as_deref(), Some("udp/224.0.0.224:7447"));
         assert_eq!(state.src, "udp/127.0.0.1:40000");
         assert_eq!(state.dst, "udp/127.0.0.1:40001");
@@ -2847,7 +2956,7 @@ mod tests {
                 priorities: None,
                 reliable: None,
             };
-            let owned = owned_link(LinkState::from_snapshot(&snapshot, [3u8; 16]));
+            let owned = owned_link(LinkState::from_snapshot(&snapshot, &transport(3, true)));
             let loaned = unsafe { z_link_loan(&owned) };
             assert_eq!(
                 unsafe { z_link_is_streamed(loaned) },
@@ -2860,6 +2969,173 @@ mod tests {
             let mut moved = z_moved_link_t { _this: owned };
             unsafe { z_link_drop(&mut moved) };
         }
+    }
+
+    /// A snapshot of a link of `kind` whose peer presented a certificate named `router.example`,
+    /// whose handshake settled the band `6-7`.
+    fn link_of(kind: wz_session_core::link::LinkKind) -> LinkSnapshot {
+        LinkSnapshot {
+            cause: wz_session_core::link::LinkCause::UNSTATED,
+            src: "tls/127.0.0.1:7447".to_owned(),
+            dst: "tls/127.0.0.1:35000".to_owned(),
+            kind: Some(kind),
+            interfaces: None,
+            mtu: 1024,
+            group: None,
+            cert_common_name: Some("router.example".to_owned()),
+            priorities: Some((6, 7)),
+            reliable: None,
+        }
+    }
+
+    /// A unicast link writes the null string for its group, which it has none of, and for its auth
+    /// identifier where it has none, as zenoh-c writes both
+    /// (`src/info.rs` @ `.unwrap_or(CStringOwned::gravestone()),`), so `z_internal_string_check`
+    /// reads them absent; a member's link writes its group. Turned red by the empty string written
+    /// for an absent text, which checks as present.
+    #[test]
+    fn an_absent_group_or_auth_identifier_is_the_null_string() {
+        use wz_session_core::face::GroupLink;
+        use wz_session_core::link::LinkKind;
+        let tcp = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tcp),
+            &transport(2, false),
+        ));
+        let loaned = unsafe { z_link_loan(&tcp) };
+        assert_eq!(
+            read_text(loaned, z_link_group),
+            None,
+            "a unicast link's group"
+        );
+        assert_eq!(
+            read_text(loaned, z_link_auth_identifier),
+            None,
+            "a tcp link has no auth identifier, whatever name its subject holds"
+        );
+        assert_eq!(
+            read_text(loaned, z_link_src).as_deref(),
+            Some("tls/127.0.0.1:7447"),
+            "CONTROL: the reader reads a text that is there"
+        );
+        assert_eq!(read_text(core::ptr::null(), z_link_group), None);
+        let mut moved = z_moved_link_t { _this: tcp };
+        unsafe { z_link_drop(&mut moved) };
+
+        let mut member = link_of(LinkKind::Udp);
+        member.group = Some(GroupLink {
+            locator: "udp/224.0.0.224:7447".to_owned(),
+            endpoint: "udp/224.0.0.224:7447#iface=lo".to_owned(),
+        });
+        let member = owned_link(LinkState::from_snapshot(&member, &transport(2, false)));
+        assert_eq!(
+            read_text(unsafe { z_link_loan(&member) }, z_link_group).as_deref(),
+            Some("udp/224.0.0.224:7447")
+        );
+        let mut moved = z_moved_link_t { _this: member };
+        unsafe { z_link_drop(&mut moved) };
+    }
+
+    /// A link of a transport that negotiated no QoS states no reliability, as zenoh-c answers
+    /// (`zenoh/src/api/info.rs` @ `let reliability = if is_qos {`): `false`, nothing written,
+    /// whatever its kind delivers. The CONTROL: the same link of a transport of QoS states what its
+    /// kind delivers, and the class its handshake settled over it. Turned red by a reliability read
+    /// off the kind alone.
+    #[test]
+    fn a_link_of_a_transport_without_qos_states_no_reliability() {
+        use wz_session_core::link::LinkKind;
+        for (kind, want) in [
+            (LinkKind::Tcp, Z_RELIABILITY_RELIABLE),
+            (LinkKind::Udp, Z_RELIABILITY_BEST_EFFORT),
+        ] {
+            let mut link = link_of(kind);
+            for (is_qos, answer) in [(false, None), (true, Some(want))] {
+                let owned = owned_link(LinkState::from_snapshot(&link, &transport(6, is_qos)));
+                let mut reliability = 99;
+                let stated = unsafe { z_link_reliability(z_link_loan(&owned), &mut reliability) };
+                assert_eq!(
+                    stated.then_some(reliability),
+                    answer,
+                    "{kind:?}, QoS {is_qos}"
+                );
+                if !stated {
+                    assert_eq!(reliability, 99, "{kind:?}: nothing written");
+                }
+                let mut moved = z_moved_link_t { _this: owned };
+                unsafe { z_link_drop(&mut moved) };
+            }
+            link.reliable = Some(want == Z_RELIABILITY_BEST_EFFORT);
+            let owned = owned_link(LinkState::from_snapshot(&link, &transport(6, true)));
+            let mut reliability = 99;
+            assert!(unsafe { z_link_reliability(z_link_loan(&owned), &mut reliability) });
+            assert_ne!(
+                reliability, want,
+                "{kind:?}: the settled class over its kind's"
+            );
+            let mut moved = z_moved_link_t { _this: owned };
+            unsafe { z_link_drop(&mut moved) };
+        }
+    }
+
+    /// With `link-accessors` a `tls/` or `quic/` link names the common name of its peer's
+    /// certificate and a link of a transport of QoS the band its handshake settled, as zenoh-c
+    /// answers both (`src/info.rs` @ `link.auth_identifier()`, `link.priorities()`); a link of a
+    /// transport of no QoS states no band, and a clone keeps both. Turned red by a name or a band
+    /// not kept in the link's value, or a band stated without QoS.
+    #[cfg(feature = "link-accessors")]
+    #[test]
+    fn a_secure_link_names_its_peer_and_a_qos_link_its_band() {
+        use wz_session_core::link::LinkKind;
+        for kind in [LinkKind::Tls, LinkKind::Quic, LinkKind::QuicDatagram] {
+            let owned = owned_link(LinkState::from_snapshot(
+                &link_of(kind),
+                &transport(4, true),
+            ));
+            let mut clone = z_owned_link_t::null_value();
+            unsafe { z_link_clone(&mut clone, z_link_loan(&owned)) };
+            let mut moved = z_moved_link_t { _this: owned };
+            unsafe { z_link_drop(&mut moved) };
+            let loaned = unsafe { z_link_loan(&clone) };
+            assert_eq!(
+                read_text(loaned, z_link_auth_identifier).as_deref(),
+                Some("router.example"),
+                "{kind:?}"
+            );
+            let (mut min, mut max) = (9, 9);
+            assert!(unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+            assert_eq!((min, max), (6, 7), "{kind:?}");
+            assert!(!unsafe { z_link_priorities(loaned, core::ptr::null_mut(), &mut max) });
+            let mut moved = z_moved_link_t { _this: clone };
+            unsafe { z_link_drop(&mut moved) };
+        }
+        let owned = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tls),
+            &transport(4, false),
+        ));
+        let (mut min, mut max) = (9, 9);
+        assert!(!unsafe { z_link_priorities(z_link_loan(&owned), &mut min, &mut max) });
+        assert_eq!((min, max), (9, 9), "nothing written");
+        let mut moved = z_moved_link_t { _this: owned };
+        unsafe { z_link_drop(&mut moved) };
+    }
+
+    /// Without `link-accessors` no link names its peer or states a band, as the build keeps
+    /// neither: the null string and `false`, nothing written, for a `tls/` link of a transport of
+    /// QoS whose snapshot holds both. Turned red by an answer the switch does not carry.
+    #[cfg(not(feature = "link-accessors"))]
+    #[test]
+    fn a_build_without_the_link_accessors_names_no_peer_and_no_band() {
+        use wz_session_core::link::LinkKind;
+        let owned = owned_link(LinkState::from_snapshot(
+            &link_of(LinkKind::Tls),
+            &transport(4, true),
+        ));
+        let loaned = unsafe { z_link_loan(&owned) };
+        assert_eq!(read_text(loaned, z_link_auth_identifier), None);
+        let (mut min, mut max) = (9, 9);
+        assert!(!unsafe { z_link_priorities(loaned, &mut min, &mut max) });
+        assert_eq!((min, max), (9, 9), "nothing written");
+        let mut moved = z_moved_link_t { _this: owned };
+        unsafe { z_link_drop(&mut moved) };
     }
 
     /// A link event lends the link it is about, and freeing the event frees that
@@ -2881,7 +3157,8 @@ mod tests {
         };
         let state = LinkEventState {
             loaned: z_loaned_link_t::from_handle(Box::into_raw(Box::new(LinkState::from_snapshot(
-                &snapshot, [1u8; 16],
+                &snapshot,
+                &transport(1, false),
             ))) as Handle),
             kind: Z_SAMPLE_KIND_DELETE,
         };
