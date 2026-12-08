@@ -3633,11 +3633,19 @@ class Runner:
 
     def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
         """How many of the scenarios pass, fail, are not measured and are not carried by this host as
-        declared, on the library under test."""
+        declared, on the library under test, played in the order `by_need` gives."""
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
-        for sc in scenarios:
+        for sc in self.by_need(scenarios):
             tally[self.scenario(sc)] += 1
         return tally
+
+    def by_need(self, scenarios: list[Scenario | ScriptCase]) -> list[Scenario | ScriptCase]:
+        """The scenarios in the order they play: the longest their plays can take first (`need_s`),
+        the table's order among equals. A scenario starts only where the deadline leaves it that long,
+        and its plays take far less: played last, a long one is refused a time the short ones before
+        it did not use; played first, it is reserved while the run is young, so the run needs its
+        plays' own time and the shortest reservation after them."""
+        return sorted(scenarios, key=lambda sc: -self.need_s(sc, bool(self.uncontrolled(sc))))
 
 
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
@@ -3826,6 +3834,10 @@ def selftest() -> int:
         timely = Played(False, {"subject": ""}, until=time.time() + carried.bound_s + ROUTER_READY_S + 60.0)
         expect("one play that fits the deadline is played",
                timely.scenario(carried) == "PASS" and timely.played == ["subject"], timely.lines)
+        client, encoding, sub = by_id["tests/z_client_test"], by_id["tests/z_api_encoding_test"], by_id["c11/z_sub"]
+        order = Played(False, {"subject": ""}).by_need([sub, encoding, client, carried])
+        expect("a run plays the longest reservation first, and the table's order among equal ones",
+               order == [client, encoding, carried, sub], [sc.id for sc in order])
     expect("a run passes when each scenario passed or is not carried as declared, and not with one not measured",
            run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
            and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)

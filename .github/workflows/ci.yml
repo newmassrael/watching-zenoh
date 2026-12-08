@@ -2087,15 +2087,17 @@ jobs:
   # plays each scenario first with zenoh-pico in the library's place to tell a host that cannot carry
   # a scenario from a red of the library: that is a fact of the runner image, not of the commit, and
   # the Platform workflow reads it every night on the same scenarios, against the scenarios declared
-  # not carried (pico_upstream_programs.py HOST_CANNOT_CARRY), which the push then does not play. MEASURED on Platform run
-  # 46359901659 (2026-11-30, the last green one), x64, multi-threaded: the checkout 1.0 min, the
-  # package and its test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1,
-  # the scenarios on the library 13.1 and the control 30.0. The single-threaded arm's package job
-  # links again since the library without the C runtime defines a float's remainder, and took 8 to
-  # 10 minutes on the Platform runs of 2026-12-07 (47725216179 to 47740171324); its programs have no
-  # green run to read. Expected near 41 minutes; the two programs steps' own 28 and 8 keep
-  # the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here: those
-  # are `package-windows`' own steps, every night.
+  # not carried (pico_upstream_programs.py HOST_CANNOT_CARRY), which the push then does not play.
+  # MEASURED on push run 48145571133 (2026-12-08): the checkout 1.0 min, the two packages and their
+  # tests 6.6 and 4.5, the router's build 5.1, the multi-threaded scenarios' own time 27.0 (the 22
+  # its deadline refused read on the Platform run of that day, each as long on the library as on
+  # the control) and the single-threaded 2.5. A scenario starts only where the deadline leaves the
+  # longest its plays can take, 930 s for the client test and the scripts that run it, so the run
+  # plays the longest first (pico_upstream_programs.py `Runner.by_need`) and needs its scenarios'
+  # time and one short reservation: 30.4 min multi-threaded with the router restored (35.1 when it
+  # builds), 9 single-threaded, whose API tests reserve 430 s each. The programs steps' own 34 and
+  # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
+  # those are `package-windows`' own steps, every night.
   pico-dll-windows:
     name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
     if: (github.event_name != 'workflow_dispatch' || !inputs.night)
@@ -2163,28 +2165,29 @@ jobs:
           if-no-files-found: ${{ steps.package-st.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
-      # The router is built by the first of the two; the second finds it installed. Each runs on its
-      # package whatever the package's regression test found, so a red of that test hides no program's
-      # verdict; a package that was not built is the one prerequisite, which the action reports.
+      # The router is restored from an earlier run's build, or built by the first of the two; the
+      # second finds it installed. Each runs on its package whatever the package's regression test
+      # found, so a red of that test hides no program's verdict; a package that was not built is the
+      # one prerequisite, which the action reports.
       - name: zenoh-pico's programs on the multi-threaded DLL, without the control
         if: ${{ !cancelled() }}
-        timeout-minutes: 28
+        timeout-minutes: 34
         uses: ./.github/actions/pico-upstream-programs
         with:
           arch: x64
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
-          minutes: "28"
+          minutes: "34"
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
         if: ${{ !cancelled() }}
-        timeout-minutes: 8
+        timeout-minutes: 11
         uses: ./.github/actions/pico-upstream-programs
         with:
           arch: x64
           package: ${{ steps.package-st.outputs.directory }}
           control: "false"
-          minutes: "8"
+          minutes: "11"
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
