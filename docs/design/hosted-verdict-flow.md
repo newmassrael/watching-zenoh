@@ -127,15 +127,20 @@ due when all three hold:
 The rule reads the runs, not the event that made them, so a manual dispatch counts as a night as a
 scheduled one does. `nightly.yml` loses its schedule: with two starters a night could run twice
 in a day, and the rule is the one place that says when it runs. A day with no landing runs no
-night, which judges nothing new; a run of `ci.yml` that ended cancelled with no job does not
-start the dispatcher (its job's `if`), so the dispatcher takes a runner for under a minute about
-13 times a day (59 runs of `ci.yml` on `main` started in the 4.4 days above), not on each of the
-531 replaced ones.
+night, which judges nothing new; a run of `ci.yml` that ended cancelled does not start the
+dispatcher's job (its `if`), so it takes a runner for under a minute about 13 times a day (59
+runs of `ci.yml` on `main` started in the 4.4 days above), not on each of the 531 replaced ones.
+
+The dispatcher also has an hourly schedule, as the net, not the trigger: a landing whose `ci.yml`
+run ended while a night was in flight, or under a day after one, is asked about by no later event
+when no landing follows it. A schedule given one hour in thirty still starts that night within a
+day and a half; one that is not given costs nothing, and the next landing asks again.
 
 Two readers read the night by its event and would miss a dispatched one: `ci.yml`'s
-`nightly-verdict` job (`event=schedule`) and `soft_job_gate.py --hosted` (`MAIN_EVENTS`). For
-`nightly.yml`, whose every run is a whole night (its dispatch takes no input), both read every
-event.
+`nightly-verdict` job (`event=schedule`) and `soft_job_gate.py --hosted` (`MAIN_EVENTS`). Every
+run of `nightly.yml` is a whole night (its dispatch takes no input), so the job reads its runs by
+no event; the gate reads the dispatched runs of every workflow whose dispatch takes no input
+(`main_events`), and a dispatch that takes inputs, which may narrow its run, stays unread.
 
 **Cost against the pool.** The account has 20 concurrent hosted jobs, 28,800 job-minutes a day.
 The other repository held at least 15 of them at 07:41Z and 10, with 5 more runs queued, at 09:00Z;

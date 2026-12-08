@@ -4,8 +4,9 @@
 # Nightly -- the lanes judged once a day, on main.
 #
 # The lanes whose `cadence` is nightly in scripts/lib/lanes.toml run here, in ci.yml's own
-# scheduled run (every job a push does not start, ci.yml's PUSH TIER) or in mutation.yml. Its
-# schedule and a manual dispatch start this workflow, a push or a pull request never does.
+# scheduled run (every job a push does not start, ci.yml's PUSH TIER) or in mutation.yml. A
+# dispatch starts this workflow, a push or a pull request never does: night-dispatch.yml's once
+# main has moved and the last night is a day old, or a manual one.
 # The push and pull-request run is ci.yml. They are two files because GitHub starts no run of a
 # workflow file larger than 500 KB (docs.github.com, Actions limits, "Workflow file size"), and
 # the push run then fails with no job and no verdict; scripts/lib/soft_job_gate.py (OVERSIZE)
@@ -76,10 +77,11 @@
 name: Nightly
 
 on:
-  # 00:13 UTC is the daily run postsubmit.py plans for the nightly lanes, off the hour that every
-  # schedule asks for.
-  schedule:
-    - cron: "13 0 * * *"
+  # No schedule: GitHub gave this workflow's daily schedule one run of five in 4.4 days
+  # (2026-12-04 to 2026-12-08), so nightly reds went unjudged for days. night-dispatch.yml starts
+  # the night when main has moved (docs/design/hosted-verdict-flow.md, 2.4). The dispatch takes
+  # no input: every run is a whole night, which ci.yml's `nightly-verdict` job and
+  # soft_job_gate.py read as such.
   workflow_dispatch:
 
 # Latest-only and never cancelling a run in flight, the policy ci.yml records (owner decision,

@@ -7245,15 +7245,16 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
-          # job; platform.yml's jobs are one lane, Platform.
-          for pair in "ci.yml:unnamed" "nightly.yml:unnamed" "platform.yml:Platform"; do
-            wf="${pair%%:*}"
-            fallback="${pair#*:}"
+          # job; platform.yml's jobs are one lane, Platform. A night of ci.yml and of platform.yml
+          # is a scheduled run (their dispatches run more, or less); every run of nightly.yml is a
+          # night, and it is dispatched (night-dispatch.yml), so its runs are read by no event.
+          for spec in "ci.yml:unnamed:event=schedule&" "nightly.yml:unnamed:" "platform.yml:Platform:event=schedule&"; do
+            IFS=: read -r wf fallback event <<<"$spec"
             # ci.yml's record run is scheduled too, and is no night: it is told apart by its name.
-            newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=schedule&branch=main&status=completed&per_page=20" \
+            newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?${event}branch=main&status=completed&per_page=20" \
               --jq '[.workflow_runs[] | select(.display_title != "CI record run of main")][0] | select(. != null) | "\(.id) \(.head_sha)"')"
             if [ -z "$newest" ]; then
-              echo "nightly-verdict: no scheduled run of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "nightly-verdict: no night of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
               continue
             fi
             read -r id sha <<<"$newest"
