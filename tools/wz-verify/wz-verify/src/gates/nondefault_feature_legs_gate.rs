@@ -1278,7 +1278,9 @@ mod tests {
             ])
         );
         let refused = tables(&TABLES.replace("Exemption(\"lane\"", "Other(\"lane\""));
-        assert!(refused.unwrap_err().contains("which is no Exemption(..)"));
+        assert!(refused
+            .unwrap_err()
+            .contains("which is no Exemption(kind, reason[, evidence])"));
         assert!(tables("GOVERNED = ()\n")
             .unwrap_err()
             .contains("EXEMPT is not assigned"));

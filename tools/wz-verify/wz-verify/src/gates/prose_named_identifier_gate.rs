@@ -1066,7 +1066,7 @@ fn fixture_absent(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// The sentence each red fixture is about.
-const FIXTURE_REASON: [(&str, &str); 11] = [
+const FIXTURE_REASON: [(&str, &str); 12] = [
     ("claim", "SELFTEST_ONLY_ALPHA"),
     ("cmake-comment-only", "CONFIG_WZ_SELFTEST_ONLY_ROWS"),
     ("empty", "no code span in any tooling prose"),
@@ -1076,6 +1076,7 @@ const FIXTURE_REASON: [(&str, &str); 11] = [
     ("upstream-empty", "no upstream-family name"),
     ("upstream-pin-outlived", "Z_SELFTEST_GHOST"),
     ("upstream-unpinned", "Z_SELFTEST_MISSING"),
+    ("verifier-use-only", "SELFTEST_ONLY_PORTED"),
     (
         "foreign-owner-absent",
         "occurs nowhere in this tree outside prose",
@@ -1245,7 +1246,7 @@ mod tests {
     fn prose_named_identifier_gate_every_fixture_holds() {
         let report = selftest();
         assert_eq!(report.code, 0, "{}\n{}", report.stdout, report.stderr);
-        assert_eq!(report.stdout.lines().count(), 17);
+        assert_eq!(report.stdout.lines().count(), 19);
         assert!(report.stdout.lines().all(|l| l.ends_with(" ok")));
         assert!(report
             .stdout

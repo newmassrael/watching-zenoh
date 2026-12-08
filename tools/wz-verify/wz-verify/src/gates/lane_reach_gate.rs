@@ -464,8 +464,11 @@ mod tests {
         assert_eq!(
             skip_tokens("nothing here\n"),
             Err(
-                "layer_e_ap_demo_round_trip was not found in run-ci.sh, so the token list Layer \
-                 E sweeps with cannot be read"
+                "the token list Layer E sweeps with cannot be read: expected exactly ONE `cargo \
+                 test -p wz-integration-tests -- --ignored` invocation carrying `--skip` tokens \
+                 in scripts/run-ci.sh, found 0. Zero means the lane was renamed or restructured \
+                 and this gate grades a sweep that no longer exists -- repoint it, do not delete \
+                 it. Several means the scope is split and picking one would be a guess."
                     .to_string()
             )
         );

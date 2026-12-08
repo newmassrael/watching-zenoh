@@ -973,7 +973,7 @@ mod tests {
             .map(|(name, _, got, want)| format!("{name}: got {got} want {want}"))
             .collect();
         assert_eq!(failed, Vec::<String>::new());
-        assert_eq!(expectations().len(), 34);
+        assert_eq!(expectations().len(), 38);
     }
 
     #[test]
