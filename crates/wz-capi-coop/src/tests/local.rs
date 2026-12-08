@@ -292,7 +292,11 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 /// A write filter and a matching listener that count the session's own subscribers match
 /// once one is declared and no more once it is retracted, with no peer subscribing at all; the
 /// ones that do not count them match nothing, and a plain put that a subscriber of the session
-/// wants gives way to the general publish.
+/// wants gives way to the general publish, as its filter's word says with nothing taken. A
+/// subscriber that admits only a peer's put matches the listener on the key and leaves the
+/// entity's filter shut. Turned red by a word that does not keep the session's own subscribers'
+/// want (`Core::wanted_here`), and by a listener on a key that reads the session's own by the
+/// origin they admit (`SessionTables::local_matches`).
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -365,10 +369,16 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
         engine.write_filter_active(blind_filter),
         "CONTROL: a filter that does not count it still suppresses"
     );
+    let takes = engine.takes.core.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         engine.put_plain_filtered(counting_filter, b"v", &params),
         FilteredPut::NotPlain,
         "a put the session's own subscriber wants is the general publish's"
+    );
+    assert_eq!(
+        engine.takes.core.load(std::sync::atomic::Ordering::SeqCst),
+        takes,
+        "its filter's word answers it, nothing taken"
     );
 
     engine.undeclare_entity(id);
@@ -376,10 +386,27 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     assert!(engine.write_filter_active(counting_filter));
     assert!(heard(&blind).is_empty());
 
-    // A subscriber that admits only a peer's put is no match for one of the session's own.
+    // A subscriber that admits only a peer's put hears none of the session's own, so the
+    // entity's filter, which reads what its put would reach, stays shut, as zenoh-pico's counts
+    // a local subscriber only where its origin admits the session
+    // (`vendor/zenoh-pico/src/net/filtering.c` @ `if (_z_locality_allows_local(sub->_allowed_origin) &&`).
+    // A listener on the key reads the session's own subscribers whatever their origin, as
+    // zenoh's matching status does (`zenoh/src/api/session.rs` @ `fn matching_status_local(`),
+    // so it matches again.
     let (_, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
-    assert_eq!(heard(&counting), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
+    assert_eq!(
+        heard(&counting),
+        [true, false, true],
+        "a listener on the key counts the session's own subscriber of any origin"
+    );
+    assert!(
+        heard(&blind).is_empty(),
+        "one that does not count the session's own hears nothing"
+    );
+    assert!(
+        engine.write_filter_active(counting_filter),
+        "the entity's filter counts only a subscriber its put reaches"
+    );
 }
 
 /// A write filter whose entity sends to its own session alone is opened by no peer's subscriber,

@@ -120,8 +120,8 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
 /// of the router's yet: the filter is declared after C's subscriber, and the write is made before
 /// the session serves its own entry, which asks the router. That the filter still reads nothing
 /// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
-/// in the router role (`CoopEngine::holds_back_in` without the router's early answer: C hears
-/// nothing), as the router routes each write by its own tables.
+/// in the router role (`Core::publish_verdicts` without the router's case: C hears nothing), as
+/// the router routes each write by its own tables.
 #[test]
 fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
     each_seed(|seed| {
