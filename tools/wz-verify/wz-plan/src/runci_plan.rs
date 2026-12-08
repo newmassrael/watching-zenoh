@@ -845,7 +845,7 @@ pub enum PlanError {
 /// `build_checkout`, as [`read_parts`] takes it).
 /// The lane tables a plan reads: `LANE_COMMANDS` with the census, `LANE_PACKAGES`,
 /// `LANE_TOOLS` and `PARTED_LANES`, or a selftest's.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaneTables {
     pub commands: Table,
     pub packages: Table,
