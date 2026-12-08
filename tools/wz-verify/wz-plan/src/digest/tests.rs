@@ -1369,9 +1369,11 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
 
 /// The acceptance case of a change to test code alone, on this repository's own history: two
 /// commits changed only `#[cfg(test)]` code in nine sources of five crates. Their change undone
-/// on this checkout's commit selects no opaque unit, and each unit it selects moves only through
-/// those sources; a unit of static gates does not move. It reads every lane of the tree twice,
-/// so it runs by name: `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
+/// on the later of them selects no opaque unit, and each unit it selects moves only through
+/// those sources; a unit of static gates does not move. The case is read on that commit rather
+/// than on this checkout's, where a later edit of one of the sources would leave the change
+/// nothing to undo. It reads every lane of the tree twice, so it runs by name:
+/// `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
 #[test]
 #[ignore = "reads every lane of this repository twice"]
 fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
@@ -1402,12 +1404,18 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
     };
     let (done, undone) = ("f9506de29b", "73421b56fe^");
+    let subject = "digest_a_test_only_change_of_this_repository";
     let Some(base) = git(
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{done}^{{commit}}"),
+        ],
         None,
         None,
     ) else {
-        eprintln!("this checkout has no commit: the case is not read here");
+        eprintln!("this checkout does not hold {done}: the case is not read here");
         return;
     };
     let Some(patch) = raw(
@@ -1437,7 +1445,13 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             )
         });
     let _ = std::fs::remove_file(&index);
-    let head = head.expect("the change undone on this checkout's commit");
+    let head = head.unwrap_or_else(|| {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!("the change {done}..{undone} could not be undone on {base}"),
+        )
+    });
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),
         ("cargo", "cargo 1.0.0"),
@@ -1487,7 +1501,6 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         }
         (selected, units.len(), wrong)
     });
-    let subject = "digest_a_test_only_change_of_this_repository";
     let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
         wz_corpus::hold::failed(
             "wz-plan",
