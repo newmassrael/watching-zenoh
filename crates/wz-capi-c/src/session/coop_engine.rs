@@ -1480,19 +1480,14 @@ mod tests {
         );
     }
 
-    /// A port of the loopback nobody listens on: bound, read and let go.
-    fn refused_port() -> u16 {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
-        listener.local_addr().expect("its address").port()
-    }
-
     /// A client of zenoh's default document (`z_config_default`, its batch zenoh's own) whose one
     /// endpoint refuses its dial is a session that could not be established: the engine dialled
     /// it and reached nothing. Turned red by a build whose links hold less than the document's
     /// batch (the open is refused before it dials), and by an open that answers without a link.
     #[test]
     fn a_client_of_the_default_document_whose_endpoint_refuses_it_opens_nothing() {
-        let endpoint = CString::new(format!("[\"tcp/127.0.0.1:{}\"]", refused_port())).unwrap();
+        let dead = wz_host_test_support::refusing_port();
+        let endpoint = CString::new(format!("[\"tcp/{}\"]", dead.addr())).unwrap();
         let (mode, client) = (
             CString::new("mode").unwrap(),
             CString::new("\"client\"").unwrap(),
@@ -5313,13 +5308,11 @@ mod tests {
     #[cfg(not(feature = "queryable"))]
     #[test]
     fn a_build_without_the_queryable_refuses_an_enabled_admin_space() {
+        let dead = wz_host_test_support::refusing_port();
         let client = |stated: &[(&str, String)]| {
             let mut entries = stated.to_vec();
             entries.push(("mode", "\"client\"".to_owned()));
-            entries.push((
-                "connect/endpoints",
-                format!("[\"tcp/127.0.0.1:{}\"]", refused_port()),
-            ));
+            entries.push(("connect/endpoints", format!("[\"tcp/{}\"]", dead.addr())));
             // SAFETY: the session is a local handed on by move.
             unsafe {
                 let (code, mut session) = open_stating(&entries);
