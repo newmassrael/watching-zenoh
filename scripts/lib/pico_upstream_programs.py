@@ -5,8 +5,9 @@
 pico C ABI library.
 
     pico_upstream_programs.py --package ZIP --zenohd EXE [--sets SETS] [--only IDS] [--no-control]
+                              [--until EPOCH]
     pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
-                              [--only IDS] [--no-control]
+                              [--only IDS] [--no-control] [--until EPOCH]
     pico_upstream_programs.py --list
     pico_upstream_programs.py --selftest
 
@@ -98,7 +99,15 @@ runs on a hosted runner that holds nothing but this run.
 
 THE CONTROL runs first: each scenario is run with zenoh-pico in the place of the library too, and a
 scenario the control cannot pass is NOT-MEASURED (the host cannot carry it): never a pass, and never
-a red of the library. `--no-control` skips it, for a narrowed run by hand.
+a red of the library. What a host is known not to carry is declared (`HOST_CANNOT_CARRY`, each row
+with its reason): with the control, such a scenario whose control fails is NOT-CARRIED, and one whose
+control passes FAILs until its row is dropped. `--no-control` skips the control, for a narrowed run by
+hand and for a push, which then does not play a declared scenario (NOT-CARRIED) rather than read the
+host's failure as the library's.
+
+THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
+could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
+and every scenario still has its line and the run its tally.
 
 ## What a run provides itself
 
@@ -125,8 +134,8 @@ script case passes when every check its script makes holds, and nothing else is 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
 when that is set, with the tail of each process's output under a line that is not PASS. Exit 0 every
-scenario passed on the library, 1 one failed or was not measured, 2 a refusal (an input that is not
-what it claims, or a build that did not happen).
+scenario passed on the library or is NOT-CARRIED, 1 one failed or was not measured, 2 a refusal (an
+input that is not what it claims, or a build that did not happen).
 """
 
 from __future__ import annotations
@@ -134,6 +143,7 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
+import contextlib
 import io
 import json
 import os
@@ -150,6 +160,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import types
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -1355,6 +1366,28 @@ SCRIPTS_NOT_PLAYED = {
     "tests/raweth.py": "a program of the raw Ethernet link, which the library run here does not carry",
 }
 
+# The scenarios a host cannot carry: zenoh-pico itself, in the library's place, fails them there
+# (read on both widths by Platform run 47994178989's `pico-upstream-windows`, x64 and x86).
+# A run with the control plays each and reads its control: a failure is the expected NOT-CARRIED,
+# and a pass makes the scenario FAIL until its row is dropped, so a row outlives no fix of the host.
+# A run without it (ci.yml's push) does not play them, since its failure there would read as the
+# library's.
+_PERF_END = ("zenoh-pico's z_perf_rx never prints that its test ended: the sender's last packet does not "
+             "reach it within the bound on this host, with zenoh-pico on both sides")
+_MSVC_C_INIT = ("{path} initializes a file-scope pointer from another, which C does not take as a "
+                "constant and MSVC's cl refuses (C2099), whatever header it is compiled against")
+HOST_CANNOT_CARRY = {
+    ("windows", "tests/z_perf_tx"): _PERF_END,
+    ("windows", "tests/z_perf_rx"): _PERF_END,
+    ("windows", "tests/z_test_peer_multicast"): "zenoh-pico's four multicast peers end in a fail-fast abort "
+                                                "(0xC0000409) while they query each other on this host",
+    ("windows", "c11/z_get_attachment"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
+    ("windows", "c11/z_queryable_attachment"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
+    ("windows", "c11/z_queryable_channel"): _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_channel.c"),
+    ("windows", "scripts/attachment/query_and_queryable"):
+        _MSVC_C_INIT.format(path="examples/unix/c11/z_queryable_attachment.c"),
+}
+
 
 def script_population(pico: pathlib.Path) -> set[str]:
     """zenoh-pico's test scripts: every Python and shell file of `tests/`."""
@@ -2235,6 +2268,44 @@ def host_limit_findings(profile: str, text: str) -> list[str]:
             out.append(f"{profile} does not state CONFIG_WZ_LIMIT_{name} at {least} or more, the count "
                        "zenoh-pico's own tests hold a host session to")
     return out
+
+
+PROGRAMS_ACTION = "./.github/actions/pico-upstream-programs"
+WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def action_calls(text: str) -> list[tuple[str, str | None, str | None]]:
+    """Each step of a workflow (`text`) that calls `PROGRAMS_ACTION`: its name, its `timeout-minutes`
+    and the `minutes` it hands the action (None where it states none)."""
+    out = []
+    lines = text.splitlines()
+    for i, first in enumerate(lines):
+        if re.match(r"[ \t]*- ", first) is None:
+            continue
+        # A list item runs to the first line that is not indented past its dash.
+        indent = len(first) - len(first.lstrip())
+        body = [first.strip()[2:]]
+        for line in lines[i + 1:]:
+            if line.strip() and len(line) - len(line.lstrip()) <= indent:
+                break
+            body.append(line)
+        step = "\n".join(body)
+        if re.search(rf"(?m)^[ \t]*uses: {re.escape(PROGRAMS_ACTION)}[ \t]*$", step) is None:
+            continue
+        name = re.search(r"(?m)^[ \t]*name: (.*)$", step)
+        timeout = re.search(r"(?m)^[ \t]*timeout-minutes: (\d+)[ \t]*$", step)
+        minutes = re.search(r'(?m)^[ \t]*minutes: "?(\d+)"?[ \t]*$', step)
+        out.append((name[1] if name else "(a step with no name)", timeout[1] if timeout else None,
+                    minutes[1] if minutes else None))
+    return out
+
+
+def action_call_findings(text: str, rel: str) -> list[str]:
+    """Each call of `PROGRAMS_ACTION` in a workflow (`text`, at `rel`) whose `minutes` is not its
+    step's `timeout-minutes`: the run's deadline is counted from that number, and a composite action
+    cannot read the step's own."""
+    return [f"{rel}: {name} hands the action minutes {minutes} and its step's timeout-minutes is {timeout}"
+            for name, timeout, minutes in action_calls(text) if timeout is None or minutes != timeout]
 
 
 def push_program_profiles(text: str) -> list[str]:
@@ -3295,8 +3366,13 @@ class Built:
 
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
-                 control: bool, network: Network | None = None, group_batch: int | None = None):
+                 control: bool, network: Network | None = None, group_batch: int | None = None,
+                 until: float | None = None):
         self.host = host
+        # The wall clock (seconds since the epoch) past which no play may run: a scenario whose plays
+        # could outlast it is not started, so a caller's own time limit never cuts a play and every
+        # scenario still gets its line.
+        self.until = until
         # The batch the library's group states (`library_group_batch`), which the control is built
         # at too; a script case's router whose group takes it is started at it.
         self.group_batch = group_batch
@@ -3409,17 +3485,42 @@ class Runner:
             self.line(sc, subject, "NOT-MEASURED: it needs the tls/ link, which the library's header does not state "
                                    "(ZEXT_FEATURE_LINK_TLS is not 1)")
             return "NOT-MEASURED"
+        uncarried = HOST_CANNOT_CARRY.get((self.host.name, sc.id))
+        if uncarried is not None and not self.control:
+            self.line(sc, subject, f"NOT-CARRIED: this host cannot carry it, as the control reads every night "
+                                   f"({uncarried}); not played without the control")
+            return "NOT-CARRIED"
         uncontrolled = self.uncontrolled(sc)
+        need, left = self.need_s(sc, bool(uncontrolled)), self.left_s()
+        if left is not None and left < need:
+            self.line(sc, subject, f"NOT-MEASURED: the run's deadline leaves {max(left, 0.0):.0f} s, less than the "
+                                   f"{need:.0f} s its plays can take")
+            return "NOT-MEASURED"
+        stale = ""
         if self.control and uncontrolled:
             self.line(sc, reference, f"NOT-MEASURED: {uncontrolled}")
         elif self.control:
             why, _, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
+            if why and uncarried is not None:
+                self.line(sc, subject, f"NOT-CARRIED: the control did not pass, as this host is declared not to "
+                                       f"carry it ({uncarried})")
+                print(shown, flush=True)
+                return "NOT-CARRIED"
             if why:
-                self.line(sc, subject, f"NOT-MEASURED: the control did not pass, so the host cannot carry it ({why})")
+                self.line(sc, subject, f"NOT-MEASURED: the control did not pass, so the host cannot carry it ({why}); "
+                                       "HOST_CANNOT_CARRY does not declare it")
                 print(shown, flush=True)
                 return "NOT-MEASURED"
+            if uncarried is not None:
+                stale = (f"HOST_CANNOT_CARRY declares that this host cannot carry it ({uncarried}), and the control "
+                         "passed, so the declaration is to be dropped")
         why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, "subject")
+        if stale:
+            self.line(sc, subject, f"FAIL: {stale}" + (f"; the library: {why}" if why else ""))
+            if why:
+                print(shown, flush=True)
+            return "FAIL"
         if not why:
             self.line(sc, subject, "PASS")
             return "PASS"
@@ -3427,6 +3528,17 @@ class Runner:
         self.line(sc, subject, f"{verdict}: {why}")
         print(shown, flush=True)
         return verdict
+
+    def need_s(self, sc: Scenario | ScriptCase, uncontrolled: bool) -> float:
+        """The longest the plays of a scenario can take on this run: each play its bound, the router's
+        start and, in a sandbox, the sandbox's grace, once for the library and once more for the
+        control where the run plays it."""
+        one = sc.bound_s + ROUTER_READY_S + (SANDBOX_GRACE_S if self.network.mode == "sandbox" else 0.0)
+        return one * (2 if self.control and not uncontrolled else 1)
+
+    def left_s(self) -> float | None:
+        """The seconds the run's deadline leaves (None: the run has none)."""
+        return None if self.until is None else self.until - time.time()
 
     def uncontrolled(self, sc: Scenario | ScriptCase) -> str:
         """Why the control does not play a scenario that needs the tls/ link (empty when it does): zenoh-pico
@@ -3441,8 +3553,9 @@ class Runner:
                 "is judged without a control")
 
     def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
-        """How many of the scenarios pass, fail and are not measured on the library under test."""
-        tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0}
+        """How many of the scenarios pass, fail, are not measured and are not carried by this host as
+        declared, on the library under test."""
+        tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
         for sc in scenarios:
             tally[self.scenario(sc)] += 1
         return tally
@@ -3496,12 +3609,19 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
                for _, proc in order_of(sc)):
             subject.crypto = vendored_crypto(host, scratch)
         runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network,
-                        library_group_batch(wz_config.load_decl(), values))
+                        library_group_batch(wz_config.load_decl(), values), args.until)
         tally = runner.tally(scenarios)
         say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
             f"pass on {subject.label}; {tally['FAIL']} fail, "
-            f"{tally['NOT-MEASURED']} not measured" + ("" if not args.no_control else " (no control was run)"))
-        return 0 if tally["PASS"] == len(scenarios) else 1
+            f"{tally['NOT-MEASURED']} not measured, {tally['NOT-CARRIED']} not carried by this host as declared"
+            + ("" if not args.no_control else " (no control was run)"))
+        return 0 if run_passed(tally, len(scenarios)) else 1
+
+
+def run_passed(tally: dict[str, int], scenarios: int) -> bool:
+    """Whether a run passed: every scenario passed on the library or is one the host is declared not to
+    carry (`HOST_CANNOT_CARRY`); a failure, and a scenario not measured for any other reason, are not."""
+    return tally["PASS"] + tally["NOT-CARRIED"] == scenarios
 
 
 def cmd_list() -> int:
@@ -3553,6 +3673,71 @@ def selftest() -> int:
                   pathlib.Path("zenohd"), pathlib.Path("."), True).libs
     expect("a runner holds the library under test and the reference by their two letters",
            sorted(arms) == sorted([LIBRARY, REFERENCE]) and LIBRARY != REFERENCE, sorted(arms))
+    for (host, sc_id), why in HOST_CANNOT_CARRY.items():
+        found = [sc for multi in BOTH_ARMS for sc in selected(host, None, None, multi) if sc.id == sc_id]
+        expect(f"{sc_id} is declared not carried by {host} of a scenario that host plays, with its control, "
+               "and says why", host in HOSTS and found != [] and not any(needs_tls(sc) for sc in found)
+               and len(why) > 40, (host, sc_id))
+
+    class Played(Runner):
+        """A runner on a Windows host whose plays give the verdicts `results` names by tag."""
+
+        def __init__(self, control: bool, results: dict[str, str], until: float | None = None):
+            super().__init__(types.SimpleNamespace(name="windows", width="x64"),
+                             Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
+                             pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
+            self.results, self.played, self.lines = results, [], []
+
+        def attempt(self, sc, letters, tag):
+            self.played.append(tag)
+            return self.results[tag], True, ""
+
+        def line(self, sc, lib, verdict):
+            self.lines.append(verdict)
+
+    by_id = {sc.id: sc for sc in selected("windows", None, None, True)}
+    carried, uncarried = by_id["tests/z_api_bytes_test"], by_id["tests/z_perf_tx"]
+    with contextlib.redirect_stdout(io.StringIO()):
+        alone = Played(False, {"subject": "the peer did not end"})
+        expect("a run without the control plays no scenario its host is declared not to carry",
+               alone.scenario(uncarried) == "NOT-CARRIED" and alone.played == [], alone.played)
+        ruled = Played(True, {"control": "the peer did not end", "subject": ""})
+        expect("a declared scenario whose control fails is not carried, and the library is not played",
+               ruled.scenario(uncarried) == "NOT-CARRIED" and ruled.played == ["control"], ruled.played)
+        stale = Played(True, {"control": "", "subject": ""})
+        expect("a declared scenario whose control passes fails, whatever the library does, so its row is dropped",
+               stale.scenario(uncarried) == "FAIL" and "HOST_CANNOT_CARRY" in stale.lines[-1], stale.lines)
+        unruled = Played(True, {"control": "it exited 1", "subject": ""})
+        expect("a control that fails a scenario no row declares leaves it not measured, and says it is undeclared",
+               unruled.scenario(carried) == "NOT-MEASURED" and "does not declare it" in unruled.lines[-1],
+               unruled.lines)
+        failed = Played(False, {"subject": "it exited 1"})
+        expect("without the control, an undeclared scenario the library fails is a FAIL",
+               failed.scenario(carried) == "FAIL" and failed.played == ["subject"])
+        late = Played(True, {"control": "", "subject": ""}, until=time.time() + carried.bound_s)
+        expect("a scenario whose two plays could outlast the run's deadline is not started, and is not measured",
+               late.scenario(carried) == "NOT-MEASURED" and late.played == [] and "deadline" in late.lines[-1],
+               late.lines)
+        timely = Played(False, {"subject": ""}, until=time.time() + carried.bound_s + ROUTER_READY_S + 60.0)
+        expect("one play that fits the deadline is played",
+               timely.scenario(carried) == "PASS" and timely.played == ["subject"], timely.lines)
+    expect("a run passes when each scenario passed or is not carried as declared, and not with one not measured",
+           run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 1}, 4)
+           and not run_passed({"PASS": 3, "FAIL": 0, "NOT-MEASURED": 1, "NOT-CARRIED": 0}, 4)
+           and not run_passed({"PASS": 3, "FAIL": 1, "NOT-MEASURED": 0, "NOT-CARRIED": 0}, 4))
+    calls = {wf.name: wf.read_text(encoding="utf-8") for wf in sorted(WORKFLOWS.glob("*.yml"))}
+    found = [f for rel, text in calls.items() for f in action_call_findings(text, rel)]
+    expect("every workflow step that runs zenoh-pico's programs hands the action its own timeout-minutes",
+           found == [] and sum(len(action_calls(text)) for text in calls.values()) >= 4, found)
+    step = (f"      - name: a\n        timeout-minutes: 9\n        uses: {PROGRAMS_ACTION}\n        with:\n"
+            "          arch: x64\n          minutes: \"9\"\n\n      - name: b\n        run: true\n")
+    expect("a call whose minutes are its step's passes, and one with other minutes, none or no timeout is named",
+           action_call_findings(step, "w") == [] and action_calls(step) == [("a", "9", "9")]
+           and len(action_call_findings(step.replace('minutes: "9"', 'minutes: "8"'), "w")) == 1
+           and len(action_call_findings(step.replace('          minutes: "9"\n', ""), "w")) == 1
+           and len(action_call_findings(step.replace("        timeout-minutes: 9\n", ""), "w")) == 1
+           and len(action_call_findings(step.replace("        timeout-minutes: 9\n", "") + "  next:\n"
+                                        "    timeout-minutes: 9\n", "w")) == 1)
     expect("the harness units exist",
            UNBUFFERED.is_file() and (MSVC_POSIX / "unistd.h").is_file() and (MSVC_POSIX / "getopt.h").is_file()
            and TASK_CALLS.is_file())
@@ -4144,6 +4329,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--sets")
     parser.add_argument("--only")
     parser.add_argument("--no-control", action="store_true")
+    parser.add_argument("--until", type=float)
     parser.add_argument("--mbedtls")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--selftest", action="store_true")

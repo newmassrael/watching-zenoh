@@ -1923,6 +1923,7 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
+          minutes: "300"
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -1970,3 +1971,4 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
+          minutes: "120"
