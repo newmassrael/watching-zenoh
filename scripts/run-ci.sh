@@ -3902,6 +3902,10 @@ layer_c0_test_discipline() {
     # makes and the name it reads the night by, which only a hosted run would show otherwise.
     _runci_leg night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --selftest
     _runci_leg night_dispatch --after night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --check
+    # A push run judges the commits since the push run before it that ran (hosted_ranges.py); a red
+    # unit's culprit search reads the runs and the digests, and asks the dispatcher above for the
+    # runs it bisects with. Its rules are pure functions of runs and jobs, offline here.
+    _runci_leg hosted_ranges.selftest -- python3 scripts/lib/hosted_ranges.py --selftest
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #

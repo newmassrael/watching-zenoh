@@ -7276,7 +7276,31 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     steps:
+      - name: Checkout the range reader and main's first parents
+        # Commits and the one script: the range is counted from the history, nothing is built.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            scripts/lib/hosted_ranges.py
+          sparse-checkout-cone-mode: false
+
+      - name: Name the commits this run judges
+        # A push run judges every commit since the push run before it that ran: the group replaces
+        # a waiting run, so a run answers for each landing it contains
+        # (docs/design/hosted-verdict-flow.md, 2.6).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" --range "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/range.txt"
+          cat "$RUNNER_TEMP/range.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/range.txt"
+
       - name: Name every red job of the newest finished night of each workflow
         env:
           GH_TOKEN: ${{ github.token }}
