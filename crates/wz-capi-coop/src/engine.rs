@@ -5333,12 +5333,19 @@ impl LinkLeg<'_> {
             match after_probe(answer) {
                 AfterProbe::WaitForRoom => return LegSent::of(outcome, LegFate::NoRoom),
                 AfterProbe::Next => {
-                    let fate = if answer == ProbeAnswer::Sent {
-                        LegFate::Took
-                    } else {
-                        LegFate::TookNothing
+                    let took = answer == ProbeAnswer::Sent;
+                    return LegSent {
+                        outcome,
+                        fate: if took {
+                            LegFate::Took
+                        } else {
+                            LegFate::TookNothing
+                        },
+                        // A probe that took the put wrote it from the same parts the send after
+                        // it would have, the head among them.
+                        #[cfg(test)]
+                        planned: took && parts.takes_head(key),
                     };
-                    return LegSent::of(outcome, fate);
                 }
                 AfterProbe::SendAsOwn => {}
             }

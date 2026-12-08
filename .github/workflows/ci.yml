@@ -7783,10 +7783,12 @@ jobs:
   # mutation.yml's Layer Cmut) and platform.yml, which each run once a night, are judged by runs nobody reading the push
   # runs would open. This job names every job of each workflow's newest finished night that
   # failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
-  # warning annotation, on every push run after it until a night is green again. It does
-  # not fail the push run: the red belongs to the commit the night judged, and its repair
-  # is a round of its own. It reads the Actions API alone: no checkout, no code of the
-  # repository, `actions: read` and nothing else.
+  # warning annotation, on every push run after it until a night is green again; a red job
+  # whose lane ran none of its legs (its run-ci annotation says `ran no leg of`) is named
+  # `nightly red, no leg ran: ...` as an error annotation, since that lane judged nothing. It
+  # does not fail the push run: the red belongs to the commit the night judged, and its repair
+  # is a round of its own. It reads the Actions API (`actions: read`, and `checks: read` for
+  # the jobs' annotations) and checks out the range reader alone.
   nightly-verdict:
     name: the newest nightly run's verdict
     # The sixth of the push's six runners (PUSH TIER), for the few seconds it reads the API.
@@ -7795,6 +7797,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
     steps:
       - name: Checkout the range reader and main's first parents
@@ -7842,18 +7845,34 @@ jobs:
             fi
             read -r id sha <<<"$newest"
             gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | "\(.id)\t\(.conclusion)\t\(.name)"' \
               > "$RUNNER_TEMP/nightly-red.txt"
             if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
               echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
               continue
             fi
-            while IFS= read -r job; do
+            while IFS=$'\t' read -r job_id conclusion job; do
               lane="$fallback"
               if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
                 lane="${BASH_REMATCH[1]}"
               fi
               line="nightly red: $lane, $wf run $id (${sha:0:10}): $job"
+              if [ "$conclusion" != failure ]; then
+                line="$line ($conclusion)"
+              fi
+              # A lane of a leg table that reached none of its legs says `ran no leg of` in its
+              # run-ci annotation (`_runci_table_legs` in scripts/run-ci.sh). That red judged
+              # nothing, so it is named apart from a red that ran its legs and found something.
+              if ! notes="$(gh api "repos/$REPO/check-runs/$job_id/annotations?per_page=100" --jq '.[].message')"; then
+                notes=""
+                line="$line (its annotations could not be read)"
+              fi
+              if [[ "$notes" == *"ran no leg of"* ]]; then
+                line="nightly red, no leg ran: ${line#nightly red: }"
+                echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+                echo "::error title=nightly lane ran no leg::$line"
+                continue
+              fi
               echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
               echo "::warning title=nightly red::$line"
             done < "$RUNNER_TEMP/nightly-red.txt"

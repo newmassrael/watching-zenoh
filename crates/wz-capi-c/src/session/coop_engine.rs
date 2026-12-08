@@ -9325,282 +9325,296 @@ mod tests {
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
     }
 
-    /// A certificate for the loopback address and its key, as files: what a `quic/` listener on
-    /// `127.0.0.1` presents, and what a dial of that address trusts and checks its name against.
+    /// The `quic/` links on the cooperative engine (`transport_quic`) and the link of QUIC
+    /// datagrams alone, in a module of their own so a leg names them by its path and runs a test
+    /// added here.
     #[cfg(feature = "transport_quic")]
-    fn loopback_identity() -> (tempfile::NamedTempFile, tempfile::NamedTempFile) {
-        let (cert, key) = wz_host_test_support::named_cert_key_pem(&["127.0.0.1"]);
-        (file_of(&cert), file_of(&key))
-    }
+    mod quic {
+        use super::*;
 
-    /// The open of a peer that listens on `endpoint` and presents the certificate in `cert` with
-    /// its key in `key`, and the code it answered.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    unsafe fn quic_listener(
-        endpoint: &str,
-        cert: &tempfile::NamedTempFile,
-        key: &tempfile::NamedTempFile,
-    ) -> (ZResult, z_owned_session_t) {
-        // SAFETY: the caller's.
-        unsafe {
-            open_stating(&[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", format!("[{endpoint:?}]")),
-                ("transport/link/tls/listen_certificate", path_value(cert)),
-                ("transport/link/tls/listen_private_key", path_value(key)),
-            ])
+        /// A certificate for the loopback address and its key, as files: what a `quic/` listener on
+        /// `127.0.0.1` presents, and what a dial of that address trusts and checks its name against.
+        #[cfg(feature = "transport_quic")]
+        fn loopback_identity() -> (tempfile::NamedTempFile, tempfile::NamedTempFile) {
+            let (cert, key) = wz_host_test_support::named_cert_key_pem(&["127.0.0.1"]);
+            (file_of(&cert), file_of(&key))
         }
-    }
 
-    /// The open of a client that dials `endpoint` and trusts the roots in `roots`, checking the
-    /// address it dials against the listener's certificate as zenoh-c's dial does when
-    /// `verify_name_on_connect` is left unstated.
-    #[cfg(feature = "transport_quic")]
-    unsafe fn quic_client(
-        endpoint: &str,
-        roots: &tempfile::NamedTempFile,
-    ) -> (ZResult, z_owned_session_t) {
-        // SAFETY: the caller's.
-        unsafe {
-            open_stating(&[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", format!("[{endpoint:?}]")),
-                ("transport/link/tls/root_ca_certificate", path_value(roots)),
-            ])
-        }
-    }
-
-    /// A peer that listens on `quic/127.0.0.1` with `metadata` after the port, and a client that
-    /// trusts its certificate and dials it there: a put of the client's reaches the peer's
-    /// subscriber whole, and one of the peer's the client's, each on a key of its own so neither
-    /// session hears its own.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    fn puts_cross_a_quic_link(metadata: &str) {
-        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
-        use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-
-        let (cert, key) = loopback_identity();
-        let endpoint = format!(
-            "quic/127.0.0.1:{}{metadata}",
-            wz_host_test_support::free_port()
-        );
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
-            assert_eq!(code, Z_OK, "the peer listens on {endpoint}");
-            let (code, mut client) = quic_client(&endpoint, &cert);
-            assert_eq!(code, Z_OK, "the client reaches the peer over {endpoint}");
-
-            let crossings = [
-                (&client, &peer, "wz/coop/quic/to-peer", 7),
-                (&peer, &client, "wz/coop/quic/to-client", 11),
-            ];
-            for (from, to, name, len) in crossings {
-                let heard: &'static Heard = Box::leak(Box::default());
-                let name = CString::new(name).unwrap();
-                let mut view: z_view_keyexpr_t = std::mem::zeroed();
-                assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
-                let ke = z_view_keyexpr_loan(&view);
-                let mut subscriber = subscribe(to, ke, heard);
-                assert!(
-                    send_until_heard(heard, || {
-                        let mut payload = payload_of(len);
-                        crate::put::z_put(
-                            z_session_loan(from),
-                            ke,
-                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                                .cast::<z_moved_bytes_t>(),
-                            std::ptr::null_mut(),
-                        )
-                    }),
-                    "the put on {name:?} crossed {endpoint}"
-                );
-                assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), len);
-                assert_eq!(
-                    crate::sub::z_undeclare_subscriber(
-                        (&mut subscriber as *mut z_owned_subscriber_t)
-                            .cast::<z_moved_subscriber_t>()
-                    ),
-                    Z_OK
-                );
+        /// The open of a peer that listens on `endpoint` and presents the certificate in `cert` with
+        /// its key in `key`, and the code it answered.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        unsafe fn quic_listener(
+            endpoint: &str,
+            cert: &tempfile::NamedTempFile,
+            key: &tempfile::NamedTempFile,
+        ) -> (ZResult, z_owned_session_t) {
+            // SAFETY: the caller's.
+            unsafe {
+                open_stating(&[
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", format!("[{endpoint:?}]")),
+                    ("transport/link/tls/listen_certificate", path_value(cert)),
+                    ("transport/link/tls/listen_private_key", path_value(key)),
+                ])
             }
-            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
-    }
 
-    /// A client that trusts the peer's certificate dials it over `quic/`, and a put crosses each
-    /// way whole: the QUIC connections under the config's material carry the session. Turned red
-    /// by links built without `with_quic` (the `quic/` endpoint is a scheme the stack does not
-    /// carry and neither open answers `Z_OK`), by a plan that reads no material for this engine
-    /// (`CARRIES.tls`), or by QUIC TLS made of other material than the config's.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    #[test]
-    fn a_client_that_trusts_the_peers_certificate_reaches_it_over_quic() {
-        puts_cross_a_quic_link("");
-    }
+        /// The open of a client that dials `endpoint` and trusts the roots in `roots`, checking the
+        /// address it dials against the listener's certificate as zenoh-c's dial does when
+        /// `verify_name_on_connect` is left unstated.
+        #[cfg(feature = "transport_quic")]
+        unsafe fn quic_client(
+            endpoint: &str,
+            roots: &tempfile::NamedTempFile,
+        ) -> (ZResult, z_owned_session_t) {
+            // SAFETY: the caller's.
+            unsafe {
+                open_stating(&[
+                    ("mode", "\"client\"".to_owned()),
+                    ("connect/endpoints", format!("[{endpoint:?}]")),
+                    ("transport/link/tls/root_ca_certificate", path_value(roots)),
+                ])
+            }
+        }
 
-    /// The same over the link of QUIC datagrams alone (`rel=0`): every frame of the session goes
-    /// on a datagram of its own and a put crosses each way whole. Turned red by a build that reads
-    /// `rel=0` as a link it does not carry (`wz-capi-coop`'s `quic-datagram` not forwarded), or
-    /// by a datagram link that drops what it carries.
-    #[cfg(all(feature = "peer", feature = "transport_quic_datagram"))]
-    #[test]
-    fn a_client_reaches_its_peer_over_a_link_of_quic_datagrams() {
-        puts_cross_a_quic_link("?rel=0");
-    }
+        /// A peer that listens on `quic/127.0.0.1` with `metadata` after the port, and a client that
+        /// trusts its certificate and dials it there: a put of the client's reaches the peer's
+        /// subscriber whole, and one of the peer's the client's, each on a key of its own so neither
+        /// session hears its own.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        fn puts_cross_a_quic_link(metadata: &str) {
+            use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
+            use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
+            use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-    /// Forty dials of a client over `quic/` to a peer on the loopback each open, and each sooner
-    /// than the 25 ms after which quinn's delayed acknowledgement (its default `max_ack_delay`)
-    /// brings the peer a datagram that wakes a read that missed its input: at most four of the
-    /// forty take that long, a margin for a loaded host. Turned red by a read that reads only the
-    /// links whose port a wait found ready (`LinkSupervisor::seen`): the peer's read then misses
-    /// the client's open that its listener's drive took off their shared socket, and the dial waits
-    /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
-    /// taken off the socket by the listener.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    #[test]
-    fn quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram() {
-        use crate::abi::z_moved_session_t;
-
-        const DIALS: usize = 40;
-        const LATE: std::time::Duration = std::time::Duration::from_millis(25);
-        let (cert, key) = loopback_identity();
-        let mut took = Vec::with_capacity(DIALS);
-        for _ in 0..DIALS {
-            let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
+            let (cert, key) = loopback_identity();
+            let endpoint = format!(
+                "quic/127.0.0.1:{}{metadata}",
+                wz_host_test_support::free_port()
+            );
             // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
             unsafe {
                 let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
                 assert_eq!(code, Z_OK, "the peer listens on {endpoint}");
-                let began = std::time::Instant::now();
                 let (code, mut client) = quic_client(&endpoint, &cert);
-                took.push(began.elapsed());
                 assert_eq!(code, Z_OK, "the client reaches the peer over {endpoint}");
+
+                let crossings = [
+                    (&client, &peer, "wz/coop/quic/to-peer", 7),
+                    (&peer, &client, "wz/coop/quic/to-client", 11),
+                ];
+                for (from, to, name, len) in crossings {
+                    let heard: &'static Heard = Box::leak(Box::default());
+                    let name = CString::new(name).unwrap();
+                    let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                    assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
+                    let ke = z_view_keyexpr_loan(&view);
+                    let mut subscriber = subscribe(to, ke, heard);
+                    assert!(
+                        send_until_heard(heard, || {
+                            let mut payload = payload_of(len);
+                            crate::put::z_put(
+                                z_session_loan(from),
+                                ke,
+                                (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                    .cast::<z_moved_bytes_t>(),
+                                std::ptr::null_mut(),
+                            )
+                        }),
+                        "the put on {name:?} crossed {endpoint}"
+                    );
+                    assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), len);
+                    assert_eq!(
+                        crate::sub::z_undeclare_subscriber(
+                            (&mut subscriber as *mut z_owned_subscriber_t)
+                                .cast::<z_moved_subscriber_t>()
+                        ),
+                        Z_OK
+                    );
+                }
                 z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
             }
         }
-        let late = took.iter().filter(|took| **took >= LATE).count();
-        assert!(
-            late <= 4,
-            "{late} of {DIALS} dials took {LATE:?} or more: {took:?}"
-        );
-    }
 
-    /// A client that trusts another certificate than the one the peer presents on `quic/` reaches
-    /// nothing, and the open answers zenoh-c's code for a session that could not be established.
-    /// The CONTROL: a client that trusts the peer's own certificate opens at the same endpoint.
-    /// Turned red by a QUIC dial that does not verify the chain against the roots it was given.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    #[test]
-    fn a_quic_client_that_trusts_another_certificate_does_not_open() {
-        use crate::abi::z_moved_session_t;
-
-        let (cert, key) = loopback_identity();
-        let (stranger, _) = loopback_identity();
-        let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
-            assert_eq!(code, Z_OK, "the peer listens on quic/");
-
-            let (code, refused) = quic_client(&endpoint, &stranger);
-            assert_eq!(
-                code, Z_ENETWORK,
-                "a dial that does not trust the chain opens nothing"
-            );
-            assert!(!crate::session::z_internal_session_check(&refused));
-
-            let (code, mut trusting) = quic_client(&endpoint, &cert);
-            assert_eq!(code, Z_OK, "CONTROL: a dial that trusts the chain opens");
-            z_session_drop((&mut trusting as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        /// A client that trusts the peer's certificate dials it over `quic/`, and a put crosses each
+        /// way whole: the QUIC connections under the config's material carry the session. Turned red
+        /// by links built without `with_quic` (the `quic/` endpoint is a scheme the stack does not
+        /// carry and neither open answers `Z_OK`), by a plan that reads no material for this engine
+        /// (`CARRIES.tls`), or by QUIC TLS made of other material than the config's.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        #[test]
+        fn a_client_that_trusts_the_peers_certificate_reaches_it_over_quic() {
+            puts_cross_a_quic_link("");
         }
-    }
 
-    /// Material that is read but makes no QUIC TLS, a listener's key file that holds no key,
-    /// refuses the open by the material's key, a setting the open cannot honour, before anything
-    /// is bound. Turned red by an open that composes the `quic/` links without the TLS it could
-    /// not make, or that answers the refusal as a network failure.
-    #[cfg(all(feature = "peer", feature = "transport_quic"))]
-    #[test]
-    fn quic_material_that_makes_no_tls_refuses_the_open() {
-        let (cert, _) = loopback_identity();
-        let key = file_of("not a private key");
-        let listen = format!("[\"quic/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let (cert_path, key_path) = (path_value(&cert), path_value(&key));
-        let refused = open_config(
-            stating(&[
-                ("mode", "\"peer\""),
-                ("listen/endpoints", listen.as_str()),
-                ("transport/link/tls/listen_certificate", cert_path.as_str()),
-                ("transport/link/tls/listen_private_key", key_path.as_str()),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .err();
-        assert!(
-            matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
-            "{refused:?}"
-        );
-        assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
-    }
+        /// The same over the link of QUIC datagrams alone (`rel=0`): every frame of the session goes
+        /// on a datagram of its own and a put crosses each way whole. Turned red by a build that reads
+        /// `rel=0` as a link it does not carry (`wz-capi-coop`'s `quic-datagram` not forwarded), or
+        /// by a datagram link that drops what it carries.
+        #[cfg(all(feature = "peer", feature = "transport_quic_datagram"))]
+        #[test]
+        fn a_client_reaches_its_peer_over_a_link_of_quic_datagrams() {
+            puts_cross_a_quic_link("?rel=0");
+        }
 
-    /// A build with `quic/` links and without the link of QUIC datagrams alone
-    /// (`transport_quic_datagram` off) refuses a listener on `quic/...?rel=0` by its endpoint, a
-    /// text it reads as a link it does not carry, as upstream refuses `rel=0` without that
-    /// feature. The CONTROL: the same material opens a listener on the streamed `quic/` link, so
-    /// the refusal is the endpoint's and not the material's. Turned red by a reader that takes
-    /// `rel=0` for the streamed link.
-    #[cfg(all(
-        feature = "peer",
-        feature = "transport_quic",
-        not(feature = "transport_quic_datagram")
-    ))]
-    #[test]
-    fn a_build_without_quic_datagrams_refuses_a_listener_of_them() {
-        use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
+        /// Forty dials of a client over `quic/` to a peer on the loopback each open, and each sooner
+        /// than the 25 ms after which quinn's delayed acknowledgement (its default `max_ack_delay`)
+        /// brings the peer a datagram that wakes a read that missed its input: at most four of the
+        /// forty take that long, a margin for a loaded host. Turned red by a read that reads only the
+        /// links whose port a wait found ready (`LinkSupervisor::seen`): the peer's read then misses
+        /// the client's open that its listener's drive took off their shared socket, and the dial waits
+        /// for that acknowledgement, or fails at the open's deadline when the acknowledgement too is
+        /// taken off the socket by the listener.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        #[test]
+        fn quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram() {
+            use crate::abi::z_moved_session_t;
 
-        let (cert, key) = loopback_identity();
-        let listen = format!(
-            "[\"quic/127.0.0.1:{}?rel=0\"]",
-            wz_host_test_support::free_port()
-        );
-        let (cert_path, key_path) = (path_value(&cert), path_value(&key));
-        let refused = open_config(
-            stating(&[
-                ("mode", "\"peer\""),
-                ("listen/endpoints", listen.as_str()),
-                ("transport/link/tls/listen_certificate", cert_path.as_str()),
-                ("transport/link/tls/listen_private_key", key_path.as_str()),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .err();
-        assert!(
-            matches!(
-                refused,
-                Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
-                    why: Refusal::Locator(DialRefused::Unsupported),
-                    ..
-                })))
-            ),
-            "{refused:?}"
-        );
-
-        let streamed = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
-        // SAFETY: the session is a local of the test's, dropped by move.
-        unsafe {
-            let (code, mut peer) = quic_listener(&streamed, &cert, &key);
-            assert_eq!(
-                code, Z_OK,
-                "CONTROL: the streamed link opens on the same material"
+            const DIALS: usize = 40;
+            const LATE: std::time::Duration = std::time::Duration::from_millis(25);
+            let (cert, key) = loopback_identity();
+            let mut took = Vec::with_capacity(DIALS);
+            for _ in 0..DIALS {
+                let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
+                // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+                unsafe {
+                    let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
+                    assert_eq!(code, Z_OK, "the peer listens on {endpoint}");
+                    let began = std::time::Instant::now();
+                    let (code, mut client) = quic_client(&endpoint, &cert);
+                    took.push(began.elapsed());
+                    assert_eq!(code, Z_OK, "the client reaches the peer over {endpoint}");
+                    z_session_drop(
+                        (&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                    z_session_drop(
+                        (&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                }
+            }
+            let late = took.iter().filter(|took| **took >= LATE).count();
+            assert!(
+                late <= 4,
+                "{late} of {DIALS} dials took {LATE:?} or more: {took:?}"
             );
-            z_session_drop(
-                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+        }
+
+        /// A client that trusts another certificate than the one the peer presents on `quic/` reaches
+        /// nothing, and the open answers zenoh-c's code for a session that could not be established.
+        /// The CONTROL: a client that trusts the peer's own certificate opens at the same endpoint.
+        /// Turned red by a QUIC dial that does not verify the chain against the roots it was given.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        #[test]
+        fn a_quic_client_that_trusts_another_certificate_does_not_open() {
+            use crate::abi::z_moved_session_t;
+
+            let (cert, key) = loopback_identity();
+            let (stranger, _) = loopback_identity();
+            let endpoint = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+            unsafe {
+                let (code, mut peer) = quic_listener(&endpoint, &cert, &key);
+                assert_eq!(code, Z_OK, "the peer listens on quic/");
+
+                let (code, refused) = quic_client(&endpoint, &stranger);
+                assert_eq!(
+                    code, Z_ENETWORK,
+                    "a dial that does not trust the chain opens nothing"
+                );
+                assert!(!crate::session::z_internal_session_check(&refused));
+
+                let (code, mut trusting) = quic_client(&endpoint, &cert);
+                assert_eq!(code, Z_OK, "CONTROL: a dial that trusts the chain opens");
+                z_session_drop(
+                    (&mut trusting as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                );
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+
+        /// Material that is read but makes no QUIC TLS, a listener's key file that holds no key,
+        /// refuses the open by the material's key, a setting the open cannot honour, before anything
+        /// is bound. Turned red by an open that composes the `quic/` links without the TLS it could
+        /// not make, or that answers the refusal as a network failure.
+        #[cfg(all(feature = "peer", feature = "transport_quic"))]
+        #[test]
+        fn quic_material_that_makes_no_tls_refuses_the_open() {
+            let (cert, _) = loopback_identity();
+            let key = file_of("not a private key");
+            let listen = format!("[\"quic/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+            let (cert_path, key_path) = (path_value(&cert), path_value(&key));
+            let refused = open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("listen/endpoints", listen.as_str()),
+                    ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                    ("transport/link/tls/listen_private_key", key_path.as_str()),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+            .err();
+            assert!(
+                matches!(refused, Some(NotOpened::Read(OpenRefusal::TlsMaterial))),
+                "{refused:?}"
             );
+            assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+        }
+
+        /// A build with `quic/` links and without the link of QUIC datagrams alone
+        /// (`transport_quic_datagram` off) refuses a listener on `quic/...?rel=0` by its endpoint, a
+        /// text it reads as a link it does not carry, as upstream refuses `rel=0` without that
+        /// feature. The CONTROL: the same material opens a listener on the streamed `quic/` link, so
+        /// the refusal is the endpoint's and not the material's. Turned red by a reader that takes
+        /// `rel=0` for the streamed link.
+        #[cfg(all(
+            feature = "peer",
+            feature = "transport_quic",
+            not(feature = "transport_quic_datagram")
+        ))]
+        #[test]
+        fn a_build_without_quic_datagrams_refuses_a_listener_of_them() {
+            use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
+
+            let (cert, key) = loopback_identity();
+            let listen = format!(
+                "[\"quic/127.0.0.1:{}?rel=0\"]",
+                wz_host_test_support::free_port()
+            );
+            let (cert_path, key_path) = (path_value(&cert), path_value(&key));
+            let refused = open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("listen/endpoints", listen.as_str()),
+                    ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                    ("transport/link/tls/listen_private_key", key_path.as_str()),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+            .err();
+            assert!(
+                matches!(
+                    refused,
+                    Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
+                        why: Refusal::Locator(DialRefused::Unsupported),
+                        ..
+                    })))
+                ),
+                "{refused:?}"
+            );
+
+            let streamed = format!("quic/127.0.0.1:{}", wz_host_test_support::free_port());
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = quic_listener(&streamed, &cert, &key);
+                assert_eq!(
+                    code, Z_OK,
+                    "CONTROL: the streamed link opens on the same material"
+                );
+                z_session_drop(
+                    (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+                );
+            }
         }
     }
 
@@ -9732,263 +9746,289 @@ mod tests {
         }
     }
 
-    /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
-    /// line, and one listening on a path that is no terminal is refused, on each POSIX host whose
-    /// ttys the links open. Turned red by links built without the host's serial lines (the
-    /// endpoint is a scheme the stack does not carry and the listen fails), or by a line opened on
-    /// what is no tty.
+    /// The `serial/` links on the cooperative engine (`transport_serial`), in a module of their own
+    /// so a leg names them by its path and runs a test added here.
     #[cfg(all(
         feature = "peer",
         feature = "transport_serial",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
-    #[test]
-    fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
-        use crate::abi::z_moved_session_t;
+    mod serial {
+        use super::*;
 
-        // SAFETY: value arguments and a buffer of its length, each call answering for itself.
-        let (master, slave) = unsafe {
-            let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            assert!(master >= 0, "a pseudo-terminal");
-            assert_eq!(libc::grantpt(master), 0);
-            assert_eq!(libc::unlockpt(master), 0);
-            (master, slave_name(master))
-        };
-        // SAFETY: each session is a local of the test's, dropped by move.
-        unsafe {
-            let (code, mut peer) = open_on(
-                "peer",
-                "listen/endpoints",
-                &format!("serial/{slave}#baudrate=115200"),
-            );
-            assert_eq!(code, Z_OK, "the peer listens on the tty");
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            let (code, _refused) = open_on(
-                "peer",
-                "listen/endpoints",
-                "serial//dev/null#baudrate=115200",
-            );
-            assert_ne!(code, Z_OK, "a path that is no terminal opens no line");
-            libc::close(master);
-        }
-    }
+        /// A peer listening on the slave end of a pseudo-terminal opens, its `serial/` link holding the
+        /// line, and one listening on a path that is no terminal is refused, on each POSIX host whose
+        /// ttys the links open. Turned red by links built without the host's serial lines (the
+        /// endpoint is a scheme the stack does not carry and the listen fails), or by a line opened on
+        /// what is no tty.
+        #[cfg(all(
+            feature = "peer",
+            feature = "transport_serial",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        #[test]
+        fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
+            use crate::abi::z_moved_session_t;
 
-    /// The path of the slave end of the pseudo-terminal whose master is `master`.
-    ///
-    /// # Safety
-    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
-    #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "linux"))]
-    unsafe fn slave_name(master: libc::c_int) -> String {
-        let mut name = [0 as libc::c_char; 128];
-        // SAFETY: a buffer of its length, which `ptsname_r` writes a NUL-terminated path into.
-        let path = unsafe {
-            assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
-            std::ffi::CStr::from_ptr(name.as_ptr())
-        };
-        path.to_str().expect("a UTF-8 path").to_owned()
-    }
-
-    /// [`slave_name`] on macOS, whose C library has no `ptsname_r` in the `libc` crate: the path
-    /// `ptsname` answers in its own buffer, copied before any other call of the thread.
-    ///
-    /// # Safety
-    /// `master` is the master of a pseudo-terminal that was granted and unlocked.
-    #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "macos"))]
-    unsafe fn slave_name(master: libc::c_int) -> String {
-        // SAFETY: the caller's; `ptsname` answers a NUL-terminated path, read before it is reused.
-        let path = unsafe {
-            let name = libc::ptsname(master);
-            assert!(!name.is_null(), "the slave's path");
-            std::ffi::CStr::from_ptr(name)
-        };
-        path.to_str().expect("a UTF-8 path").to_owned()
-    }
-
-    /// A `serial/` listener on a COM port the host does not have is refused as a line that did not
-    /// open (`LinkOpenError::Refused`, a port that may be plugged in later), not as a scheme the
-    /// build's links do not carry: the build reaches the host's COM ports. The CONTROL of the
-    /// scheme's refusal is the build without serial links
-    /// (`a_build_without_serial_refuses_a_serial_endpoint`). Turned red by links built without the
-    /// host's serial lines on Windows, under which the scheme itself is refused.
-    #[cfg(all(feature = "peer", feature = "transport_serial", windows))]
-    #[test]
-    fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
-        use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
-
-        let refused = open_config(
-            stating(&[
-                ("mode", "\"peer\""),
-                ("listen/endpoints", "[\"serial/COM250#baudrate=115200\"]"),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .err();
-        assert!(
-            matches!(
-                &refused,
-                Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
-                    why: Refusal::Link(LinkOpenError::Refused),
-                    ..
-                })))
-            ),
-            "{refused:?}"
-        );
-    }
-
-    /// A base path for a `unixpipe/` listener no other test of this process uses.
-    #[cfg(all(
-        feature = "peer",
-        feature = "transport_unixpipe",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    fn pipe_base() -> String {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        format!("/tmp/wzcp{}-{n}", std::process::id())
-    }
-
-    /// A client that dials a peer's `unixpipe/` listener reaches it over a pair of named FIFOs of
-    /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
-    /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
-    /// fails), or by FIFOs that drop or alter what they carry.
-    #[cfg(all(
-        feature = "peer",
-        feature = "transport_unixpipe",
-        any(target_os = "linux", target_os = "macos")
-    ))]
-    #[test]
-    fn a_client_reaches_a_peer_over_unixpipe() {
-        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
-        use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-
-        let endpoint = format!("unixpipe/{}", pipe_base());
-        let heard: &'static Heard = Box::leak(Box::default());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let (code, mut peer) = open_on("peer", "listen/endpoints", &endpoint);
-            assert_eq!(code, Z_OK, "the peer listens on unixpipe/");
-            let (code, mut client) = open_on("client", "connect/endpoints", &endpoint);
-            assert_eq!(code, Z_OK, "the client reaches the peer over unixpipe/");
-
-            let name = CString::new("wz/coop/pipe").unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
-            let ke = z_view_keyexpr_loan(&view);
-            let mut at_peer = subscribe(&peer, ke, heard);
-            assert!(
-                send_until_heard(heard, || {
-                    let mut payload = payload_of(11);
-                    crate::put::z_put(
-                        z_session_loan(&client),
-                        ke,
-                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                            .cast::<z_moved_bytes_t>(),
-                        std::ptr::null_mut(),
-                    )
-                }),
-                "the client's put reached the peer over unixpipe/"
-            );
-            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 11);
-
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut at_peer as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        }
-    }
-
-    /// The umask of this process, which every `mkfifo` clears from the mode it is asked for.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
-    fn process_umask() -> u32 {
-        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("Umask:"))
-            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
-            .expect("the kernel states the umask")
-    }
-
-    /// A listener's request FIFO is its owner's alone unless the locator states a mode, and a
-    /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
-    /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
-    /// stated mode that does not reach `mkfifo`.
-    #[cfg(all(feature = "peer", feature = "transport_unixpipe", target_os = "linux"))]
-    #[test]
-    fn a_unixpipe_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
-        use crate::abi::z_moved_session_t;
-        use std::os::unix::fs::PermissionsExt;
-
-        let umask = process_umask();
-        for (suffix, mode) in [("", 0o600), ("#file_mask=511", 0o777)] {
-            let base = pipe_base();
-            // SAFETY: the session is a local of the test's, dropped by move.
+            // SAFETY: value arguments and a buffer of its length, each call answering for itself.
+            let (master, slave) = unsafe {
+                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                assert!(master >= 0, "a pseudo-terminal");
+                assert_eq!(libc::grantpt(master), 0);
+                assert_eq!(libc::unlockpt(master), 0);
+                (master, slave_name(master))
+            };
+            // SAFETY: each session is a local of the test's, dropped by move.
             unsafe {
                 let (code, mut peer) = open_on(
                     "peer",
                     "listen/endpoints",
-                    &format!("unixpipe/{base}{suffix}"),
+                    &format!("serial/{slave}#baudrate=115200"),
                 );
-                assert_eq!(code, Z_OK, "the peer listens on unixpipe/{base}{suffix}");
-                let made = std::fs::metadata(format!("{base}_uplink"))
-                    .expect("the request FIFO is there")
-                    .permissions()
-                    .mode()
-                    & 0o777;
-                assert_eq!(made, mode & !umask, "the request FIFO of {suffix:?}");
+                assert_eq!(code, Z_OK, "the peer listens on the tty");
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+                let (code, _refused) = open_on(
+                    "peer",
+                    "listen/endpoints",
+                    "serial//dev/null#baudrate=115200",
+                );
+                assert_ne!(code, Z_OK, "a path that is no terminal opens no line");
+                libc::close(master);
             }
+        }
+
+        /// The path of the slave end of the pseudo-terminal whose master is `master`.
+        ///
+        /// # Safety
+        /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+        #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "linux"))]
+        unsafe fn slave_name(master: libc::c_int) -> String {
+            let mut name = [0 as libc::c_char; 128];
+            // SAFETY: a buffer of its length, which `ptsname_r` writes a NUL-terminated path into.
+            let path = unsafe {
+                assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+                std::ffi::CStr::from_ptr(name.as_ptr())
+            };
+            path.to_str().expect("a UTF-8 path").to_owned()
+        }
+
+        /// [`slave_name`] on macOS, whose C library has no `ptsname_r` in the `libc` crate: the path
+        /// `ptsname` answers in its own buffer, copied before any other call of the thread.
+        ///
+        /// # Safety
+        /// `master` is the master of a pseudo-terminal that was granted and unlocked.
+        #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "macos"))]
+        unsafe fn slave_name(master: libc::c_int) -> String {
+            // SAFETY: the caller's; `ptsname` answers a NUL-terminated path, read before it is reused.
+            let path = unsafe {
+                let name = libc::ptsname(master);
+                assert!(!name.is_null(), "the slave's path");
+                std::ffi::CStr::from_ptr(name)
+            };
+            path.to_str().expect("a UTF-8 path").to_owned()
+        }
+
+        /// A `serial/` listener on a COM port the host does not have is refused as a line that did not
+        /// open (`LinkOpenError::Refused`, a port that may be plugged in later), not as a scheme the
+        /// build's links do not carry: the build reaches the host's COM ports. The CONTROL of the
+        /// scheme's refusal is the build without serial links
+        /// (`a_build_without_serial_refuses_a_serial_endpoint`). Turned red by links built without the
+        /// host's serial lines on Windows, under which the scheme itself is refused.
+        #[cfg(all(feature = "peer", feature = "transport_serial", windows))]
+        #[test]
+        fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
+            use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
+
+            let refused = open_config(
+                stating(&[
+                    ("mode", "\"peer\""),
+                    ("listen/endpoints", "[\"serial/COM250#baudrate=115200\"]"),
+                ]),
+                NO_SHM_CLIENTS,
+            )
+            .err();
+            assert!(
+                matches!(
+                    &refused,
+                    Some(NotOpened::Engine(OpenError::Listen(EndpointRefusal {
+                        why: Refusal::Link(LinkOpenError::Refused),
+                        ..
+                    })))
+                ),
+                "{refused:?}"
+            );
         }
     }
 
-    /// A listener's request FIFO takes the mode the document states for every `unixpipe/` link
-    /// (`transport/link/unixpipe/file_access_mask`) where its locator states none, and the
-    /// locator's own over it; owner only where neither states one (the CONTROL). Each is less the
-    /// process's umask. Turned red by links made without the plan's mode (`open_planned`'s
-    /// `with_file_mask`), or by the document's mode laid over the locator's.
-    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
-    #[test]
-    fn a_unixpipe_listeners_fifo_takes_the_documents_mode() {
-        use crate::abi::z_moved_session_t;
-        use std::os::unix::fs::PermissionsExt;
+    /// The `unixpipe/` links on the cooperative engine (`transport_unixpipe`), in a module of their
+    /// own so a leg names them by its path and runs a test added here.
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", all(target_os = "macos", feature = "peer"))
+    ))]
+    mod unixpipe {
+        use super::*;
 
-        let umask = process_umask();
-        let cases = [
-            (None, "", 0o600),
-            (Some("416"), "", 0o640),
-            (Some("416"), "#file_mask=511", 0o777),
-        ];
-        for (stated, suffix, mode) in cases {
-            let base = pipe_base();
-            let mut entries = vec![
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", format!("[\"unixpipe/{base}{suffix}\"]")),
-            ];
-            if let Some(mask) = stated {
-                entries.push(("transport/link/unixpipe/file_access_mask", mask.to_owned()));
-            }
-            // SAFETY: the session is a local of the test's, dropped by move.
+        /// A base path for a `unixpipe/` listener no other test of this process uses.
+        #[cfg(all(
+            feature = "peer",
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        fn pipe_base() -> String {
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            format!("/tmp/wzcp{}-{n}", std::process::id())
+        }
+
+        /// A client that dials a peer's `unixpipe/` listener reaches it over a pair of named FIFOs of
+        /// its own, and its put arrives whole at the peer's subscriber. Turned red by links built
+        /// without the host's FIFOs (the endpoint is a scheme the stack does not carry and the listen
+        /// fails), or by FIFOs that drop or alter what they carry.
+        #[cfg(all(
+            feature = "peer",
+            feature = "transport_unixpipe",
+            any(target_os = "linux", target_os = "macos")
+        ))]
+        #[test]
+        fn a_client_reaches_a_peer_over_unixpipe() {
+            use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
+            use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
+            use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+
+            let endpoint = format!("unixpipe/{}", pipe_base());
+            let heard: &'static Heard = Box::leak(Box::default());
+            // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
             unsafe {
-                let (code, mut peer) = open_stating(&entries);
-                assert_eq!(
-                    code, Z_OK,
-                    "the peer listens under {stated:?} and {suffix:?}"
+                let (code, mut peer) = open_on("peer", "listen/endpoints", &endpoint);
+                assert_eq!(code, Z_OK, "the peer listens on unixpipe/");
+                let (code, mut client) = open_on("client", "connect/endpoints", &endpoint);
+                assert_eq!(code, Z_OK, "the client reaches the peer over unixpipe/");
+
+                let name = CString::new("wz/coop/pipe").unwrap();
+                let mut view: z_view_keyexpr_t = std::mem::zeroed();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, name.as_ptr()), Z_OK);
+                let ke = z_view_keyexpr_loan(&view);
+                let mut at_peer = subscribe(&peer, ke, heard);
+                assert!(
+                    send_until_heard(heard, || {
+                        let mut payload = payload_of(11);
+                        crate::put::z_put(
+                            z_session_loan(&client),
+                            ke,
+                            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                                .cast::<z_moved_bytes_t>(),
+                            std::ptr::null_mut(),
+                        )
+                    }),
+                    "the client's put reached the peer over unixpipe/"
                 );
-                let made = std::fs::metadata(format!("{base}_uplink"))
-                    .expect("the request FIFO is there")
-                    .permissions()
-                    .mode()
-                    & 0o777;
+                assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 11);
+
                 assert_eq!(
-                    made,
-                    mode & !umask,
-                    "the document's {stated:?} and {suffix:?}"
+                    crate::sub::z_undeclare_subscriber(
+                        (&mut at_peer as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
+                    ),
+                    Z_OK
                 );
+                z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+
+        /// The umask of this process, which every `mkfifo` clears from the mode it is asked for.
+        #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+        fn process_umask() -> u32 {
+            let status =
+                std::fs::read_to_string("/proc/self/status").expect("the process's status");
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Umask:"))
+                .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
+                .expect("the kernel states the umask")
+        }
+
+        /// A listener's request FIFO is its owner's alone unless the locator states a mode, and a
+        /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
+        /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
+        /// stated mode that does not reach `mkfifo`.
+        #[cfg(all(feature = "peer", feature = "transport_unixpipe", target_os = "linux"))]
+        #[test]
+        fn a_unixpipe_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
+            use crate::abi::z_moved_session_t;
+            use std::os::unix::fs::PermissionsExt;
+
+            let umask = process_umask();
+            for (suffix, mode) in [("", 0o600), ("#file_mask=511", 0o777)] {
+                let base = pipe_base();
+                // SAFETY: the session is a local of the test's, dropped by move.
+                unsafe {
+                    let (code, mut peer) = open_on(
+                        "peer",
+                        "listen/endpoints",
+                        &format!("unixpipe/{base}{suffix}"),
+                    );
+                    assert_eq!(code, Z_OK, "the peer listens on unixpipe/{base}{suffix}");
+                    let made = std::fs::metadata(format!("{base}_uplink"))
+                        .expect("the request FIFO is there")
+                        .permissions()
+                        .mode()
+                        & 0o777;
+                    assert_eq!(made, mode & !umask, "the request FIFO of {suffix:?}");
+                    z_session_drop(
+                        (&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                }
+            }
+        }
+
+        /// A listener's request FIFO takes the mode the document states for every `unixpipe/` link
+        /// (`transport/link/unixpipe/file_access_mask`) where its locator states none, and the
+        /// locator's own over it; owner only where neither states one (the CONTROL). Each is less the
+        /// process's umask. Turned red by links made without the plan's mode (`open_planned`'s
+        /// `with_file_mask`), or by the document's mode laid over the locator's.
+        #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+        #[test]
+        fn a_unixpipe_listeners_fifo_takes_the_documents_mode() {
+            use crate::abi::z_moved_session_t;
+            use std::os::unix::fs::PermissionsExt;
+
+            let umask = process_umask();
+            let cases = [
+                (None, "", 0o600),
+                (Some("416"), "", 0o640),
+                (Some("416"), "#file_mask=511", 0o777),
+            ];
+            for (stated, suffix, mode) in cases {
+                let base = pipe_base();
+                let mut entries = vec![
+                    ("mode", "\"peer\"".to_owned()),
+                    ("listen/endpoints", format!("[\"unixpipe/{base}{suffix}\"]")),
+                ];
+                if let Some(mask) = stated {
+                    entries.push(("transport/link/unixpipe/file_access_mask", mask.to_owned()));
+                }
+                // SAFETY: the session is a local of the test's, dropped by move.
+                unsafe {
+                    let (code, mut peer) = open_stating(&entries);
+                    assert_eq!(
+                        code, Z_OK,
+                        "the peer listens under {stated:?} and {suffix:?}"
+                    );
+                    let made = std::fs::metadata(format!("{base}_uplink"))
+                        .expect("the request FIFO is there")
+                        .permissions()
+                        .mode()
+                        & 0o777;
+                    assert_eq!(
+                        made,
+                        mode & !umask,
+                        "the document's {stated:?} and {suffix:?}"
+                    );
+                    z_session_drop(
+                        (&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>(),
+                    );
+                }
             }
         }
     }
