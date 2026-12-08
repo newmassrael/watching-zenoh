@@ -439,8 +439,13 @@ Carried:
    (the judge refuses a holding run without one), and read the diff; then the same command without
    `--record` must exit 0. Then register it as a lane: exit 1 is a verdict, 15 is "could not run"
    and no pass.
-3. Promises of the next mechanisms, level 1 first: the declaration sync (S2 44 of
-   `docs/zenoh-logic-as-sce-kinds.md`) and the unicast link (`sources/session/unicast_link.scxml`).
+3. Promises of the next mechanisms, level 1 first: each link's replay of the session's
+   declarations in the cooperative engine, which tells whether every link's peer has been told them all
+   (`crates/wz-capi-coop/src/engine.rs` @ `pub fn declarations_synced(&self) -> bool {`), and the
+   unicast link (`sources/session/unicast_link.scxml`). The replay does the work of the
+   declaration sync (S2 44 of `docs/zenoh-logic-as-sce-kinds.md`), a table of the tokio engine's
+   alone that retires with `wz-runtime-tokio` at row T9 of `docs/design/tokio-engine-exit.md`
+   (section 7.4 of the census, W16).
    The link is an SCE document already, so its protocol model is the one D7 generates; only its
    promise is written by hand.
 4. When SCE builds D7 (`sce-codegen model`): the table of held Finals moves into an SCE document,
