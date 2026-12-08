@@ -729,14 +729,21 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     }
 
     # A unit's `status` is written last, so a unit cut off before its end (a shard cancelled at
-    # its timeout) has none and reaches the join as missing. Each population and each leg prints
-    # its own cost, which is what `c1cn_census_weights.tsv` is refreshed from.
+    # its timeout) has none and reaches the join as missing. Each population and each leg that
+    # listed prints its own cost as a `test-sets timed` line, which the verification run files into
+    # the layer's time record (`scripts/lib/test_sets.py`, deploy/test-sets/times/C1cn.txt), the
+    # record the plan weighs the units by (`census_weights`). One that did not list stopped early,
+    # so its time says nothing of its cost and is not recorded.
+    census_timed() {
+        echo "test-sets timed: C1cn $1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2"
+    }
     census_population() {
         local pkg="$1" tier="$2" dir="$3" started=$SECONDS
         mkdir -p "$dir" || return 1
         if list_names "$pkg" "" "" >"$dir/d" && listed_all "$pkg" "$tier" >"$dir/a"; then
             echo "  census: $pkg:population $(grep -c . <"$dir/d" || true) at default features," \
                  "$(grep -c . <"$dir/a" || true) with its features ($((SECONDS - started))s)"
+            census_timed "$pkg:population" "$((SECONDS - started))"
             echo ok >"$dir/status"
             return 0
         fi
@@ -773,6 +780,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
                 comm -23 "$tmp/leg" "$tmp/legskip.s" >"$dir/leg-$idx.runs"
                 echo "  census: ${LEG_NAMES[$idx]} lists $(grep -c . <"$tmp/leg" || true)" \
                      "($((SECONDS - started))s)"
+                census_timed "${LEG_NAMES[$idx]}" "$((SECONDS - started))"
                 echo ok >"$dir/leg-$idx.status"
             else
                 : >"$dir/leg-$idx.runs"
@@ -995,9 +1003,25 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         exit 1
     }
 
+    # The weights the census's units are dealt by: each key the layer's time record holds at the
+    # time its last run measured (`test_sets.py --timed C1cn`, the record and its pending files
+    # folded as the landing folds them), and each crate row of `c1cn_census_weights.tsv` the record
+    # does not hold, whose share a key with no time takes. Read from the tree, so every shard
+    # weighs alike.
+    census_weights() {
+        local timed
+        timed="$(python3 -I "$here/test_sets.py" --timed C1cn)" || {
+            echo "nondefault-tests: FAIL -- test_sets.py could not read the C1cn time record" >&2
+            return 1
+        }
+        awk 'NR == FNR { if (NF == 2) { seen[$1] = 1; print } next }
+             { sub(/#.*/, ""); if (NF == 2 && !($1 in seen)) print $1, $2 }' \
+            <(printf '%s\n' "$timed") "$here/c1cn_census_weights.tsv"
+    }
+
     # The units of shard `shard` of `shards`, listed into `out`. Which units a shard lists is
-    # `census_shard_plan --units`'s: the units dealt by measured cost
-    # (`c1cn_census_weights.tsv`), heaviest first, to the least loaded shard. Every shard computes
+    # `census_shard_plan --units`'s: the units dealt by measured cost (`census_weights`),
+    # heaviest first, to the least loaded shard. Every shard computes
     # the same plan from the same tree, so it is a partition, and the join names any unit no shard
     # handed it. `shard_matrix_binding.py` holds the workflow's `shard` list to
     # `WZ_CENSUS_SHARDS`, and the `c1cn_part_binding` gate the join to the shards.
@@ -1010,8 +1034,9 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             # A rehearsal narrowed to some crates reads no other crate's weight, which is not stale.
             local -a narrow=()
             [[ -n "${CENSUS_ONLY:-}" ]] && narrow=(--narrowed)
+            census_weights >"$tmp/census.weights" || return 1
             planned="$(bash "$here/../wz-verify.sh" census_shard_plan --units ${narrow[@]+"${narrow[@]}"} \
-                --shards "$shards" --shard "$shard" <"$tmp/units.all")" || {
+                --weights "$tmp/census.weights" --shards "$shards" --shard "$shard" <"$tmp/units.all")" || {
                 echo "nondefault-tests: FAIL -- census_shard_plan could not plan" \
                      "shard $shard of $shards" >&2
                 return 1
