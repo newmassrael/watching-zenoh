@@ -14669,6 +14669,39 @@ _c1nh_program_features() {
     printf '%s\n' "${words%,}"
 }
 
+# The feature list and the limits the C program's library without `std` is built with for the
+# profile `$1`, a line each, the features first: held to the at-open form, to the cooperative
+# engine and to the threading arm `$2` (`single-threaded` or `multi-threaded`, the gate's
+# `--arm`). A profile that resolves otherwise prints nothing and fails, by name.
+_c1nh_arm_build() {
+    local profile="$1" arm="$2" resolved features multi=no
+    local -a lines=()
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$profile")"; then
+        echo "  C1nh FAIL: profile $profile did not resolve" >&2
+        return 1
+    fi
+    mapfile -t lines <<<"$resolved"
+    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${lines[0]}" >&2; then
+        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
+        return 1
+    fi
+    if ! features="$(_c1nh_program_features "${lines[0]}")"; then
+        echo "  C1nh FAIL: profile $profile does not resolve to the cooperative engine: ${lines[0]}" >&2
+        return 1
+    fi
+    case ",$features," in
+        *,multi-thread,*) multi=yes ;;
+    esac
+    case "$arm:$multi" in
+        single-threaded:no | multi-threaded:yes) ;;
+        *)
+            echo "  C1nh FAIL: profile $profile does not resolve to the $arm arm: $features" >&2
+            return 1
+            ;;
+    esac
+    printf '%s\n' "$features" "${lines[@]:1}"
+}
+
 layer_c1nh_no_heap_after_open() {
     local profile="configs/profiles/host-peer-ext-admin.conf" resolved
     # The release's single-threaded library, whose features and limits the C program's leg of
@@ -14728,6 +14761,19 @@ layer_c1nh_no_heap_after_open() {
             return 1
             ;;
     esac
+    # The libraries of every capability (configs/profiles/host-peer-all*.conf, the Windows
+    # packages of each arm among them) turn on capabilities the release profile has not, and a path
+    # that takes the heap only under one of them is read by no leg built from that profile: each of
+    # them is measured too, a library without `std` and a reading of its own, judged by the rows of
+    # its arm (`--check --arm`) as the package test judges the Windows library built from it.
+    local all_st_resolved all_mt_resolved
+    local -a all_st=() all_mt=()
+    all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
+        return 1
+    mapfile -t all_st <<<"$all_st_resolved"
+    all_mt_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all.conf multi-threaded)" ||
+        return 1
+    mapfile -t all_mt <<<"$all_mt_resolved"
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
@@ -14768,6 +14814,22 @@ layer_c1nh_no_heap_after_open() {
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
         "what the pico C ABI without std allocates after open, multi-threaded" "$mt_features"
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
+    local all_st_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all-st.txt"
+    local all_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all.txt"
+    rm -f "$all_st_reading" "$all_mt_reading"
+    _runci_leg measure_nostd_all_st -- env "${all_st[@]:1}" WZ_NO_HEAP_READING="$all_st_reading" \
+        WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
+        bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
+        "what the pico C ABI of every capability without std allocates after open" "${all_st[0]}"
+    _runci_leg measure_nostd_all -- env "${all_mt[@]:1}" \
+        WZ_NO_HEAP_READING="$all_mt_reading" WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
+        bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
+        "what the pico C ABI of every capability without std allocates after open, multi-threaded" \
+        "${all_mt[0]}"
+    _runci_leg no_heap_ratchet_gate.all_st --after no_heap_ratchet_gate.selftest,measure_nostd_all_st -- \
+        python3 scripts/lib/no_heap_ratchet_gate.py --check "$all_st_reading" --arm single-threaded
+    _runci_leg no_heap_ratchet_gate.all --after no_heap_ratchet_gate.selftest,measure_nostd_all -- \
+        python3 scripts/lib/no_heap_ratchet_gate.py --check "$all_mt_reading" --arm multi-threaded
     _runci_legs_close
 }
 

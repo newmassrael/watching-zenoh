@@ -118,6 +118,60 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     );
 }
 
+/// A put lends the session's own subscribers its key, its payload and its options: the put
+/// allocates nothing whether a subscriber of the session hears it or none does, to the session
+/// alone and to the session and its peers. A subscriber that keeps the sample copies it itself,
+/// as it keeps a peer's. CONTROL: the subscriber is handed each put once. Turned red by a loopback
+/// leg that makes an owned sample of the put before any subscriber is asked
+/// (`PublishOptions::loopback_record`).
+#[test]
+fn a_put_to_the_sessions_own_subscribers_allocates_nothing() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let counted = |destination: Locality| {
+        let opts = PublishOptions::put().with_locality(destination);
+        let publish = || {
+            engine
+                .publish_on_wire_all("demo/n/k", &WireKey::literal(), b"payload", &opts)
+                .expect("the publish is accepted");
+        };
+        // What the first put of a key sets up once is no put's own.
+        publish();
+        super::redial_heap::counted(publish)
+    };
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put no subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that no subscriber of the session hears allocated"
+    );
+    let (_, heard) = subscribe(&engine, "demo/n/**", Locality::Any);
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        2,
+        "CONTROL: it heard both puts"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        4,
+        "CONTROL: it heard every put"
+    );
+}
+
 /// With the session's `local-subscriber` policy off, as zenoh-pico's default build, a put reaches
 /// no subscriber of the session whatever its destination and their origin, and still reaches the
 /// router. CONTROL: the same build under the policy on delivers it
@@ -1523,13 +1577,14 @@ fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
 #[cfg(feature = "transport-shm")]
 #[test]
 fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::link::RxBytes;
     use wz_shm_host::shm_buffer::IssuedBuffer;
+    /// What the subscriber kept of each sample: its bytes, and the share of a buffer it took.
+    type Kept = Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);
-    let kept: Arc<Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>> = Arc::default();
+    let kept: Arc<Kept> = Arc::default();
     let into = kept.clone();
     engine
         .declare_entity_on_wire(
@@ -1550,7 +1605,7 @@ fn a_buffer_put_to_the_sessions_own_subscriber_is_handed_as_the_buffer() {
     issued.write(b"own");
     let issued = Arc::new(issued);
     let own = PublishOptions::put().with_locality(Locality::SessionLocal);
-    let heard = |kept: &Mutex<Vec<(Vec<u8>, Option<RxBytes>)>>| -> Vec<Vec<u8>> {
+    let heard = |kept: &Kept| -> Vec<Vec<u8>> {
         kept.lock()
             .unwrap()
             .iter()

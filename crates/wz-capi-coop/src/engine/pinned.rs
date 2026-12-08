@@ -266,25 +266,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return Ok(0);
         };
+        // The record lends the put's own key, payload and options: nothing is copied for a
+        // subscriber that does not keep the sample.
         #[cfg(feature = "transport-shm")]
-        let sample = match shm
+        let view = shm
             .filter(|_| opts.kind == wz_session_core::sample_kind::SampleKind::Put)
-            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view)
-        {
-            Some(view) => {
-                let mut sample = opts.loopback_sample(keyexpr, &[]);
-                sample.payload = view;
-                sample
-            }
-            None => opts.loopback_sample(keyexpr, payload),
+            .and_then(wz_session_core::extshm::ShmSendHandle::receiver_view);
+        #[cfg(feature = "transport-shm")]
+        let sample = match &view {
+            Some(view) => opts.loopback_record_shared(keyexpr, view),
+            None => opts.loopback_record(keyexpr, payload),
         };
         #[cfg(not(feature = "transport-shm"))]
         let sample = {
             let _ = shm;
-            opts.loopback_sample(keyexpr, payload)
+            opts.loopback_record(keyexpr, payload)
         };
         let mut fan = PinnedFanOut::local(keyexpr);
-        Ok(self.pin_and_call(held, Walk::Sample(&sample.record(), &mut fan), false))
+        Ok(self.pin_and_call(held, Walk::Sample(&sample, &mut fan), false))
     }
 
     /// Hand the tokens a lost link's peer declared to the liveliness subscribers, a token at a
