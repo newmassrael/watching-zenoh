@@ -62,6 +62,13 @@
 //! only appends fields, never moves one, so [`Snapshot::from_bytes`] reads the fields it knows from
 //! a newer buffer and skips the rest by the size in the header. The version and the size are pinned
 //! by a test, so a change to a field cannot pass without changing them.
+//!
+//! The bucket count is the record's own, and a reader reads it from the header: a session takes its
+//! count from its runtime limits (`SNAPSHOT_HISTOGRAM_BUCKETS`, at most the build's), so two
+//! sessions of one build can write two counts. The counters count in the build's buckets and the
+//! sampler folds them into the session's count when it takes a snapshot ([`fold`]), which is
+//! exact, the scale being the same and the last bucket taking all above it. A reader of up to
+//! [`MAX_BUCKETS`] buckets reads every record.
 
 use crate::text_out::TextOut;
 use crate::wrapping_ticks::{elapsed, until_due, MAX_TIMEOUT_TICKS};
@@ -378,6 +385,25 @@ impl<const B: usize> Default for MessageStats<B> {
     }
 }
 
+/// The intervals of `counts`, counted in its own buckets, as a histogram of `buckets` would have
+/// counted them: every bucket from `buckets - 1` on goes into that one, and the cells past it are
+/// 0. Exact, because a histogram of fewer buckets has the same scale and its last bucket takes what
+/// the more numerous ones above it held. A `buckets` of 0 or past `counts` changes nothing.
+pub fn fold(counts: &mut [u64], buckets: usize) {
+    let Some(last) = buckets.checked_sub(1) else {
+        return;
+    };
+    let Some((kept, above)) = counts.split_at_mut_checked(buckets) else {
+        return;
+    };
+    let folded = above.iter_mut().fold(0u64, |sum, count| {
+        sum.saturating_add(core::mem::take(count))
+    });
+    if let Some(tail) = kept.get_mut(last) {
+        *tail = tail.saturating_add(folded);
+    }
+}
+
 /// One sample of the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot<const B: usize> {
@@ -408,6 +434,9 @@ pub struct Snapshot<const B: usize> {
     pub messages: u64,
     /// The sum of the message intervals counted, in microseconds, since the counter began.
     pub interval_sum_us: u64,
+    /// How many buckets the snapshot's histogram has, from 1 to `B`: the first this many cells
+    /// of [`Self::intervals`], the rest of which are 0. The record states it in its header.
+    pub buckets: u8,
     /// How the intervals between messages are spread, since the counter began.
     pub intervals: [u64; B],
 }
@@ -469,7 +498,7 @@ impl<const B: usize> Snapshot<B> {
         out.push_str(",\"interval_sum_us\":");
         out.push_u64(self.interval_sum_us);
         out.push_str(",\"intervals\":[");
-        for (i, count) in self.intervals.iter().enumerate() {
+        for (i, count) in self.histogram().iter().enumerate() {
             if i != 0 {
                 out.push_str(",");
             }
@@ -499,8 +528,8 @@ pub enum Refused {
     UnknownVersion,
     /// The size the header declares is less than this layout needs.
     SizeBelowLayout,
-    /// The histogram has another number of buckets than the reader's.
-    BucketsDiffer {
+    /// The histogram has no bucket, or more than the reader holds.
+    BucketsOutOfRange {
         /// What the buffer says.
         found: u8,
     },
@@ -570,18 +599,38 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 impl<const B: usize> Snapshot<B> {
-    /// Bytes in the layout of [`LAYOUT_VERSION`] for `B` buckets.
-    pub const SIZE: usize = HEADER_SIZE + 8 * B;
+    /// The most bytes a snapshot of up to `B` buckets takes in the layout of [`LAYOUT_VERSION`]:
+    /// a buffer of this size holds any of them.
+    pub const SIZE: usize = size_of_buckets(B);
 
-    /// Write the snapshot into `out`, which must hold [`Self::SIZE`] bytes. Returns how many were
-    /// written, or `None` when `out` is too small, and then writes nothing.
+    /// How many buckets the record carries: [`Self::buckets`], held to 1 to `B`.
+    fn bucket_count(&self) -> usize {
+        usize::from(self.buckets).clamp(1, B.max(1))
+    }
+
+    /// The histogram the record carries: the first [`Self::buckets`] cells.
+    pub fn histogram(&self) -> &[u64] {
+        self.intervals
+            .get(..self.bucket_count())
+            .unwrap_or(&self.intervals)
+    }
+
+    /// The bytes [`Self::to_bytes`] writes for this snapshot: the header and its buckets.
+    pub fn byte_len(&self) -> usize {
+        size_of_buckets(self.bucket_count())
+    }
+
+    /// Write the snapshot into `out`, which must hold [`Self::byte_len`] bytes. Returns how many
+    /// were written, or `None` when `out` is too small, and then writes nothing.
     pub fn to_bytes(&self, out: &mut [u8]) -> Option<usize> {
-        if out.len() < Self::SIZE {
+        let buckets = self.bucket_count();
+        let size = size_of_buckets(buckets);
+        if out.len() < size {
             return None;
         }
         put(out, 0, &LAYOUT_VERSION.to_le_bytes());
-        put(out, 2, &(Self::SIZE as u16).to_le_bytes());
-        put(out, 4, &[B as u8, self.available]);
+        put(out, 2, &(size as u16).to_le_bytes());
+        put(out, 4, &[buckets as u8, self.available]);
         put(out, 6, &self.cpu_permille.to_le_bytes());
         put(out, 8, &self.tasks.to_le_bytes());
         put(out, 10, &0u16.to_le_bytes());
@@ -594,23 +643,26 @@ impl<const B: usize> Snapshot<B> {
         put(out, 48, &self.messages.to_le_bytes());
         put(out, 56, &self.interval_sum_us.to_le_bytes());
         if let Some(cells) = out.get_mut(HEADER_SIZE..) {
-            for (cell, count) in cells.chunks_exact_mut(8).zip(&self.intervals) {
+            for (cell, count) in cells.chunks_exact_mut(8).zip(self.histogram()) {
                 cell.copy_from_slice(&count.to_le_bytes());
             }
         }
-        Some(Self::SIZE)
+        Some(size)
     }
 
-    /// Read a snapshot of this reader's bucket count from `bytes`. A buffer of a newer version is
-    /// read for the fields this layout has, the rest skipped by the size its header declares.
+    /// Read a snapshot from `bytes`, of the bucket count its header states, which this reader
+    /// holds when it is at most `B`: a reader of [`MAX_BUCKETS`] reads every record. A buffer of
+    /// a newer version is read for the fields this layout has, the rest skipped by the size its
+    /// header declares.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Refused> {
         let header = Header::peek(bytes)?;
-        if usize::from(header.buckets) != B {
-            return Err(Refused::BucketsDiffer {
+        let buckets = usize::from(header.buckets);
+        if buckets == 0 || buckets > B {
+            return Err(Refused::BucketsOutOfRange {
                 found: header.buckets,
             });
         }
-        if usize::from(header.size) < Self::SIZE {
+        if usize::from(header.size) < size_of_buckets(buckets) {
             return Err(Refused::SizeBelowLayout);
         }
         if bytes.len() < usize::from(header.size) {
@@ -618,7 +670,7 @@ impl<const B: usize> Snapshot<B> {
         }
         let mut intervals = [0u64; B];
         let cells = bytes.get(HEADER_SIZE..).unwrap_or_default().chunks_exact(8);
-        for (count, cell) in intervals.iter_mut().zip(cells) {
+        for (count, cell) in intervals.iter_mut().take(buckets).zip(cells) {
             *count = u64_at(cell, 0);
         }
         Ok(Self {
@@ -633,9 +685,16 @@ impl<const B: usize> Snapshot<B> {
             features: u64_at(bytes, 40),
             messages: u64_at(bytes, 48),
             interval_sum_us: u64_at(bytes, 56),
+            buckets: header.buckets,
             intervals,
         })
     }
+}
+
+/// The bytes of a record of `buckets` buckets in the layout of [`LAYOUT_VERSION`].
+pub const fn size_of_buckets(buckets: usize) -> usize {
+    // A count past `MAX_BUCKETS` is no record's, so the saturation is never reached.
+    HEADER_SIZE.saturating_add(buckets.saturating_mul(8))
 }
 
 /// The period is zero, or longer than a comparison over a wrapping counter can tell.
@@ -647,6 +706,7 @@ pub struct PeriodOutOfRange;
 pub struct Sampler<const B: usize> {
     period_us: u32,
     features: u64,
+    buckets: u8,
     last_sample_us: Option<u32>,
     sequence: u32,
     latest: Option<Snapshot<B>>,
@@ -656,12 +716,19 @@ impl<const B: usize> Sampler<B> {
     /// A sampler with a period of `period_us` microseconds, for an image whose capabilities are
     /// the bits of `features`. The period is at least 1 and at most [`MAX_TIMEOUT_TICKS`].
     pub fn new(period_us: u32, features: u64) -> Result<Self, PeriodOutOfRange> {
+        const {
+            assert!(
+                B >= 1 && B <= MAX_BUCKETS,
+                "a histogram has one to thirty-two buckets"
+            )
+        };
         if period_us == 0 || period_us > MAX_TIMEOUT_TICKS {
             return Err(PeriodOutOfRange);
         }
         Ok(Self {
             period_us,
             features,
+            buckets: B as u8,
             last_sample_us: None,
             sequence: 0,
             latest: None,
@@ -728,6 +795,8 @@ impl<const B: usize> Sampler<B> {
             in_use: 0,
             high_water: 0,
         });
+        let mut intervals = messages.intervals;
+        fold(&mut intervals, usize::from(self.buckets));
         self.latest = Some(Snapshot {
             sequence: self.sequence,
             taken_at_us: now_us,
@@ -740,7 +809,8 @@ impl<const B: usize> Sampler<B> {
             features: self.features,
             messages: messages.messages,
             interval_sum_us: messages.interval_sum_us,
-            intervals: messages.intervals,
+            buckets: self.buckets,
+            intervals,
         });
         self.sequence = self.sequence.wrapping_add(1);
         self.last_sample_us = Some(now_us);
@@ -776,8 +846,9 @@ const _: () = {
 pub type BuildSampler = Sampler<{ crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;
 
 impl BuildSampler {
-    /// A sampler of the period `limits` holds, `SNAPSHOT_PERIOD_MS`, for an image whose
-    /// capabilities are the bits of `features`. `limits` is the snapshot of the runtime limits the
+    /// A sampler of the period `limits` holds, `SNAPSHOT_PERIOD_MS`, whose snapshots carry the
+    /// buckets it holds, `SNAPSHOT_HISTOGRAM_BUCKETS`, for an image whose capabilities are the
+    /// bits of `features`. `limits` is the snapshot of the runtime limits the
     /// node's creator resolved; a creator that holds none of its own hands
     /// [`RuntimeLimits::BUILD`](crate::limits::RuntimeLimits::BUILD).
     pub fn of_limits(limits: &crate::limits::RuntimeLimits, features: u64) -> Self {
@@ -786,9 +857,15 @@ impl BuildSampler {
         let period_us = (limits.snapshot_period_ms() as u32)
             .saturating_mul(1000)
             .clamp(1, MAX_TIMEOUT_TICKS);
+        // The limit's domain holds the count to 1 up to the build's, which the assertion above
+        // holds to at most `MAX_BUCKETS`.
+        let buckets = limits
+            .snapshot_histogram_buckets()
+            .clamp(1, crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS) as u8;
         Self {
             period_us,
             features,
+            buckets,
             last_sample_us: None,
             sequence: 0,
             latest: None,
@@ -1197,6 +1274,7 @@ mod tests {
             features: 0xF0F0_0F0F_1234_5678,
             messages: u64::MAX - 3,
             interval_sum_us: 123_456,
+            buckets: 4,
             intervals: [1, 2, 3, u64::MAX],
         }
     }
@@ -1452,8 +1530,15 @@ mod tests {
             "shorter than its own declared size"
         );
         assert_eq!(
-            Snapshot::<8>::from_bytes(&bytes),
-            Err(Refused::BucketsDiffer { found: 4 })
+            Snapshot::<2>::from_bytes(&bytes),
+            Err(Refused::BucketsOutOfRange { found: 4 }),
+            "more buckets than the reader holds"
+        );
+        let mut no_buckets = bytes;
+        no_buckets[4] = 0;
+        assert_eq!(
+            Snapshot::<4>::from_bytes(&no_buckets),
+            Err(Refused::BucketsOutOfRange { found: 0 })
         );
 
         let mut zero_version = bytes;
@@ -1496,9 +1581,85 @@ mod tests {
         let period_us = crate::caps::SNAPSHOT_PERIOD_MS as u32 * 1000;
         assert!(!sampler.poll(period_us - 1, &mut source, no_messages));
         assert!(sampler.poll(period_us, &mut source, no_messages));
+        let latest = sampler.latest().unwrap();
         assert_eq!(
-            sampler.latest().unwrap().intervals.len(),
+            latest.intervals.len(),
             crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS
         );
+        assert_eq!(
+            usize::from(latest.buckets),
+            crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS
+        );
+    }
+
+    /// Folding a histogram of 32 buckets into `n` gives what a histogram of `n` counts, for every
+    /// `n`. Turned red by a fold that drops the tail or puts it in another bucket.
+    #[test]
+    fn a_folded_histogram_is_what_a_histogram_of_fewer_buckets_counts() {
+        let mut rng = Rng(0x5EED);
+        let mut histogram = IntervalHistogram::<MAX_BUCKETS>::new();
+        let mut trace = Vec::new();
+        for _ in 0..5000 {
+            let magnitude = (rng.next() % 33) as u32;
+            let interval = if magnitude == 32 {
+                u32::MAX
+            } else {
+                (1u32 << magnitude).wrapping_add((rng.next() % 3) as u32)
+            };
+            histogram.observe(interval);
+            trace.push(interval);
+        }
+        for n in 1..=MAX_BUCKETS {
+            let mut folded = *histogram.counts();
+            fold(&mut folded, n);
+            let mut expected = [0u64; MAX_BUCKETS];
+            for interval in &trace {
+                expected[reference_bucket(*interval, n)] += 1;
+            }
+            assert_eq!(folded, expected, "{n} buckets");
+        }
+        let mut unchanged = *histogram.counts();
+        fold(&mut unchanged, 0);
+        fold(&mut unchanged, MAX_BUCKETS + 1);
+        assert_eq!(&unchanged, histogram.counts(), "no count to fold into");
+    }
+
+    /// A reader that holds the most buckets reads a record of any count from its header, and a
+    /// reader of the record's own count reads the same. Turned red by a reader that takes its own
+    /// count for the record's.
+    #[test]
+    fn a_reader_reads_the_bucket_count_from_the_header() {
+        let snapshot = sample_snapshot();
+        let mut bytes = [0u8; Snapshot::<MAX_BUCKETS>::SIZE];
+        assert_eq!(snapshot.to_bytes(&mut bytes), Some(size_of_buckets(4)));
+        let read = Snapshot::<MAX_BUCKETS>::from_bytes(&bytes).unwrap();
+        assert_eq!(read.buckets, 4);
+        assert_eq!(read.histogram(), snapshot.histogram());
+        assert!(read.intervals[4..].iter().all(|count| *count == 0));
+        assert_eq!(read.byte_len(), snapshot.byte_len());
+        assert_eq!(json(&read), json(&snapshot), "the same document");
+    }
+
+    /// A sampler of fewer buckets than its counters folds the tail into its last bucket and
+    /// writes its own count and length. Turned red by a snapshot that writes the counters' count.
+    #[test]
+    fn a_sampler_of_fewer_buckets_folds_the_tail_and_writes_its_count() {
+        let mut sampler = Sampler::<8>::new(10, 0).unwrap();
+        sampler.buckets = 3;
+        let mut stats = MessageStats::<8>::new();
+        for now in [0u32, 1, 3, 7, 107] {
+            stats.observe(now);
+        }
+        sampler.poll(0, &mut Counting { reads: 0 }, || stats.reading());
+        let latest = sampler.latest().unwrap();
+        // Intervals of 1, 2, 4 and 100: buckets 0, 1, 2 and 6, the last two folded into 2.
+        assert_eq!(latest.histogram(), &[1, 1, 2]);
+        assert_eq!(latest.intervals[3..], [0; 5]);
+        let mut bytes = [0u8; Snapshot::<8>::SIZE];
+        assert_eq!(latest.to_bytes(&mut bytes), Some(size_of_buckets(3)));
+        assert_eq!(&bytes[..5], &[1, 0, 88, 0, 3], "88 bytes, 3 buckets");
+        assert_eq!(Snapshot::<8>::from_bytes(&bytes).as_ref(), Ok(latest));
+        let text = json(latest);
+        assert!(text.contains("\"intervals\":[1,1,2]}"), "{text}");
     }
 }

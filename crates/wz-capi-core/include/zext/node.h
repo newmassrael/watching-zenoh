@@ -474,7 +474,15 @@ zext_supervision_get_state(uint8_t checkpoint);
  * zero. The library holds no thread and no timer: the program calls
  * zext_snapshot_poll on its own cadence, which takes a snapshot when the
  * build's period (SNAPSHOT_PERIOD_MS) has passed since the last, and
- * zext_snapshot_read copies the latest out as bytes. */
+ * zext_snapshot_read copies the latest out as bytes.
+ *
+ * The record states its own size (bytes 2 and 3) and its histogram's bucket
+ * count (byte 4), and a reader reads the count from there, never from what it
+ * was told of the build: a record carries at most the build's
+ * SNAPSHOT_HISTOGRAM_BUCKETS, and fewer where the runtime limits of the node
+ * that took it stated fewer. The buckets keep one scale whatever their count,
+ * the last holding every interval above it. A reader that takes its own count
+ * for the record's is outside this contract. Since revision @abi-revision. */
 #if defined(ZEXT_FEATURE_RESOURCE_SNAPSHOT) && ZEXT_FEATURE_RESOURCE_SNAPSHOT == 1
 /* Set the source, or clear it with a NULL read. With none set, a snapshot is
  * still taken, with the message counts and no part of the platform's. The
@@ -491,14 +499,15 @@ zext_snapshot_set_source(zext_snapshot_source_fn *read, void *context);
 ZEXT_API z_result_t ZEXT_CALL
 zext_snapshot_poll(const z_loaned_session_t *session);
 
-/* How many bytes zext_snapshot_read writes: the size of this build's record,
- * which grows with SNAPSHOT_HISTOGRAM_BUCKETS. Since revision 11. */
+/* The most bytes zext_snapshot_read writes: the size of a record of the
+ * build's SNAPSHOT_HISTOGRAM_BUCKETS, which a record of fewer buckets stays
+ * under. Since revision 11. */
 ZEXT_API size_t ZEXT_CALL zext_snapshot_get_size(void);
 
 /* Copy the latest snapshot into out, which has room for capacity bytes, and
- * write its length to length. The record is little-endian and starts with its
- * own layout version and size, so a reader of an older build can tell a newer
- * one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW
+ * write its length to length, the size its header states. The record is
+ * little-endian and starts with its own layout version, size and bucket count,
+ * so a reader of an older build can tell a newer one. Z_OK; ZEXT_ERR_GENERIC before the first snapshot; ZEXT_ERR_OVERFLOW
  * when capacity is less than zext_snapshot_get_size; ZEXT_ERR_NULL for a null
  * out or length. */
 ZEXT_API z_result_t ZEXT_CALL zext_snapshot_read(uint8_t *out, size_t capacity,

@@ -1928,6 +1928,22 @@
               "x-zext-binding-fixed": "none",
               "x-zext-wire": "timing"
             },
+            "SNAPSHOT_HISTOGRAM_BUCKETS": {
+              "description": "How many buckets the snapshot's message-interval histogram has, each 8 bytes.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32,
+              "default": 24,
+              "x-zext-kind": "parameter",
+              "x-zext-storage": "both",
+              "x-zext-scope": [
+                "runtime",
+                "session"
+              ],
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "visible"
+            },
             "SUPERVISION_CHECKPOINTS": {
               "description": "How many checkpoints the node's supervisor watches.",
               "type": "integer",

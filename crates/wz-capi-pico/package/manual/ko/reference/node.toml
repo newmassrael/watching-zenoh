@@ -287,12 +287,14 @@ text = '''
 
 [[entry]]
 id = "section:the-resource-snapshot"
-source = "f19ef43614f864ed"
+source = "3d44fb8aacf4c13f"
 title = '''자원 스냅샷'''
 text = '''
 플랫폼이 알려 주는 CPU 사용, 힙, 작업, 그리고 세션이 받은 메시지의 간격을 담는, 배치가 고정되고 버전이 있는 레코드입니다. 필요 조건: resource-snapshot 기능.
 
 플랫폼은 프로그램의 것입니다. 프로그램은 알려 줄 수 있는 것을 제공하는 출처를 설정하며, 출처가 제공하지 못하는 부분은 레코드에 없음으로 표시되고 0 으로 읽히지 않습니다. 라이브러리는 스레드도 타이머도 보유하지 않습니다. 프로그램은 자기 주기로 zext_snapshot_poll 을 부르고, 이 함수는 지난 스냅샷 이후 빌드의 주기(SNAPSHOT_PERIOD_MS)가 지났으면 스냅샷을 찍으며, zext_snapshot_read 는 최신 스냅샷을 바이트로 복사합니다.
+
+레코드는 자기 크기(바이트 2 와 3)와 히스토그램의 버킷 수(바이트 4)를 스스로 밝히며, 리더는 버킷 수를 빌드에 대해 들은 것이 아니라 그 자리에서 읽습니다. 레코드는 최대 빌드의 SNAPSHOT_HISTOGRAM_BUCKETS 개의 버킷을 담고, 레코드를 찍은 노드의 런타임 한도가 더 적게 밝혔으면 그만큼 적게 담습니다. 버킷은 개수와 상관없이 같은 눈금을 쓰며, 마지막 버킷이 그 위의 모든 간격을 담습니다. 자기 버킷 수를 레코드의 버킷 수로 여기는 리더는 이 계약 밖에 있습니다. 리비전 @abi-revision 부터.
 '''
 
 [[entry]]
@@ -311,16 +313,16 @@ text = '''
 
 [[entry]]
 id = "zext_snapshot_get_size"
-source = "43a44470eedc8026"
+source = "f5b983a7abd5f11e"
 text = '''
-zext_snapshot_read 가 쓰는 바이트 수로, 이 빌드의 레코드 크기이며 SNAPSHOT_HISTOGRAM_BUCKETS 에 따라 커집니다. 리비전 11 부터.
+zext_snapshot_read 가 쓰는 가장 많은 바이트 수로, 빌드의 SNAPSHOT_HISTOGRAM_BUCKETS 개 버킷을 담은 레코드의 크기입니다. 버킷이 더 적은 레코드는 이보다 작습니다. 리비전 11 부터.
 '''
 
 [[entry]]
 id = "zext_snapshot_read"
-source = "254455fa17083bf3"
+source = "09b480a23ad6dfa9"
 text = '''
-최신 스냅샷을 capacity 바이트 공간이 있는 out 에 복사하고 길이를 length 에 씁니다. 레코드는 리틀 엔디언이며 자기 배치 버전과 크기로 시작하므로, 이전 빌드의 리더도 더 새로운 레코드를 구별할 수 있습니다. Z_OK; 첫 스냅샷 전에는 ZEXT_ERR_GENERIC; capacity 가 zext_snapshot_get_size 보다 작으면 ZEXT_ERR_OVERFLOW; out 이나 length 가 null 이면 ZEXT_ERR_NULL.
+최신 스냅샷을 capacity 바이트 공간이 있는 out 에 복사하고 길이, 곧 헤더가 밝히는 크기를 length 에 씁니다. 레코드는 리틀 엔디언이며 자기 배치 버전, 크기, 버킷 수로 시작하므로, 이전 빌드의 리더도 더 새로운 레코드를 구별할 수 있습니다. Z_OK; 첫 스냅샷 전에는 ZEXT_ERR_GENERIC; capacity 가 zext_snapshot_get_size 보다 작으면 ZEXT_ERR_OVERFLOW; out 이나 length 가 null 이면 ZEXT_ERR_NULL.
 '''
 
 [[entry]]

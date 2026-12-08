@@ -1327,7 +1327,10 @@ z_result_t wz_capi_c_snapshot_set_source(wz_capi_c_snapshot_source_fn read, void
 /* 1 when a snapshot was taken, 0 when none was due, Z_ENULL for a NULL
  * or closed session. The first call takes one. */
 z_result_t wz_capi_c_snapshot_poll(const z_loaned_session_t *session);
-/* The bytes read writes; it grows with the build's histogram buckets. */
+/* The most bytes read writes: a record of the build's histogram buckets.
+ * A record states its own size and bucket count in its header (bytes 2 to
+ * 4), and may carry fewer buckets than the build's; a reader reads the
+ * count from there. */
 size_t wz_capi_c_snapshot_size(void);
 /* Copy the latest snapshot into `out` (`capacity` bytes) and its length
  * into `*length`. Z_EGENERIC before the first snapshot, WZ_CAPI_C_E_FULL

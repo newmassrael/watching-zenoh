@@ -1242,7 +1242,7 @@ pub const SNAPSHOT_HISTOGRAM_BUCKETS: LimitBinding = LimitBinding {
     storage: Storage::Both,
     scope: &[Scope::Runtime, Scope::Session],
     binding_heap: Some(Binding::Open),
-    binding_fixed: Some(Binding::Build),
+    binding_fixed: Some(Binding::Open),
     wire: Wire::Visible,
 };
 

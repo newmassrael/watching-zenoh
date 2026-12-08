@@ -201,15 +201,15 @@ pub fn poll(messages: impl FnOnce() -> Option<BuildMessageReading>) -> bool {
     true
 }
 
-/// How many bytes [`read_latest`] writes: the size of the snapshot of this build, which grows with
-/// `SNAPSHOT_HISTOGRAM_BUCKETS`.
+/// The most bytes [`read_latest`] writes: the size of a snapshot of the build's
+/// `SNAPSHOT_HISTOGRAM_BUCKETS`, which a record of fewer buckets stays under.
 pub fn size() -> usize {
     BuildSnapshot::SIZE
 }
 
-/// Copy the latest snapshot into `out` and return its length. The record is little-endian.
-/// [`Refusal::Unavailable`] before the first snapshot, [`Refusal::Full`] when `out` is smaller than
-/// [`size`].
+/// Copy the latest snapshot into `out` and return its length, which its header states with its
+/// bucket count. The record is little-endian. [`Refusal::Unavailable`] before the first snapshot,
+/// [`Refusal::Full`] when `out` is smaller than [`size`].
 pub fn read_latest(out: &mut [u8]) -> Result<usize, Refusal> {
     let doors = locked();
     let Some(latest) = doors.sampler.latest() else {

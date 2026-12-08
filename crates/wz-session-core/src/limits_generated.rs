@@ -1331,7 +1331,7 @@ impl LimitSpec for SnapshotHistogramBuckets {
     type Value = usize;
     const LIMIT: &'static str = "SNAPSHOT_HISTOGRAM_BUCKETS";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = Some(caps::SNAPSHOT_HISTOGRAM_BUCKETS);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 32, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);

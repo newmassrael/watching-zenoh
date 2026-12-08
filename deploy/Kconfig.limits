@@ -1104,7 +1104,8 @@ config WZ_LIMIT_SNAPSHOT_HISTOGRAM_BUCKETS
 	  2^b to 2^(b+1) - 1 microseconds, and the last bucket everything above it, so 24
 	  buckets tell intervals up to about 8 seconds apart and 32 cover the whole range.
 	  More buckets spread the tail of the distribution further out and make the
-	  snapshot longer. At least 1 and at most 32.
+	  snapshot longer; the snapshot states its count in its header. At least 1 and at
+	  most 32; a run-time document may only lower the build's value.
 
 config WZ_LIMIT_SUPERVISION_CHECKPOINTS
 	int "SUPERVISION_CHECKPOINTS"

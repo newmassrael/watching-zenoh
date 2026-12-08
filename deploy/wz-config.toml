@@ -6188,9 +6188,12 @@ default = 24
 storage = "both"
 scope = ["runtime", "session"]
 binding_heap = "open"
-binding_fixed = "build"
-read = "build"
-# `wire` is visible: the bucket count is part of the snapshot's format.
+binding_fixed = "open"
+# The counters count in the build's buckets and the sampler folds them into this many when it takes
+# a snapshot, so a session's value only chooses how fine the record it writes is: the record states
+# its own count in its header, and a reader reads the count from there.
+read = "snapshot"
+# `wire` is visible: the bucket count is part of the snapshot's format, written in its header.
 wire = "visible"
 help = '''
 How many buckets the snapshot's message-interval histogram has, each 8 bytes.
@@ -6198,7 +6201,8 @@ Bucket 0 holds intervals of 0 and 1 microsecond, bucket b the intervals from
 2^b to 2^(b+1) - 1 microseconds, and the last bucket everything above it, so 24
 buckets tell intervals up to about 8 seconds apart and 32 cover the whole range.
 More buckets spread the tail of the distribution further out and make the
-snapshot longer. At least 1 and at most 32.
+snapshot longer; the snapshot states its count in its header. At least 1 and at
+most 32; a run-time document may only lower the build's value.
 '''
 
 [limit.upstream]
