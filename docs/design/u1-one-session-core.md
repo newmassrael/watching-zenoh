@@ -1778,6 +1778,68 @@ open when it is not built, withdrawn when it was closed without being built.
 Totals: 11 done, 2 partly (P2, S3), 1 open (T1), 2 withdrawn (P1, S3t). None can start now: the
 rests of P2 and S3 are D3-8's, and T1 waits on the tokio engine's exit.
 
+### 5.15 S3c (3): the session's state is the engine's state, and `Core` goes
+
+Read against `ceb534f30a` (P5-3a on main `495fc4b2d2`).
+
+**What stands.** `Core` (`crates/wz-capi-coop/src/engine.rs` @ `struct Core<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {`)
+is three things under the session's one lock, laid out as declared (`repr(C)`): the engine's half
+(`EngineHalf`), the session's state (`SessionState<CoopSession<Rec, Abi>>`, wz-session-core's),
+and what is held only to be dropped after both (`_handle` on use, `_admission`, `_state`, `arena`
+in a region). The engine holds it confined (`state: StateCell<Confined<Core<L, C, Abi>>>`). 130
+methods in 10 impl blocks reach it (`engine.rs` 89, `replay.rs` 14, `faces_added.rs` 13,
+`told.rs` 10, `group.rs` 2, the rest one each); `.session.` is written about 295 times in the
+engine's modules and `.engine.` about 484.
+
+**Why the held parts stay in the confined value.** (1) moved them out of `Core` beside the lock,
+and `CoopEngine` was neither `Send` nor `Sync` (E0277): the arena holds a `NonNull` (`bounded::Arena`),
+the key space a `NonNull<KeyStore>` (`KeySpace`), a subscriber's row a `Cell<bool>`
+(`SubscriberRow`). Their `Send` and `Sync` come from the one value the lock confines: `Confined<T>`
+is `Send` for every `T` because only the lock's holder reaches it, and `StateCell<T: Send>` is
+`Sync`. A value outside it would need an unsafe impl of its own, a second statement of the same
+reasoning, so (1) was taken back and the held parts are the confined value's last part.
+
+**The structure.**
+
+1. wz-session-core: `SessionParts` names two more parts, `Engine`, what the engine keeps beside
+   the session under the same lock, and `Holds`, what the state keeps only to drop it after every
+   other part. `SessionState` holds `engine: P::Engine` as its first field and `holds: P::Holds` as
+   its last, and is laid out as declared (`repr(C)`), so the engine's half stays at offset 0 and its
+   small fields lead, the order `EngineHalf`'s own layout was measured for. The parts of the
+   crate's tests name `()` for both.
+2. wz-capi-coop: `CoopSession<L, C, Abi>` in place of `CoopSession<Rec, Abi>`, its record the one
+   the engine makes (`FaceRec<C, L, Abi>`), with `Engine = EngineHalf<L, C, Abi>` and
+   `Holds = StateHolds<C, Abi>`, whose fields are `_handle`, `_admission`, `_state` and `arena` in
+   that order, each under the `cfg` it has in `Core`. The lock confines
+   `SessionState<CoopSession<L, C, Abi>>`, and `Core` and `CoopEngine::core_place` go.
+3. **Drop order** is as it stands: the engine's half (a link let go of before the tables and keys
+   its declarations name), the session's parts in their order, then the held parts, the arena last
+   so every table lent from it goes before it. The open's hold (`OpenHold`) lets go of the same
+   fields where they lie.
+4. **Where the methods go.** A type of wz-session-core takes no inherent impl of this crate. Each
+   impl block of `Core` becomes an extension trait of the state, private to the engine
+   (`pub(super) trait`), implemented once, so every call keeps its method form and every body its
+   receiver. The cost is each signature written twice, 130 of them. Refused: a newtype of the
+   state behind `Deref` (a `Core` by another name, and a borrow of two parts through `DerefMut`
+   borrows the whole), and free functions (every call rewritten and every body without its
+   receiver).
+5. **Borrows apart.** `core.session.x` becomes `core.x`. The seven functions that take
+   `&mut EngineHalf` beside `&mut SessionState` (`engine/direct.rs`: `dial_row`, `dial_endpoint`,
+   `begin_look`, `step_look`, `take_dial_answer`, `begin_handshake`, `owe_placing`) take the state
+   alone and read its engine part there. Of the 27 that take `&mut SessionState`, one whose caller
+   holds a part of the engine across the call takes the parts it reads instead; the compiler names
+   each.
+
+**Steps**, each at 0 B by itself (the layout is `Core`'s, declared in the same order):
+
+- **(3a)** wz-session-core: the parts `Engine` and `Holds`, `SessionState`'s two fields and its
+  layout; the coop engine names `()` for both, so nothing of it moves.
+- **(3b)** wz-capi-coop: `Core`'s impl blocks become the extension traits, implemented for `Core`.
+- **(3c)** wz-capi-coop: the parts named (`EngineHalf`, `StateHolds`), the traits implemented for the
+  state, `Core` deleted, `.session.` taken out of every path.
+
+The rename of (2) follows af70's P1 and is not part of these steps.
+
 ## 6. Interlocks with other lanes (what the main session plans the merges by)
 
 | lane, step | the seam | how U1 takes it |
