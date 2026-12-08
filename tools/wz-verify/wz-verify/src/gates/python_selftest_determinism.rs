@@ -451,7 +451,11 @@ fn host_run(
             Err(e) => return Err(format!("{path}: its run cannot be waited for: {e}")),
         }
     };
-    let finished = exited.and_then(|rc| both(&out, &err, deadline).map(|texts| (rc, texts)));
+    // The pipes are waited for only once the run exited: a stalled run is killed at once.
+    let finished = match exited {
+        Some(rc) => both(&out, &err, deadline).map(|texts| (rc, texts)),
+        None => None,
+    };
     let (rc, (stdout, stderr)) = match finished {
         Some((rc, texts)) => (Some(rc), texts),
         None => {
