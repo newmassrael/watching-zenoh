@@ -1590,6 +1590,12 @@ required-features = ["os-host", "peer", "multi-thread"]
 name = "query_reply_heap"
 required-features = ["os-host", "peer", "query", "queryable", "multi-thread"]
 
+# What a client's put to the peer it dials allocates from its open on: nothing. An executable of
+# its own because its own `malloc` and kin stand in front of the C library's for the process.
+[[test]]
+name = "client_put_heap"
+required-features = ["os-host", "peer", "multi-thread"]
+
 # The resident pages of a listening session's reservation as faces come and go: the measurement a
 # change of the open's layout (the region form against the lent one) is kept by. Its test is
 # `#[ignore]`d.
