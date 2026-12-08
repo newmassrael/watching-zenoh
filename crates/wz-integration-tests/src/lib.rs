@@ -6259,20 +6259,28 @@ pub mod common {
     /// exceed it comfortably — the two numbers are one decision.
     pub const SO_SNDBUF_BYTES: usize = 4096;
 
-    pub fn spawn_zenohd_sn_resolution_and_qos_on_ephemeral_tcp(
+    /// A zenohd whose InitAck carries the values a negotiated-axes leg reads back: its frame-SN
+    /// ring (`resolution`, zenoh's spelling), whether it mirrors the QoS ext, and, when
+    /// `batch_size` is given, the batch it states in place of its stock one
+    /// (`transport/link/tx/batch_size`).
+    pub fn spawn_zenohd_negotiated_axes_on_ephemeral_tcp(
         resolution: &str,
         qos_enabled: bool,
+        batch_size: Option<u16>,
         mut mk_probe_stderr: impl FnMut() -> File,
     ) -> (ChildGuard, u16) {
         let sn = format!("transport/link/tx/sequence_number_resolution:\"{resolution}\"");
         let qos = format!("transport/unicast/qos/enabled:{qos_enabled}");
+        let batch = batch_size.map(|bytes| format!("transport/link/tx/batch_size:{bytes}"));
+        let mut cfgs = vec![sn.as_str(), qos.as_str()];
+        cfgs.extend(batch.as_deref());
         let (guard, port) = spawn_zenohd_dialer_on_ephemeral_tcp_with_cfgs(
             &zenohd_binary(),
-            "zenohd (reference router, sn resolution + qos)",
+            "zenohd (reference router, negotiated axes)",
             None,
             &[],
             None,
-            &[sn.as_str(), qos.as_str()],
+            &cfgs,
         );
         wait_for_zenohd_handshake_ready(&format!("127.0.0.1:{port}"), &mut mk_probe_stderr);
         (guard, port)

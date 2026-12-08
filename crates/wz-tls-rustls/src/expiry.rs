@@ -332,7 +332,7 @@ mod tests {
         let near = of(&tlv(UTC_TIME, b"010101000000Z"));
         let far = of(&tlv(GENERALIZED_TIME, b"40960101000000Z"));
         assert_eq!(
-            chain_expiry(&[far.clone()]),
+            chain_expiry(core::slice::from_ref(&far)),
             Ok(Some(Y4096)),
             "CONTROL: a chain of one"
         );

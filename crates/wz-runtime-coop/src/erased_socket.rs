@@ -158,6 +158,12 @@ pub struct SocketOps {
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
     peer_credential_zid: unsafe fn(&SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]>,
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc"
+    ))]
+    peer_common_name: PeerCommonName,
     writes_now: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
@@ -189,6 +195,15 @@ type LendRecv =
 /// time (`StreamSocket::interfaces_of`): whether its stack could answer.
 #[cfg(feature = "link-interfaces")]
 type InterfacesOf = unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> bool;
+
+/// A stream socket's common name of the certificate its peer presented, handed to the reader
+/// (`StreamSocket::peer_common_name`).
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc"
+))]
+type PeerCommonName = unsafe fn(&SocketPlace, &mut dyn FnMut(&str));
 
 /// The socket of type `S` in `place`.
 ///
@@ -269,6 +284,12 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
             peer_credential_zid: stream_peer_credential_zid::<S>,
+            #[cfg(all(
+                feature = "peer-cert-names",
+                feature = "secure-stream",
+                feature = "alloc"
+            ))]
+            peer_common_name: stream_peer_common_name::<S>,
             writes_now: S::WRITES_NOW,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
@@ -346,6 +367,12 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             #[cfg(feature = "link-interfaces")]
             interfaces_of: no_interfaces,
             peer_credential_zid: no_credential,
+            #[cfg(all(
+                feature = "peer-cert-names",
+                feature = "secure-stream",
+                feature = "alloc"
+            ))]
+            peer_common_name: no_common_name,
             writes_now: false,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: no_wait,
@@ -428,6 +455,12 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
         peer_credential_zid: no_credential,
+        #[cfg(all(
+            feature = "peer-cert-names",
+            feature = "secure-stream",
+            feature = "alloc"
+        ))]
+        peer_common_name: no_common_name,
         // A line's write takes what it has room for and returns (`SerialDevice::write`).
         writes_now: true,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -784,6 +817,18 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.peer_credential_zid)(self.place()) }
     }
 
+    /// The common name of the certificate the peer presented, for a secure channel
+    /// (`StreamSocket::peer_common_name`); none for a socket of another flow.
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc"
+    ))]
+    pub(crate) fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.peer_common_name)(self.place(), read) }
+    }
+
     /// Whether a write returns without waiting for the stream (`StreamSocket::WRITES_NOW`).
     pub fn writes_now(&self) -> bool {
         self.ops.writes_now
@@ -1104,6 +1149,19 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
     unsafe { socket::<S>(place) }.peer_credential_zid()
 }
 
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc"
+))]
+unsafe fn stream_peer_common_name<S: StreamSocket>(
+    place: &SocketPlace,
+    read: &mut dyn FnMut(&str),
+) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.peer_common_name(read);
+}
+
 /// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
 /// number for.
 #[cfg(feature = "serial")]
@@ -1345,6 +1403,13 @@ unsafe fn no_interfaces(_: &SocketPlace, _: IpAddr, _: &mut dyn FnMut(&str)) -> 
 unsafe fn no_credential(_: &SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
     None
 }
+
+#[cfg(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc"
+))]
+unsafe fn no_common_name(_: &SocketPlace, _: &mut dyn FnMut(&str)) {}
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {

@@ -788,6 +788,24 @@ pub fn named_cert_key_pem(names: &[&str]) -> (String, String) {
     (issued.cert.pem(), issued.key_pair.serialize_pem())
 }
 
+/// A self-signed certificate and its private key, PEM `(cert_pem, key_pem)`, whose subject is the
+/// one common name `common_name` and whose names are `localhost` and the address `127.0.0.1`: for
+/// a witness of the name a link reads off the certificate its peer presented, which a fixture
+/// whose subject is its issuer's default would name only by that default.
+#[cfg(feature = "tls-fixtures")]
+pub fn common_named_cert_key_pem(common_name: &str) -> (String, String) {
+    let key = rcgen::KeyPair::generate().expect("generate a key pair");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+            .expect("certificate parameters");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, common_name);
+    let issued = params.self_signed(&key).expect("self-sign the certificate");
+    (issued.pem(), key.serialize_pem())
+}
+
 /// A self-signed certificate and its private key, PEM `(cert_pem, key_pem)`, that stops being
 /// valid at `not_after` (to the second; X.509 carries no finer time). Its names are `localhost`
 /// and the address `127.0.0.1`, so a numeric loopback dial verifies against it whether the dialer

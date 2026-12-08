@@ -262,7 +262,7 @@ ANSWERS: tuple[tuple[str, str | None, str], ...] = (
         '(`commons/zenoh-runtime/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
         "zenoh-task's "
         '(`commons/zenoh-task/src/lib.rs` @ `#[cfg(feature = "tracing-instrument")]`), '
-        "the platform's (`wz-platform`) and the tokio runtime's: the caller's "
+        "the platform's (`wz_platform`) and the tokio runtime's: the caller's "
         "tracing span rides onto the runtime a future is spawned on, for every "
         "spawn of the family's pool, of a `TaskController` or "
         "`TerminatableTask`, and of either engine, which takes the span "

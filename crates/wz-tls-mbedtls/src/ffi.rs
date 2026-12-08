@@ -26,6 +26,9 @@ pub const SERVER: c_int = 1;
 /// PSA's "insufficient memory", which Mbed TLS also returns for a failed allocation
 /// (`MBEDTLS_ERR_SSL_ALLOC_FAILED` is defined as it).
 pub const PSA_ERROR_INSUFFICIENT_MEMORY: c_int = -141;
+/// `MBEDTLS_ERR_X509_INVALID_FORMAT` (`mbedtls/x509.h`): a certificate's format is not one
+/// Mbed TLS parses.
+pub const X509_INVALID_FORMAT: c_int = -0x2180;
 
 /// `struct wz_tls_identity`, only ever behind a pointer.
 #[repr(C)]
@@ -143,6 +146,7 @@ locked_calls! {
     fn wz_tls_session_set_io_ctx(s: *mut Session, ctx: *mut c_void);
     fn wz_tls_session_handshake(s: *mut Session) -> c_int;
     fn wz_tls_session_peer_zid(s: *const Session, zid: *mut u8) -> c_int;
+    fn wz_tls_session_peer_end(s: *const Session, der: *mut *const u8, len: *mut usize) -> c_int;
     fn wz_tls_session_suite(s: *const Session) -> *const c_char;
     fn wz_tls_session_write(s: *mut Session, buf: *const u8, len: usize) -> c_int;
     fn wz_tls_session_read(s: *mut Session, buf: *mut u8, len: usize) -> c_int;

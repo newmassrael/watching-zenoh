@@ -134,7 +134,7 @@ fn fixture() -> Vec<(String, String)> {
         (RUNCI, RUNCI_FIXTURE),
         (lane_decl::DECL_PATH, DECL_FIXTURE),
         (WORKFLOW, CI_FIXTURE),
-        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\n"),
+        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\nprint(TABLE)\n"),
         // A module imported for a name, with a build no importer reaches: its own computed cargo
         // call runs only when `build` is called.
         (
@@ -1591,10 +1591,13 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
+    let spent = crate::digest::Spent::default();
+    let counted = spent.clone();
     let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
         let reading = |_: Option<&str>| machine.clone();
         let reader: EnvReader = &reading;
         let mut dg = Digester::new(&root);
+        dg.spent = counted;
         let units = dg
             .lanes(&head, &Tables::default(), None, true)
             .expect("the units of the changed tree");
@@ -1641,15 +1644,17 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             "wz-plan",
             subject,
             &format!(
-                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running",
-                took.as_secs_f64()
+                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running; spent so far: {}",
+                took.as_secs_f64(),
+                spent.line()
             ),
         )
     });
     wz_corpus::hold::note(&format!(
-        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}",
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}; spent: {}",
         selected.len(),
-        took.as_secs_f64()
+        took.as_secs_f64(),
+        spent.line()
     ));
     if selected.iter().any(|id| id == "C0:python_floor_lint") {
         wz_corpus::hold::failed(
@@ -1674,9 +1679,16 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
 
 /// How long the acceptance case over this repository may read before it fails and is left
 /// running, so a reading that never ends cannot take the run's other findings with it
-/// (`wz_corpus::hold`). Its run in a release build read 473 units in 326 s, and twelve minutes is
-/// over twice that; a debug build takes longer than the limit. It is under the fifteen minutes a
-/// run on a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
+/// (`wz_corpus::hold`). In a release build it read 474 units in 162 s to 181 s, as the steps it
+/// prints (`Digester::spent`) say: the planner's listers, which build the gates in a copy of the
+/// tree, took 65 s to 91 s of it, the test-free views of the 156 sets of builds 37 s, and the
+/// walks of 918 analyses, which read each text of a tree once, 28 s to 31 s; of the walks, the
+/// reach of the 599 to 661 runs of python scripts took 14 s to 17 s and their options 1 s.
+/// Twelve minutes is four times that, room for a machine shared with other runs, which has run
+/// it at half that speed. A debug build takes three to four times as long (591 s on a lightly
+/// loaded machine), too near the limit to judge: the case is read in a release build. It is under
+/// the fifteen minutes a run on a machine of the fleet may hold it alone (`alone_quiet_within`
+/// in bx.toml).
 const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// The fixture's first commit, read by a new digester.
@@ -1889,7 +1901,7 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
             .collect()
     };
     let reader: EnvReader = &one;
-    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(NOTES)\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
     let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
     let mut files = fixture();
     files.push(("scripts/lib/q.py".into(), prog.into()));
@@ -2263,5 +2275,80 @@ fn digest_a_gate_selftest_alone_is_keyed_by_its_own_declaration() {
         // Red if a shell line's run reads as the selftest alone where a word beside the mode (a
         // redirection's descriptor, another mode, an expansion) may run more, or not where it is.
         assert_eq!(got, want, "{line}");
+    }
+}
+
+#[test]
+fn digest_object_id_is_a_full_lowercase_hex_id() {
+    assert!(object_id(&"a".repeat(40)));
+    assert!(object_id(&"0123456789abcdef".repeat(4)));
+    // Red if a ref name, a short id or an id in capitals is held as naming one commit for good.
+    for rev in [
+        "HEAD".to_string(),
+        "main".to_string(),
+        "a".repeat(12),
+        "A".repeat(40),
+        "g".repeat(40),
+        "a".repeat(41),
+    ] {
+        assert!(!object_id(&rev), "{rev} is no full object id");
+    }
+}
+
+#[test]
+fn digest_a_digester_shares_its_readings_without_changing_a_record() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let tables = empty_tables();
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    let mut shared = Digester::new(fx.root());
+    let head = |dg: &mut Digester| {
+        commit_of(&dg.context("HEAD", None).expect("HEAD").base.tree).to_string()
+    };
+    assert_eq!(head(&mut shared), first);
+    // The same script text, a file a build reads added and one a script names removed: what the
+    // first tree's readings found must not stand for the second's.
+    let second = fx.commit(
+        &[
+            ("crates/core/src/extra.rs", Some("pub fn e() {}\n")),
+            ("deploy/table.json", None),
+        ],
+        &[],
+    );
+    // Red if the commit a ref named is kept after the ref moves.
+    assert_eq!(head(&mut shared), second);
+    for rev in [&first, &second] {
+        let units = shared
+            .lanes(rev, &tables, None, true)
+            .expect("the lane set");
+        assert!(!units.is_empty());
+        for id in ids(&units) {
+            let kept = shared
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            let alone = Digester::new(fx.root())
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            // Red if a memo of a text, a set of builds or a plan is keyed so that one lane or one
+            // tree is given what another read.
+            assert_eq!(canon(&kept), canon(&alone), "lane {id} at {rev}");
+        }
     }
 }

@@ -187,6 +187,29 @@ fn a_tls_listener_s_read_waits_on_its_kept_set_between_puts() {
     );
 }
 
+/// The client reads, by the row of its `tls/` link, the common name of the certificate the
+/// listener presented, as zenoh's TLS link names its peer
+/// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `get_server_cert_common_name(tls_conn)`);
+/// the listener, whose client presented no certificate, reads none. Turned red by a link whose
+/// subject keeps no name of its peer (`StreamFlow::erased_in`), or a face's record that does not
+/// copy it (`UpFacts::of_actions`).
+#[cfg(feature = "link-accessors")]
+#[test]
+fn a_tls_link_names_the_common_name_its_peer_presented() {
+    let material = tls_material();
+    let (listener, _, client, _) = listener_and_client(&material);
+    let name = |engine: &Engine| {
+        let (row, _) = engine.face_link_at(0).expect("a link");
+        engine.with_said_link(row.said, |said| said.cert_common_name.map(str::to_owned))
+    };
+    assert_eq!(
+        name(&client),
+        Some(Some(super::SERVER_COMMON_NAME.to_owned())),
+        "the listener's certificate"
+    );
+    assert_eq!(name(&listener), Some(None), "the client presented none");
+}
+
 /// A handshake under way on a `tls/` port is waited on by its connection's socket: a peer that
 /// connected and sent nothing has the listener's read wait for its records, not look again each
 /// millisecond. Turned red by a pending handshake that gives no wait (`TlsListener::input_wait`

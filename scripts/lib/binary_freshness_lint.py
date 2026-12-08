@@ -252,7 +252,10 @@ CARRIED_SUBJECT = 200
 # hand one document to wz's C library and to libzenohc and read what each declares
 # through a zenohd; the subjects are the two libraries, and the demo is that
 # zenohd's readiness probe.
-PROBE_ROUTE = 29
+# 29 -> 28: the coop client's form of `wz_fragment_tx_zenohd_interop.rs` dropped the leg
+# that had wz abandon an over-budget chain toward zenohd; the file's two probe-route legs
+# stay. A leg gone, not a leg that turned subject, so the subject budget does not move.
+PROBE_ROUTE = 28
 # 8 -> 9: `wz_reconnect_with_listen_is_rejected` runs to its exit on either engine,
 # so its coop twin is a refusal too; the pair reaches the demo through its run.
 REFUSAL_ONLY = 9

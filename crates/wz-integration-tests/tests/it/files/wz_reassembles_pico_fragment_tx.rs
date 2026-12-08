@@ -18,7 +18,8 @@
 //!
 //! zenoh-pico fragments an outbound message when it exceeds the NEGOTIATED unicast batch size
 //! (the min of the two peers' advertised batch_size;
-//! `vendor/zenoh-pico/src/transport/unicast/transport.c`). The wz peer states 64, pico's default
+//! `vendor/zenoh-pico/src/transport/unicast/transport.c` @
+//! `if (iam._body._init._batch_size <= param->_batch_size) {`). The wz peer states 64, pico's default
 //! is 2048, so the negotiated batch is 64 and any Put over it leaves pico as a fragment chain.
 //! wz's read is not bounded by the negotiated batch (an unfragmented frame would be received as
 //! well), so the delivery alone does not prove pico fragmented: the link runs through a counting relay

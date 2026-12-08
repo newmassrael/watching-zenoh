@@ -1031,10 +1031,13 @@ class _TempPaths:
     does not leave it (no leading "/", no ".." segment). A string joined onto such a path names a
     file of that directory and nothing of the tree, as a selftest's fixture does (`tree /
     "crates"`). A module that can bind a name by a computed name (`_dynamic`) has none, and so
-    has a module that binds `tempfile`, `pathlib`, a name it imports of them or `str` again."""
+    has a module that binds `tempfile`, `pathlib`, a name it imports of them or `str` again. A
+    parameter is one where every call of its function passes it one (`_passed`); `outside` names
+    the top-level functions code outside the module may call, None for every one."""
 
-    def __init__(self, parsed: _PyText) -> None:
+    def __init__(self, parsed: _PyText, outside: frozenset[str] | None) -> None:
         self.parents = parsed.parents
+        self.outside = outside
         bindings: dict[str, int] = {}
         self.dynamic = False
         for node in parsed.nodes:
@@ -1109,6 +1112,8 @@ class _TempPaths:
     def _binds(self, node: ast.AST) -> bool:
         """Whether a binding of a name binds it to such a path: a `with`'s target, or the one
         target of an assignment of one."""
+        if isinstance(node, ast.arg):
+            return self._passed(node)
         if not isinstance(node, ast.Name):
             return False
         p = self.parents.get(id(node))
@@ -1119,6 +1124,44 @@ class _TempPaths:
         if isinstance(p, ast.AnnAssign):
             return bool(p.simple) and p.target is node and p.value is not None and self.path(p.value)
         return False
+
+    def _passed(self, param: ast.arg) -> bool:
+        """Whether every call of the function `param` is a parameter of passes it such a path, by
+        its place or its name. Every call is read only of an undecorated function its definition
+        alone binds, in a function's scope, or in the module's where no code outside the module may
+        call it (`outside`), and that every name of which calls; any other takes what a caller
+        this reader does not see gives it (the tree's root)."""
+        args = self.parents.get(id(param))
+        fn = self.parents.get(id(args))
+        if not isinstance(args, ast.arguments) or not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return False
+        if fn.decorator_list:
+            return False
+        positional = [*args.posonlyargs, *args.args]
+        at = next((i for i, p in enumerate(positional) if p is param), None)
+        if at is None and not any(p is param for p in args.kwonlyargs):
+            return False
+        scope = self.flow.resolve(fn, fn.name)
+        if isinstance(scope, ast.ClassDef):
+            return False
+        if scope is self.flow.module and (self.outside is None or fn.name in self.outside):
+            return False
+        key = (id(scope), fn.name)
+        binds = self.binds.get(key, [])
+        calls = self.flow.loads.get(key, [])
+        if len(binds) != 1 or binds[0] is not fn or not calls:
+            return False
+        for ref in calls:
+            call = self.parents.get(id(ref))
+            if (not isinstance(call, ast.Call) or call.func is not ref
+                    or any(isinstance(a, ast.Starred) for a in call.args)
+                    or any(k.arg is None for k in call.keywords)):
+                return False
+            value = (call.args[at] if at is not None and at < len(call.args)
+                     else next((k.value for k in call.keywords if k.arg == param.arg), None))
+            if value is None or not self.path(value):
+                return False
+        return True
 
 
 #: Calls that reach a top-level definition by a name no code spells.
@@ -1646,11 +1689,14 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
             before.update(names)
 
     temps: _TempPaths | None = None
+    # Who may call a top-level function but the module's own code: nobody in a run, its importers'
+    # names in a module imported, anybody in the whole text.
+    outside = used if used is not None else (frozenset() if given is not None else None)
 
     def under_temp(e: ast.AST) -> bool:
         # A path joined onto a directory the code made for itself names nothing of the tree.
         nonlocal temps
-        temps = temps or _TempPaths(parsed)
+        temps = temps or _TempPaths(parsed, outside)
         return isinstance(e, ast.expr) and temps.path(e)
 
     nodes = parsed.nodes if reached is None else reached
@@ -1722,22 +1768,37 @@ def _read_python_refs(text: str, given: frozenset[str] | None, used: frozenset[s
 
 #: argparse actions whose option takes no value on the command line.
 _NO_VALUE = frozenset({"store_true", "store_false", "store_const", "append_const", "count", "help", "version"})
-#: What sets an option, or calls a function, by a way no call site and no name shows.
 #: The argparse calls that parse a command line: given no list, the script's own.
 _PARSES = frozenset({"parse_args", "parse_known_args", "parse_intermixed_args", "parse_known_intermixed_args"})
-_UNREAD_MODES = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "__dict__", "setattr(",
-                 "vars(", "globals()", "sys.modules", "eval(", "exec(")
-#: A word of `_UNREAD_MODES` as a name of its own: not the end of a longer one (`warn_reexec(`).
-_UNREAD_MODE = re.compile("|".join(rf"(?<!\w){re.escape(word)}" for word in _UNREAD_MODES))
+#: What calls a function, or reads or sets a name, by a name no code spells: a script that holds
+#: one is read whole.
+_UNREAD_MODES = ("__dict__", "vars(", "globals()", "sys.modules", "eval(", "exec(")
+#: What sets an option of argparse by a way no call site shows: a script that holds one has no
+#: argparse option a call site decides.
+_UNREAD_OPTIONS = ("set_defaults", "fromfile_prefix_chars", "Namespace(", "setattr(")
+
+
+def _spelled_re(words: tuple[str, ...]) -> re.Pattern[str]:
+    # A word as a name of its own: not the end of a longer one (`warn_reexec(`).
+    return re.compile("|".join(rf"(?<!\w){re.escape(word)}" for word in words))
+
+
+_UNREAD_MODE = _spelled_re(_UNREAD_MODES)
+_UNREAD_OPTION = _spelled_re(_UNREAD_OPTIONS)
 
 
 class PyOptions(NamedTuple):
-    """A script's argparse options, as a call site spells them (`py_options`)."""
+    """What of a script's command line its call sites decide, as they spell it (`py_options`)."""
 
-    #: each option string of a `store_true` option -> its dest
+    #: each option string of a `store_true` option of argparse -> its dest
     flags: dict[str, str]
     #: the option strings that take exactly one value
     valued: frozenset[str]
+    #: the words the script tests its command line for (`_CommandLine`): a run is given
+    #: `_WORD_DEST + w` where its command line holds the word `w` itself
+    words: frozenset[str] = frozenset()
+    #: the argparse dests only a word of the command line sets, whose tests a run decides
+    word_dests: frozenset[str] = frozenset()
 
 
 def _dest(names: list[str], kw: dict[str, ast.expr]) -> str:
@@ -1750,17 +1811,23 @@ def _dest(names: list[str], kw: dict[str, ast.expr]) -> str:
 
 @functools.lru_cache(maxsize=None)
 def py_options(text: str) -> PyOptions | None:
-    """The options of a script that parses its own command line once, with argparse; None when it
-    has no `store_true` option a call site alone decides, or when something else could set one or
-    call a function by a name no code spells (`_UNREAD_MODES`, an argument list given to
-    `parse_args` other than a seam's `_argv_seams` reads, an action of its own). Kept by the text
-    (`TEXTS_STORE`)."""
+    """What of a script's command line its call sites decide: its `store_true` options of argparse
+    when it parses its own command line once and nothing else can set one (`_UNREAD_OPTIONS`, a
+    list given to a parse other than its command line or a seam's, `_argv_seams`; an action of
+    its own), and the words its tests of the command line hold (`_CommandLine`). Options with
+    nothing to decide when it has neither. None, no run of it read apart, when code may call a
+    function by a name no code spells (`_UNREAD_MODES`) or change its command line, or the text
+    does not parse. Kept by the text (`TEXTS_STORE`)."""
     if _UNREAD_MODE.search(text):
         return None
     return _kept_text(_text_file("options", text), lambda: _read_py_options(text),
-                      lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued)},
+                      lambda o: None if o is None else {"flags": o.flags, "valued": sorted(o.valued),
+                                                        "words": sorted(o.words),
+                                                        "word_dests": sorted(o.word_dests)},
                       lambda d: None if d is None else PyOptions({str(k): str(v) for k, v in d["flags"].items()},
-                                                                 frozenset(map(str, d["valued"]))))
+                                                                 frozenset(map(str, d["valued"])),
+                                                                 frozenset(map(str, d["words"])),
+                                                                 frozenset(map(str, d["word_dests"]))))
 
 
 def _is_none(node: ast.AST | None) -> bool:
@@ -1794,14 +1861,15 @@ def _seam_parameter(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bo
                    or (isinstance(n, (ast.Global, ast.Nonlocal)) and name in n.names) for n in ast.walk(fn))
 
 
-def _argv_seams(module: ast.Module) -> frozenset[int] | None:
+def _argv_seams(module: ast.Module, line: _CommandLine) -> frozenset[int] | None:
     """The calls that hand a parse of the command line a list made elsewhere, by their ids. A parse
-    may be given a list only as `parse_args(<p>)` in a top-level function, `p` a parameter that
+    may be given the words of the command line after the script's name (a list `line` reads from
+    index 1), or a list only as `parse_args(<p>)` in a top-level function, `p` a parameter that
     defaults to None and that the function never binds (`_seam_parameter`); a call of that function
-    that leaves `p` out, passes None or passes its own such parameter on (the function then a seam
-    in turn) hands on the script's command line, any other call hands a list. None when a parse is
-    given anything else, or a seam function is named other than as the function of a call: a run
-    that reaches such a call parses a command line no call site spells."""
+    that leaves `p` out, passes None, passes those words or passes its own such parameter on (the
+    function then a seam in turn) hands on the script's command line, any other call hands a list.
+    None when a parse is given anything else, or a seam function is named other than as the function
+    of a call: a run that reaches such a call parses a command line no call site spells."""
     defs: dict[str, list[ast.AST]] = {}
     for stmt in module.body:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -1819,6 +1887,8 @@ def _argv_seams(module: ast.Module) -> frozenset[int] | None:
             continue
         fn = owner.get(id(node))
         given = node.args[0] if len(node.args) == 1 and not node.keywords else None
+        if given is not None and line.level(given) == 1:
+            continue
         if (fn is None or len(defs[fn.name]) != 1 or not isinstance(given, ast.Name)
                 or not _seam_parameter(fn, given.id)):
             return None
@@ -1851,7 +1921,7 @@ def _argv_seams(module: ast.Module) -> frozenset[int] | None:
                 continue
             value = (call.args[at] if at is not None and at < len(call.args)
                      else next((k.value for k in call.keywords if k.arg == param), None))
-            if value is None or _is_none(value):
+            if value is None or _is_none(value) or line.level(value) == 1:
                 continue
             caller = owner.get(id(call))
             if (isinstance(value, ast.Name) and caller is not None and len(defs[caller.name]) == 1
@@ -1866,59 +1936,73 @@ def _read_py_options(text: str) -> PyOptions | None:
     parsed = _py_text(text)
     if parsed is None:
         return None
+    module, consts = parsed.module, parsed.consts
+    parses = _parse_targets(module)
+    line = _CommandLine(module, parses, set())
+    if not line.readable:
+        return None
     flags: dict[str, str] = {}
     valued: set[str] = set()
     others: set[str] = set()
-    consts = parsed.consts
-    tests = _argv_tests(parsed.module)
-    if _argv_seams(parsed.module) is None or tests is None:
-        return None
-    for node in parsed.nodes:
+    decided = not _UNREAD_OPTION.search(text) and _argv_seams(module, line) is not None
+    tuples = _string_tuples(module)
+    loops = _loop_strings(module, tuples)
+    for node in parsed.nodes if decided else []:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
             continue
+        if node.func.attr == "add_parser" and (any(k.arg in ("aliases", None) for k in node.keywords)
+                                               or any(isinstance(a, ast.Starred) for a in node.args)):
+            # Another word may name the same parser: a test of the parser's name does not say
+            # which word the command line holds.
+            decided = False
+            break
         if node.func.attr != "add_argument":
             continue
-        # An option string is spelled as itself or by a module constant's name.
-        names = [a.value if isinstance(a, ast.Constant) else consts[a.id] for a in node.args
-                 if (isinstance(a, ast.Constant) and isinstance(a.value, str))
-                 or (isinstance(a, ast.Name) and a.id in consts)]
-        if not names:
+        variants = _argument_names(node, consts, tuples, loops)
+        if not variants:
             continue
         kw = {k.arg: k.value for k in node.keywords if k.arg}
         action = kw.get("action")
         if action is not None and not (isinstance(action, ast.Constant) and isinstance(action.value, str)):
-            return None
+            decided = False
+            break
         word = "store" if action is None else action.value
         default = kw.get("default")
-        if (word == "store_true" and all(n.startswith("-") for n in names)
-                and (default is None or (isinstance(default, ast.Constant) and default.value is False))):
-            flags.update((n, _dest(names, kw)) for n in names)
-            continue
-        # Any other option sharing a dest with a flag can set it without the flag.
-        others.add(_dest(names, kw))
         nargs = kw.get("nargs")
-        if word not in _NO_VALUE and (nargs is None or (isinstance(nargs, ast.Constant) and nargs.value == 1)):
-            valued.update(n for n in names if n.startswith("-"))
-    flags = {o: d for o, d in flags.items() if d not in others}
-    # A word a test of the whole command line holds is an option of its own, unless argparse has it.
-    for words in tests.values():
-        for w in words:
-            if w.startswith("-") and w not in valued:
-                flags.setdefault(w, w)
-    return PyOptions(flags, frozenset(valued)) if flags else None
+        for names in variants:
+            if (word == "store_true" and all(n.startswith("-") for n in names)
+                    and (default is None or (isinstance(default, ast.Constant) and default.value is False))):
+                flags.update((n, _dest(names, kw)) for n in names)
+                continue
+            # Any other option sharing a dest with a flag can set it without the flag.
+            others.add(_dest(names, kw))
+            if word not in _NO_VALUE and (nargs is None or (isinstance(nargs, ast.Constant) and nargs.value == 1)):
+                valued.update(n for n in names if n.startswith("-"))
+    if not decided:
+        flags, valued, word_dests = {}, set(), set()
+    else:
+        flags = {o: d for o, d in flags.items() if d not in others}
+        word_dests = _word_dests(module, consts, tuples, loops)
+        line = _CommandLine(module, parses, word_dests)
+    return PyOptions(flags, frozenset(valued), line.words(), frozenset(word_dests))
 
 
 def _plain_sys(module: ast.Module) -> bool:
-    """Whether the name `sys` is the module `sys`: imported once as itself at the top, bound nowhere
-    else, and nothing imported of it (`from sys import argv` reads the command line by another name)."""
-    bindings: dict[str, int] = {}
+    """Whether the name `sys` is the module `sys` wherever it is read: every binding of it is an
+    `import sys`, and nothing is imported of `sys` or as another name (`from sys import argv`,
+    `import sys as s` read the command line by another name)."""
+    bindings = 0
+    plain = 0
     for node in ast.walk(module):
-        for name in _bound_names(node):
-            bindings[name] = bindings.get(name, 0) + 1
+        bindings += _bound_names(node).count("sys")
         if isinstance(node, ast.ImportFrom) and node.module == "sys" and not node.level:
             return False
-    return bindings.get("sys") == 1 and any(
-        isinstance(s, ast.Import) and any(a.name == "sys" and a.asname is None for a in s.names) for s in module.body)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "sys" and a.asname is not None:
+                    return False
+                plain += a.name == "sys"
+    return bindings == plain > 0
 
 
 def _ends_test(module: ast.Module):
@@ -1936,33 +2020,316 @@ def _ends_test(module: ast.Module):
     return test
 
 
-def _argv_tests(module: ast.Module) -> dict[int, tuple[str, ...]] | None:
-    """The tests a script makes of its whole command line, `sys.argv[1:] == [<word>, ...]` (`sys`
-    the module, `_plain_sys`), by their ids: the words. None when it reads `sys.argv` any other way:
-    then no call site's words decide what it runs."""
-    tests: dict[int, tuple[str, ...]] = {}
-    seen: set[int] = set()
-    for node in ast.walk(module):
-        if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)):
-            continue
-        left, right = node.left, node.comparators[0]
-        if not (isinstance(left, ast.Subscript) and isinstance(left.slice, ast.Slice)
-                and isinstance(left.slice.lower, ast.Constant) and type(left.slice.lower.value) is int
-                and left.slice.lower.value == 1
-                and left.slice.upper is None and left.slice.step is None
-                and isinstance(left.value, ast.Attribute) and left.value.attr == "argv"
-                and isinstance(left.value.value, ast.Name) and left.value.value.id == "sys"):
-            continue
-        if not (isinstance(right, ast.List)
-                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in right.elts)):
-            continue
-        seen.add(id(left.value))
-        tests[id(node)] = tuple(e.value for e in right.elts)
-    argv = [n for n in ast.walk(module) if isinstance(n, ast.Attribute) and n.attr == "argv"
-            and isinstance(n.value, ast.Name) and n.value.id == "sys"]
-    if any(id(n) not in seen for n in argv) or (argv and not _plain_sys(module)):
+#: Builtins that read a list they are handed and keep no hold of it.
+_LIST_READERS = frozenset({"len", "list", "tuple", "set", "frozenset", "sorted", "reversed", "enumerate", "iter",
+                           "any", "all"})
+#: Methods of a list that read it and change nothing.
+_LIST_READ_METHODS = frozenset({"index", "count", "copy"})
+#: The prefix of the dest a word of the command line gives a run (`call_modes`, `_CommandLine`): a
+#: name no `store_true` dest can be.
+_WORD_DEST = "word:"
+
+
+class _WordTest(NamedTuple):
+    """A test of the words of a run's command line (`_CommandLine`)."""
+
+    #: the test holds only if the run's words hold every word of one of these
+    alts: tuple[frozenset[str], ...]
+    #: the test is `!=` or `not in`: it fails only if they do
+    negated: bool
+    #: the test holds exactly when they do (`w in argv`)
+    sure: bool
+
+
+class _CommandLine:
+    """How a script reads its own command line, by its syntax. A list of its words is `sys.argv`
+    (`_plain_sys`), a slice of one from a constant, or a parameter of a top-level function that
+    every call of it passes such a list for, of the same start, and that it never binds; the
+    level of each is the index of `sys.argv` it starts at (`level`). The command line can be read
+    when no code may change it: `sys.argv` is not bound, and none of these lists but a slice (a
+    copy) is handed anywhere but to an index, a test, a truth test, a read-only method, a loop, a
+    builtin that reads it, a parse of argparse or such a parameter. Its tests (`tests`, by their
+    ids) are `w in argv`, `argv[i] == w`, `argv[i] in (w, ...)`, `argv[k:] == [w, ...]` and their
+    negations, and the same of a dest of argparse that only a word of the command line sets
+    (`word_dests`, of a parse's result, `parses`); each holds only if the run's words hold one of
+    its alternatives, and `w in argv` of a list from index 0 or 1 holds exactly when `w` is one of
+    the words. `readable` is False, and no test is read, when code may change the command line or
+    the name `sys` may be another module."""
+
+    def __init__(self, module: ast.Module, parses: set[str], word_dests: set[str]) -> None:
+        self.tests: dict[int, _WordTest] = {}
+        #: the ids of the strings the tests spell
+        self.spelled: set[int] = set()
+        #: each name read that is such a list, by its id, and its level
+        self._loads: dict[int, int] = {}
+        walked = list(ast.walk(module))
+        named_sys = any(isinstance(n, ast.Name) and n.id == "sys" for n in walked)
+        self._plain = _plain_sys(module)
+        self.readable = self._plain or not named_sys
+        if not self.readable:
+            return
+        parents = {id(c): p for p in walked for c in ast.iter_child_nodes(p)}
+        bindings: dict[str, int] = {}
+        for node in walked:
+            for name in _bound_names(node):
+                bindings[name] = bindings.get(name, 0) + 1
+        defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and bindings.get(s.name) == 1}
+        # A function named other than as the function of a call is called by no site read here.
+        calls: dict[str, list[ast.Call]] = {}
+        for node in walked:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in defs:
+                call = parents.get(id(node))
+                if isinstance(call, ast.Call) and call.func is node:
+                    calls.setdefault(node.id, []).append(call)
+                else:
+                    defs.pop(node.id)
+        #: each parameter (function, name) that is such a list, by its level
+        params: dict[tuple[str, str], int] = {}
+
+        def passed(call: ast.Call, fn: ast.FunctionDef | ast.AsyncFunctionDef, param: str) -> ast.AST | None:
+            if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
+                return None
+            positional = [p.arg for p in [*fn.args.posonlyargs, *fn.args.args]]
+            if param in positional and positional.index(param) < len(call.args):
+                return call.args[positional.index(param)]
+            return next((k.value for k in call.keywords if k.arg == param), None)
+
+        changed = True
+        while changed:
+            changed = False
+            for name, fn in defs.items():
+                a = fn.args
+                for p in [*a.posonlyargs, *a.args, *a.kwonlyargs]:
+                    key = (name, p.arg)
+                    if key in params or name not in calls:
+                        continue
+                    if sum(_bound_names(n).count(p.arg) for n in ast.walk(fn)) != 1:
+                        continue
+                    values = [passed(c, fn, p.arg) for c in calls[name]]
+                    levels = {None if v is None else self.level(v) for v in values}
+                    if len(levels) == 1 and None not in levels:
+                        params[key] = levels.pop()
+                        self._loads.update((id(n), params[key]) for n in ast.walk(fn)
+                                           if isinstance(n, ast.Name) and n.id == p.arg
+                                           and isinstance(n.ctx, ast.Load))
+                        changed = True
+
+        def held(e: ast.AST) -> bool:
+            # Whether a list of the words that is no copy goes only where nothing changes it.
+            p = parents.get(id(e))
+            if isinstance(p, ast.Subscript):
+                return p.value is e and isinstance(p.ctx, ast.Load)
+            if isinstance(p, ast.Compare) or isinstance(p, ast.FormattedValue):
+                return True
+            if isinstance(p, ast.UnaryOp):
+                # `not` is the one that takes a list; any other raises.
+                return True
+            if isinstance(p, (ast.If, ast.While, ast.IfExp)):
+                return p.test is e
+            if isinstance(p, ast.Attribute):
+                return (p.attr in _LIST_READ_METHODS and isinstance(parents.get(id(p)), ast.Call)
+                        and parents[id(p)].func is p)
+            if isinstance(p, (ast.For, ast.comprehension)):
+                return p.iter is e
+            call, key = (parents.get(id(p)), p.arg) if isinstance(p, ast.keyword) else (p, None)
+            if not isinstance(call, ast.Call) or key is None and e not in call.args:
+                return False
+            if isinstance(call.func, ast.Attribute):
+                return call.func.attr in _PARSES and key is None and call.args == [e]
+            if not isinstance(call.func, ast.Name):
+                return False
+            f = call.func.id
+            if f in _LIST_READERS and f not in bindings and key is None:
+                return True
+            fn = defs.get(f)
+            if fn is None:
+                return False
+            if key is None:
+                positional = [q.arg for q in [*fn.args.posonlyargs, *fn.args.args]]
+                at = next(i for i, x in enumerate(call.args) if x is e)
+                key = positional[at] if at < len(positional) else None
+            return key is not None and (f, key) in params
+
+        for node in walked:
+            bare = ((isinstance(node, ast.Attribute) and node.attr == "argv" and isinstance(node.value, ast.Name)
+                     and node.value.id == "sys") or id(node) in self._loads)
+            if bare and not held(node):
+                self.readable = False
+                self._loads = {}
+                return
+
+        def subject(e: ast.AST) -> bool:
+            # One word of the run's command line, or a dest only such a word sets.
+            if isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Constant) and type(e.slice.value) is int:
+                inner = self.level(e.value)
+                return inner is not None and e.slice.value >= 0 and inner + e.slice.value >= 1
+            return (isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id in parses
+                    and e.attr in word_dests)
+
+        def strings(e: ast.AST, kinds: tuple) -> list[ast.Constant] | None:
+            if isinstance(e, kinds) and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in e.elts):
+                return list(e.elts)
+            return None
+
+        for node in walked:
+            if not (isinstance(node, ast.Compare) and len(node.ops) == 1):
+                continue
+            op, left, right = node.ops[0], node.left, node.comparators[0]
+            found: tuple[list[ast.Constant], tuple[frozenset[str], ...], bool] | None = None
+            if isinstance(op, (ast.In, ast.NotIn)):
+                inner = self.level(right)
+                if (isinstance(left, ast.Constant) and isinstance(left.value, str) and inner is not None
+                        and (inner >= 1 or left.value.startswith("-"))):
+                    found = ([left], (frozenset({left.value}),), inner <= 1)
+                elif subject(left):
+                    words = strings(right, (ast.Tuple, ast.List, ast.Set))
+                    if words:
+                        found = (words, tuple(frozenset({w.value}) for w in words), False)
+            elif isinstance(op, (ast.Eq, ast.NotEq)):
+                for a, b in ((left, right), (right, left)):
+                    if subject(a) and isinstance(b, ast.Constant) and isinstance(b.value, str):
+                        found = ([b], (frozenset({b.value}),), False)
+                        break
+                    inner = self.level(a)
+                    words = strings(b, (ast.List,))
+                    if inner is not None and inner >= 1 and words:
+                        found = (words, (frozenset(w.value for w in words),), False)
+                        break
+            if found is not None:
+                spelled, alts, sure = found
+                self.tests[id(node)] = _WordTest(alts, isinstance(op, (ast.NotEq, ast.NotIn)), sure)
+                self.spelled.update(id(w) for w in spelled)
+
+    def level(self, e: ast.AST) -> int | None:
+        """The index of `sys.argv` the list `e` starts at, if it is a list of the command line's
+        words this reader follows; None otherwise."""
+        if not self.readable:
+            return None
+        if (isinstance(e, ast.Attribute) and e.attr == "argv" and isinstance(e.value, ast.Name)
+                and e.value.id == "sys" and self._plain):
+            return 0
+        if (isinstance(e, ast.Subscript) and isinstance(e.slice, ast.Slice) and e.slice.upper is None
+                and e.slice.step is None):
+            low = e.slice.lower
+            start = 0 if low is None else (low.value if isinstance(low, ast.Constant) and type(low.value) is int
+                                           and low.value >= 0 else None)
+            inner = self.level(e.value)
+            return None if start is None or inner is None else inner + start
+        if isinstance(e, ast.Name) and isinstance(e.ctx, ast.Load):
+            return self._loads.get(id(e))
         return None
-    return tests
+
+    def words(self) -> frozenset[str]:
+        """Every word a test reads."""
+        return frozenset(w for t in self.tests.values() for alt in t.alts for w in alt)
+
+
+def _parse_targets(module: ast.Module) -> set[str]:
+    """The names an argparse parse of a command line binds its result to."""
+    parsed: set[str] = set()
+    for node in ast.walk(module):
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr in _PARSES):
+            for target in node.targets:
+                first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else target
+                if isinstance(first, ast.Name):
+                    parsed.add(first.id)
+    return parsed
+
+
+def _string_tuples(module: ast.Module) -> dict[str, ast.Tuple]:
+    """The names a top-level assignment binds to a tuple of string literals and nothing binds
+    again, with their tuples."""
+    counts: dict[str, int] = {}
+    for node in ast.walk(module):
+        for name in _bound_names(node):
+            counts[name] = counts.get(name, 0) + 1
+    tuples: dict[str, ast.Tuple] = {}
+    for stmt in module.body:
+        target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                  else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
+        value = stmt.value if isinstance(stmt, (ast.Assign, ast.AnnAssign)) else None
+        if (isinstance(target, ast.Name) and counts.get(target.id) == 1 and isinstance(value, ast.Tuple)
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in value.elts)):
+            tuples[target.id] = value
+    return tuples
+
+
+def _loop_strings(module: ast.Module, tuples: dict[str, ast.Tuple]) -> dict[int, str]:
+    """Each name read in the body of a `for` over a tuple of `tuples` that the loop binds and its
+    body does not, by its id, with the tuple's name: `add_argument(flag)` in a loop over
+    `MODE_FLAGS` declares an option of each of its strings."""
+    out: dict[int, str] = {}
+    for node in ast.walk(module):
+        if not (isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, ast.Name)
+                and node.iter.id in tuples):
+            continue
+        name = node.target.id
+        body = [n for stmt in node.body for n in ast.walk(stmt)]
+        if any(name in _bound_names(n) for n in body):
+            continue
+        out.update((id(n), node.iter.id) for n in body
+                   if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+    return out
+
+
+def _argument_names(call: ast.Call, consts: dict[str, str], tuples: dict[str, ast.Tuple],
+                    loops: dict[int, str]) -> list[list[str]]:
+    """The option strings of each argument an `add_argument` call declares: one of each string of
+    the tuple a loop's name takes (`_loop_strings`), or the strings it spells as themselves or by
+    a module constant's name; none when it spells none."""
+    if len(call.args) == 1 and id(call.args[0]) in loops:
+        return [[e.value] for e in tuples[loops[id(call.args[0])]].elts]
+    names = [a.value if isinstance(a, ast.Constant) else consts[a.id] for a in call.args
+             if (isinstance(a, ast.Constant) and isinstance(a.value, str))
+             or (isinstance(a, ast.Name) and a.id in consts)]
+    return [names] if names else []
+
+
+def _word_dests(module: ast.Module, consts: dict[str, str], tuples: dict[str, ast.Tuple],
+                loops: dict[int, str]) -> set[str]:
+    """The argparse dests only a word of the command line sets, as it is: a positional that takes
+    one word, which no other argument shares, and the dest of `add_subparsers`, which no argument
+    shares; none that code assigns. None at all when an argument's dest cannot be read."""
+    set_by: dict[str, int] = {}
+    single: set[str] = set()
+    subs: set[str] = set()
+    assigned: set[str] = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+            assigned.add(node.attr)
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        kw = {k.arg: k.value for k in node.keywords if k.arg}
+        dest = kw.get("dest")
+        if dest is not None and not (isinstance(dest, ast.Constant) and isinstance(dest.value, str)):
+            return set()
+        if node.func.attr == "add_subparsers":
+            if dest is not None:
+                subs.add(dest.value)
+            continue
+        if node.func.attr != "add_argument":
+            continue
+        variants = _argument_names(node, consts, tuples, loops)
+        if (not variants or any(k.arg is None for k in node.keywords)
+                or len(variants) == 1 and len(variants[0]) != len(node.args)):
+            return set()
+        for names in variants:
+            name = _dest(names, kw)
+            set_by[name] = set_by.get(name, 0) + 1
+            if len(names) == 1 and not names[0].startswith("-") and set(kw) <= {"help", "metavar", "choices"}:
+                single.add(name)
+    return ({d for d in single if set_by[d] == 1} | {d for d in subs if d not in set_by}) - assigned
+
+
+def _dests_of(opts: PyOptions, word: str) -> set[str]:
+    """The dests a run is given where its command line holds `word`: the flag it spells, and the
+    word itself where a test reads it."""
+    got = {d for o, d in opts.flags.items() if o == word}
+    if word in opts.words:
+        got.add(_WORD_DEST + word)
+    return got
 
 
 def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> list[ast.AST] | None:
@@ -1972,34 +2339,33 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
     a class's own statements), and the body of every top-level function or class a reached node
     names or a decorator other than a wrapper of `_WRAPPERS` decorates (the decorator may keep it).
     Never the body of an `if <args>.<dest>:` whose dest is not given (`<args>` a name `parse_args`
-    binds, the dest no code assigns), nor of a test of the whole command line (`_argv_tests`) that
-    holds an option not given; no statement of a block after one that surely ends it
-    (`_ends_test`), or after an `if <args>.<dest>:` whose dest is given, in a run alone, whose body
-    surely ends it. A string equal to an option, outside `add_argument` (the script running itself
-    with that flag), gives its dest too; a module constant's string does where its name is read,
-    not where it is bound; a call that hands a parse a list made elsewhere (`_argv_seams`) gives
-    every dest where it is reached. None, the whole text, when a reached node can reach a
+    binds, the dest no code assigns), nor of a test of the command line's words (`_CommandLine`)
+    that holds none of its alternatives (`opts.words`, a run given `_WORD_DEST + w` for a word
+    `w` it holds), nor the `else` of one that surely holds; no statement of a block after one that
+    surely ends it (`_ends_test`), or after an `if <args>.<dest>:` whose dest is given, in a run
+    alone, or an `if` of a test of the words that surely holds, whose body surely ends it. A string
+    equal to an option or a word, outside the calls that declare them and the tests (the script
+    running itself with it), gives its dest too; a module constant's string does where its name is
+    read, not where it is bound; a call that hands a parse a list made elsewhere (`_argv_seams`)
+    gives every dest where it is reached. None, the whole text, when a reached node can reach a
     definition by a computed name (`_dynamic`)."""
     dests = set(opts.flags.values())
-    parsed: set[str] = set()
-    declared: set[int] = set()
-    handed = _argv_seams(module) or frozenset()
-    # A test of the whole command line (`_argv_tests`): its words are spelled to be compared, not
-    # passed to a run of the script.
-    whole = _argv_tests(module) or {}
+    parsed = _parse_targets(module)
+    tuples = _string_tuples(module)
+    loops = _loop_strings(module, tuples)
+    line = _CommandLine(module, parsed, set(opts.word_dests))
+    declared: set[int] = set(line.spelled)
+    handed = _argv_seams(module, line) or frozenset()
+    every = set(opts.flags.values()) | {_WORD_DEST + w for w in opts.words}
     for node in ast.walk(module):
-        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr in _PARSES):
-            for target in node.targets:
-                first = target.elts[0] if isinstance(target, ast.Tuple) and target.elts else target
-                if isinstance(first, ast.Name):
-                    parsed.add(first.id)
-        elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
             dests.discard(node.attr)
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
-            declared.update(id(a) for a in node.args)
-        elif id(node) in whole:
-            declared.update(id(e) for e in node.comparators[0].elts)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr in ("add_argument", "add_parser", "add_subparsers")):
+            declared.update(id(n) for n in ast.walk(node))
+            if node.func.attr == "add_argument" and len(node.args) == 1 and id(node.args[0]) in loops:
+                # The strings of a tuple a loop declares an option of each of declare them.
+                declared.update(id(e) for e in tuples[loops[id(node.args[0])]].elts)
     defs = {s.name: s for s in module.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
     ends = _ends_test(module)
     wrapper = _wrapper_test(module)
@@ -2024,11 +2390,25 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
             return (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name) and test.value.id in parsed
                     and test.attr in dests and test.attr in given)
 
+        def decided(test: ast.AST | None) -> bool | None:
+            # Whether a test of the words surely holds (True) or surely fails (False) in this run.
+            t = line.tests.get(id(test)) if test is not None else None
+            if t is None:
+                return None
+            if not any(all(_WORD_DEST + w in on for w in alt) for alt in t.alts):
+                return t.negated
+            if (alone and t.sure and len(t.alts) == 1
+                    and all(_WORD_DEST + w in given for w in t.alts[0])):
+                return not t.negated
+            return None
+
         def block(stmts: list) -> list:
             # A run goes no further in a block than a statement that surely ends it, or an `if` of
-            # an option it is given, alone, whose body surely ends it (`if args.selftest: return`).
+            # an option it is given, alone, or of a test of the words that surely holds, whose body
+            # surely ends it (`if args.selftest: return`).
             for i, s in enumerate(stmts):
-                if ends(s) or (alone and given_if(s) and ends(s.body[-1])):
+                if ends(s) or ((alone and given_if(s) or isinstance(s, ast.If) and decided(s.test) is True)
+                               and ends(s.body[-1])):
                     return stmts[: i + 1]
             return stmts
 
@@ -2083,15 +2463,15 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.append(test)
                 roots.extend(block(node.orelse))
                 continue
-            if (test is not None and id(test) in whole
-                    and any(w in opts.flags and opts.flags[w] not in on for w in whole[id(test)])):
-                # The command line is not these words when one of them is an option it lacks.
+            holds = decided(test)
+            if holds is not None:
+                # A test of the words that surely holds or fails reaches only the branch it takes.
                 roots.append(test)
-                roots.extend(block(node.orelse))
+                roots.extend(block(node.body if holds else node.orelse))
                 continue
             if id(node) in handed:
                 # The run parses a list made elsewhere: any option may hold from here on.
-                more.update(opts.flags.values())
+                more.update(every)
             if (alone and isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)
                     and test.value.id in parsed and test.attr in dests and test.attr in given):
                 roots.append(test)
@@ -2101,10 +2481,10 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 enter(defs[node.id])
             elif (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in consts
                   and id(node) not in declared):
-                more.update(d for o, d in opts.flags.items() if o == consts[node.id])
+                more.update(_dests_of(opts, consts[node.id]))
             elif (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in declared
                   and id(node) not in bound):
-                more.update(d for o, d in opts.flags.items() if o == node.value)
+                more.update(_dests_of(opts, node.value))
             roots.extend(children(node))
         if dynamic:
             return None
@@ -2157,12 +2537,14 @@ def _site_words(rest: str) -> list[str]:
 
 def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozenset[str]] | None:
     """The runs of the python script `path` that the lines of a shell text make: for each place a
-    line runs it, the dests of the `store_true` options it passes there. Each run is read alone
+    line runs it, the dests of the `store_true` options it passes there, and `_WORD_DEST + w` for
+    each word `w` of `opts.words` its command line holds. Each run is read alone
     (`python_runs_refs`): one run's options do not hold in another's. None, every mode, when the
     script's options cannot be read (`opts` None),
     when no line runs it, or when a line may pass more than its words show: a word the shell computes
-    where an option could stand, a cluster of short options, the script named anywhere but after its
-    interpreter or at the start of a command (an assignment, a loop's list)."""
+    where an option could stand, or anywhere when the script tests its words, a cluster of short
+    options, the script named anywhere but after its interpreter or at the start of a command (an
+    assignment, a loop's list)."""
     if opts is None:
         return None
     site = re.compile(rf"(?<![\w.-]){re.escape(posixpath.basename(path))}(?![\w.-])")
@@ -2181,15 +2563,24 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozen
             given: set[str] = set()
             # The words after the one the name ends (its closing quote, if any, is part of it).
             words = _site_words(re.sub(r"^[^\s;|&)<>]*", "", line[m.end():]))
+            ended = False
             i = 0
             while i < len(words):
                 raw = words[i]
                 i += 1
                 if "$" in raw or "`" in raw:
-                    return None
+                    if opts.words or not ended:
+                        return None
+                    continue
                 w = raw.replace('"', "").replace("'", "")
+                # A test of the words reads each word, an option's value and a word after `--` too.
+                if w in opts.words:
+                    given.add(_WORD_DEST + w)
+                if ended:
+                    continue
                 if w == "--":
-                    break
+                    ended = True
+                    continue
                 if not w.startswith("-") or w == "-":
                     continue
                 opt, eq, _ = w.partition("=")
@@ -2203,8 +2594,16 @@ def call_modes(text: str, path: str, opts: PyOptions | None) -> frozenset[frozen
                     if not hit and not takes and len(opt) > 2:
                         return None
                 given |= hit
-                if takes and not hit and not eq:
+                if takes and not hit and not eq and i < len(words):
+                    value = words[i]
                     i += 1
+                    if "$" in value or "`" in value:
+                        if opts.words:
+                            return None
+                        continue
+                    value = value.replace('"', "").replace("'", "")
+                    if value in opts.words:
+                        given.add(_WORD_DEST + value)
             runs.add(frozenset(given))
     return frozenset(runs) if runs else None
 
@@ -4915,7 +5314,7 @@ FIXTURE: dict[str, str] = {
     RUNCI: _RUNCI_FIXTURE,
     lane_decl.DECL_PATH: _DECL_FIXTURE,
     WORKFLOWS[0]: _CI_FIXTURE,
-    "scripts/lib/gate.py": 'import helper\n\nTABLE = "deploy/table.json"\n',
+    "scripts/lib/gate.py": 'import helper\n\nTABLE = "deploy/table.json"\nprint(TABLE)\n',
     # A module imported for a name, with a build no importer reaches: its own computed cargo call
     # runs only when `build` is called.
     "scripts/lib/helper.py": 'import subprocess\nimport sys\n\nX = 1\n\n\ndef build() -> None:\n'
@@ -5354,6 +5753,8 @@ def selftest() -> int:
         if "sites" in case:
             runs = call_modes(case["sites"], "scripts/lib/x.py", py_options(case["text"]))
             refs = python_runs_refs(case["text"], runs)
+        elif case.get("used") is not None:
+            refs = python_refs(case["text"], None, frozenset(case["used"]))
         else:
             refs = python_refs(case["text"], None if case["given"] is None else frozenset(case["given"]))
         got_reads = None if refs is None else sorted({f for f, _ in refs.found})
@@ -5564,10 +5965,12 @@ def selftest() -> int:
     respawn = _READER_FIXTURE.replace("    return 0\n", '    subprocess.run([sys.executable, __file__, "--audit"])\n    return 0\n')
     expect("a script that runs itself with a flag reaches that flag's branch",
            respawn != _READER_FIXTURE and any(f == RUNCI for f, _ in python_refs(respawn, frozenset({"read"})).found))
-    own_list = _READER_FIXTURE.replace("args = ap.parse_args()", "args = ap.parse_args(sys.argv[1:])")
-    expect("a script that is given its arguments is read in every mode",
-           own_list != _READER_FIXTURE and py_options(own_list) is None
-           and any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
+    own_list = _READER_FIXTURE.replace("import argparse\n", "import argparse\nimport sys\n").replace(
+        "args = ap.parse_args()", "args = ap.parse_args(sys.argv[1:])")
+    # Red if a parse handed the words after the script's name is not read as its own command line.
+    expect("a script that parses the words after its name decides its options as one that parses its own",
+           own_list.count("sys") == 2 and py_options(own_list) == py_options(_READER_FIXTURE)
+           and not any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
     # Red if a parse handed its list by a parameter is read where a caller can hand it one made
     # elsewhere, or a mode no such caller is reached in is not read alone. The table is the one
     # the Rust port's test reads, so the two readers are held to one answer.
@@ -6032,7 +6435,7 @@ def selftest() -> int:
     # do not; or if a kept output is not read back by its key alone (`stored_output`).
     with Fixture() as fx4, tempfile.TemporaryDirectory() as kept_programs:
         PROGRAMS_STORE = Path(kept_programs)
-        prog = ('import subprocess\n\nNOTES = "docs/notes/a.md"\n\n'
+        prog = ('import subprocess\n\nNOTES = "docs/notes/a.md"\nprint(NOTES)\n\n'
                 'subprocess.run(["cargo", "metadata", "--no-deps"], check=True)\n')
         run = ["python3", "scripts/lib/q.py"]
         in_dir = 'import subprocess\n\nsubprocess.run(["cargo", "metadata"], cwd="crates/core/src", check=True)\n'

@@ -144,6 +144,21 @@
 //! `is_qos()` as the session decided them, and QoS is offered or not by the
 //! configuration's `transport/unicast/qos/enabled`, as upstream's is.
 //!
+//! ## AXIS 5 — `batch_size`, stated on whichever side is to win
+//!
+//! zenohd's acceptor answers `min(own, init_syn.batch_size)`, and wz reduces the InitAck's
+//! answer against its own advertisement once more, so the smaller stated batch wins from either
+//! side. The proof states it on the ROUTER (`transport/link/tx/batch_size`) while wz announces
+//! the fixture's 65535: the negotiated number then exists only in zenohd's config until its
+//! InitAck carries it back. The twin states it on WZ against a stock router, and reads a
+//! different number, which is what forbids reading the proof's as a constant.
+//!
+//! Both arms read `init_ack_params().batch_size` and `negotiated_batch_mtu()` where the session
+//! is alive, and put a value longer than the batch: it crosses only as a chain, the relay reads
+//! every batch wz wrote, and none may be longer than the batch the arm read. A wz that cut its
+//! chain to its own 65535 writes the value in one batch, which the relay reads as longer than
+//! the bound.
+//!
 //! ## Opt-in
 //!
 //! `#[ignore]`, run-ci Layer Z. The test NAMES carry `zenohd` because Layer E's
@@ -214,6 +229,17 @@ const BELOW_ROUTER_REQ_ID_RES: u8 = 1;
 /// see the module docs on why a wrap would be a harness failure and not a wz
 /// one).
 const FRAMES: usize = 24;
+/// The batch the ROUTER states on the arm whose answer wz never advertised: far below the
+/// fixture's 65535 and any loopback link's MTU, and above the frame of one small put, so the
+/// SN population of [`FRAMES`] still fills.
+const ROUTER_BATCH: u16 = 512;
+/// The batch WZ states on the calibration twin, against a stock router: above the router-stated
+/// one, so the twin reads a number the proof cannot, and below the oversize put.
+const WZ_BATCH: u16 = 768;
+/// The oversize put of the arms that state a batch: above both stated batches, so it can only
+/// cross as a chain, and far below pico's reassembly bound (`FRAG_MAX_SIZE`,
+/// `scripts/build-zenoh-pico-cli.sh`).
+const OVERSIZE_PUT_LEN: usize = 1200;
 
 /// What one arm of a pair observed.
 struct ArmOutcome {
@@ -226,6 +252,10 @@ struct ArmOutcome {
     negotiated_req_id_res: u8,
     /// R2224 (open-debt item 572) — whether QoS ended up negotiated.
     negotiated_qos: bool,
+    /// The negotiated batch, as the arm checked it.
+    negotiated_batch: usize,
+    /// The length of each batch wz wrote toward zenohd, read by the relay.
+    wz_batches: Vec<usize>,
     /// The two identities the ring origin is derived from. Carried out of the
     /// arm rather than re-fetched by the caller so the recomputation runs on
     /// the SAME values the session used — a second source for `own_zid` is a
@@ -274,6 +304,15 @@ struct Arm {
     /// What `is_qos()` must therefore read: the AND of the two above, since
     /// wz's ext is mirrored only by a router that has QoS on.
     expected_qos: bool,
+    /// The batch the ROUTER states (`transport/link/tx/batch_size`); `None` runs it stock.
+    router_batch: Option<u16>,
+    /// The batch WZ announces on its InitSyn body; `None` keeps the fixture's.
+    advertised_batch: Option<u16>,
+    /// What the negotiated batch must read: the smaller of the two stated ones, since zenohd's
+    /// acceptor answers `min(own, init_syn.batch_size)`. `None` on the arms that state none,
+    /// where the bound is the TCP link's MTU, read off the socket and not pinned here; an arm
+    /// that states one also puts [`OVERSIZE_PUT_LEN`] bytes, so the bound is read off the wire.
+    expected_batch: Option<u16>,
 }
 
 /// Drive one arm: a zenohd whose SN ring is `arm.resolution`, a pico `z_sub`
@@ -302,6 +341,9 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
         router_qos,
         offer_qos,
         expected_qos,
+        router_batch,
+        advertised_batch,
+        expected_batch,
     } = *arm;
     // The demo is not the subject here, but `spawn_zenohd_*` spawns it as the
     // handshake-readiness probe and a stale one makes that probe fail to detect
@@ -476,6 +518,7 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
         }
     };
     let frame_sns = relay.dialer_to_acceptor_frame_sns();
+    let wz_batches = relay.batch_lengths(Side::FromDialer);
 
     drop(publisher);
     let _ = wz.close().wait();
@@ -487,11 +530,14 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
     eprintln!(
         "arm resolution={resolution} advertised_patch={advertised_patch} \
          advertised_req_id_res={advertised_req_id_res} \
-         router_qos={router_qos} offer_qos={offer_qos}: \
+         router_qos={router_qos} offer_qos={offer_qos} \
+         router_batch={router_batch:?} advertised_batch={advertised_batch:?}: \
          mask=0x{negotiated_mask:X} patch={negotiated_patch} \
          patch_negotiated={patch_was_negotiated} \
          req_id_res={negotiated_req_id_res} qos={negotiated_qos} \
+         batch={negotiated_batch} longest_wz_batch={:?} \
          frames={} first_sn={:?}",
+        wz_batches.iter().max(),
         frame_sns.len(),
         frame_sns.first()
     );
@@ -502,6 +548,8 @@ fn dial_zenohd(arm: &Arm) -> ArmOutcome {
         patch_was_negotiated,
         negotiated_req_id_res,
         negotiated_qos,
+        negotiated_batch,
+        wz_batches,
         own_zid,
         peer_zid,
         frame_sns,
@@ -909,4 +957,55 @@ fn wz_negotiates_qos_only_when_a_genuine_zenohd_offers_it_back() {
         offered.negotiated_qos,
         "a router with qos/enabled:true mirrors the ext, so wz must negotiate it"
     );
+}
+
+// wz-proves: codec-init-body zenohd->wz
+// wz-proves: transport-fragmentation wz->zenohd
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "binary-dep e2e (zenohd router + zenoh-pico z_sub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
+async fn wz_cuts_its_batches_to_the_batch_a_genuine_zenohd_answered() {
+    // AXIS 5. The ROUTER states the smaller batch and wz announces the fixture's 65535, so the
+    // number read here comes off zenohd's InitAck. Red if wz's send budget drops the peer's
+    // term (`batch_mtu_for`'s `own.min(peer)`), or the InitAck's batch is not merged.
+    let arm = dial_zenohd(&Arm {
+        resolution: DEFAULT_RESOLUTION,
+        res_code: DEFAULT_RES_CODE,
+        advertised_patch: CURRENT_PATCH,
+        expected_patch: CURRENT_PATCH,
+        advertised_req_id_res: ROUTER_REQ_ID_RES,
+        expected_req_id_res: ROUTER_REQ_ID_RES,
+        router_qos: true,
+        offer_qos: false,
+        expected_qos: false,
+        router_batch: Some(ROUTER_BATCH),
+        advertised_batch: None,
+        expected_batch: Some(ROUTER_BATCH),
+    })
+    .await;
+    assert_batches(&arm, ROUTER_BATCH, "the router stating the smaller batch");
+}
+
+// wz-proves: none -- the CALIBRATION twin of the leg above. wz states the smaller batch against
+// a stock router, so an implementation that ignored the InitAck also lands on it; it witnesses
+// that the reading follows whichever side states the smaller batch, not a constant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "binary-dep e2e (zenohd router + zenoh-pico z_sub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
+async fn wz_keeps_a_batch_below_what_a_genuine_zenohd_holds() {
+    // Red if the batch is a constant: the proof reads ROUTER_BATCH, this one WZ_BATCH.
+    let arm = dial_zenohd(&Arm {
+        resolution: DEFAULT_RESOLUTION,
+        res_code: DEFAULT_RES_CODE,
+        advertised_patch: CURRENT_PATCH,
+        expected_patch: CURRENT_PATCH,
+        advertised_req_id_res: ROUTER_REQ_ID_RES,
+        expected_req_id_res: ROUTER_REQ_ID_RES,
+        router_qos: true,
+        offer_qos: false,
+        expected_qos: false,
+        router_batch: None,
+        advertised_batch: Some(WZ_BATCH),
+        expected_batch: Some(WZ_BATCH),
+    })
+    .await;
+    assert_batches(&arm, WZ_BATCH, "wz stating the smaller batch");
 }
