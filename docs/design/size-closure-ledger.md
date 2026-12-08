@@ -200,7 +200,9 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 
 ### 5.5 What no design step returns
 
-Each area over its reading, less what S3 can return in it (its upper end, then 0):
+Each area over its reading, less what S3 can return in it (its upper end, then 0). "No design
+step" here means none of the four steps of 5.4; most of the sessions bodies are named by a step of
+another note, which `sessions-remainder.md` maps body by body:
 
 | case | area | over the reading | bound to S3 (at most) | bound to no step |
 |---|---|---:|---:|---:|
