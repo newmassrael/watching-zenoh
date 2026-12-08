@@ -4,10 +4,19 @@
 //! `windows-longpaths`: every hosted job that may run on Windows lets git write long paths
 //! before it checks out.
 //!
-//! The port of `scripts/lib/windows_longpaths_gate.py`, whose docstring ([`DOC`]) states the rule
-//! and how a job is told to run on Windows.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! windows_longpaths_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted job that may run on Windows lets git write long paths before it checks out. A job
+//! may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression and the
+//! job's own text names a Windows runner image; such a job that checks out (`actions/checkout`)
+//! must run `git config --system core.longpaths true` before its first checkout. The workflows are
+//! read as text: the job blocks are the two-space keys under `jobs:`.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows are the corpus's `.yml` files directly under `.github/workflows`: a work
 //!    tree's untracked files git does not ignore are among them, as they are among the script's
@@ -21,10 +30,18 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// The script's docstring, which it prints for an argv it does not take.
-pub const DOC: &str = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
+pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
 before it checks out.
 
 Git for Windows keeps the 260-character path limit unless `core.longpaths` is set, and the SCE
@@ -34,8 +51,8 @@ submodules on a Windows runner fails before the job does anything. Round 4796 ad
 later without it went red on every run (the pinned-library package job of platform.yml, and the
 release's Windows packages), and nothing refused it. This gate holds the rule for every job.
 
-    windows_longpaths_gate.py --check      every workflow under .github/workflows
-    windows_longpaths_gate.py --selftest   each rule on workflows made here
+    wz-verify windows_longpaths_gate --check      every workflow under .github/workflows
+    wz-verify windows_longpaths_gate --selftest   each rule on workflows made here
 
 A job may run on Windows when its `runs-on` names windows, or when `runs-on` is an expression
 and the job's own text names a Windows runner image (a matrix row). Such a job that checks out
@@ -291,8 +308,16 @@ pub struct WindowsLongpaths;
 pub const GATE: &dyn Gate = &WindowsLongpaths;
 
 impl Gate for WindowsLongpaths {
-    fn python(&self) -> &'static str {
-        "scripts/lib/windows_longpaths_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify windows_longpaths_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -344,6 +369,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "windows_longpaths_gate");
+    }
 
     #[test]
     fn windows_longpaths_gate_selftest_holds() {

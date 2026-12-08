@@ -1,4 +1,4 @@
-# Census cost in seconds on a hosted runner, read by census_shard_plan.py --units to deal the
+# Census cost in seconds on a hosted runner, read by `census_shard_plan --units` to deal the
 # census's units to its shards. A row is a crate (its whole census), `<crate>:population` (its
 # listings at default features and with every feature) or a leg's name (--list-legs). A unit
 # weighs the sum of its keys' rows; a key with no row takes its crate's row over the crate's

@@ -4,11 +4,20 @@
 //! `dissect-label-census`: every value a dissect `FieldValue::Label` carries is decided, and
 //! the decided vocabularies are held to the vendored zenoh-pico's numbered enum members.
 //!
-//! The port of `scripts/lib/dissect_label_census.py`, whose docstring states the three
-//! invariants. The script reads no argument and has no selftest: it runs its census whatever its
-//! argv says, and so does the port, its selftest included.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh dissect_label_census`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's. It reads no argument, as the script read none: it runs
+//! its census whatever its argv says, `--selftest` included.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every value a dissect `FieldValue::Label` carries is decided: every `label(..)` site's value
+//! expression is decided here (by a function, by a method or by zenoh-pico's numbered enum
+//! members), every literal a decided walker can emit is a pico member or is declared with a reason,
+//! and no declared exception is stale. Placement (which carriers emit a label) is `dissect.rs`'s
+//! own tests' business.
+//!
+//! # Differences from the script
 //!
 //! 1. The pico header is read from the corpus of the `vendor/zenoh-pico` submodule, the blobs of
 //!    the submodule's own HEAD (`Corpus::submodule`), where the script reads the file in the
@@ -25,8 +34,25 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-codecs/src/whatami.rs",
+        "crates/wz-session-core/src/dissect.rs",
+        "crates/wz-session-core/src/qos.rs",
+        "crates/wz-session-core/src/query_mode.rs",
+        "vendor/zenoh-pico",
+    ],
+    env: &[],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+    ],
+};
 
 const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
 const QOS: &str = "crates/wz-session-core/src/qos.rs";
@@ -44,12 +70,12 @@ fn pico_constants() -> String {
 const DECIDED_BY_FUNCTION: [(&str, &str); 3] = [
     (
         "name",
-        "crate::ext_name::ext_name(), decided by dissect_name_census.py",
+        "crate::ext_name::ext_name(), decided by wz-verify dissect_name_census",
     ),
     (
         "sn_res_word(sn_res)",
         "crate::dissect::sn_res_word, upstream's Bits::S8..S64 vocabulary, adjudicated by \
-         scripts/lib/sn_resolution_words.py (Layer C0): the mapping is pinned to the router \
+         wz-verify sn_resolution_words (Layer C0): the mapping is pinned to the router \
          version and checked against this function and against the zenohd interop lane's \
          constants",
     ),
@@ -496,8 +522,16 @@ pub struct DissectLabelCensus;
 pub const GATE: &dyn Gate = &DissectLabelCensus;
 
 impl Gate for DissectLabelCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/dissect_label_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify dissect_label_census")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The script takes no argument.
@@ -525,6 +559,12 @@ impl Gate for DissectLabelCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "dissect_label_census");
+    }
 
     const SRC: &str = concat!(
         "fn label(name: &'static str, span: Span, value: &'static str) {}\n",

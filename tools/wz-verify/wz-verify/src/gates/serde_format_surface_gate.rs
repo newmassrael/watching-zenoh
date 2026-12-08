@@ -4,12 +4,21 @@
 //! `serde-format-surface`: the serialization format's type surface, derived from upstream's
 //! codec and wz's by one parser and compared, five axes, an empty upstream population red.
 //!
-//! The port of `scripts/lib/serde_format_surface_gate.py`, whose docstring (its argparse
-//! description, [`DESCRIPTION`]) states why the surface is derived and what each axis is. The
-//! upstream file is read from the pinned checkout the anchor gate resolves
-//! ([`cite::pinned`]).
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh serde_format_surface_gate`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
+//! upstream file is read from the pinned checkout the anchor gate resolves ([`cite::pinned`]).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The serialization format's type surface is derived from upstream's codec and wz's by one parser
+//! and compared (`zenoh-ext/src/serialization.rs` @ `impl<T: Serialize> Serialize for Vec<T>` at
+//! the pin, and `crates/wz-session-core/src/serde_codec.rs`). Five axes come out of the parse: the
+//! impl targets, the numeric type list, the tuple arities, the two traits' method sets and the
+//! serializer's public methods. A difference on any axis is a finding unless it is a declared
+//! residual of the atom, and an empty upstream population fails.
+//!
+//! # Differences from the script
 //!
 //! 1. The pinned checkout is read as `Corpus::external` (its tracked files when it is a
 //!    checkout's top level), where the script opens the path on disk: an untracked upstream file
@@ -28,8 +37,26 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate as cite;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/serde_codec.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The wz side. One file: the codec is a single module by construction.
 pub const WZ_REL: &str = "crates/wz-session-core/src/serde_codec.rs";
@@ -585,19 +612,16 @@ fn check(cx: &Context) -> Report {
 fn check_tree(cx: &Context) -> Result<Report, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     // The script reads any failure of the resolver as no checkout.
-    let Some(root) = cite::pinned(cx)
-        .ok()
-        .flatten()
-        .map(|p| p.shown().to_string())
-    else {
+    let Some(pin) = cite::pinned(cx).ok().flatten() else {
         return check_over(corpus, None);
     };
-    let up = Corpus::external(Path::new(&root)).map_err(|e| e.to_string())?;
+    let up = pin.tree()?;
+    let root = pin.shown().to_string();
     check_over(corpus, Some(Upstream { root, corpus: &up }))
 }
 
 /// The script's docstring, its argparse description.
-const DESCRIPTION: &str = r#"R2362 (no register item) -- the Zenoh Serialization Format's TYPE SURFACE
+const DESCRIPTION: Docstring = r#"R2362 (no register item) -- the Zenoh Serialization Format's TYPE SURFACE
 must be derived from upstream, not listed by hand.
 
 The citation is `no register item` in the sense `gate_provenance_lint.py` uses:
@@ -669,8 +693,16 @@ pub const GATE: &dyn Gate = &SerdeFormatSurface;
 pub struct SerdeFormatSurface;
 
 impl Gate for SerdeFormatSurface {
-    fn python(&self) -> &'static str {
-        "scripts/lib/serde_format_surface_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify serde_format_surface_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -701,6 +733,12 @@ impl Gate for SerdeFormatSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "serde_format_surface_gate");
+    }
 
     /// A wz module that answers every axis of the fixture, in wz's per-arity dialect.
     const WZ_FIXTURE: &str = "
@@ -927,8 +965,8 @@ impl_tuple!(T0 / 0, T1 / 1, T2 / 2);
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = GATE.main(&cx, &["--check".to_string()]);
         assert_eq!(report.code, 2);
-        assert!(report
-            .stderr
-            .ends_with("serde_format_surface_gate.py: error: unrecognized arguments: --check\n"));
+        assert!(report.stderr.ends_with(
+            "wz-verify serde_format_surface_gate: error: unrecognized arguments: --check\n"
+        ));
     }
 }

@@ -5,13 +5,23 @@
 //! function, in the module its path says, behind `#[inline(never)]`, so its presence in the
 //! baseline binary is a property of the source and not an optimizer decision.
 //!
-//! The port of `scripts/lib/witness_boundary_gate.py`, whose docstring states the defect, the
-//! three checks per witness (it exists once in its crate, its module half is real, it carries
-//! the boundary) and why an empty map fails. `--selftest` anywhere in the argv runs the
-//! selftest, any other argv the check, as the script reads its argv; both print what the script
-//! prints, on the same streams, with the same exit codes.
+//! The gate Layer F of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! witness_boundary_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. `--selftest` anywhere in the argv
+//! runs the selftest, any other argv the check, as the script read its argv; both print what the
+//! script printed, on the same streams, with the same exit codes.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A codec-elision witness is a name whose existence must be guaranteed. For every entry of
+//! `CODEC_ELISION_WITNESS` in `scripts/measure-codec-footprint.sh`, the named function exists in
+//! the named crate's sources, its module path is real (the last module segment is the file's stem
+//! or a `mod` that file declares), and it carries `#[inline(never)]`, which makes the symbol's
+//! presence in the baseline a property of the source rather than of an inlining decision an
+//! unrelated edit can flip. Both sides are read without building, so it runs in the push hook and
+//! at the top of Layer F.
+//!
+//! # Differences from the script
 //!
 //! 1. The tree is the corpus, not the disk: a file git ignores is not read, a crate's `src` is a
 //!    directory when the corpus has a file under it, and a tree the corpus cannot read is
@@ -26,8 +36,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const SCRIPT_REL: &str = "scripts/measure-codec-footprint.sh";
 const MAP_NAME: &str = "CODEC_ELISION_WITNESS";
@@ -491,8 +509,16 @@ pub struct WitnessBoundaryGate;
 pub const GATE: &dyn Gate = &WitnessBoundaryGate;
 
 impl Gate for WitnessBoundaryGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/witness_boundary_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify witness_boundary_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -521,6 +547,12 @@ impl Gate for WitnessBoundaryGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "witness_boundary_gate");
+    }
 
     fn holds(name: &str) {
         let all = cases();

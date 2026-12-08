@@ -4,11 +4,21 @@
 //! `workspace-exclude-lane`: every member Layer C1 excludes from `cargo test --workspace` is
 //! tested by another lane, and is a member.
 //!
-//! The port of `scripts/lib/workspace_exclude_lane_gate.py`, whose docstring states the
-//! population (the `--exclude`s of `layer_c1_cargo_test`'s own body), coverage (a `-p` of the
-//! package anywhere else in `run-ci.sh`) and membership (`crates/Cargo.toml`'s `members`).
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! workspace_exclude_lane_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate Layer C1 excludes from `cargo test --workspace` must be tested by another lane, since
+//! `cargo test` cannot fail on a crate it was told to skip. The population is every `--exclude
+//! <pkg>` in the body of `layer_c1_cargo_test`, read by brace-matching the function, and zero is a
+//! failure. Each excluded package must be a workspace member (`crates/Cargo.toml`'s `members`) and
+//! must be named by a `cargo test -p` invocation elsewhere in `scripts/run-ci.sh`, with the C1 body
+//! removed from the search so the exclusion cannot satisfy itself. Feature-only-reachable tests are
+//! the non-default test census's, not this gate's.
+//!
+//! # Differences from the script
 //!
 //! 1. The selftest builds its fixture trees in memory, where the script writes them to a
 //!    temporary directory; what it prints is the same.
@@ -21,7 +31,15 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/Cargo.toml", "scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const MANIFEST: &str = "crates/Cargo.toml";
@@ -286,8 +304,16 @@ const CLI: Cli = Cli::new(&[
 .description("Every member Layer C1 excludes from `cargo test --workspace` must be tested by another lane, and must actually be a member.");
 
 impl Gate for WorkspaceExcludeLane {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workspace_exclude_lane_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workspace_exclude_lane_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -324,6 +350,12 @@ impl Gate for WorkspaceExcludeLane {
 mod tests {
     use super::{cases, check_over, drive, function_body, selftest, Inputs, MEMBERS_ABC};
     use crate::gate::Report;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workspace_exclude_lane_gate");
+    }
 
     fn case(label: &str) {
         let (_, runci, want, failure) = cases().into_iter().find(|c| c.0 == label).unwrap();

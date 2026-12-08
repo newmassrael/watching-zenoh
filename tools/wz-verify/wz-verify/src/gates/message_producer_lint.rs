@@ -5,14 +5,20 @@
 //! enumeration the census planes walk (`message_lists_with_origin`), so a new owner of a
 //! `MessageList` cannot be censused by nothing.
 //!
-//! The port of `scripts/lib/message_producer_lint.py`, whose docstring states the population (a
-//! field that holds a `MessageList` in any container, through a type alias or a trait object,
-//! computed to a fixpoint; a borrow is a view and not an owner) and the one hop it follows out of
-//! the enumeration. `--selftest` alone runs the owner/borrower cases; any other argv is the
-//! check, as the script reads its argv. Everything it prints goes to stdout, as the script's
-//! does, with the same exit codes.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! message_producer_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. `--selftest` alone runs the
+//! owner/borrower cases; any other argv is the check. Everything it prints goes to stdout.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every list of decoded messages a struct holds is reached by the enumeration the census planes
+//! walk (`message_lists_with_origin`), so a new owner of a `MessageList` cannot be censused by
+//! nothing. An owner is a field that holds a `MessageList` in any container, through a type alias
+//! or a trait object, computed to a fixpoint over the workspace; a borrow is a view, not an owner.
+//! An owner the enumeration does not reach is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's `crates/**.rs` (outside any `target/`), not a walk of the
 //!    disk: a file git ignores is not read, and a tree the corpus cannot read is reported as
@@ -28,8 +34,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The enumeration every plane walks, through `message_lists`, which projects this one.
 const ENUMERATION: &str = "message_lists_with_origin";
@@ -398,8 +412,16 @@ pub struct MessageProducerLint;
 pub const GATE: &dyn Gate = &MessageProducerLint;
 
 impl Gate for MessageProducerLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/message_producer_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify message_producer_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -428,6 +450,12 @@ impl Gate for MessageProducerLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "message_producer_lint");
+    }
 
     const DEFINES: &str = "/// A list of decoded messages; `struct MessageList` in prose.\n\
         // pub struct MessageList {\n\

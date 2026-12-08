@@ -4,6 +4,11 @@
 //! `stack-frame`: no stack frame of a final MCU image may be larger than half the stack the
 //! image declares for its task, and the worst chain of direct calls stays at its committed figure.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! stack_frame_gate`, in place of its script. The script stays for `--check`, which reads an ELF a
+//! build made, and for the modules that import it (`scripts/kit-lane.sh`, `image_top_report`,
+//! `resource_budget_gate`, `stack_bound_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/stack_frame_gate.py`, whose docstring states the rule. The static
 //! modes (`--population`, `--selftest`, `--list`) print what the script prints; the frame reader,
 //! the chain reader and both rules are ported whole, since the selftest drives them.
@@ -31,8 +36,27 @@ use wz_corpus::py;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "deploy/mcu-freertos-demo/src/main.rs",
+        "deploy/mcu-freertos-demo/src/two_session/main.rs",
+        "deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_batching.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_fixed.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_get.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_heap.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_fixed.conf",
+        "deploy/zephyr-mcu-speed/prj.conf",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 /// A frame may take at most this fraction of the declared stack.
 pub const BUDGET_NUM: i64 = 1;
@@ -877,8 +901,16 @@ pub struct StackFrame;
 pub const GATE: &dyn Gate = &StackFrame;
 
 impl Gate for StackFrame {
-    fn python(&self) -> &'static str {
-        "scripts/lib/stack_frame_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/stack_frame_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The static lane runs `--population`; `--check KEY` judges a built image.
@@ -954,6 +986,12 @@ mod tests {
         FIXTURE, IMAGES, MIN_FRAMED_FUNCTIONS, PEAK_TOLERANCE,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "stack_frame_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

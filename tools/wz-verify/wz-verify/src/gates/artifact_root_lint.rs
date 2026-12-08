@@ -3,10 +3,20 @@
 
 //! `artifact-root-lint`: a product path is named through the artifact root, never past it.
 //!
-//! The port of `scripts/lib/artifact_root_lint.py`, whose docstring states the rule, what is
-//! graded in each language and the exemptions. `scripts/run-ci.sh` runs it with no argument.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! artifact_root_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A product path is named through the artifact root, so that with `WZ_ARTIFACT_ROOT` set nothing
+//! is written into the checkout and nothing is read from a directory nobody wrote. Tracked shell,
+//! Python and Rust files are read with comment lines left out: a shell product path rooted at the
+//! checkout through a variable or written as a relative product word, a Python join rooted at the
+//! checkout or a `Path("target/...")` literal, and a Rust `.join`/`.push` of a target directory off
+//! the artifact helpers are each a finding unless the line is listed with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `scripts/` and `crates/` (README, case 12);
 //!    Python reads `git ls-files -- scripts crates`, tracked only.
@@ -18,8 +28,16 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 /// (file, line substring or none for the whole file, reason). Each must still excuse a finding.
 type Exemption = (&'static str, Option<&'static str>, &'static str);
@@ -35,11 +53,6 @@ const EXEMPT: &[Exemption] = &[
         "crates/wz-codegen-build/tests/provenance.rs",
         None,
         "builds a fake SCE workspace in a temporary directory, whose target/ is the fixture",
-    ),
-    (
-        "scripts/lib/artifact_root_lint.py",
-        None,
-        "this lint's own documentation and selftest fixtures spell what it catches",
     ),
     (
         "scripts/run-ci.sh",
@@ -377,8 +390,16 @@ pub const GATE: &dyn Gate = &ArtifactRootLint;
 pub struct ArtifactRootLint;
 
 impl Gate for ArtifactRootLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/artifact_root_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify artifact_root_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -399,7 +420,7 @@ impl Gate for ArtifactRootLint {
             [] => check(cx),
             _ => {
                 let mut report = Report::default();
-                report.err("usage: artifact_root_lint.py [--selftest]");
+                report.err("usage: wz-verify artifact_root_lint [--selftest]");
                 report.code = 2;
                 report
             }
@@ -410,6 +431,12 @@ impl Gate for ArtifactRootLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "artifact_root_lint");
+    }
 
     #[test]
     fn artifact_root_lint_selftest_prints_what_each_run_prints() {
@@ -444,6 +471,9 @@ mod tests {
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let report = ArtifactRootLint.main(&cx, &["--check".to_string()]);
         assert_eq!(report.code, 2);
-        assert_eq!(report.stderr, "usage: artifact_root_lint.py [--selftest]\n");
+        assert_eq!(
+            report.stderr,
+            "usage: wz-verify artifact_root_lint [--selftest]\n"
+        );
     }
 }

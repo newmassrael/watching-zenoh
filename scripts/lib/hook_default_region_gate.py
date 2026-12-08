@@ -311,13 +311,13 @@ DEFERRED: tuple[Deferred, ...] = (
         "Z",
         "store_reason_citation_gate",
     ),
-    Deferred("scripts/lib/prose_feature_gate.py", _SELDOM, "C0", "prose_feature_gate.py"),
+    Deferred("scripts/wz-verify.sh prose_feature_gate", _SELDOM, "C0", "prose_feature_gate"),
     Deferred("scripts/run-ci.sh --layer C0e", _SELDOM, "C0e", "layer_c0e_inventory_tag_reader"),
     Deferred(
         "scripts/run-ci.sh --layer C0f", _SELDOM, "C0f", "layer_c0f_lane_demo_feature_restore"
     ),
     Deferred("scripts/lib/count_guard_lint.py", _SELDOM, "C0", "count_guard_lint.py"),
-    Deferred("scripts/lib/build_evidence_lint.py", _SELDOM, "C0", "build_evidence_lint.py"),
+    Deferred("scripts/wz-verify.sh build_evidence_lint", _SELDOM, "C0", "build_evidence_lint"),
     Deferred(
         "scripts/lib/hook_default_region_gate.py",
         "this gate grades the hook's TEXT, so only a change to the hook can move "
@@ -332,7 +332,8 @@ DEFERRED: tuple[Deferred, ...] = (
         "2026-11-07), and refuses only a pin moved without refreshing that "
         "snapshot, which seldom happens; hosted CI runs it on every push. "
         "Whether upstream has published since is a fact about the world, "
-        "judged by `--watch` on a schedule (upstream-watch.yml) and by no push",
+        "judged on a schedule (`.github/workflows/upstream-watch.yml` @ "
+        "`upstream_release_distance.py --watch`) and by no push",
         "U",
         "layer_u_upstream_release_distance",
     ),

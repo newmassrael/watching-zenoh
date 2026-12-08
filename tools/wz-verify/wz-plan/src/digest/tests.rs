@@ -1768,3 +1768,131 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
     );
     assert_eq!(pd(&mut dg, &base, "docs/other.md", &run, "", &[]), None);
 }
+
+#[test]
+fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (fx, _) = first_commit();
+    let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let home = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &[\"HOME\"],\n    outside: &[],\n};\n";
+    let port_g = gate_port("g");
+    let port_h = gate_port("h");
+    let port_e = gate_port("e");
+    let port_o = gate_port("o");
+    let g_text = format!("pub struct G;\n\n{declared}");
+    let e_text = format!("pub struct E;\n\n{home}");
+    let o_text = format!(
+        "pub struct O;\n\n{}",
+        declared.replace("    env: &[\"WZ_NOTES\"],\n", "")
+    );
+    let gates = fx.commit(
+        &[
+            (WZ_VERIFY, Some(wrapper)),
+            (port_g.as_str(), Some(g_text.as_str())),
+            (port_h.as_str(), Some("pub struct H;\n")),
+            (port_e.as_str(), Some(e_text.as_str())),
+            (port_o.as_str(), Some(o_text.as_str())),
+        ],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let argv = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    let run = argv(&["bash", WZ_VERIFY, "g"]);
+    let pd = |dg: &mut Digester, rev: &str, argv: &[String]| {
+        dg.program_digest(rev, WZ_VERIFY, argv, "", &[], Some(reader))
+            .expect("a gate run's key")
+    };
+    let key = pd(&mut dg, &gates, &run);
+    let manifest = format!(
+        "{}\n[features]\ny = []\n",
+        lookup(&fixture(), "tool/Cargo.toml")
+    );
+    let g_moved = format!("pub struct G2;\n\n{declared}");
+    let wrapper_moved = format!("{wrapper}true\n");
+    let steps: [(&str, &str); 6] = [
+        ("crates/core/src/inner.rs", "pub fn m() {}\n"),
+        ("docs/notes/a.md", "d\n"),
+        ("crates/support/src/lib.rs", "pub fn h() { }\n"),
+        ("tool/Cargo.toml", manifest.as_str()),
+        (port_g.as_str(), g_moved.as_str()),
+        (WZ_VERIFY, wrapper_moved.as_str()),
+    ];
+    let keys: Vec<Option<String>> = steps
+        .iter()
+        .map(|(path, text)| {
+            let rev = fx.commit(&[(*path, Some(*text))], &[]);
+            pd(&mut dg, &rev, &run)
+        })
+        .collect();
+    // Red if a source the gate does not read moves its key, or if a path its port declares, the
+    // source of the binary, a manifest of the graph it declares, its port or the wrapper leaves it.
+    assert!(key.is_some() && keys[0] == key, "{key:?} {keys:?}");
+    assert!(keys.iter().all(Option::is_some), "{keys:?}");
+    assert!(keys.windows(2).all(|w| w[0] != w[1]), "{keys:?}");
+    // Red if a gate run's words are not in its key.
+    let more = pd(&mut dg, &gates, &argv(&["bash", WZ_VERIFY, "g", "--x"]));
+    assert!(more.is_some() && more != key);
+    // Red if a gate whose port declares nothing, one with no port, a wrapper run naming no gate,
+    // a declaration short of the variables it reads or one reading a variable no program's key
+    // holds is keyed, or is not said why.
+    let none: Vec<Vec<String>> = vec![
+        argv(&["bash", WZ_VERIFY, "h"]),
+        argv(&["bash", WZ_VERIFY, "none"]),
+        argv(&["bash", WZ_VERIFY]),
+        argv(&["bash", WZ_VERIFY, "o"]),
+        argv(&["bash", WZ_VERIFY, "e"]),
+    ];
+    let whys: Vec<(Option<String>, Option<String>)> = none
+        .iter()
+        .map(|a| {
+            let got = pd(&mut dg, &gates, a);
+            let why = dg
+                .unkeyed
+                .get(&(WZ_VERIFY.to_string(), a.clone(), String::new()))
+                .cloned();
+            (got, why)
+        })
+        .collect();
+    assert_eq!(
+        whys,
+        vec![
+            (
+                None,
+                Some("the port of h declares no READS this reader reads".to_string())
+            ),
+            (None, Some(format!("no gate none is in {GATE_PORTS}"))),
+            (None, Some(format!("it names no gate of {GATE_PORTS}"))),
+            (
+                None,
+                Some("the port of o declares no READS this reader reads".to_string())
+            ),
+            (
+                None,
+                Some(format!("{port_e}: reads HOME of the environment"))
+            ),
+        ]
+    );
+    let ctx = dg.context(&gates, None).expect("a context");
+    let held = |dg: &mut Digester, command: &str| {
+        let kept = [command];
+        let runs = GuardRuns {
+            kept: &kept,
+            keyed: &[],
+            unkeyed: &[],
+        };
+        guard_programs(dg, &ctx, runs, "crates/core/src/inner.rs", Some(reader)).expect("a guard")
+    };
+    // Red if the guard reads a gate's run as a python program, or passes one with no key.
+    let found = [
+        held(&mut dg, &format!("{WZ_VERIFY} g")),
+        held(&mut dg, &format!("{WZ_VERIFY} h")),
+    ];
+    assert_eq!(found, [0, 1]);
+}

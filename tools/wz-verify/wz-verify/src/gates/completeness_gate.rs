@@ -4,6 +4,10 @@
 //! `completeness`: the completeness scoreboard, four criteria each held to a ratchet row of
 //! `deploy/completeness_ratchet.json`.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! completeness_gate`, in place of its script. The script stays for the criterion that reads the
+//! catalogue `WZ_FEATURE_CATALOGUE` names, which the port refuses, and for its selftest.
+//!
 //! The port of `scripts/lib/completeness_gate.py`, whose docstring states the criteria, where
 //! each figure comes from and what the board does not claim. `--check`, `--report` and
 //! `--selftest` print what the script prints, byte for byte, on a tree where the two readers
@@ -36,11 +40,19 @@ use wz_corpus::{py, Corpus};
 
 use wz_corpus::argparse::Group;
 
-use crate::gate::{prog, Arg, Cli, Context, Gate, Report};
+use crate::gate::{prog, Arg, Cli, Context, Gate, Origin, Reads, Report};
 use crate::gates::logic_census_coverage_gate;
 use crate::gates::workflow_cache_budget_gate::{iso_text, today};
 use crate::gates::z8_expectation_gate::shlex_split;
 use crate::text::{fnmatch, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["WZ_FEATURE_CATALOGUE"],
+    outside: &["the checkout of vendor/zenoh-pico", "the clock"],
+};
 
 pub const RATCHET: &str = "deploy/completeness_ratchet.json";
 pub const RUNCI: &str = "scripts/run-ci.sh";
@@ -558,8 +570,8 @@ pub const CONTRACTS: [Contract; 4] = [
     Contract {
         key: "layer-direction",
         gates: &[cg(
-            "scripts/lib/layer_direction_gate.py",
-            "scripts/lib/layer_direction_gate.py --check",
+            "tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs",
+            "scripts/wz-verify.sh layer_direction_gate --check",
         )],
     },
     Contract {
@@ -1892,8 +1904,11 @@ const CATALOGUE_SERVED_BY: &str =
     "WZ_FEATURE_CATALOGUE is served by scripts/lib/completeness_gate.py";
 
 impl CompletenessGate {
-    fn catalogue_named(&self) -> Option<Report> {
-        let named = std::env::var_os(CATALOGUE_ENV).is_some_and(|v| !v.is_empty());
+    fn catalogue_named(&self, cx: &Context) -> Option<Report> {
+        let named = cx
+            .tracer()
+            .var_os(CATALOGUE_ENV)
+            .is_some_and(|v| !v.is_empty());
         named.then(|| {
             let mut report = Report::default();
             report.err(format!("{}: error: {CATALOGUE_SERVED_BY}", prog(self)));
@@ -1904,8 +1919,16 @@ impl CompletenessGate {
 }
 
 impl Gate for CompletenessGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/completeness_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/completeness_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn cli(&self) -> Cli {
@@ -1913,11 +1936,11 @@ impl Gate for CompletenessGate {
     }
 
     fn check(&self, cx: &Context) -> Report {
-        if let Some(refused) = self.catalogue_named() {
+        if let Some(refused) = self.catalogue_named(cx) {
             return refused;
         }
         match cx.corpus() {
-            Ok(corpus) => check(corpus, &iso_text(today()), None),
+            Ok(corpus) => check(corpus, &iso_text(today(cx.tracer())), None),
             Err(e) => fatal(&e.to_string()),
         }
     }
@@ -1937,7 +1960,7 @@ impl Gate for CompletenessGate {
         if args.flag("check") {
             return self.check(cx);
         }
-        if let Some(refused) = self.catalogue_named() {
+        if let Some(refused) = self.catalogue_named(cx) {
             return refused;
         }
         match cx.corpus() {
@@ -1950,6 +1973,12 @@ impl Gate for CompletenessGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "completeness_gate");
+    }
 
     #[test]
     fn completeness_gate_selftest_passes_every_case() {

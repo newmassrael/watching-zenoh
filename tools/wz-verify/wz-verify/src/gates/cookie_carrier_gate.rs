@@ -3,13 +3,23 @@
 
 //! `cookie-carrier`: wz's accept cookie carries every field upstream's `Cookie` struct does.
 //!
-//! The port of `scripts/lib/cookie_carrier_gate.py`, whose docstring states the case: the
-//! fields of upstream's cookie struct (read at the pinned checkout) and of wz's
-//! `AcceptCookieState` and its `NegotiatedExtensions` group are both parsed, and [`CARRIED`],
-//! the hand-written map between them, is checked against both ends. The selftest runs first in
-//! every mode; without a checkout the grade DEFERS, and with `--require` that is a FAIL.
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh cookie_carrier_gate`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's. The selftest
+//! runs first in every mode; without a checkout the grade DEFERS, and with `--require` that is a
+//! FAIL.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! wz's accept cookie carries every field upstream's `Cookie` struct does
+//! (`io/zenoh-transport/src/unicast/establishment/cookie.rs` @ `pub(crate) struct Cookie {`). Both
+//! sides are parsed: the upstream fields at the pinned checkout, and the fields of wz's
+//! `AcceptCookieState` and its `NegotiatedExtensions` group. [`CARRIED`] maps each upstream field
+//! to the wz member that carries it, and both of its ends are checked: a row whose field or member
+//! is gone, an upstream field no row names, or a wz member no row uses is a finding. Without a
+//! checkout the grade defers, and with `--require` that is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by [`wz_corpus::strip`], where the script's scanner removes them; a
 //!    struct's fields are read the same either way.
@@ -22,9 +32,28 @@ use wz_corpus::py::{decode_replace, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::pinned;
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/accept_cookie.rs",
+        "crates/wz-session-core/src/accept_state.rs",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 const LABEL: &str = "cookie-carrier";
 
@@ -363,8 +392,16 @@ pub struct CookieCarrier;
 pub const GATE: &dyn Gate = &CookieCarrier;
 
 impl Gate for CookieCarrier {
-    fn python(&self) -> &'static str {
-        "scripts/lib/cookie_carrier_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify cookie_carrier_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -383,6 +420,12 @@ impl Gate for CookieCarrier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "cookie_carrier_gate");
+    }
 
     #[test]
     fn cookie_carrier_gate_selftest_cases_hold() {

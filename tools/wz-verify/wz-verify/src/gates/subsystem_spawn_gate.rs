@@ -26,7 +26,7 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::{py_str, py_str_list};
 
 /// The two modules that define spawning, excluded by identity.
@@ -472,8 +472,8 @@ impl SubsystemSpawn {
 }
 
 impl Gate for SubsystemSpawn {
-    fn python(&self) -> &'static str {
-        "scripts/lib/subsystem_spawn_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/subsystem_spawn_gate.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

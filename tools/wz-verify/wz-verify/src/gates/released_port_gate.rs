@@ -3,13 +3,23 @@
 
 //! `released-port`: a socket's number never outlives the socket while something dials it.
 //!
-//! The port of `scripts/lib/released_port_gate.py`, whose docstring states the rule, the three
-//! shapes (T, D, S), the closed set of classes and what the gate does not see. The population is
-//! every `.local_addr()` in a `.rs` file under `crates/`, read after comments are blanked and
-//! literal bodies blanked (`SourceFile::stripped`), keyed by the path a merged test file had
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! released_port_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The population is every
+//! `.local_addr()` in a `.rs` file under `crates/`, read after comments are blanked and literal
+//! bodies blanked (`SourceFile::stripped`), keyed by the path a merged test file had
 //! (`pylib::test_sources::canonical`).
 //!
-//! Differences:
+//! # The rule
+//!
+//! A socket's number never outlives the socket while something dials it: a test that needs an
+//! address nobody answers on holds a socket bound and never listening (`refusing_port`), because a
+//! number let go is handed to the next `bind(:0)`, including a listener beside it in the same
+//! binary. The population is every `.local_addr()` in a `.rs` file under `crates/`, with comments
+//! and literal bodies blanked, each classed in a closed set of shapes; a number read from a socket
+//! that is then dropped while something dials it is a finding.
+//!
+//! # Differences from the script
 //! 1. The comments are blanked by rustc's lexer, where the script removes them with
 //!    `rust_comments.strip_comments` (`wz_corpus::strip` lists how the two differ): a receiver
 //!    written across a comment keeps that comment's width as spaces here.
@@ -25,9 +35,17 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{strip, Corpus, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CLASSES: [&str; 4] = [
     "listen-picker",
@@ -765,8 +783,16 @@ pub struct ReleasedPort;
 pub const GATE: &dyn Gate = &ReleasedPort;
 
 impl Gate for ReleasedPort {
-    fn python(&self) -> &'static str {
-        "scripts/lib/released_port_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify released_port_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -849,6 +875,12 @@ mod tests {
         selftest_failures, sites, CLASSIFIED, FIXTURES,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "released_port_gate");
+    }
 
     #[test]
     fn released_port_reads_every_fixture_shape_and_control() {

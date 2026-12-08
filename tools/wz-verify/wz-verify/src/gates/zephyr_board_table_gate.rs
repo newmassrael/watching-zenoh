@@ -4,6 +4,10 @@
 //! `zephyr-board-table`: the Zephyr board table (`deploy/zephyr-boards.json`) and what each row's
 //! grade may claim, read off the tree rather than off the row.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zephyr_board_table_gate`, in place of its script. The script stays for the modules that import
+//! it (`admin_node_verdict`), until they are ported.
+//!
 //! The port of `scripts/lib/zephyr_board_table_gate.py`, whose docstring states the ten checks.
 //! Its modes are the script's: none (the check), `--selftest`, and `--build-rows`, the rows
 //! Layer Qzb builds; each prints what the script prints, on the same stream, with its exit code.
@@ -35,9 +39,17 @@ use wz_corpus::py::{self, decode_replace, dirname, normpath, universal_newlines,
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::atomic_ledger::{changelog_entries, entry, Entries};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const TABLE: &str = "deploy/zephyr-boards.json";
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -2122,8 +2134,22 @@ pub struct ZephyrBoardTable;
 pub const GATE: &dyn Gate = &ZephyrBoardTable;
 
 impl Gate for ZephyrBoardTable {
-    fn python(&self) -> &'static str {
-        "scripts/lib/zephyr_board_table_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/zephyr_board_table_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
+    /// The rows the Zephyr build lane builds.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--build-rows"]]
     }
 
     /// The script checks the table when it is given no argument.
@@ -2154,6 +2180,12 @@ impl Gate for ZephyrBoardTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zephyr_board_table_gate");
+    }
 
     fn args(argv: &[&str]) -> Vec<String> {
         argv.iter().map(|a| a.to_string()).collect()

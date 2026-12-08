@@ -204,7 +204,7 @@ pass is recorded `skipped: depends on <dep>`; every other leg runs; the close
 fails the lane once and names every failed and skipped leg, and so do the
 run's final verdict line and its `::error` annotation. Repairing a red in a
 ledger lane therefore shows the lane's other reds on the same run. A gate's
-grade leans on its own `.selftest` leg. `scripts/lib/runci_leg_ledger_gate.py`
+grade leans on its own `.selftest` leg. `tools/wz-verify/wz-verify/src/gates/runci_leg_ledger_gate.rs`
 (Layer C0) holds these rules and refuses a lane whose stop-at-first legs run two
 or more independent gates, except the lanes in its shrinking `BASELINE`.
 

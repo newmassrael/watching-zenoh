@@ -4,11 +4,23 @@
 //! `silent_skip_gate`: a test that runs by default must not pass by skipping a fixture its
 //! lane requires.
 //!
-//! The port of `scripts/lib/silent_skip_gate.py`, whose docstring states the rule, the door, the
-//! arming and the populations. Exit codes: 0 green, 1 a finding, 2 the gate cannot see its
-//! subject (and a command line other than `--check` or `--selftest`).
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! silent_skip_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. Exit codes: 0 green, 1 a finding, 2
+//! the gate cannot see its subject (and a command line other than `--check` or `--selftest`).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A test that runs by default must not pass by skipping a fixture its lane requires. A skip site
+//! is a `print!`-family call whose first string literal begins with `skip`, followed at once by
+//! `return` or `None`; it is in scope when its function is, or is reachable by name within the
+//! crate from, a test that is not `#[ignore]`d, or is reachable from no test at all. An in-scope
+//! skip site must reach a door, a `"<WORD>_REQUIRE"` literal in its function or one it calls, and
+//! the door must be armed by a non-comment line of `scripts/run-ci.sh` or a workflow's `env:`. A
+//! test that bails out on a helper's `None` needs the helper to hold a skip site. A population of
+//! zero is exit 2.
+//!
+//! # Differences from the script
 //!
 //! 1. The two views of a file are the corpus's (`SourceFile::stripped`), whose comments are
 //!    blanked, where the script removes them (`rust_comments.strip_comments`). Offsets are bytes
@@ -26,7 +38,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Literals};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".github/workflows", "crates", "scripts/run-ci.sh"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const WORKFLOWS: &str = ".github/workflows";
@@ -391,7 +411,7 @@ fn report(report: &mut Report, findings: &[String], pop: &Populations) -> u8 {
     ));
     report.out(format!(
         "  silent-skip: {} further skip site(s) are reached only by #[ignore]d tests and are NOT \
-         graded here -- the lane's preflight owns them (armed_skip_guard.py)",
+         graded here -- the lane's preflight owns them (armed_skip_guard)",
         pop.lane_owned
     ));
     if pop.skip_sites == 0 || pop.consumers == 0 {
@@ -493,8 +513,16 @@ pub struct SilentSkipGate;
 pub const GATE: &dyn Gate = &SilentSkipGate;
 
 impl Gate for SilentSkipGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/silent_skip_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify silent_skip_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -547,7 +575,7 @@ impl Gate for SilentSkipGate {
                     code: 2,
                     ..Report::default()
                 };
-                report.err("usage: silent_skip_gate.py --check | --selftest");
+                report.err("usage: wz-verify silent_skip_gate --check | --selftest");
                 report
             }
         }
@@ -683,6 +711,12 @@ fn case_offsets() -> Vec<(&'static str, bool)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "silent_skip_gate");
+    }
+
     fn holds(case: Case) {
         for (label, cond) in case() {
             assert!(cond, "{label}");
@@ -768,7 +802,7 @@ mod tests {
         assert_eq!(out.code, 2);
         assert_eq!(
             out.stderr,
-            "usage: silent_skip_gate.py --check | --selftest\n"
+            "usage: wz-verify silent_skip_gate --check | --selftest\n"
         );
     }
 }

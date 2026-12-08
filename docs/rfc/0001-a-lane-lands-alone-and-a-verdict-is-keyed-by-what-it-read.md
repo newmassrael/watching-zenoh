@@ -353,7 +353,7 @@ with these edges:
 | build dependency, proc macro | transitive | the dependent's build runs it |
 | dev dependency | one step: the dependent's tests, not its dependents | dev edges are not built for dependents |
 | path into a submodule | transitive from the gitlink | the submodule's sources are compiled |
-| intra-doc link | one step, for documentation lanes only | `scripts/lib/doclink_dependents.py`, held both ways by Layer C0d (`scripts/run-ci.sh:6150-6168`) |
+| intra-doc link | one step, for documentation lanes only | the `doclink_dependents` gate (`tools/wz-verify/wz-verify/src/gates/doclink_dependents.rs`), held both ways by Layer C0d (`scripts/run-ci.sh:6150-6168`) |
 
 The feature set matters: a package reached only through a feature the lane does not enable is not in
 that lane's closure. That is why the closure is computed per (package, feature set) of the lane, not once

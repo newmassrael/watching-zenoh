@@ -16,7 +16,9 @@ use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
-use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site, SiteKey};
+use crate::gate::{
+    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Report, Site, SiteKey,
+};
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
 
 /// The generated module, relative to the root: every limit with a snapshot field.
@@ -53,7 +55,7 @@ pub const ALLOWED: &[Site] = &[
     Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
-        "a reply stage of a policy that enforces its capacity sized its arena for MAX_PENDING_REPLIES replies of this payload, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past what that arena was sized for",
+        "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",
     ),
     Site::new(
         "crates/wz-session-core/src/lent_control.rs",
@@ -648,8 +650,8 @@ const CLI: Cli = Cli {
 pub const GATE: &dyn Gate = &LimitRead;
 
 impl Gate for LimitRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/limit_read_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/limit_read_gate.py")
     }
 
     fn lists(&self) -> bool {

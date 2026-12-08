@@ -1,5 +1,6 @@
 # The system layer of the Python selftests the Python selftest layer gate covers
-# (scripts/lib/python_selftest_layer_gate.py; docs/deterministic-tests.md section 10).
+# (tools/wz-verify/wz-verify/src/gates/python_selftest_layer_gate.rs; docs/deterministic-tests.md
+# section 10).
 # One row per script whose selftest reaches a source a unit selftest may not: kind pending is
 # owed a seam between its judgement and its fact-gathering, and its row goes when it has one;
 # kind system has the host as its subject. The gate holds each row to the sources its script
@@ -13,19 +14,15 @@ scripts/lib/abi_register.py	system	process	its subject is a landing as git makes
 scripts/lib/admin_node_verdict.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
 scripts/lib/apt_package_census.py	system	process	its subject is the measurement's recording cargo as the host runs it: the selftest puts the recorder on PATH as cargo in a scratch directory, runs two fixture scripts that call it with bash, and judges the caller it names from /proc; it skips where /proc is absent
 scripts/lib/armed_oracle_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/armed_skip_guard.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/atom_test_graph.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/build_evidence_lint.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/build_normalization.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/bump_sweep.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capability_cost_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_abi_baseline_gate.py	system	process	its subject is the pinned compiler's reading of a C header: the selftest has zig read fixture headers it writes, and skips without that compiler
-scripts/lib/capi_c_config_verdict_population.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/capi_unknown_value_policy.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/cargo_workspaces.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/changed_crate_packages.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/debt_plane_census.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/decline_arming_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/drop_in_header_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/ensure_zenohd_at_pin.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/facility_trace.py	pending	clock,process	census 2026-11-28: reached before the gate
@@ -34,13 +31,10 @@ scripts/lib/gate_ledger.py	pending	clock,random,process	census 2026-11-28: reach
 scripts/lib/gate_reason_claims.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/git_tree.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/guarded_count_gate.py	pending	clock,process	census 2026-11-28: reached before the gate
-scripts/lib/home_path_range_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/hook_script_reference_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_compare.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/kit_size_delta.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_decline_read.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lane_digest.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
-scripts/lib/lane_feature_membership_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_graph.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/lane_input_closure.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/lanes_gate.py	pending	process	census 2026-11-28: reached before the gate
@@ -48,18 +42,15 @@ scripts/lib/merge_keeps_parents_gate.py	system	process	its subject is git's own 
 scripts/lib/message_catalog_map.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/no_allocator_link_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_pin_gate.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/oracle_provenance_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/oracle_store.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/lib/pico_option_field_reader_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pico_windows_package.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/pinned_library_gate.py	system	process	its subject is git's snapshot of a repository and its submodules: the selftest runs git over a fixture repository it makes
 scripts/lib/platform_surface_matrix.py	pending	clock,thread,process	census 2026-11-28: reached before the gate
-scripts/lib/prose_named_identifier_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/python_selftest_determinism.py	system	clock,process	its subject is running a selftest as a process twice and its stall guard; the fixtures it runs are scripts it writes
 scripts/lib/reason_citation_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/red_lanes.py	system	process	its subject is a landing range as git gives it: the selftest reads main's rows at the base, the trailers of every commit of the range and the paths it changes from a fixture repository it makes; whether a unit moved it hands
 scripts/lib/relicense_spdx.py	pending	process	census 2026-11-28: reached before the gate
-scripts/lib/router_interest_qos_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/shipped_names.py	system	process	its subject is the pinned toolchain's prebuilt Windows libraries: the selftest asks the pinned rustc for its sysroot and commit and judges every source path those libraries name, and skips without that compiler

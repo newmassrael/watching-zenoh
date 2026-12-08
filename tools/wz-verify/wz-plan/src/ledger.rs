@@ -400,8 +400,7 @@ fn verdict_of(record: &J) -> Option<&str> {
 pub fn latest_verdict(root: &Path, lane_id: &str, digest: &str) -> Result<Option<J>, Error> {
     Ok(receipts(root, lane_id, digest)?
         .into_iter()
-        .filter(|r| matches!(verdict_of(r), Some("pass" | "fail")))
-        .last())
+        .rfind(|r| matches!(verdict_of(r), Some("pass" | "fail"))))
 }
 
 /// `verdicts_of`: the measured verdicts of one key's receipts, oldest first.

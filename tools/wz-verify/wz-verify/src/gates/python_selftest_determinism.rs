@@ -26,7 +26,7 @@ use wz_corpus::ast::{Tree, C, K};
 use wz_corpus::pyparse;
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const SCOPE: &str = "scripts";
 const SELFTEST: &str = "--selftest";
@@ -329,8 +329,8 @@ struct PythonSelftestDeterminism;
 pub const GATE: &dyn Gate = &PythonSelftestDeterminism;
 
 impl Gate for PythonSelftestDeterminism {
-    fn python(&self) -> &'static str {
-        "scripts/lib/python_selftest_determinism.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/python_selftest_determinism.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

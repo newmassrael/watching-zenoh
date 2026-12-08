@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh reduced_docs_gate by every
+# caller of the gate. This file stays for measure, weights and ledger --write,
+# which build or write, a driver's work the port refuses, and for the modules
+# that import it until they are ported: lib/reduced_points_gate.py.
 """R3802 (no register item) — Layer C1bzr: every crate's docs build in its REDUCED configurations,
 or spend exactly the ledger.
 

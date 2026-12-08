@@ -4,12 +4,21 @@
 //! `decline-arming`: every hosted caller of `run-ci.sh` arms the decline assertion, and every
 //! local one does not.
 //!
-//! The port of `scripts/lib/decline_arming_gate.py`, whose docstring states the three
-//! populations (hosted workflow steps, hook lines, other executable callers) and the consumer
-//! arm. The gate reads a [`Files`] view: the corpus's files for the real tree, built files for
-//! the selftest's fixtures and for its mirror of this repository's callers.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! decline_arming_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The gate reads a [`Files`] view:
+//! the corpus's files for the real tree, built files for the selftest's fixtures and for its mirror
+//! of this repository's callers.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted caller of `run-ci.sh` arms the decline assertion (`WZ_DECLINED_EXPECT`), and every
+//! local one does not. The callers are derived: every workflow `run:` step whose script executes
+//! `run-ci.sh` must set it, and the hook's lines and the other executable callers must not, since a
+//! local machine provisions no oracles and the set would be a false claim there. The gate judges
+//! whether a caller armed the assertion, not the value, which the run asserts both ways itself.
+//!
+//! # Differences from the script
 //!
 //! 1. The executable population is the corpus's files (tracked, and untracked ones git does
 //!    not ignore) where the script lists `git ls-files`; a file is executable when git lists it
@@ -27,8 +36,16 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{safe_load, Y};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const VAR: &str = "WZ_DECLINED_EXPECT";
 const RUNCI: &str = "run-ci.sh";
@@ -726,6 +743,9 @@ fn check_over(tree: Result<Files, String>) -> Report {
     report
 }
 
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
+
 /// The tree at `root`: the process's corpus when it is the context's root, else a corpus of
 /// that work tree.
 fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
@@ -733,7 +753,11 @@ fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
         return Ok(Files::of_corpus(corpus, root));
     }
-    let corpus = Corpus::work_tree(root).map_err(|e| e.to_string())?;
+    let corpus = cx
+        .tracer()
+        .outside(OTHER_TREE)
+        .work_tree(root)
+        .map_err(|e| e.to_string())?;
     Ok(Files::of_corpus(&corpus, root))
 }
 
@@ -749,8 +773,16 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for DeclineArming {
-    fn python(&self) -> &'static str {
-        "scripts/lib/decline_arming_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify decline_arming_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -796,6 +828,12 @@ mod tests {
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "decline_arming_gate");
+    }
 
     fn case(label: &str) {
         let (_, kw, needle) = cases().into_iter().find(|c| c.0 == label).unwrap();

@@ -4,12 +4,19 @@
 //! `payload-measurement lint`: a payload total of `wz-capture` is written only by the door that
 //! can say "unknown".
 //!
-//! The port of `scripts/lib/payload_measurement_lint.py`, whose docstring states the defect,
-//! why the scan is static, how the guarded field set is read from the door, and what it does
-//! not see. The script takes no argument and has no selftest; the tests here drive each
-//! outcome over built trees.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! payload_measurement_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It takes no argument and has
+//! no selftest; the tests here drive each outcome over built trees.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A payload total may only be written by the door that can say "unknown":
+//! `KeyexprCounts::record_payload`, whose parameter is an `Option`. A plain assignment to the byte
+//! total outside that door is a finding, because an assignment cannot express a payload this build
+//! cannot size, and a carrier written that way reports a confident wrong figure.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's `.rs` files under `crates/wz-capture` (tracked, and untracked
 //!    ones git does not ignore), where the script walks the directory and so also reads a file
@@ -21,8 +28,16 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CRATE: &str = "crates/wz-capture";
 const DOOR: &str = "record_payload";
@@ -285,8 +300,16 @@ fn run(cx: &Context) -> Report {
 }
 
 impl Gate for PayloadMeasurementLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/payload_measurement_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify payload_measurement_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -311,6 +334,12 @@ impl Gate for PayloadMeasurementLint {
 mod tests {
     use super::{blank_noncode, crate_files, lint};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "payload_measurement_lint");
+    }
 
     const DOOR: &str = "impl KeyexprCounts {\n    pub fn record_payload(&mut self, n: Option<u64>) {\n        match n {\n            Some(n) => self.payload_bytes += n,\n            None => self.payload_unknown += 1,\n        }\n    }\n    fn add(&mut self, o: &Self) {\n        self.payload_bytes += o.payload_bytes;\n    }\n}\n";
 

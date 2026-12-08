@@ -4,11 +4,27 @@
 //! `unguarded_test_filter_lint`: a `cargo test` that names a test filter in run-ci.sh must say
 //! how many tests it expected to run.
 //!
-//! The port of `scripts/lib/unguarded_test_filter_lint.py`, whose docstring states the defect, the
-//! shape read from run-ci.sh as bash, what guards a run and the exemption ratchet. The lexer reads
-//! the file character by character as the script's does, so every offset and line agrees.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! unguarded_test_filter_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The lexer reads the file
+//! character by character as the script's did, so every offset and line agrees.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! `cargo test <filter>` exits 0 when the filter selects no test, so a filtered run that asserts
+//! nothing about its count reports success by silence. `scripts/run-ci.sh` is lexed as bash into
+//! simple commands (quotes, captures, groups, heredocs, comments and `case` patterns honoured, so a
+//! `cargo test` inside a string is text). A command runs a filtered test when it holds `cargo test`
+//! and, after it, a positional word libtest reads as a name filter, unless it only lists or only
+//! builds. It is guarded when `_runci_guarded_test` is a word of it before `cargo`, or when it sits
+//! in a `VAR=$(...)` capture whose `$VAR` is fed within `COUNT_WINDOW` lines to
+//! `_runci_passed_count` or to a match on a positive `test result: ok. N passed` summary. Any other
+//! member is a finding unless the exemption table names its lane function and filter with a reason;
+//! the table is a ratchet held both ways, so a converted call takes its row with it. An array
+//! expansion is not a literal filter, and whether a guarded number is right is the count guards' to
+//! say.
+//!
+//! # Differences from the script
 //!
 //! 1. A run-ci.sh the tree does not hold is refused with one line on stderr, exit 1; the script
 //!    ends with a `FileNotFoundError` traceback, exit 1.
@@ -22,8 +38,16 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 const RUNCI: &str = "scripts/run-ci.sh";
 const GUARD_FN: &str = "_runci_guarded_test";
@@ -532,7 +556,7 @@ fn counted_by_hand(lines: &[&str], run: &TestRun) -> bool {
 const PREDATES: &str = "predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
 const LIST_PINNED: &str = "the same package, features and filter are listed by libtest's list mode just above it and the names compared with a pinned set, so a filter that selects nothing already fails there; this run only proves those tests pass";
 const ONE_ARM_PINNED: &str = "a count from libtest's list mode between the two runs pins the filter in the arm with neither feature; the two runs themselves are not counted -- predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
-const EXECUTED_SET: &str = "both runs write one log that `scripts/lib/own_space_witness_lint.py` reads in its executed mode, and it fails unless every witness derived from the source is in cargo's executed list -- a set held by name, stronger than a count";
+const EXECUTED_SET: &str = "both runs write one log that `tools/wz-verify/wz-verify/src/gates/own_space_witness_lint.rs` reads in its executed mode, and it fails unless every witness derived from the source is in cargo's executed list -- a set held by name, stronger than a count";
 const LOOPED_EXACT: &str = "one `--exact` run per name of a loop, and nothing counts what each selected; predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
 
 /// One row of the exemption table: lane function, filter words, members, reason.
@@ -718,39 +742,56 @@ fn check_text(text: &str) -> Report {
     report
 }
 
-const FIXTURE: &str = r#"
+const FIXTURE: &str = concat!(
+    r#"
 layer_x() {
-    # a comment naming cargo test -p p --lib commented_out
+    # a comment naming car"#,
+    r#"go test -p p --lib commented_out
     _runci_guarded_test "X guarded (with parens)" 3 \
-        cargo test -p p --lib guarded_filter --quiet || return 1
-    (cd crates && cargo test -p p --features a --lib bare_filter --quiet) \
+        car"#,
+    r#"go test -p p --lib guarded_filter --quiet || return 1
+    (cd crates && car"#,
+    r#"go test -p p --features a --lib bare_filter --quiet) \
         || return 1
-    echo "  X FAIL: \`cargo test -p p --lib in_a_string\` exited non-zero"
-    out="$( (cd crates && cargo test -p p --lib counted --quiet) 2>&1 \
+    echo "  X FAIL: \`car"#,
+    r#"go test -p p --lib in_a_string\` exited non-zero"
+    out="$( (cd crates && car"#,
+    r#"go test -p p --lib counted --quiet) 2>&1 \
         | tee /dev/stderr )" || return 1
     n="$(_runci_passed_count <<<"$out")"
-    other="$(cd crates && cargo test -p p --lib captured_uncounted --quiet 2>&1)"
+    other="$(cd crates && car"#,
+    r#"go test -p p --lib captured_uncounted --quiet 2>&1)"
     echo "$other"
-    listing="$(cd crates && cargo test -p p --lib listed -- --list 2>/dev/null)"
+    listing="$(cd crates && car"#,
+    r#"go test -p p --lib listed -- --list 2>/dev/null)"
     cat >"$stub" <<'EOF'
-cargo test -p p --lib in_a_heredoc
+car"#,
+    r#"go test -p p --lib in_a_heredoc
 EOF
-    (cd crates && cargo test -p p --quiet) || return 1
+    (cd crates && car"#,
+    r#"go test -p p --quiet) || return 1
     wz_test_args p f
-    (cd crates && cargo test -p p "${WZ_TEST_ARGS[@]}" --quiet) || return 1
-    _runci_leg one -- cargo test -p p --lib under_a_leg --quiet
+    (cd crates && car"#,
+    r#"go test -p p "${WZ_TEST_ARGS[@]}" --quiet) || return 1
+    _runci_leg one -- car"#,
+    r#"go test -p p --lib under_a_leg --quiet
     ( case "$mode" in
         a) echo one ;;
         *) echo two ;;
       esac
-      cargo test -p p --lib after_a_case -- --exact --quiet ) || return 1
-    hand="$(cd crates && cargo test -p p --lib grepped --quiet 2>&1)"
+      car"#,
+    r#"go test -p p --lib after_a_case -- --exact --quiet ) || return 1
+    hand="$(cd crates && car"#,
+    r#"go test -p p --lib grepped --quiet 2>&1)"
     grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$hand" || return 1
 }
 layer_y() {
-    (cd crates && cargo test -p p --lib exempted --quiet && cargo test -p p --lib exempted)
+    (cd crates && car"#,
+    r#"go test -p p --lib exempted --quiet && car"#,
+    r#"go test -p p --lib exempted)
 }
-"#;
+"#
+);
 
 /// The selftest's findings; none when every case holds.
 fn selftest_findings() -> Vec<String> {
@@ -861,8 +902,16 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &UnguardedTestFilterLint;
 
 impl Gate for UnguardedTestFilterLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/unguarded_test_filter_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify unguarded_test_filter_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -918,6 +967,12 @@ impl Gate for UnguardedTestFilterLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "unguarded_test_filter_lint");
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -982,14 +1037,14 @@ mod tests {
 
     #[test]
     fn unguarded_test_filter_lint_mirrors_its_argparse() {
-        let p = "unguarded_test_filter_lint.py";
+        let p = "wz-verify unguarded_test_filter_lint";
         let parse = |args: &[&str]| CLI.parse(p, &argv(args));
         assert!(parse(&["--sel"]).expect("parses").flag("selftest"));
         let none = parse(&[]).expect_err("refused");
         assert_eq!(
             none.stderr,
-            "usage: unguarded_test_filter_lint.py [-h] (--check | --selftest)\n\
-             unguarded_test_filter_lint.py: error: one of the arguments --check --selftest is \
+            "usage: wz-verify unguarded_test_filter_lint [-h] (--check | --selftest)\n\
+             wz-verify unguarded_test_filter_lint: error: one of the arguments --check --selftest is \
              required\n"
         );
         let both = parse(&["--check", "--selftest"]).expect_err("refused");

@@ -4,6 +4,10 @@
 //! `reduced-docs`: every crate's docs build in its reduced configurations, or spend exactly the
 //! ledger.
 //!
+//! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh reduced_docs_gate`, in place
+//! of its script. The script stays for `measure`, `weights` and `ledger --write`, which build or
+//! write, and for the modules that import it (`reduced_points_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/reduced_docs_gate.py`, whose docstring states what is measured, what
 //! a finding and a refusal are, why the ledger is read in both directions and how the shards are
 //! dealt. Its pure modes are ported: `settle` and `ledger` over the shard files `measure` wrote,
@@ -43,9 +47,10 @@ use serde_json::{json, Map, Value};
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{self as wzpy, split_ws, splitlines, strip, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 use crate::text::{py_list, py_str, py_tuple};
 
 const PROG: &str = "reduced_docs_gate.py";
@@ -567,9 +572,12 @@ fn decode_error(bytes: &[u8], error: &std::str::Utf8Error) -> String {
     }
 }
 
+/// The shard files the command line names, read from the disk.
+const SHARDS: &str = "the shard files the command line names";
+
 /// One shard file as JSON.
-fn read_shard(path: &str) -> Result<Value, String> {
-    let bytes = std::fs::read(path).map_err(|e| os_error(&e, path))?;
+fn read_shard(shards: Outside<'_>, path: &str) -> Result<Value, String> {
+    let bytes = shards.read(path).map_err(|e| os_error(&e, path))?;
     let text = std::str::from_utf8(&bytes).map_err(|e| decode_error(&bytes, &e))?;
     serde_json::from_str(text).map_err(|e| e.to_string())
 }
@@ -601,8 +609,11 @@ fn py_int_set(items: &BTreeSet<i64>) -> String {
 }
 
 /// The union of one complete partition's shard files: `(measured, total, configurations)`.
-pub fn load_partition(paths: &[String]) -> Result<(Measured, i64, i64), String> {
-    partition(paths, read_shard)
+pub fn load_partition(
+    shards: Outside<'_>,
+    paths: &[String],
+) -> Result<(Measured, i64, i64), String> {
+    partition(paths, |path| read_shard(shards, path))
 }
 
 fn partition(
@@ -694,8 +705,12 @@ fn corpus_ledger(cx: &Context) -> Result<BTreeMap<Key, u64>, String> {
     }
 }
 
-fn settle(paths: &[String], ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, String>) -> Report {
-    let read = load_partition(paths).and_then(|(measured, total, count)| {
+fn settle(
+    shards: Outside<'_>,
+    paths: &[String],
+    ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, String>,
+) -> Report {
+    let read = load_partition(shards, paths).and_then(|(measured, total, count)| {
         ledger().map(|ledger| (measured, total, count, ledger))
     });
     let (measured, total, count, ledger) = match read {
@@ -724,8 +739,8 @@ fn settle(paths: &[String], ledger: impl FnOnce() -> Result<BTreeMap<Key, u64>, 
 }
 
 /// `ledger` without `--write`: the ledger the files measured, on stdout.
-fn print_ledger(paths: &[String]) -> Report {
-    match load_partition(paths) {
+fn print_ledger(shards: Outside<'_>, paths: &[String]) -> Report {
+    match load_partition(shards, paths) {
         Ok((measured, _, _)) => Report {
             stdout: format_ledger(&measured.counts()),
             ..Report::default()
@@ -852,8 +867,8 @@ fn run(cx: &Context, argv: &[String]) -> Report {
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
         }
-        "ledger" => print_ledger(files()),
-        _ => settle(files(), || corpus_ledger(cx)),
+        "ledger" => print_ledger(cx.tracer().outside(SHARDS), files()),
+        _ => settle(cx.tracer().outside(SHARDS), files(), || corpus_ledger(cx)),
     }
 }
 
@@ -1142,8 +1157,12 @@ pub struct ReducedDocs;
 pub const GATE: &dyn Gate = &ReducedDocs;
 
 impl Gate for ReducedDocs {
-    fn python(&self) -> &'static str {
-        "scripts/lib/reduced_docs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/reduced_docs_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1180,6 +1199,13 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use wz_corpus::scratch::TempDir;
+    use wz_corpus::Tracer;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "reduced_docs_gate");
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -1286,6 +1312,8 @@ mod tests {
 
     #[test]
     fn reduced_docs_gate_settles_against_the_ledger() {
+        let tracer = Tracer::default();
+        let shards = tracer.outside(SHARDS);
         let dir = TempDir::new("wz-verify-reduced-docs-").expect("a scratch directory");
         let measured = fixture_measured();
         let mut paths = Vec::new();
@@ -1300,24 +1328,24 @@ mod tests {
             paths.push(path.display().to_string());
         }
         let counts = measured.counts();
-        let exact = settle(&paths, || read_ledger(&format_ledger(&counts)));
+        let exact = settle(shards, &paths, || read_ledger(&format_ledger(&counts)));
         assert_eq!(exact.code, 0, "{}", exact.stderr);
         assert_eq!(
             exact.stdout,
             "  C1bzr: 2 reduced configuration(s) over 2 shard(s) document with exactly the \
              ledger's 3 finding(s) at 4 place(s)\n"
         );
-        let low = settle(&paths, || Ok(BTreeMap::new()));
+        let low = settle(shards, &paths, || Ok(BTreeMap::new()));
         assert_eq!(low.code, 1);
         assert!(low.stdout.contains(
             "  C1bzr FAIL: 2 where the ledger carries 0: wz-x wz-x/src/a.rs [28:7, 6:76] error: \
              unresolved link to `A`: no item named `A` in scope\n      in all-without-a, \
              all-without-b\n"
         ));
-        let printed = print_ledger(&paths);
+        let printed = print_ledger(shards, &paths);
         assert_eq!((printed.code, printed.stdout), (0, format_ledger(&counts)));
         let gone = dir.path.join("gone.json").display().to_string();
-        let missing = settle(std::slice::from_ref(&gone), || Ok(BTreeMap::new()));
+        let missing = settle(shards, std::slice::from_ref(&gone), || Ok(BTreeMap::new()));
         assert_eq!(
             (missing.code, missing.stderr),
             (
@@ -1330,7 +1358,7 @@ mod tests {
         );
         let binary = dir.path.join("binary.json");
         std::fs::write(&binary, b"{\xff}").expect("a shard file");
-        let undecodable = print_ledger(&[binary.display().to_string()]);
+        let undecodable = print_ledger(shards, &[binary.display().to_string()]);
         assert_eq!(
             undecodable.stderr,
             "reduced-docs: 'utf-8' codec can't decode byte 0xff in position 1: invalid start \

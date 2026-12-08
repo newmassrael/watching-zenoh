@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh relicense_spdx by every
+# caller of its check. This file stays for --apply, which rewrites the tree,
+# and for its selftest.
 
 """R2098 (no register item) — the LGPL -> AGPL relicense, as a rerunnable
 EXACT-LITERAL substitution.

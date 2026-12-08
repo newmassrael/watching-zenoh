@@ -4,12 +4,21 @@
 //! `store-reasons`: every anchored upstream claim in an inventory reason of the store still
 //! holds at the pin, in its three forms (anchored, `@ REMOVED` and `@ ABSENT`).
 //!
-//! The port of `scripts/lib/store_reasons_resolve.py`, whose docstring states the blind spot,
-//! the third direction and the floors, and whose `ANCHORED_FLOOR` comment is the ratchet's
-//! history. The roots are [`UPSTREAM_ROOTS`] and the checkout [`pinned`], both the anchor
-//! gate's port, as the script imports them; no upstream path is written here.
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh store_reasons_resolve`. It is the port of the script of the same name,
+//! whose output it gave byte for byte; that script is deleted, and the rule is this file's. The
+//! roots are [`UPSTREAM_ROOTS`] and the checkout [`pinned`], both the anchor gate's port; no
+//! upstream path is written here.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every anchored upstream claim in an inventory reason of the store still holds at the pin, in its
+//! three forms (anchored, `@ REMOVED` and `@ ABSENT`). The frozen changelog is history and is not
+//! read; the live inventory reasons are the standing claims. Each anchored needle must be found in
+//! its file at the pinned checkout, a removed path must be absent there and an absent needle must
+//! not be found; a claim that no longer holds is a finding, and a population under its floor fails.
+//!
+//! # Differences from the script
 //! 1. The pinned checkout's `.rs` files are [`Corpus::external`]'s, in its order: for a git
 //!    checkout, its tracked files and its untracked files git does not ignore, where the script
 //!    globs the disk (`rglob`, its directory order), so an ignored `.rs` file outside a
@@ -25,9 +34,27 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::upstream_citation_anchor_gate::{pinned, UPSTREAM_ROOTS};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "docs/.atomic/workspace.atomic.json",
+        "scripts/lib/upstream_feature_census.py",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &["the location of the tree", "the pinned upstream checkout"],
+};
 
 /// The store, and the one collection of it this gate reads.
 pub const STORE_REL: &str = "docs/.atomic/workspace.atomic.json";
@@ -374,7 +401,8 @@ fn inputs(cx: &Context) -> Result<Inputs, InputError> {
     let pin = pinned(cx).ok().flatten().ok_or_else(|| {
             "no zenoh SOURCE checkout at the pinned version is reachable, so no claim could be adjudicated. Provision one (bash scripts/build-zenohd.sh) or point ZENOHD_SRC at a checkout of the pinned tag".to_string()
         })?;
-    let root = Corpus::external(std::path::Path::new(pin.shown()))
+    let root = pin
+        .tree()
         .map_err(|e| format!("{} is not readable ({e})", pin.shown()))?;
     let texts = upstream_texts(&root, pin.shown())?;
     Ok((reasons, texts))
@@ -418,8 +446,16 @@ pub struct StoreReasonsResolve;
 pub const GATE: &dyn Gate = &StoreReasonsResolve;
 
 impl Gate for StoreReasonsResolve {
-    fn python(&self) -> &'static str {
-        "scripts/lib/store_reasons_resolve.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify store_reasons_resolve")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -450,6 +486,12 @@ impl Gate for StoreReasonsResolve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "store_reasons_resolve");
+    }
 
     #[test]
     fn store_reasons_resolve_selftest_drives_every_case() {

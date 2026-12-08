@@ -3,10 +3,12 @@
 
 //! What a gate is, what it is handed and what it gives back.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wz_corpus::{Corpus, Error};
+use wz_corpus::trace::LOCATION;
+use wz_corpus::{Corpus, Error, Read, Tracer};
 
 use crate::text::fnmatch;
 
@@ -20,19 +22,87 @@ pub const HOSTED_WORKFLOWS: [&str; 3] = [
     ".github/workflows/mutation.yml",
 ];
 
+/// A script's module docstring, which its port carries as a constant because Rust has no
+/// `__doc__`: prose about the gate, as the docstring was, and so no table of the gate
+/// (`gate_reason_claims` reads a port's tables, and a constant of this type is not one).
+pub type Docstring = &'static str;
+
+/// What a run of a gate reads beside the sources of the binary, as its port declares it in
+/// `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
+/// the digest of what it reads. `scripts/lib/lane_digest.py` and `wz-plan` read the declaration
+/// from the port's file, in the form rustfmt writes and with the fields in this order; the
+/// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists. Every run of a
+/// gate that declares it is held to it ([`held_main`]): what the run read and the declaration
+/// does not cover fails the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reads {
+    /// Whether it asks cargo about the graph of a workspace (`cargo metadata`, `cargo tree`).
+    pub graph: bool,
+    /// The files and directories of the tree it reads, from the root; `""` is the whole tree.
+    pub paths: &'static [&'static str],
+    /// The variables of the environment it reads. A plan keys a run by those a program's key
+    /// holds and keys no run of a gate that reads any other.
+    pub env: &'static [&'static str],
+    /// What it reads outside the tree, which no key holds, by the name its reader gives it
+    /// ([`wz_corpus::trace::Outside`]): stated, so what a reused run did not read again is named.
+    pub outside: &'static [&'static str],
+}
+
+impl Reads {
+    /// Whether the declaration covers `read`: a path, or a directory's listing, at or under a
+    /// declared path; the graph where it is declared; a variable or an outside thing it names.
+    pub fn covers(&self, read: &Read) -> bool {
+        let under = |path: &str| {
+            self.paths.iter().any(|declared| {
+                declared.is_empty()
+                    || path == *declared
+                    || path
+                        .strip_prefix(declared)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        match read {
+            Read::Path(path) | Read::Listing(path) => under(path),
+            Read::Graph(_) => self.graph,
+            Read::Env(name) => self.env.contains(&name.as_str()),
+            Read::Outside(what) => self.outside.contains(&what.as_str()),
+        }
+    }
+}
+
+/// Where a gate stands to the Python script it ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The script, from the root (`scripts/lib/policy_read_gate.py`), which the tree still
+    /// holds: `parity` runs it beside the gate.
+    Script(&'static str),
+    /// The script is retired, and the gate replaces it: the command that runs it,
+    /// [`COMMAND`] and the module's name (`wz-verify policy_read_gate`). No script is left to
+    /// run beside it, and nothing names one.
+    Retired(&'static str),
+}
+
+/// What a retired gate's command is before its module's name.
+pub const COMMAND: &str = "wz-verify ";
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.
 pub trait Gate: Sync {
-    /// The script it ports, relative to the root (`scripts/lib/policy_read_gate.py`).
-    fn python(&self) -> &'static str;
+    /// The script it ports while the tree holds it, or the command that replaced the script once
+    /// it is retired.
+    fn origin(&self) -> Origin;
 
     /// The Python module's name (the script's file stem): the gate's name on the command line
     /// and its module's file name.
     fn name(&self) -> &'static str {
-        let python = self.python();
-        let file = python.rsplit('/').next().unwrap_or(python);
-        file.strip_suffix(".py").unwrap_or(file)
+        match self.origin() {
+            Origin::Script(path) => {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                file.strip_suffix(".py").unwrap_or(file)
+            }
+            Origin::Retired(command) => command.strip_prefix(COMMAND).unwrap_or(command),
+        }
     }
 
     /// The arguments `scripts/run-ci.sh` and `.githooks/pre-push` run the script with, which
@@ -46,12 +116,26 @@ pub trait Gate: Sync {
         false
     }
 
+    /// The forms a lane runs it in beside its check, its selftest and its listing, each one a
+    /// run over this repository can make as written: `hold_over_this_repository` makes them too,
+    /// so what the port declares a run reads covers every form a lane runs.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[]
+    }
+
     /// Whether every hook, lane and script runs this gate in place of its script, through
     /// `scripts/wz-verify.sh` (PORTING.md, "Wiring a ported gate"). The script of a wired gate is
     /// no longer a gate: what is left of it serves only the modules that import it, so `parity`
     /// has nothing to compare the gate with.
     fn wired(&self) -> bool {
         false
+    }
+
+    /// What a run reads, where the port declares it (`const READS`, see [`Reads`]). None leaves
+    /// every run of the gate whose output a lane captures unkeyed, run again by every plan.
+    fn reads(&self) -> Option<Reads> {
+        None
     }
 
     /// Hold the tree to the rule.
@@ -127,10 +211,13 @@ impl Report {
     }
 }
 
-/// The program name argparse gives a script: its file name.
+/// The program name a gate's usage and errors give: the script's file name, as argparse gives
+/// it, while the tree holds the script; the command that replaced it once it is retired.
 pub fn prog<G: Gate + ?Sized>(gate: &G) -> &'static str {
-    let python = gate.python();
-    python.rsplit('/').next().unwrap_or(python)
+    match gate.origin() {
+        Origin::Script(path) => path.rsplit('/').next().unwrap_or(path),
+        Origin::Retired(command) => command,
+    }
 }
 
 /// The argparse of a gate that takes `--check` and `--selftest`, with no description or help
@@ -190,10 +277,12 @@ pub fn standard_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) 
     gate.check(cx)
 }
 
-/// What every gate of one process shares: the tree and its one corpus.
+/// What every gate of one process shares: the tree, its one corpus and the tracer that records
+/// what a run reads of both and of what lies beyond them.
 pub struct Context {
     root: PathBuf,
     corpus: OnceLock<Result<Corpus, Error>>,
+    tracer: Tracer,
 }
 
 impl Context {
@@ -201,23 +290,188 @@ impl Context {
         Context {
             root,
             corpus: OnceLock::new(),
+            tracer: Tracer::default(),
         }
     }
 
-    /// The top level of the tree.
+    /// The top level of the tree, recorded as a read of its location ([`LOCATION`]): what a run
+    /// prints of it no digest of the tree holds.
     pub fn root(&self) -> &Path {
+        self.tracer.record(Read::Outside(LOCATION.to_string()));
         &self.root
+    }
+
+    /// A context over the tree at `root`, another than this one's, read as `what`: what a run
+    /// reads through it is recorded in this context's run as reads of `what` ([`Tracer::beyond`]).
+    pub fn elsewhere(&self, root: PathBuf, what: &str) -> Context {
+        self.tracer.record(Read::Outside(what.to_string()));
+        Context {
+            root,
+            corpus: OnceLock::new(),
+            tracer: self.tracer.beyond(what),
+        }
+    }
+
+    /// What records the reads of a run ([`held_main`]), and reads the environment and what lies
+    /// outside the tree for it.
+    pub fn tracer(&self) -> &Tracer {
+        &self.tracer
     }
 
     /// The tree, read once for every gate of the process: the work tree when the root is a
     /// checkout's top level, else the files on the disk under it, as an unpacked archive of a
     /// commit holds them ([`Corpus::directory`]).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of the context's tree, traced by its tracer"
+    )]
     pub fn corpus(&self) -> Result<&Corpus, Error> {
         self.corpus
-            .get_or_init(|| Corpus::directory(&self.root))
+            .get_or_init(|| {
+                Corpus::directory(&self.root).map(|corpus| corpus.traced(self.tracer.clone()))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+/// `gate.main` over `argv` with what it reads recorded and, where its port declares what a run
+/// reads ([`Gate::reads`]), held to the declaration: each read it does not cover is a line
+/// `gate <name> read <what> outside its READS` on stderr, and fails the run.
+pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    let (mut report, reads) = traced_main(gate, cx, argv);
+    if let Some(declared) = gate.reads() {
+        for read in reads.iter().filter(|read| !declared.covers(read)) {
+            report.err(format!(
+                "gate {} read {read} outside its READS",
+                gate.name()
+            ));
+            report.code = report.code.max(1);
+        }
+    }
+    report
+}
+
+/// `gate.main` over `argv`, and what the run read.
+pub fn traced_main<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
+    cx.tracer().begin();
+    let report = gate.main(cx, argv);
+    (report, cx.tracer().end())
+}
+
+/// The top level of this repository, whose sources hold this crate.
+#[cfg(test)]
+pub fn this_repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("the crate lives at tools/wz-verify/wz-verify")
+        .to_path_buf()
+}
+
+/// The declaration, as rustfmt writes `const READS`, that covers `reads` and no more than it
+/// must: the graph where one was asked about; each path read and directory listed that is under
+/// no other of them; every variable and everything outside.
+#[cfg(test)]
+pub fn covering(reads: &BTreeSet<Read>) -> String {
+    let places: BTreeSet<&str> = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Path(path) | Read::Listing(path) => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let under = |path: &str, dir: &str| {
+        dir.is_empty()
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let named = |items: Vec<&str>| {
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let paths = places
+        .iter()
+        .copied()
+        .filter(|path| !places.iter().any(|dir| dir != path && under(path, dir)))
+        .collect();
+    let env = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Env(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let outside = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Outside(what) => Some(what.as_str()),
+            _ => None,
+        })
+        .collect();
+    let graph = reads.iter().any(|read| matches!(read, Read::Graph(_)));
+    format!(
+        "pub const READS: Reads = Reads {{\n    graph: {graph},\n    paths: &[{}],\n    env: &[{}],\n    outside: &[{}],\n}};\n",
+        named(paths),
+        named(env),
+        named(outside)
+    )
+}
+
+/// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
+/// listing where it lists and its other lane forms ([`Gate::lane_forms`]), held to what its
+/// port declares a run reads: a read the declaration does not cover fails, and so does a port
+/// that declares none, each with the declaration that covers what the runs read ([`covering`]).
+#[cfg(test)]
+pub fn hold_over_this_repository(gate: &dyn Gate) {
+    let check: Vec<String> = gate
+        .check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    let mut forms = vec![check, vec!["--selftest".to_string()]];
+    if gate.lists() {
+        forms.push(vec!["--list".to_string()]);
+    }
+    forms.extend(
+        gate.lane_forms()
+            .iter()
+            .map(|form| form.iter().map(|arg| arg.to_string()).collect()),
+    );
+    let mut every = BTreeSet::new();
+    let mut uncovered = Vec::new();
+    for argv in &forms {
+        let (_, reads) = traced_main(gate, &Context::new(this_repository()), argv);
+        if let Some(declared) = gate.reads() {
+            uncovered.extend(
+                reads
+                    .iter()
+                    .filter(|read| !declared.covers(read))
+                    .map(|read| format!("{} read {read}", argv.join(" "))),
+            );
+        }
+        every.extend(reads);
+    }
+    let name = gate.name();
+    assert!(
+        gate.reads().is_some(),
+        "{name} declares no READS; what its runs over this repository read:\n{}",
+        covering(&every)
+    );
+    assert!(
+        uncovered.is_empty(),
+        "{name}: runs over this repository read outside its READS:\n{}\nwhat covers them:\n{}",
+        uncovered.join("\n"),
+        covering(&every)
+    );
 }
 
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
@@ -302,8 +556,9 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_findings, Context, Gate, Report, Site};
+    use super::{held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site};
     use std::path::PathBuf;
+    use wz_corpus::Read;
 
     /// A gate whose every mode says which it is.
     struct Probe {
@@ -311,8 +566,8 @@ mod tests {
     }
 
     impl Gate for Probe {
-        fn python(&self) -> &'static str {
-            "scripts/lib/probe_gate.py"
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/probe_gate.py")
         }
 
         fn lists(&self) -> bool {
@@ -344,11 +599,153 @@ mod tests {
         Probe { lists }.main(&cx, &argv)
     }
 
+    /// A gate that reads what it is told to, under the declaration it is given.
+    struct Reader {
+        reads: Option<Reads>,
+        reading: Vec<Read>,
+    }
+
+    impl Gate for Reader {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/reader_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            self.reads
+        }
+
+        fn check(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
+            let mut report = Report::default();
+            report.out("checked");
+            report
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    const DECLARED: Reads = Reads {
+        graph: false,
+        paths: &["crates/a", "docs/x.md"],
+        env: &["WZ_X"],
+        outside: &["the upstream checkout"],
+    };
+
+    #[test]
+    fn a_declaration_covers_what_is_at_or_under_its_paths_and_what_it_names() {
+        let covered = |read: Read| DECLARED.covers(&read);
+        assert!(covered(Read::Path("crates/a".into())));
+        assert!(covered(Read::Path("crates/a/src/lib.rs".into())));
+        assert!(covered(Read::Listing("crates/a/src".into())));
+        assert!(covered(Read::Path("docs/x.md".into())));
+        assert!(covered(Read::Env("WZ_X".into())));
+        assert!(covered(Read::Outside("the upstream checkout".into())));
+        // Red when a sibling sharing a declared path's prefix, a parent's listing, or anything
+        // the declaration does not name counts as covered.
+        assert!(!covered(Read::Path("crates/ab/src/lib.rs".into())));
+        assert!(!covered(Read::Path("docs/x.md.orig".into())));
+        assert!(!covered(Read::Listing("crates".into())));
+        assert!(!covered(Read::Listing(String::new())));
+        assert!(!covered(Read::Graph("crates".into())));
+        assert!(!covered(Read::Env("HOME".into())));
+        assert!(!covered(Read::Outside("the working directory".into())));
+        let whole = Reads {
+            graph: true,
+            paths: &[""],
+            env: &[],
+            outside: &[],
+        };
+        assert!(whole.covers(&Read::Listing(String::new())));
+        assert!(whole.covers(&Read::Path("any/where".into())));
+        assert!(whole.covers(&Read::Graph(String::new())));
+    }
+
+    #[test]
+    fn a_run_reading_outside_its_reads_fails_with_one_line_for_each_read() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv = ["--check".to_string()];
+        let gate = Reader {
+            reads: Some(DECLARED),
+            reading: vec![
+                Read::Path("crates/a/src/lib.rs".into()),
+                Read::Path("crates/b/src/lib.rs".into()),
+                Read::Env("HOME".into()),
+                Read::Env("WZ_X".into()),
+            ],
+        };
+        let held = held_main(&gate, &cx, &argv);
+        assert_eq!(held.stdout, "checked\n");
+        assert_eq!(
+            held.stderr,
+            "gate reader_gate read crates/b/src/lib.rs outside its READS\n\
+             gate reader_gate read $HOME outside its READS\n"
+        );
+        assert_eq!(held.code, 1);
+        // Red when what the run read is held to nothing once the declaration covers it, or when
+        // a gate that declares nothing is held at all.
+        let covered = Reader {
+            reads: Some(DECLARED),
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let undeclared = Reader {
+            reads: None,
+            reading: vec![Read::Env("HOME".into())],
+        };
+        for gate in [covered, undeclared] {
+            let held = held_main(&gate, &cx, &argv);
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""));
+        }
+        // Red when where the tree is goes unrecorded: a run that prints it prints what no
+        // digest of the tree holds.
+        cx.tracer().begin();
+        let _ = cx.root();
+        let got: Vec<Read> = cx.tracer().end().into_iter().collect();
+        assert_eq!(got, [Read::Outside(wz_corpus::trace::LOCATION.into())]);
+    }
+
     #[test]
     fn a_gate_is_named_by_its_python_module() {
         assert_eq!(Probe { lists: false }.name(), "probe_gate");
-        assert_eq!(super::prog(&Probe { lists: false }), "probe_gate.py");
+        assert_eq!(prog(&Probe { lists: false }), "probe_gate.py");
         assert_eq!(Probe { lists: false }.check_args(), ["--check"]);
+    }
+
+    /// A gate whose script is retired.
+    struct RetiredProbe;
+
+    impl Gate for RetiredProbe {
+        fn origin(&self) -> Origin {
+            Origin::Retired("wz-verify retired_gate")
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_retired_gate_is_named_by_its_module_and_runs_as_its_command() {
+        // Red if a retired gate's usage names the script it replaced, or its name keeps the
+        // command's word.
+        assert_eq!(RetiredProbe.name(), "retired_gate");
+        assert_eq!(prog(&RetiredProbe), "wz-verify retired_gate");
+        let usage = RetiredProbe.main(&Context::new(PathBuf::from("/nonexistent")), &[]);
+        assert_eq!(usage.code, 2);
+        assert!(
+            usage
+                .stderr
+                .starts_with("usage: wz-verify retired_gate [-h] [--check] [--selftest]\n"),
+            "{}",
+            usage.stderr
+        );
     }
 
     #[test]
@@ -446,5 +843,22 @@ mod tests {
         assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
         assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
         assert!(Context::new(dir.path.join("absent")).corpus().is_err());
+    }
+
+    #[test]
+    fn a_context_over_another_tree_records_its_reads_as_that_tree() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-elsewhere-").expect("a directory");
+        std::fs::write(dir.path.join("a.txt"), "a\n").expect("write");
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        cx.tracer().begin();
+        let other = cx.elsewhere(dir.path.clone(), "the tree --root names");
+        let corpus = other
+            .corpus()
+            .expect("a directory git does not hold is read");
+        assert_eq!(corpus.text("a.txt").unwrap(), Some("a\n"));
+        let _ = other.root();
+        let _ = other.tracer().var("WZ_TRACE_UNSET_FOR_A_TEST");
+        let got: Vec<String> = cx.tracer().end().iter().map(ToString::to_string).collect();
+        assert_eq!(got, ["$WZ_TRACE_UNSET_FOR_A_TEST", "the tree --root names"]);
     }
 }

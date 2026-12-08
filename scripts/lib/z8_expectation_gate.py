@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh z8_expectation_gate by
+# every caller of the gate. This file stays for --check and --check-examples,
+# which grade a report a lane wrote, a driver's work the port refuses, and for
+# the modules that import it until they are ported: host-bench/ap_matrix.py,
+# lib/z8_upstream_suite.py.
 """R3934 (no register item) -- Z8 (docs/zenoh-api-on-the-engine.md, section 6): what upstream's tests,
 its ecosystem crate and its example programs must still do against the patched graph.
 

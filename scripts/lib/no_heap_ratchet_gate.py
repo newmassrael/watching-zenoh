@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh no_heap_ratchet_gate, which
+# every caller of --selftest, --declared and --release-form uses. This file
+# stays for --check with --profile, a driver's work the port refuses.
 """R4584 (no register item) -- what the pico C ABI on the cooperative engine allocates after a
 session opens, held per operation family so that it can only fall, until it is zero.
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh completeness_gate by every
+# caller of its check. This file stays for the criterion that reads the
+# catalogue WZ_FEATURE_CATALOGUE names, which the port refuses, and for its
+# selftest.
 """R4583 (no register item) -- the completeness scoreboard: wz's architecture is held to be
 more complete than zenoh-pico's, and than a deployment's own pico-compatible build, by four
 criteria, each a figure that may not get worse.
@@ -342,8 +347,8 @@ CONTRACTS: tuple[Contract, ...] = (
     Contract("layer-direction",
              "the session core names no crate above it, and the pico ABI's core none of its "
              "extension doors",
-             (Gate("scripts/lib/layer_direction_gate.py",
-                   "scripts/lib/layer_direction_gate.py --check"),)),
+             (Gate("tools/wz-verify/wz-verify/src/gates/layer_direction_gate.rs",
+                   "scripts/wz-verify.sh layer_direction_gate --check"),)),
     Contract("hourglass-c-abi",
              "each C ABI crate exports a C surface only, its symbol set graded against the "
              "upstream library and its ABI pinned",

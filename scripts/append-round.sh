@@ -239,7 +239,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # round's prose must name a line the tree has; a carry that points the
     # next round at a range that is not the code it means sends it to do work
     # that is not there.
-    if ! python3 "$repo_root/scripts/lib/tree_citation_gate.py" --prose \
+    if ! bash "$repo_root/scripts/wz-verify.sh" tree_citation_gate --prose \
         ${prose_files[@]+"${prose_files[@]}"}; then
         echo "" >&2
         echo "append-round: the entry was NOT appended; fix the citation in the prose file." >&2
@@ -249,7 +249,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # Item 182 -- the CLI reads each line of a bullet file as one bullet, so a
     # hard-wrapped paragraph freezes as dozens of fragments.
     if (( ${#bullet_files[@]} > 0 )) \
-        && ! python3 "$repo_root/scripts/lib/round_prose_shape.py" --bullets "${bullet_files[@]}"; then
+        && ! bash scripts/wz-verify.sh round_prose_shape --bullets "${bullet_files[@]}"; then
         echo "" >&2
         echo "append-round: the entry was NOT appended; unwrap the bullet file." >&2
         exit 1

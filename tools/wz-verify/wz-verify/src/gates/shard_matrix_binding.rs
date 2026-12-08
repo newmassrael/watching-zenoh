@@ -3,11 +3,20 @@
 
 //! `shard-matrix-binding`: a sharded job's matrix lists exactly the shards its count names.
 //!
-//! The port of `scripts/lib/shard_matrix_binding.py`, whose docstring states what it checks.
-//! `scripts/run-ci.sh` runs it with no argument; the workflow is read with
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! shard_matrix_binding`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The workflow is read with
 //! `wz_corpus::yaml::safe_load`, PyYAML's reading.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A sharded job's matrix lists exactly the shards its count names. For every job whose `env` holds
+//! a `WZ_<X>_SHARDS`, it also holds `WZ_<X>_SHARD` set to `${{ matrix.shard }}`, its
+//! `strategy.matrix.shard` is exactly `[0, 1, ..., N-1]` for the N it names, and the count is at
+//! least 2; a `WZ_<X>_SHARD` with no count beside it is an incomplete pair. A matrix that loses an
+//! entry would otherwise leave every job green and a shard run by nobody.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflow is read from the corpus (README, case 12); Python reads the working tree.
 //! 2. A workflow Python cannot walk (no `jobs` key, a non-string `env` key, a `strategy` that is
@@ -24,8 +33,20 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 
-use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const MATRIX_REF: &str = "${{ matrix.shard }}";
 
@@ -307,8 +328,16 @@ pub const GATE: &dyn Gate = &ShardMatrixBinding;
 pub struct ShardMatrixBinding;
 
 impl Gate for ShardMatrixBinding {
-    fn python(&self) -> &'static str {
-        "scripts/lib/shard_matrix_binding.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify shard_matrix_binding")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -335,6 +364,12 @@ impl Gate for ShardMatrixBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "shard_matrix_binding");
+    }
 
     #[test]
     fn shard_matrix_binding_selftest_holds_each_assertion() {

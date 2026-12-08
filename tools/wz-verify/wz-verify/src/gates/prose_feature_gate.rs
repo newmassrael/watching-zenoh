@@ -24,9 +24,10 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 
@@ -45,28 +46,21 @@ static FEAT: LazyLock<Re> =
 /// A site whose package cannot be resolved, with why, keyed by (path, token).
 const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/nondefault_legs.py", "x"), "the planner's selftest spells the command it shows for a leg of a fictional package `a` with a fictional feature, a fixture no workspace's metadata holds"),
-    (("scripts/build-sce.sh", "cli"), "builds SCE's own `sce-codegen` after `cd \"$SCE_DIR\"`, so the package is a vendored foreign crate and this workspace's metadata cannot adjudicate its features"),
-    (("docs/formal/README.md", "cli"), "the order of work builds SCE's own `sce-codegen` from the pin (`-p sce-build`, the package of `vendor/sce`), a vendored foreign crate whose features this workspace's metadata cannot adjudicate, the shape of the build-sce.sh row above"),
-    (("scripts/kit-lane.sh", "get"), "builds `deploy/host-slot-node`, the asking image's responder, which is a standalone workspace of its own (`[workspace]` in its manifest) outside `crates/`, so this workspace's metadata cannot adjudicate its features; its `get` feature is the one that node's own `--get` needs"),
-    (("scripts/run-ci.sh", "tls"), "Layer Z builds `deploy/host-slot-node` with `tls` for the fixed-memory secure-channel witness; that image is a standalone workspace of its own (`[workspace]` in its manifest) outside `crates/`, the shape of the kit-lane row above, so this workspace's metadata cannot adjudicate its features"),
-    (("scripts/run-ci.sh", "declared"), "Layer C1st builds `deploy/host-slot-node`'s `declared-node` from the tracked generated constants of a node declaration; that image is a standalone workspace of its own (`[workspace]` in its manifest) outside `crates/`, the shape of the rows above, so this workspace's metadata cannot adjudicate its features"),
-    (("scripts/lib/guarded_count_gate.py", "zenoh-config"), "a FIXTURE string naming an invented package (`demo-crate`), which is that gate's own test input rather than a command anyone runs"),
-    (("scripts/lib/guarded_count_gate.py", "x"), "the same fixture, second invented package (`other-crate`)"),
+    (("scripts/build-sce.sh", "cli"), "builds SCE's own `sce-codegen` after it enters the SCE checkout (`scripts/build-sce.sh` @ `cd \"$SCE_DIR\"`), so the package is a vendored foreign crate and this workspace's metadata cannot adjudicate its features"),
+    (("docs/formal/README.md", "cli"), "the order of work builds SCE's own `sce-codegen` from the pin (`docs/formal/README.md` @ `-p sce-build`, the package of `vendor/sce`), a vendored foreign crate whose features this workspace's metadata cannot adjudicate, the shape of the build-sce.sh row above"),
+    (("scripts/kit-lane.sh", "get"), "builds `deploy/host-slot-node/`, the asking image's responder, which is a standalone workspace of its own (`deploy/host-slot-node/Cargo.toml` @ `[workspace]`) outside `crates/`, so this workspace's metadata cannot adjudicate its features; its `get` feature is the one that node's own `--get` needs"),
+    (("scripts/run-ci.sh", "tls"), "Layer Z builds `deploy/host-slot-node/` with `tls` for the fixed-memory secure-channel witness; that image is a standalone workspace of its own (`deploy/host-slot-node/Cargo.toml` @ `[workspace]`) outside `crates/`, the shape of the kit-lane row above, so this workspace's metadata cannot adjudicate its features"),
+    (("scripts/run-ci.sh", "declared"), "Layer C1st builds `deploy/host-slot-node/`'s `declared-node` from the tracked generated constants of a node declaration; that image is a standalone workspace of its own (`deploy/host-slot-node/Cargo.toml` @ `[workspace]`) outside `crates/`, the shape of the rows above, so this workspace's metadata cannot adjudicate its features"),
+    (("scripts/lib/guarded_count_gate.py", "zenoh-config"), "a FIXTURE string naming an invented package (`scripts/lib/guarded_count_gate.py` @ `-p demo-crate`), which is that gate's own test input rather than a command anyone runs"),
+    (("scripts/lib/guarded_count_gate.py", "x"), "the same fixture, second invented package (`scripts/lib/guarded_count_gate.py` @ `-p other-crate`)"),
     (("scripts/lib/lane_digest.py", "x"), concat!("a FIXTURE string in that script's `--selftest` that its car", "go-call reader parses, naming an invented package (`a`) and feature, its own test input rather than a command anyone runs")),
-    (("scripts/lib/lane_feature_membership_gate.py", "harmless"), "R2659 — the same shape as the two rows above: a FIXTURE string in that gate's `--selftest`, naming an invented package (`demo`) and an invented feature, which is its own test input rather than a command anyone runs. The fixture is deliberately synthetic because the selftest INJECTS its package set, so naming a real package here would couple the fixture to the workspace and its `--features` would then have to name a real feature of that package too"),
-    (("scripts/lib/lane_build_restore_gate.py", "a"), "a FIXTURE lane script in that gate's `--selftest`, invented package `demo`"),
-    (("scripts/lib/lane_build_restore_gate.py", "b"), "the same fixture, the second invented feature of `demo`"),
-    (("scripts/lib/lane_build_restore_gate.py", "nope"), "the same fixture's commented-out build, which the selftest asserts is not read as one"),
-    (("scripts/lib/lane_build_restore_gate.py", "q"), "the same fixture, a build of `demo` stating another feature"),
     (("scripts/lib/preflight_shapes.py", "a"), "a FIXTURE lane script in that module's `--selftest` and the shapes it expects read from it, invented package `wz-a`"),
     (("scripts/lib/preflight_shapes.py", "b"), "the same fixture, the second invented feature of `wz-a`"),
     (("scripts/lib/preflight_shapes.py", "x"), "the same fixture, a set of two invented features of `wz-a` read as one shape"),
     (("scripts/lib/preflight_shapes.py", "y"), "the same fixture, the second feature of that set"),
     (("scripts/lib/preflight_shapes.py", "q"), "the same fixture, a build of `wz-a` with a test file stating another feature"),
     (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package `wz-refused`, which the selftest asserts is no shape"),
-    (("scripts/lib/unguarded_test_filter_lint.py", "a"), "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) and feature; it asserts how a bare filtered run is told from a guarded one, so a real package would couple the fixture to the workspace for nothing"),
-    (("scripts/lib/sce_codegen_spawn_lint.py", "cli"), "a FIXTURE shell file in that lint's `--selftest`: the build of SCE's own `sce-codegen` it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the vendored SCE workspace (the row of that script above), which this workspace's metadata cannot adjudicate"),
-    (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
+    (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`scripts/run-ci.sh` @ `Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
 ];
 
@@ -90,7 +84,7 @@ fn metadata(cx: &Context, corpus: &Corpus) -> Result<(Features, Dirs), String> {
     let mut feats = Features::new();
     let mut dirs = Dirs::new();
     let root = cx.root();
-    let canonical = root.canonicalize().ok();
+    let canonical = cx.tracer().outside(LOCATION).canonicalize(root).ok();
     for p in packages {
         let name = p.get("name").and_then(Pj::as_str).unwrap_or("").to_string();
         let features: BTreeSet<String> = p
@@ -372,8 +366,8 @@ pub const GATE: &dyn Gate = &ProseFeature;
 pub struct ProseFeature;
 
 impl Gate for ProseFeature {
-    fn python(&self) -> &'static str {
-        "scripts/lib/prose_feature_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/prose_feature_gate.py")
     }
 
     fn check(&self, cx: &Context) -> Report {

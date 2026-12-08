@@ -3,6 +3,10 @@
 
 //! `oracle-pin-gate`: every zenohd oracle this tree builds answers with the pinned version.
 //!
+//! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh oracle_pin_gate`, in place of
+//! its script. The script stays for the modules that import it (`scripts/formal/upstream_traces`,
+//! `ensure_zenohd_at_pin`, `oracle_store`), until they are ported.
+//!
 //! The port of `scripts/lib/oracle_pin_gate.py`, whose docstring states the defect, why the
 //! version is the binary's own answer, the derived population (the `INSTALL_DIR=` assignments of
 //! `scripts/build-zenohd.sh`) and the four classes. Like the script, it runs each oracle's
@@ -23,16 +27,30 @@
 //!    truthy one.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::scratch::TempDir;
+use wz_corpus::trace::Outside;
+use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::artifact_root;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/build-zenohd.sh"],
+    env: &["WZ_ARTIFACT_ROOT"],
+    outside: &[
+        "the location of the tree",
+        "the selftest's own oracles",
+        "the zenohd oracles under the artifact root",
+    ],
+};
 
 const BUILD_SCRIPT: &str = "scripts/build-zenohd.sh";
 
@@ -49,6 +67,11 @@ static PIN_RE: LazyLock<Re> = LazyLock::new(|| {
     )
 });
 static VERSION_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bzenohd v(\S+)", pyre::NONE));
+
+/// The oracles under the artifact root: built on the host, in no tree.
+const ORACLES: &str = "the zenohd oracles under the artifact root";
+/// The oracles the selftest builds in a directory of its own.
+const FIXTURES: &str = "the selftest's own oracles";
 
 const MATCH: &str = "MATCH";
 const STALE: &str = "STALE";
@@ -98,10 +121,11 @@ fn wait_for(child: &mut std::process::Child, limit: Duration) -> Option<()> {
 const ETXTBSY: i32 = 26;
 
 /// What the binary itself says, or None when it will not say.
-fn binary_version(binary: &Path) -> Option<String> {
+fn binary_version(oracles: Outside<'_>, binary: &Path) -> Option<String> {
     let mut tries = 0;
     let mut child = loop {
-        let spawned = Command::new(binary)
+        let spawned = oracles
+            .command(binary)
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -128,8 +152,8 @@ fn binary_version(binary: &Path) -> Option<String> {
 }
 
 /// The `zenoh` package version recorded beside the binary, when there is one.
-fn metadata_version(meta: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(meta).ok()?;
+fn metadata_version(oracles: Outside<'_>, meta: &Path) -> Option<String> {
+    let text = oracles.read_to_string(meta).ok()?;
     // Parsed by the corpus's JSON view, the reading every JSON file of the tree gets.
     let name = "zenoh-cargo-metadata.json";
     let single = Corpus::in_memory([(name, text)]);
@@ -146,15 +170,17 @@ fn metadata_version(meta: &Path) -> Option<String> {
     None
 }
 
-fn executable(binary: &Path) -> bool {
+fn executable(oracles: Outside<'_>, binary: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(binary).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        oracles
+            .metadata(binary)
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        binary.exists()
+        oracles.exists(binary)
     }
 }
 
@@ -174,15 +200,15 @@ fn finding(directory: &str, verdict: &'static str, detail: impl Into<String>) ->
     }
 }
 
-fn inspect(root: &Path, rel_dir: &str, pinned: &str) -> Finding {
+fn inspect(oracles: Outside<'_>, root: &Path, rel_dir: &str, pinned: &str) -> Finding {
     let binary = root.join(rel_dir).join("zenohd");
-    if !binary.exists() {
+    if !oracles.exists(&binary) {
         return finding(rel_dir, ABSENT, "not built on this host");
     }
-    if !executable(&binary) {
+    if !executable(oracles, &binary) {
         return finding(rel_dir, UNREADABLE, "present but not executable");
     }
-    let Some(got) = binary_version(&binary) else {
+    let Some(got) = binary_version(oracles, &binary) else {
         return finding(
             rel_dir,
             UNREADABLE,
@@ -197,8 +223,8 @@ fn inspect(root: &Path, rel_dir: &str, pinned: &str) -> Finding {
         );
     }
     let meta = root.join(rel_dir).join("zenoh-cargo-metadata.json");
-    if meta.exists() {
-        match metadata_version(&meta) {
+    if oracles.exists(&meta) {
+        match metadata_version(oracles, &meta) {
             None => {
                 return finding(
                     rel_dir,
@@ -223,7 +249,13 @@ fn inspect(root: &Path, rel_dir: &str, pinned: &str) -> Finding {
 }
 
 /// The run over `root`: its report, or the script's `SystemExit` message.
-fn run(root: &Path, script_text: &str, require: bool, shown: &str) -> Result<Report, String> {
+fn run(
+    oracles: Outside<'_>,
+    root: &Path,
+    script_text: &str,
+    require: bool,
+    shown: &str,
+) -> Result<Report, String> {
     let pinned = pin(script_text, shown)?;
     let dirs = population(script_text);
     if dirs.is_empty() {
@@ -233,7 +265,10 @@ fn run(root: &Path, script_text: &str, require: bool, shown: &str) -> Result<Rep
              construction, which is the shape this gate exists to refuse."
         ));
     }
-    let findings: Vec<Finding> = dirs.iter().map(|d| inspect(root, d, &pinned)).collect();
+    let findings: Vec<Finding> = dirs
+        .iter()
+        .map(|d| inspect(oracles, root, d, &pinned))
+        .collect();
     let bad = findings
         .iter()
         .filter(|f| f.verdict == STALE || f.verdict == UNREADABLE)
@@ -281,29 +316,6 @@ fn run(root: &Path, script_text: &str, require: bool, shown: &str) -> Result<Rep
     Ok(report)
 }
 
-/// A directory of its own under the system's temporary directory, removed when dropped.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> std::io::Result<Scratch> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!(
-            "wz-verify-oracle-pin-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Scratch(dir))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// An executable `target/<name>/zenohd` that prints `line` (or `nothing`).
 fn stub(root: &Path, name: &str, line: Option<&str>) -> std::io::Result<PathBuf> {
     let dir = root.join("target").join(name);
@@ -332,11 +344,12 @@ INSTALL_DIR=\"$WZ_ARTIFACTS/target/meta-disagrees\"\n\
 
 /// The selftest: everything its runs printed, and its failures; or the `SystemExit` one of
 /// them raised. `shown` names the build script as the real run would.
-fn selftest_run(shown: &str) -> Result<(Report, Vec<String>), String> {
+fn selftest_run(tracer: &Tracer, shown: &str) -> Result<(Report, Vec<String>), String> {
     let mut printed = Report::default();
     let mut failures: Vec<String> = Vec::new();
-    let scratch = Scratch::new().map_err(|e| e.to_string())?;
-    let root = scratch.0.as_path();
+    let scratch = TempDir::new("wz-verify-oracle-pin-").map_err(|e| e.to_string())?;
+    let root = scratch.path.as_path();
+    let oracles = tracer.outside(FIXTURES);
     let made = (|| -> std::io::Result<()> {
         stub(root, "ok", Some("zenohd v9.9.9 built with rustc 1.97.1"))?;
         stub(root, "old", Some("zenohd v1.5.0 built with rustc 1.85.0"))?;
@@ -378,13 +391,13 @@ fn selftest_run(shown: &str) -> Result<(Report, Vec<String>), String> {
         ("target/meta-disagrees", STALE),
     ];
     for (rel, expected) in want {
-        let got = inspect(root, rel, "9.9.9").verdict;
+        let got = inspect(oracles, root, rel, "9.9.9").verdict;
         if got != expected {
             failures.push(format!("{rel}: expected {expected}, got {got}"));
         }
     }
     let mut call = |text: &str, require: bool| -> Result<u8, String> {
-        let report = run(root, text, require, shown)?;
+        let report = run(oracles, root, text, require, shown)?;
         printed.stdout.push_str(&report.stdout);
         printed.stderr.push_str(&report.stderr);
         Ok(report.code)
@@ -415,7 +428,7 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check").help("read the real tree (default)"),
     Arg::flag(&["--selftest"], "selftest").help("drive the classes against fixtures"),
     Arg::flag(&["--require"], "require").help("a population with no oracle present is a FAIL, not a skip"),
-    Arg::flag(&["--roots"], "roots").help("print the `target/…` oracle roots this gate judges, one per line, and exit. R2326: `oracle_provenance_gate.py` asks this rather than carrying a copy of the four directory names -- a coverage claim derived from the mechanism's own population cannot go stale when a fifth zenohd variant is added."),
+    Arg::flag(&["--roots"], "roots").help("print the `target/…` oracle roots this gate judges, one per line, and exit. R2326: `wz-verify oracle_provenance_gate` asks this rather than carrying a copy of the four directory names -- a coverage claim derived from the mechanism's own population cannot go stale when a fifth zenohd variant is added."),
 ])
 .description("Every zenohd oracle this tree builds must answer with the pinned version.");
 
@@ -445,18 +458,34 @@ impl OraclePin {
             Ok(text) => text,
             Err(message) => return Report::refused(message),
         };
-        let root =
-            match artifact_root::artifact_root(artifact_root::env_value().as_deref(), cx.root()) {
-                Ok(root) => root,
-                Err(message) => return Report::refused(message),
-            };
-        run(&root, &text, require, &Self::shown(cx)).unwrap_or_else(Report::refused)
+        let tracer = cx.tracer();
+        let given = artifact_root::env_value(tracer);
+        let root = match artifact_root::artifact_root(given.as_deref(), cx.root()) {
+            Ok(root) => root,
+            Err(message) => return Report::refused(message),
+        };
+        run(
+            tracer.outside(ORACLES),
+            &root,
+            &text,
+            require,
+            &Self::shown(cx),
+        )
+        .unwrap_or_else(Report::refused)
     }
 }
 
 impl Gate for OraclePin {
-    fn python(&self) -> &'static str {
-        "scripts/lib/oracle_pin_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/oracle_pin_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -492,7 +521,7 @@ impl Gate for OraclePin {
     }
 
     fn selftest(&self, cx: &Context) -> Report {
-        let (mut report, failures) = match selftest_run(&Self::shown(cx)) {
+        let (mut report, failures) = match selftest_run(cx.tracer(), &Self::shown(cx)) {
             Ok(done) => done,
             Err(message) => return Report::refused(message),
         };
@@ -512,13 +541,20 @@ impl Gate for OraclePin {
 mod tests {
     use super::{pin, population, selftest_run, CLI, FAKE_SCRIPT};
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "oracle_pin_gate");
+    }
+
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
     }
 
     #[test]
     fn oracle_pin_gate_classifies_every_fixture_and_fails_the_stale_run() {
-        let (printed, failures) = selftest_run("scripts/build-zenohd.sh").unwrap();
+        let (printed, failures) =
+            selftest_run(&wz_corpus::Tracer::default(), "scripts/build-zenohd.sh").unwrap();
         assert_eq!(failures, Vec::<String>::new());
         assert!(printed.stdout.contains(
             "  oracle-pin-gate: STALE      target/old -- binary says 1.5.0, pin says 9.9.9\n"

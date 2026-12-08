@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{self, J};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 
 const ROW_ORDER: [&str; 7] = ["P", "R0", "R1", "R2", "R3", "R4", "R5"];
 const MODES: [&str; 2] = ["client", "peer"];
@@ -914,8 +914,8 @@ pub struct LinkPolicyTable;
 pub const GATE: &dyn Gate = &LinkPolicyTable;
 
 impl Gate for LinkPolicyTable {
-    fn python(&self) -> &'static str {
-        "scripts/lib/link_policy_table.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/link_policy_table.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

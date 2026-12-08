@@ -3,11 +3,19 @@
 
 //! `duplicate_module_lint`: one module name is declared once per file scope.
 //!
-//! The port of `scripts/lib/duplicate_module_lint.py`, whose docstring says why two declarations
-//! of one name behind disjoint features are a defect a build only sees under the one combination
-//! that unions them, and why a `cfg` / `not(cfg)` pair is not admitted.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! duplicate_module_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! One module name is declared once per file scope. Two declarations of one name in one scope are a
+//! defect under every feature combination, including the ones no lane builds, so the gate reads the
+//! declarations rather than building the combination that unions their cfgs. A
+//! `#[cfg(X)]`/`#[cfg(not(X))]` pair is refused too: admitting it would mean deciding whether two
+//! arbitrary predicates are disjoint.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's `.rs` files (tracked, and untracked ones git does not ignore),
 //!    in path-component order as the script sorts them; the script walks the directory with
@@ -20,7 +28,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// A module declaration at file scope: column zero, so a nested `mod` is not read as a sibling.
 static DECL: LazyLock<Re> = LazyLock::new(|| {
@@ -170,8 +186,16 @@ pub struct DuplicateModuleLint;
 pub const GATE: &dyn Gate = &DuplicateModuleLint;
 
 impl Gate for DuplicateModuleLint {
-    fn python(&self) -> &'static str {
-        "scripts/lib/duplicate_module_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify duplicate_module_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -197,6 +221,12 @@ impl Gate for DuplicateModuleLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "duplicate_module_lint");
+    }
 
     #[test]
     fn duplicate_module_lint_reads_only_file_scope_declarations() {

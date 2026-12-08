@@ -21,13 +21,14 @@
 # No job of ci.yml, nightly.yml or platform.yml deletes a cache: a job that waited for the
 # savers would hold its run, and the run's concurrency group, open after the verdicts
 # (docs/design/hosted-verdict-flow.md, 2.1). This workflow applies every pass, the superseded
-# one included, when such a run completes; `workflow_cache_budget_gate.py` rule 8 holds both.
+# one included, when such a run completes; rule 8 of
+# `tools/wz-verify/wz-verify/src/gates/workflow_cache_budget_gate.rs` holds both.
 #
 # WHAT IT HOLDS. The job's token is `actions: write` (the only scope that can
 # delete a cache) plus `contents: read` (the checkout), and the workflow-level
 # token is empty. It is never triggered by `push` or `pull_request`: a token that
 # can delete caches does not run on code from a branch.
-# `scripts/lib/workflow_cache_budget_gate.py` holds all of this.
+# `tools/wz-verify/wz-verify/src/gates/workflow_cache_budget_gate.rs` holds all of this.
 name: Cache prune
 
 on:

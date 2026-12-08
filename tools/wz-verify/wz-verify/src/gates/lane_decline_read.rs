@@ -4,6 +4,10 @@
 //! `lane-decline-read`: the decline vocabulary of `run-ci.sh` (`--audit`), and the reading of a
 //! lane's own output on the pass path that it keeps true.
 //!
+//! `scripts/run-ci.sh` runs this gate (`--audit`) as `scripts/wz-verify.sh lane_decline_read`, in
+//! place of its script's pure modes. `--read` reads a run's log as the run writes it, so it stays
+//! with the script, and so does the script's selftest, whose arms run `scripts/run-ci.sh`.
+//!
 //! The port of `scripts/lib/lane_decline_read.py`, whose docstring states the four classes, why
 //! the reading is a slice of the run's own log, and what the audit pins. `--audit` is that
 //! script's, byte for byte, on a tree where the two readers agree.
@@ -32,8 +36,16 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 /// `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`.
 static FRAMING: LazyLock<Re> = LazyLock::new(|| {
@@ -497,8 +509,16 @@ pub struct LaneDeclineRead;
 pub const GATE: &dyn Gate = &LaneDeclineRead;
 
 impl Gate for LaneDeclineRead {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_decline_read.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_decline_read.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -547,6 +567,12 @@ impl Gate for LaneDeclineRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_decline_read");
+    }
 
     /// A `run-ci.sh` holding the two helper shapes the tree has.
     const RUNCI_FIXTURE: &str = r#"#!/usr/bin/env bash

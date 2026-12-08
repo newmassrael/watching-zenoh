@@ -953,7 +953,7 @@ def main() -> int:
     # R3191 (open-debt item 858) — THE BARE SPELLING NO LONGER HAS A FLOOR, AND
     # THAT IS THE POINT. Every bare `| tee | grep -qE` guard moved to
     # `_runci_guarded_test` (the shape races a SIGPIPE under pipefail), and
-    # `build_evidence_lint.py` now refuses the shape outright, so the population
+    # `build_evidence_lint` now refuses the shape outright, so the population
     # is legitimately ZERO. A floor on it would redden the repair. What the
     # floor guarded was the PARSER, not the population, so the parser is held
     # directly: `_bare_parser_selftest` reads a fixture and must find its guard,

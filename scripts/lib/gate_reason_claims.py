@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh gate_reason_claims by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/upstream_release_distance.py.
 """R2213 (no register item) — WHAT A GATE WRITES IN BACKTICKS INSIDE ITS OWN
 TABLES MUST EXIST, ACROSS EVERY GATE AND NOT JUST THE ONE THAT CHECKS ITSELF.
 
