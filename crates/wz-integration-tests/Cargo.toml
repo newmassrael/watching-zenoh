@@ -250,6 +250,9 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
     "transport_udp",
     "unstable",
     "internal",
+    # A wz session's shared memory against zenoh's own SHM programs, and the chunk a payload names
+    # read back through `ZBytes::shm_descriptor` (`internal`).
+    "shared-memory",
 ] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
