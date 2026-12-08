@@ -1901,7 +1901,8 @@ mod tests {
     }
 
     #[cfg(not(feature = "key-set-closed"))]
-    type NumberTables = crate::session_tables::SessionTables<NumberRows>;
+    type NumberTables =
+        crate::session_tables::SessionTables<NumberRows, crate::built_tables::Built>;
 
     /// A delivery context that records the number of each row it is handed and the key.
     #[cfg(not(feature = "key-set-closed"))]
@@ -1954,7 +1955,7 @@ mod tests {
     #[test]
     fn a_declared_ids_messages_follow_its_binding_and_the_subscribers_declared() {
         let mut peer: SubscriberPeer = SubscriberPeer::default();
-        let mut tables = NumberTables::new();
+        let mut tables = crate::built_tables::of_build::<NumberRows>();
         for (key, number) in [("demo/a", 1), ("demo/b", 2)] {
             tables
                 .declare_subscriber(
