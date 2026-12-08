@@ -14793,6 +14793,11 @@ layer_c1nh_no_heap_after_open() {
     # that takes the heap only under one of them is read by no leg built from that profile: each of
     # them is measured too, a library without `std` and a reading of its own, judged by the rows of
     # its arm (`--check --arm`) as the package test judges the Windows library built from it.
+    # These are the legs whose links name the interfaces their local address sits on
+    # (`link-accessors`): each accept the listener counts asks the host's interface table for
+    # 127.0.0.1, a row of the table as a NIC's address is, so a link made after the open is held to
+    # no heap on Linux as the package test holds it on Windows. A profile that turns them off would
+    # leave that path unread, and fails here by name.
     local all_st_resolved all_mt_resolved
     local -a all_st=() all_mt=()
     all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
@@ -14801,6 +14806,17 @@ layer_c1nh_no_heap_after_open() {
     all_mt_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all.conf multi-threaded)" ||
         return 1
     mapfile -t all_mt <<<"$all_mt_resolved"
+    local all_features
+    for all_features in "${all_st[0]}" "${all_mt[0]}"; do
+        case ",$all_features," in
+            *,link-accessors,*) ;;
+            *)
+                echo "  C1nh FAIL: an every-capability profile resolved without link-accessors:" \
+                    "$all_features" >&2
+                return 1
+                ;;
+        esac
+    done
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
