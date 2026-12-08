@@ -2881,11 +2881,10 @@ fn shared_holding_back_in(
             hold_back,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, held, overflow| {
+            |cell, hold| {
                 State::write_in(
                     cell,
-                    held,
-                    overflow,
+                    hold,
                     true,
                     1,
                     usize::MAX,
@@ -3711,7 +3710,7 @@ fn ids_of(share: &mut ChunkShare) -> Vec<ChunkId> {
 /// answers another refusal, or a release that loses a chunk.
 #[test]
 fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
-    assert!(HOLD_BACK_CHUNKS > 0, "the build holds samples back");
+    const { assert!(HOLD_BACK_CHUNKS > 0, "the build holds samples back") };
     let session = SessionTable::of(2 * HOLD_BACK_CHUNKS);
     let chunks: Option<&dyn wz_capi_port::CacheChunks> = Some(&session);
     let mut first = share_of(super::hold_back_of(chunks));

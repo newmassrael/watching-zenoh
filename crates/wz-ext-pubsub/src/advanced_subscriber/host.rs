@@ -90,11 +90,10 @@ use super::plans::{
 #[cfg(any(test, feature = "cache-heap"))]
 use super::state::PendingSpan;
 use super::state::{
-    key_only, Delivery, HoldBack, HoldFrom, HostOut, Miss, OnSample, RecoveryRequest,
+    key_only, Delivery, HoldBack, HoldFrom, HoldIn, HostOut, Miss, OnSample, RecoveryRequest,
     SampleMissListener, SourceTag, State,
 };
 use super::walked::WalkedSample;
-use crate::advanced_cache::Overflow;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
@@ -307,7 +306,7 @@ impl<E: SubscriberHost> Shared<E> {
         place: NonNull<Self>,
         engine: E::Handle,
         hold_back: HoldBack,
-        state: impl FnOnce(&mut MaybeUninit<State>, Option<Held>, Overflow) -> &mut State,
+        state: impl FnOnce(&mut MaybeUninit<State>, HoldIn) -> &mut State,
         on_sample: OnSample,
         scope: Option<CallScope>,
         base_keyexpr: &str,
@@ -341,7 +340,7 @@ impl<E: SubscriberHost> Shared<E> {
             addr_of_mut!((*at).hold_owner).write(owner);
             let held = Held::over(NonNull::new_unchecked(UnsafeCell::raw_get(cell)));
             let machine = &mut *addr_of_mut!((*at).state).cast::<MaybeUninit<State>>();
-            state(machine, held, overflow);
+            state(machine, HoldIn { held, overflow });
             addr_of_mut!((*at).held).write(HeldAt(held));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             addr_of_mut!((*at).scope).write(scope);
@@ -1558,11 +1557,10 @@ unsafe fn write_shared_part<E: SubscriberHost>(
             hold_back,
             // The machine hands nothing on itself: its host's column hands its samples to the
             // application's callback and its holes to the listeners, both kept beside it.
-            |cell, held, overflow| {
+            |cell, hold| {
                 State::write_in(
                     cell,
-                    held,
-                    overflow,
+                    hold,
                     options.recovery.is_some(),
                     usize::from(history.is_some()),
                     history

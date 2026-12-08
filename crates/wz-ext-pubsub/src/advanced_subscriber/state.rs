@@ -933,6 +933,14 @@ struct OwnHold {
     span: PendingSpan,
 }
 
+/// Where a state written in its place holds samples back: the chunks of the host's share, none for
+/// a share of none, and what its sources do with a sample it has no chunks free for.
+#[cfg(feature = "engine-host")]
+pub(crate) struct HoldIn {
+    pub(crate) held: Option<Held>,
+    pub(crate) overflow: Overflow,
+}
+
 /// The chunks a subscriber holds samples back in, and what it does with a sample it has none
 /// free for: a span its host lends it, sized for that subscriber, or a share of its session's
 /// table reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or, for an engine
@@ -1781,19 +1789,17 @@ impl State {
     /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`, so a
     /// host that keeps it in a place of its own writes it there rather than moving it there.
     ///
-    /// The sources hold samples back in `held`, the host's, and do with a sample it has no chunks
-    /// free for what `overflow` says. With `source_jobs` the machine asks for a job of each
+    /// The sources hold samples back where `hold` says ([`HoldIn`]). With `source_jobs` the machine asks for a job of each
     /// sequenced source it meets ([`Self::stage_periodic`]); `contract` is
     /// [`Self::with_contract`]'s.
     ///
     /// # Safety
-    /// `held`'s share and chunks stand while the state does, and nothing but the state reaches them
+    /// `hold`'s share and chunks stand while the state does, and nothing but the state reaches them
     /// but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
-        held: Option<Held>,
-        overflow: Overflow,
+        hold: HoldIn,
         retransmission: bool,
         global_pending_queries: usize,
         max_history_depth: usize,
@@ -1804,10 +1810,10 @@ impl State {
         // SAFETY: each field is written once through a pointer to it, inside the place.
         unsafe {
             core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).held).write(held);
+            core::ptr::addr_of_mut!((*at).held).write(hold.held);
             #[cfg(any(test, feature = "callback-outlet"))]
             core::ptr::addr_of_mut!((*at)._own_hold).write(None);
-            core::ptr::addr_of_mut!((*at).overflow).write(overflow);
+            core::ptr::addr_of_mut!((*at).overflow).write(hold.overflow);
             core::ptr::addr_of_mut!((*at).host).write(None);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());

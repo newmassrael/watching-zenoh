@@ -276,8 +276,10 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let state = unsafe {
         State::write_in(
             &mut place,
-            held,
-            Overflow::EvictOldest,
+            HoldIn {
+                held,
+                overflow: Overflow::EvictOldest,
+            },
             true,
             1,
             usize::MAX,
@@ -1785,8 +1787,7 @@ unsafe fn over_lent<'p>(
     let state = unsafe {
         State::write_in(
             place,
-            held,
-            overflow,
+            HoldIn { held, overflow },
             true,
             0,
             usize::MAX,
