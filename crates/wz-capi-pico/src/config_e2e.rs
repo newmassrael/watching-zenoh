@@ -403,6 +403,10 @@ unsafe impl Send for Supervision {}
 #[cfg(feature = "e2e-supervision")]
 unsafe impl Sync for Supervision {}
 
+/// The numbers of each message's streams, a list for each message in the order of its rows.
+#[cfg(feature = "e2e-supervision")]
+type MessageStreams = Vec<Box<[u32]>>;
+
 #[cfg(feature = "e2e-supervision")]
 impl Supervision {
     /// A supervisor over `rows`, each the rows of one message, started `start_delay_ms` after its
@@ -413,7 +417,7 @@ impl Supervision {
         start_delay_ms: u32,
         rows: &[Vec<wz_app_frame::message_catalog::StreamRow>],
         value_cell: usize,
-    ) -> Result<Option<(Self, Vec<Box<[u32]>>)>, ZResult> {
+    ) -> Result<Option<(Self, MessageStreams)>, ZResult> {
         use crate::stream_supervision::{
             zext_owned_stream_supervisor_t, zext_stream_slot_t, zext_stream_supervisor_add,
             zext_stream_supervisor_new,
