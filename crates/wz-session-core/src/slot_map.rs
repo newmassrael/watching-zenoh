@@ -1914,6 +1914,97 @@ unsafe fn add_free_first_use_slot(
     core.adopt(meta, at);
 }
 
+/// A slot one of the bodies that take a slot for every table of a shape made live for a row
+/// ([`take_span_slot`], [`take_first_use_slot`]): where the table's slots' metadata lies and how
+/// many slots it made, the slot's handle and the place of its row, which holds `None`.
+struct TakenSlot {
+    meta: NonNull<Meta>,
+    slots: usize,
+    handle: RawHandle,
+    place: NonNull<u8>,
+}
+
+/// Take a free slot of the columns `at` names ([`RawSlots::take`]), with where they lie.
+///
+/// # Safety
+/// `at` names a table's columns, of rows of `stride` bytes, which nothing else reaches during the
+/// call; `core` is the table's.
+#[inline(always)]
+unsafe fn take_at(core: &mut Core, at: SlotsAt, stride: usize) -> Option<TakenSlot> {
+    // SAFETY: the caller's contract.
+    let meta = unsafe { core::slice::from_raw_parts_mut(at.meta.as_ptr(), at.slots) };
+    let (handle, place) = RawSlots {
+        meta,
+        core,
+        rows: at.rows,
+        stride,
+    }
+    .take()?;
+    Some(TakenSlot {
+        meta: at.meta,
+        slots: at.slots,
+        handle,
+        place,
+    })
+}
+
+/// Take a free slot for a row of a table whose set lends it its rows, one added first where none is
+/// free ([`add_free_span_slot`]): the one body every such table takes a slot for an insert by,
+/// whatever its rows' type and bound. `None`, nothing taken, when the table is at its bound or has
+/// no slot to add.
+///
+/// # Safety
+/// As [`add_free_span_slot`]'s.
+#[inline(never)]
+unsafe fn take_span_slot(
+    core: &mut Core,
+    cols: &mut SpanCols,
+    handle: SetHandle,
+    stride: usize,
+    write_none: unsafe fn(NonNull<u8>),
+) -> Option<TakenSlot> {
+    if core.free == NIL {
+        // SAFETY: the caller's contract.
+        unsafe { add_free_span_slot(core, cols, handle, stride, write_none) };
+    }
+    // SAFETY: the columns the set lends from `handle`, of rows of `stride` bytes, which the
+    // table's mutable borrow reaches alone.
+    unsafe { take_at(core, cols.place(handle), stride) }
+}
+
+/// Take a free slot for a row of a table of the on-use policy, one added first where none is free
+/// ([`add_free_first_use_slot`]): the one body every such table takes a slot for an insert by, as
+/// [`take_span_slot`] is for the tables whose set lends them their rows.
+///
+/// # Safety
+/// As [`add_free_first_use_slot`]'s, of the columns' `n`.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+unsafe fn take_first_use_slot(
+    core: &mut Core,
+    cols: [NonNull<u8>; 2],
+    n: usize,
+    row: &NoneRow,
+) -> Option<TakenSlot> {
+    use crate::on_use::first_erased;
+    let [meta, rows] = cols;
+    if core.free == NIL {
+        // SAFETY: the caller's contract; the metadata column holds a value for each slot made.
+        unsafe { add_free_first_use_slot(core, cols, first_erased(meta).1, n, row) };
+    }
+    // SAFETY: the caller's contract, read after the slot was added.
+    let ((meta, slots), (rows, _)) = unsafe { (first_erased(meta), first_erased(rows)) };
+    let at = SlotsAt {
+        // No slot made, no rows taken: the metadata is an empty slice, read at no address.
+        meta: meta.map_or(NonNull::dangling(), NonNull::<u8>::cast::<Meta>),
+        slots,
+        rows: RowsAt::flat(rows.unwrap_or(NonNull::dangling())),
+    };
+    // SAFETY: the columns' places, of rows of `row.size` bytes, reached by the table's mutable
+    // borrow alone.
+    unsafe { take_at(core, at, row.size) }
+}
+
 /// Write a free slot's metadata at `at`.
 ///
 /// # Safety
@@ -2118,11 +2209,56 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
     /// A free slot taken for one row ([`Vacant`]), `lend` what the table's set lends it, a slot
     /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
     /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
-    /// there, so no row is moved through a refusal. One body per table type: each insert carried
-    /// the lend and the take of its slot again.
-    #[inline(never)]
+    /// there, so no row is moved through a refusal. The slot is taken by one body for every table of
+    /// the region and the on-use policies, whatever its rows' type ([`take_span_slot`],
+    /// [`take_first_use_slot`]): a body for each table type was the take's glue again, for tables
+    /// one caller inserts into.
     pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
-        self.lend_for_insert(lend).into_vacant()
+        let Some(taken) = self.take_untyped(lend) else {
+            return self.lend_for_insert(lend).into_vacant();
+        };
+        let TakenSlot {
+            meta,
+            slots,
+            handle,
+            place,
+        } = taken?;
+        Some(Vacant {
+            // SAFETY: the metadata of the slots made, the one just taken among them, which the
+            // table's mutable borrow reaches through this slot alone while it stands.
+            meta: unsafe { core::slice::from_raw_parts_mut(meta.as_ptr(), slots) },
+            core: &mut self.core,
+            handle,
+            place,
+            kind: PhantomData,
+        })
+    }
+
+    /// A slot taken by the body that takes it for every table of the columns' shape: `None` for
+    /// columns of neither shape, which [`Self::vacant_in`] takes a slot of by their own type.
+    fn take_untyped(&mut self, lend: SlotsLend<T, N, P>) -> Option<Option<TakenSlot>> {
+        if let Some((cols, handle)) = self.cols.spans(lend) {
+            // SAFETY: the table's columns and what its set lends them; its rows are `Option<T>`s,
+            // which `write_none::<T>` writes a `None` of.
+            return Some(unsafe {
+                take_span_slot(
+                    &mut self.core,
+                    cols,
+                    handle,
+                    core::mem::size_of::<Option<T>>(),
+                    write_none::<T>,
+                )
+            });
+        }
+        #[cfg(feature = "alloc")]
+        if let Some(cols) = self.cols.first_use() {
+            // SAFETY: the table's columns, of the bound `N`; its rows are `Option<T>`s, which
+            // `NoneRow::of::<T>` describes.
+            return Some(unsafe {
+                take_first_use_slot(&mut self.core, cols, N, NoneRow::of::<T>())
+            });
+        }
+        None
     }
 
     /// Add a slot after every slot there is, on the free list, when the table is under its bound

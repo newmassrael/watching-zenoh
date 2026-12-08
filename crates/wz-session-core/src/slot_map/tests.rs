@@ -1540,6 +1540,28 @@ fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
     assert!(!whole.holds_rows());
 }
 
+/// The one body that takes a slot for every on-use table takes the table's rows at its first slot,
+/// stops at the table's count, and takes back a slot let go of unwritten. Turned red by
+/// `take_first_use_slot` reading the columns before it added the slot (a slot of no metadata),
+/// taking one past the count, or leaving a slot let go of counted.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_tables_slot_taker_takes_its_rows_and_stops_at_its_count() {
+    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(2);
+    assert!(
+        !map.holds_rows(),
+        "CONTROL: nothing taken before the first slot"
+    );
+    let (first, row) = map.vacant().expect("a slot under the count").insert(1);
+    assert_eq!(*row, 1);
+    assert!(map.holds_rows(), "the first slot took the rows");
+    drop(map.vacant().expect("a second slot"));
+    assert_eq!(map.len(), 1, "a slot let go of unwritten is not counted");
+    let (second, _) = map.vacant().expect("the slot let go of").insert(2);
+    assert!(map.vacant().is_none(), "the count is reached");
+    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
+}
+
 /// An on-use table whose allocator refuses the rows of its first insert hands the value back and
 /// takes neither column's rows, and takes them at the next insert the allocator gives them to.
 /// Turned red by a growth that counts a slot in one column whose other column was refused, or that
