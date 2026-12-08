@@ -519,8 +519,10 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// step that comes when the face's pump is due ends the chains past theirs, the
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
-/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life.
-#[cfg(feature = "reassembly-router")]
+/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life. Where
+/// chains grow (`grow-with-peers`) no chain has a deadline, as upstream's has none
+/// (`tests::a_growing_sessions_step_leaves_a_best_effort_chain_open`).
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;

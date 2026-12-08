@@ -232,8 +232,6 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
 ))]
 #[test]
 fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
-    use wz_capi_port::SessionApi;
-
     let policy = SessionPolicy::defaults();
     let open = |tune: &dyn Fn(&mut CoopConfig)| {
         let mut config = CoopConfig {
