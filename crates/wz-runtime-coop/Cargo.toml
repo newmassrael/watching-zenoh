@@ -461,6 +461,12 @@ auth-pubkey = [
 # the session dials. A door of a test that measures a negotiation against a foreign peer, named by
 # `wz-capi-coop`'s feature of the same name and no final build.
 handshake-offer = ["session-unicast"]
+# How the node a session is keeps its south apart (`TransportState::south`): each link the session
+# dials or takes is told the partition before its handshake, and announces on its Open the bound
+# the partition gives its peer, as upstream's transport manager does through the bound callback it
+# builds from `gateway/south`. Off, every link announces none, as zenoh-pico's never does. Named
+# by `wz-capi-coop`'s feature of the same name, which a router node turns on.
+south-bound = ["alloc", "session-unicast", "wz-session-core/south-subregions"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one): each link the session
 # dials or takes presents the session's ephemeral RSA key and learns its peer's
 # (`peer_links::PeerLinks`, `TransportState::peer_links`), by the session core's extension over

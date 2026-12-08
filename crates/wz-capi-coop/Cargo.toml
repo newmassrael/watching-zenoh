@@ -1137,6 +1137,11 @@ handshake-offer = ["wz-runtime-coop/handshake-offer"]
 # read by `Session::negotiated_axes` beside the faces that stand (`connectivity`): what a reader
 # of a session it did not establish measures a negotiation by. Named by no final build.
 negotiated-axes = ["connectivity"]
+# A node's links announce the bound its south partition gives each peer (`NodeAsk::south`, the
+# runtime's `south-bound`), as upstream's router does from `gateway/south`; the router places the
+# face by the same partition. Off, a node's links announce none, as zenoh-pico's never do, and the
+# node still places its faces by the partition. The zenoh crate's coop engine turns it on.
+south-bound = ["router", "wz-runtime-coop/south-bound"]
 # The multilink extension (zenoh's `transport/unicast/max_links` above one, `CoopConfig::max_links`):
 # each link the session dials or takes presents an ephemeral RSA key the open makes for the session
 # and learns its peer's, so a later link to the same peer is known by its key (the runtime's

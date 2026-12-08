@@ -373,6 +373,12 @@ pub struct TransportState<T: TransportFaces> {
     /// level on the InitSyn of a link it dials, before it sends anything (`handshake-offer`).
     #[cfg(feature = "handshake-offer")]
     pub handshake_offer: wz_session_core::handshake_axes::HandshakeOffer,
+    /// How the node the session is keeps its south apart, which each link the session dials or
+    /// takes is told before it sends or reads anything, so its Open announces the bound the
+    /// partition gives its peer (`south-bound`). The node's router places the face by the same
+    /// partition, so the two cannot place one remote differently.
+    #[cfg(feature = "south-bound")]
+    pub south: wz_session_core::region_partition::SouthPartition,
     /// The multilink extension every link the session dials or takes runs with its peer, `None`
     /// for a session that holds one link to a peer, upstream's default, whose links run none: a
     /// fresh dispatch on each link's actions before it sends or reads anything
@@ -1187,6 +1193,8 @@ impl<T: TransportFaces> TransportState<T> {
         if let Some(node) = node {
             actions.expect_peer_zid(node);
         }
+        #[cfg(feature = "south-bound")]
+        actions.set_south_partition(self.south.clone());
         // The patch level a dialled link's InitSyn announces. A link the session takes answers
         // from its current level, the lower of it and the dialler's, as upstream's acceptor does.
         #[cfg(feature = "handshake-offer")]

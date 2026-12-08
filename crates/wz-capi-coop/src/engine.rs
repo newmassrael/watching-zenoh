@@ -13274,6 +13274,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pubkey = config.pubkey.take();
         #[cfg(feature = "handshake-offer")]
         let handshake_offer = config.handshake_offer.take().unwrap_or_default();
+        // A session that is no node keeps no south apart, the preset that announces nothing.
+        #[cfg(feature = "south-bound")]
+        let south = config
+            .node
+            .as_ref()
+            .map(|node| node.south.clone())
+            .unwrap_or_default();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
         // The judge is asked with no lock held, so the engine keeps it apart from the config.
@@ -13721,6 +13728,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*transport).pubkey).write(pubkey);
             #[cfg(feature = "handshake-offer")]
             addr_of_mut!((*transport).handshake_offer).write(handshake_offer);
+            #[cfg(feature = "south-bound")]
+            addr_of_mut!((*transport).south).write(south);
             #[cfg(feature = "transport-multilink")]
             addr_of_mut!((*transport).peer_links).write(peer_links);
             #[cfg(feature = "transport-shm")]
@@ -13863,6 +13872,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                     pubkey: _,
                                 #[cfg(feature = "handshake-offer")]
                                     handshake_offer: _,
+                                #[cfg(feature = "south-bound")]
+                                    south: _,
                                 #[cfg(feature = "transport-multilink")]
                                     peer_links: _,
                                 #[cfg(feature = "transport-shm")]
@@ -22916,6 +22927,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core.0
                 .standing_faces_with(&self.direct, |facts| facts.axes)
                 .filter_map(|(face, axes)| axes.map(|axes| (face.zid, axes)))
+                .collect()
+        })
+    }
+
+    /// The region bound each face's peer announced on its Open, beside the zid the peer announced:
+    /// what a test of a node's announcement reads at the other end of the node's link.
+    #[cfg(all(
+        test,
+        feature = "connectivity",
+        any(feature = "gossip", feature = "admin-space")
+    ))]
+    pub(crate) fn announced_bounds(
+        &self,
+    ) -> Vec<([u8; 16], Option<wz_session_core::extbound::Bound>)> {
+        self.live().map_or_else(Vec::new, |core| {
+            core.0
+                .standing_faces_with(&self.direct, |facts| facts.remote_bound)
+                .filter_map(|(face, bound)| bound.map(|bound| (face.zid, bound)))
                 .collect()
         })
     }

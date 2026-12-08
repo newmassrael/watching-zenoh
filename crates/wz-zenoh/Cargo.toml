@@ -77,6 +77,8 @@ engine-coop = [
     # between its faces as a node (docs/design/t5-router-on-coop.md, R9). Upstream's crate opens
     # a router whatever its features, so the engine's router is no door of its own here.
     "wz-capi-coop/router",
+    # A node's links announce the bound its south partition gives each peer, as upstream's do.
+    "wz-capi-coop/south-bound",
     # A listen locator the open does not require is listened on again behind the open, and a peer
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.

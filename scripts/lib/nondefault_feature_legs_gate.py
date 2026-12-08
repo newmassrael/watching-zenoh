@@ -261,6 +261,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ),
         ),
     ),
+    ("wz-runtime-coop", "south-bound"): Exemption(
+        "lane",
+        "how the node a session is keeps its south apart, which a session's transport state "
+        "hands each link before its handshake and the cooperative engine forwards its "
+        "`south-bound` to; the engine's leg with it runs the announcement's tests",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-runtime-coop/south-bound"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""',
+            ),
+        ),
+    ),
     ("wz-runtime-coop", "shared-key-ids"): Exemption(
         "lane",
         "the key-wire form of each link a session's transport state holds, which the "

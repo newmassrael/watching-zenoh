@@ -6078,6 +6078,9 @@ mod transport_mode;
 // The levels a session's links announce in place of its own, and the axes each face settled.
 #[cfg(all(feature = "handshake-offer", feature = "negotiated-axes"))]
 mod handshake_axes;
+// The bound a node's links announce for each peer from how the node keeps its south apart.
+#[cfg(all(feature = "router", feature = "gossip", feature = "connectivity"))]
+mod south_bound;
 // The compression a session's links offer, and the build that refuses it.
 #[cfg(feature = "transport-compression")]
 mod compression;
