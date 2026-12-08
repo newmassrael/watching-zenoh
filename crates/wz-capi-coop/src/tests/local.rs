@@ -118,6 +118,60 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     );
 }
 
+/// A put lends the session's own subscribers its key, its payload and its options: the put
+/// allocates nothing whether a subscriber of the session hears it or none does, to the session
+/// alone and to the session and its peers. A subscriber that keeps the sample copies it itself,
+/// as it keeps a peer's. CONTROL: the subscriber is handed each put once. Turned red by a loopback
+/// leg that makes an owned sample of the put before any subscriber is asked
+/// (`PublishOptions::loopback_record`).
+#[test]
+fn a_put_to_the_sessions_own_subscribers_allocates_nothing() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let counted = |destination: Locality| {
+        let opts = PublishOptions::put().with_locality(destination);
+        let publish = || {
+            engine
+                .publish_on_wire_all("demo/n/k", &WireKey::literal(), b"payload", &opts)
+                .expect("the publish is accepted");
+        };
+        // What the first put of a key sets up once is no put's own.
+        publish();
+        super::redial_heap::counted(publish)
+    };
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put no subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that no subscriber of the session hears allocated"
+    );
+    let (_, heard) = subscribe(&engine, "demo/n/**", Locality::Any);
+    assert_eq!(
+        counted(Locality::SessionLocal),
+        0,
+        "a put a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        2,
+        "CONTROL: it heard both puts"
+    );
+    assert_eq!(
+        counted(Locality::Any),
+        0,
+        "a put to the session and its peers that a subscriber of the session hears allocated"
+    );
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        4,
+        "CONTROL: it heard every put"
+    );
+}
+
 /// With the session's `local-subscriber` policy off, as zenoh-pico's default build, a put reaches
 /// no subscriber of the session whatever its destination and their origin, and still reaches the
 /// router. CONTROL: the same build under the policy on delivers it

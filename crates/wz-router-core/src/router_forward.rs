@@ -13559,18 +13559,18 @@ impl<
         }
         // What the session's own subscribers are handed: the key the router names, and the one
         // the session does (the same one when it has no namespace).
-        let own = options.loopback_sample(&wire, payload);
+        let own = options.loopback_record(&wire, payload);
         let own_relative = self
             .fwd
             .local_namespace_is_set()
-            .then(|| options.loopback_sample(keyexpr, payload));
+            .then(|| options.loopback_record(keyexpr, payload));
         self.route_local_push(
             egress,
             &push,
             &wire,
             options.allowed_destination,
-            &own.record(),
-            &own_relative.as_ref().unwrap_or(&own).record(),
+            &own,
+            own_relative.as_ref().unwrap_or(&own),
         );
         Ok(())
     }
@@ -13632,26 +13632,26 @@ impl<
         }
         // What the session's own subscribers are handed: the chunk where it can be viewed, the
         // copy of its bytes the options describe where it cannot.
-        let mut own = options.loopback_sample(&wire, payload.bytes());
-        let mut own_relative = self
-            .fwd
-            .local_namespace_is_set()
-            .then(|| options.loopback_sample(keyexpr, payload.bytes()));
-        if options.allowed_destination.allows_local() {
-            if let Some(view) = payload.receiver_view() {
-                own.payload = view.clone();
-                if let Some(relative) = own_relative.as_mut() {
-                    relative.payload = view;
-                }
-            }
-        }
+        let view = if options.allowed_destination.allows_local() {
+            payload.receiver_view()
+        } else {
+            None
+        };
+        let own = match &view {
+            Some(view) => options.loopback_record_shared(&wire, view),
+            None => options.loopback_record(&wire, payload.bytes()),
+        };
+        let own_relative = self.fwd.local_namespace_is_set().then(|| match &view {
+            Some(view) => options.loopback_record_shared(keyexpr, view),
+            None => options.loopback_record(keyexpr, payload.bytes()),
+        });
         self.route_local_push(
             egress,
             &push,
             &wire,
             options.allowed_destination,
-            &own.record(),
-            &own_relative.as_ref().unwrap_or(&own).record(),
+            &own,
+            own_relative.as_ref().unwrap_or(&own),
         );
         Ok(())
     }
