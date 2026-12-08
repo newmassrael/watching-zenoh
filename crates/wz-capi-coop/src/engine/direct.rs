@@ -11105,7 +11105,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
-            hand.dispatch_declare_record(face, record);
+            hand.control().dispatch_declare_record(face, record);
         });
         self.ended_gets(&held.0)
     }
