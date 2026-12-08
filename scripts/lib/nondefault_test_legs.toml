@@ -1104,6 +1104,14 @@
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49 router" = ""
+
+# The plan reader built with TLS links (`wz-open-plan/transport-link-tls`) for an engine that
+# carries none, as the workspace's one build unifies them: every key the engine acts on still
+# reaches its plan, the certificate material held inert (`TLS_MATERIAL_KEYS`).
+"wz-capi-coop:open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan:a901ad76" = "wz-capi-coop|hook|open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan|"
+"wz-capi-coop:open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan:a901ad76 listen" = ""
+"wz-capi-coop:open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan:a901ad76 open-plan" = ""
+"wz-capi-coop:open_plan::tests::every_key_this_engine_acts_on_reaches_its_plan:a901ad76 wz-open-plan/transport-link-tls" = ""
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb" = "wz-capi-coop|hook|open_plan::tests::the_documents_shared_memory_is_the_sessions|"
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb open-plan" = ""
 "wz-capi-coop:open_plan::tests::the_documents_shared_memory_is_the_sessions:05c6e5cb transport-shm" = ""
