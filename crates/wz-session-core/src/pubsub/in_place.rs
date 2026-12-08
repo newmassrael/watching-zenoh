@@ -1686,7 +1686,7 @@ mod tests {
     /// peer's side: the frame's literal is lent where it lies, and a peer's alias with and without
     /// a suffix and our own space's are each written whole into the buffer, the key the lend over
     /// the side resolves, naming no key of the arena. Red on a lend that hands an alias as the
-    /// peer's table keeps it (`resolve_viewed_parts_copied`'s `Resolved::Lent` arm), or that
+    /// peer's table keeps it (`resolve_viewed_parts_copied` asking the resolver for a lent key), or that
     /// resolves a key other than the lend over the side.
     #[test]
     fn a_push_lent_apart_holds_its_key_in_the_frame_or_the_callers_buffer() {

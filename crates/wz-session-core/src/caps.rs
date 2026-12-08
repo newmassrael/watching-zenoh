@@ -816,9 +816,10 @@ pub const E2E_SUPERVISED_STREAMS: usize = generated::E2E_SUPERVISED_STREAMS;
 /// program's bytes are refused and nothing is sized by it.
 pub const APP_LINK_QUEUE_BYTES: usize = generated::APP_LINK_QUEUE_BYTES;
 
-/// The most bytes the storage of one message's serialized values takes under the build's quota
-/// (`serde_format::Quota::of_build`). A quota: a value `serde_codec::serialize_into` writes past
-/// it is refused whole and counted, and nothing is sized by it. `0` states none, every preset's.
+/// The most bytes the storage of one message's serialized values takes under a session's quota
+/// (`serde_format::Quota::held_to`), the build's value where nothing states one. A quota: a
+/// value `serde_codec::serialize_into` writes past it is refused whole and counted, and nothing
+/// is sized by it. `0` states none, every preset's.
 pub const SERIALIZE_QUOTA_BYTES: usize = generated::SERIALIZE_QUOTA_BYTES;
 
 /// How many event records the node's event ring holds (`event_ring::EventRing`). A count of

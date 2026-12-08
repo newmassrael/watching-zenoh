@@ -4274,9 +4274,44 @@ def run_pair(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str],
 def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str, std: str = C_STD) -> bool:
     """Whether `cl` with `args` in the standard `std`, in the environment of `vcvars`, succeeded
     (`cl_script`)."""
+    return subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))]).returncode == 0
+
+
+def cl_bat(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str, std: str) -> pathlib.Path:
+    """The batch file of `cl_script`, written in `work` under `name`."""
     bat = work / f"cl-{name}.bat"
     bat.write_text(cl_script(vs, vcvars, work, args, std), encoding="ascii")
-    return subprocess.run(["cmd.exe", "/c", str(bat)]).returncode == 0
+    return bat
+
+
+def run_cl_said(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str,
+                std: str = C_STD) -> tuple[bool, str]:
+    """`run_cl`, with what the batch printed (cmd's, vcvarsall's and cl's words, standard output and
+    error as one stream) handed back rather than passed through: for a caller that puts a failure's
+    own words under its verdict line."""
+    done = subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    return done.returncode == 0, done.stdout
+
+
+def cl_script_finds(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str:
+    """A batch file that asks, in the environment `vcvars_line` sets up, where `cl` is: it ends 1
+    where that environment has none on its PATH."""
+    return "@echo off\r\n" + vcvars_line(vs, vcvars) + f'cd /d "{work}"\r\nwhere cl\r\n'
+
+
+def cl_missing(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str | None:
+    """Why no `cl` runs in the environment `vcvars` sets up from `vs`, with what the batch printed;
+    None where one is found (`cl_script_finds`)."""
+    bat = work / "cl-where.bat"
+    bat.write_text(cl_script_finds(vs, vcvars, work), encoding="ascii")
+    done = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          encoding="utf-8", errors="replace")
+    if done.returncode == 0:
+        return None
+    said = " / ".join(line.strip() for line in done.stdout.splitlines() if line.strip())
+    return (f"MSVC's cl is not on the PATH vcvarsall.bat {vcvars} sets up from {vs}"
+            + (f" ({said})" if said else ""))
 
 
 def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: pathlib.Path,

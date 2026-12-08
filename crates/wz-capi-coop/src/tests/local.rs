@@ -355,7 +355,7 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 /// wants gives way to the general publish, as its filter's word says with nothing taken. A
 /// subscriber that admits only a peer's put matches the listener on the key and leaves the
 /// entity's filter shut. Turned red by a word that does not keep the session's own subscribers'
-/// want (`Core::wanted_here`), and by a listener on a key that reads the session's own by the
+/// want (`Declarations::wanted_here`), and by a listener on a key that reads the session's own by the
 /// origin they admit (`SessionTables::local_matches`).
 #[cfg(feature = "key-matching-listener")]
 #[test]

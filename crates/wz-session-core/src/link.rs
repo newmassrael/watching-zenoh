@@ -1713,7 +1713,7 @@ pub struct LinkEndpoints {
 pub type LocatorText = String;
 /// See the `String` form of this alias.
 #[cfg(feature = "session-slot")]
-pub type LocatorText = heapless::String<{ crate::caps::MAX_LOCATOR_LEN }>;
+pub type LocatorText = crate::locator_directory::LocatorText;
 
 /// A locator longer than a link of this build holds one, [`crate::caps::MAX_LOCATOR_LEN`]
 /// bytes under `session-slot`: the link whose end it is cannot name that end, so it is
@@ -1730,7 +1730,7 @@ impl core::fmt::Display for LocatorTooLong {
             f,
             "a locator of {} bytes is longer than MAX_LOCATOR_LEN ({})",
             self.len,
-            crate::caps::MAX_LOCATOR_LEN
+            crate::locator_directory::LOCATOR_TEXT_BYTES
         )
     }
 }
@@ -1745,7 +1745,7 @@ impl LinkEndpoints {
 
     /// See the `String` form of this constant.
     #[cfg(feature = "session-slot")]
-    pub const BOUND: Option<usize> = Some(crate::caps::MAX_LOCATOR_LEN);
+    pub const BOUND: Option<usize> = Some(crate::locator_directory::LOCATOR_TEXT_BYTES);
 
     /// Build a pair from two already-rendered locator strings.
     #[cfg(not(feature = "session-slot"))]

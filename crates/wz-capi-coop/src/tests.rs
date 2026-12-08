@@ -5067,7 +5067,7 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
 /// declaration again, under the id it was declared with, and answers the count of links; an
 /// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
 /// declaration the router reads. Turned red by a redeclare that tells nothing
-/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+/// (`Replays::reannounce`), one under another id, or one that tells a retracted row.
 #[test]
 fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     use wz_capi_port::RedeclareRefusal;

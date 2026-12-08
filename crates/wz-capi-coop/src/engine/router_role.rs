@@ -774,6 +774,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
     }
 }
 
+/// The router's notice of a face's room (`FaceIo::watch_link_room`) in the form a face's place
+/// keeps a waker in (`FaceSite::watch_room`).
+struct RoomWake(Arc<dyn Fn() + Send + Sync>);
+
+impl std::task::Wake for RoomWake {
+    fn wake(self: Arc<Self>) {
+        (self.0)();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        (self.0)();
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Clone
     for CoopFace<L, C, Abi>
 {
@@ -870,7 +884,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             actions.try_send_network_message_qos(msg, reliable, express, priority)
         }) {
             Lend::Lent(sent) => sent,
-            Lend::Held => Err(Unsent::NoRoom),
+            Lend::Held => {
+                self.face().ask_room();
+                Err(Unsent::NoRoom)
+            }
             Lend::Empty => Err(Unsent::Failed(SendWireError::TransportUnavailable)),
         }
     }
@@ -886,13 +903,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             actions.try_send_encoded_push_qos(push, reliable, express, priority)
         }) {
             Lend::Lent(sent) => sent,
-            Lend::Held => Err(UnsentShared::NoRoom),
+            Lend::Held => {
+                self.face().ask_room();
+                Err(UnsentShared::NoRoom)
+            }
             Lend::Empty => Err(UnsentShared::Failed(SendWireError::TransportUnavailable)),
         }
     }
 
+    // The face's room is its place's: a link of this engine has no queue that tells room of its
+    // own, and a lend to reach the link's would wait for the holder the watch is for.
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        let _ = self.read(|actions| actions.watch_link_room(waker));
+        self.face()
+            .watch_room(waker.map(|wake| core::task::Waker::from(Arc::new(RoomWake(wake)))));
     }
 
     fn wait_before_close(&self) -> Duration {
@@ -1187,7 +1210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::host_in_router`): read under one hold of the session's lock, hosted after it.
     fn host_session_entities(&self) {
         let rows: Vec<(DeclaredRow, EntityId, String, Locality, HostAs)> = match self.live() {
-            Some(held) => tables(&held.0.session.app)
+            Some(held) => tables(&held.0.app)
                 .entity_rows()
                 .filter_map(|(handle, row)| {
                     // Named by the table its declaration answered, as its undeclaration names it.
@@ -1215,11 +1238,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ListenerKind::Tokens => {
                             let history = row.liveliness().is_some_and(|live| live.history());
                             let heard = row.liveliness().map_or_else(Default::default, |live| {
-                                heard_before(
-                                    &held.0.session.app,
-                                    &held.0.session.faces,
-                                    u64::from(live.id()),
-                                )
+                                heard_before(&held.0.app, &held.0.faces, u64::from(live.id()))
                             });
                             (
                                 HostAs::Liveliness { history, heard },
@@ -1505,7 +1524,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the tables are read, so a write after the read is told again.
         role.router.tables_looked_at();
         let Some(keys) = self.live().map(|held| {
-            tables(&held.0.session.app)
+            tables(&held.0.app)
                 .kept_write_filter_rows()
                 .map(|(_, row)| (row.plane(), row.key().to_owned(), row.node()))
                 .collect::<Vec<_>>()
@@ -1534,7 +1553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        held.0.session.matching.wrote();
+        held.0.matching.wrote();
         let changed = self.read_matching(&held.0);
         drop(held);
         self.tell_matching(changed);
@@ -1608,7 +1627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(mut held) = self.live() {
             held.0.hand().end_routed_leg(rid);
-            self.note_ended_gets(&held.0.session, ended);
+            self.note_ended_gets(&held.0, ended);
         }
         false
     }
@@ -1717,7 +1736,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(held) = self.live() else {
                     return;
                 };
-                let Some(call) = tables(&held.0.session.app).begin_entity(row) else {
+                let Some(call) = tables(&held.0.app).begin_entity(row) else {
                     continue;
                 };
                 // The room is empty, and holds a call at least.
@@ -1749,7 +1768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0.session, ended);
+                self.note_ended_gets(&held.0, ended);
             }
             return false;
         };
@@ -1771,7 +1790,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .retain(|asked| asked.interest != interest);
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0.session, ended);
+                self.note_ended_gets(&held.0, ended);
             }
         }
         true
@@ -1812,7 +1831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let Some(ended) = self.live_or_unreleased(|core| {
             core.hand().end_routed_snapshot(get);
-            self.ended_gets(&core.session)
+            self.ended_gets(core)
         }) else {
             return;
         };
@@ -1825,7 +1844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_routed_leg(&self, rid: wz_session_core::wire_id::RequestId) {
         let Some(ended) = self.live_or_unreleased(|core| {
             core.hand().end_routed_leg(rid);
-            self.ended_gets(&core.session)
+            self.ended_gets(core)
         }) else {
             return;
         };
@@ -1849,7 +1868,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.row.row)?;
-            match tables(&held.0.session.app).subscriber(handle)?.callback() {
+            match tables(&held.0.app).subscriber(handle)?.callback() {
                 wz_session_core::row_callback::Listener::Queries(row) => {
                     super::query::QueryableCall::begin(row)
                 }
@@ -1974,7 +1993,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(held) = self.live() else {
                 return;
             };
-            let tables = tables(&held.0.session.app);
+            let tables = tables(&held.0.app);
             // An aggregate's row hears for the subscribers on it: each whose key the sample's
             // reaches is handed it, as upstream's session hands a sample to its subscribers
             // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`). They are
@@ -2221,19 +2240,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router().map(RouterInbound::tick).is_some()
     }
 
+    /// The face whose link's peer is `zid`; `None` where no face holds a link to that peer. Read
+    /// off the facts beside each face's place, with no lend of it, so a place another thread holds
+    /// is found without waiting for it.
+    #[cfg(test)]
+    fn face_of_peer(&self, zid: &[u8]) -> Option<&direct::DirectFace<L, C, Abi>> {
+        let peer = wz_routing_graph::Zid::from_slice(zid);
+        self.turned().find(|face| {
+            wz_runtime_coop::faces::SiteRow::site(*face)
+                .facts()
+                .node()
+                .is_some_and(|node| wz_routing_graph::Zid::from_slice(node.as_slice()) == peer)
+        })
+    }
+
     /// Run `f` holding the send place of the face whose link's peer is `zid`; `false` where no face
     /// holds a link to that peer.
-    #[cfg(all(test, wz_router_resource_snapshot))]
+    #[cfg(test)]
     pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
-        let peer = wz_routing_graph::Zid::from_slice(zid);
-        let Some(face) = self.turned().find(|face| {
-            face.lend_actions(|actions| actions.peer_zid())
-                .flatten()
-                .is_some_and(|at| wz_routing_graph::Zid::from_slice(&at) == peer)
-        }) else {
-            return false;
-        };
-        face.lend_actions(|_| f()).is_some()
+        self.face_of_peer(zid)
+            .is_some_and(|face| face.lend_actions(|_| f()).is_some())
+    }
+
+    /// Have the router's handle on the face whose link's peer is `zid` watch the face's room
+    /// through `waker`, as the router's egress does while it holds messages for the face
+    /// (`CoopFace::watch_link_room`); `false` where no face holds a link to that peer.
+    #[cfg(test)]
+    pub(crate) fn watch_room_of_peer(
+        &self,
+        zid: &[u8],
+        waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> bool {
+        self.face_of_peer(zid)
+            .map(|face| CoopFace::of(face).watch_link_room(waker))
+            .is_some()
+    }
+
+    /// Whether the router's handle on the face whose link's peer is `zid` finds room to send
+    /// `msg`, tried as a leg of the router's forwarding tries it
+    /// (`CoopFace::try_send_network_message_qos`); `None` where no face holds a link to that peer.
+    #[cfg(test)]
+    pub(crate) fn router_try_send_to_peer(&self, zid: &[u8], msg: &NetworkMessage) -> Option<bool> {
+        let face = CoopFace::of(self.face_of_peer(zid)?);
+        let sent = face.try_send_network_message_qos(msg, true, false, Priority::Data);
+        Some(!matches!(sent, Err(Unsent::NoRoom)))
     }
 
     /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or
@@ -2373,23 +2423,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Self::router_face_id(joined);
         }
         Self::router_face_id(face)
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
-    /// Set every face's replay to owe its peer nothing: the router, made under this hold, tells
-    /// each face's peer what the session declares (`EngineHalf::speaks_on_faces`).
-    fn quiet_replays(&mut self) {
-        let faces = self
-            .engine
-            .transport
-            .links
-            .places_mut(&mut self.session.faces);
-        for (_, held) in faces.placed_mut() {
-            held.face.up.replay = super::replay::Replay::idle();
-        }
     }
 }
 

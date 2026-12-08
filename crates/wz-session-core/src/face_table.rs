@@ -360,6 +360,12 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, R: FacePeerRows> FaceTable<Pl, S,
         self.kinds.get(at).copied().flatten()
     }
 
+    /// The first place past the dial role's that no face holds, where the next face taken beside
+    /// it goes: `None` where every place is held, and in a table of the dial role's place alone.
+    pub fn first_free_place(&self) -> Option<usize> {
+        (1..self.places()).find(|&at| self.kind(at).is_none())
+    }
+
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
     /// the table's maker, and lend the value: `None`, with `make` not run, for a place held or
     /// past the places, or one the store has no room to make.
@@ -1098,6 +1104,27 @@ impl<
         reports.went(&mut row.told.untold, ());
         row.told.gone = true;
         true
+    }
+
+    /// Every standing peer of the face place `at` holds went with its face's session. Where
+    /// `reports` can watch ([`FaceReports::WATCHES`]), each departure is held untold and its row
+    /// kept until that is told ([`Self::depart_peer`]); where nothing can, each row is freed at
+    /// once, as no departure of it would ever be told. A peer that went before is not told again.
+    pub fn peers_went<F: FaceReports>(&mut self, at: usize, reports: &F) {
+        loop {
+            // Read as a statement of its own: the walk's borrow ends before the row is written.
+            let Some(id) = self.peers_of(at).next().map(|(id, _)| id) else {
+                break;
+            };
+            let went = if F::WATCHES {
+                self.depart_peer(at, id, reports)
+            } else {
+                self.drop_peer(at, id)
+            };
+            if !went {
+                break;
+            }
+        }
     }
 
     /// The peer whose first change untold is the earliest stamped, with that stamp: what the

@@ -1186,7 +1186,8 @@ pub type SerialPath = LinkPath<SERIAL_PATH_LEN>;
 /// The longest device path a [`SerialPath`] holds: what a row of
 /// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `serial/`.
 #[cfg(feature = "serial")]
-pub const SERIAL_PATH_LEN: usize = caps::MAX_LOCATOR_LEN.saturating_sub(SERIAL_SCHEME.len() + 1);
+pub const SERIAL_PATH_LEN: usize =
+    wz_session_core::locator_directory::LOCATOR_TEXT_BYTES.saturating_sub(SERIAL_SCHEME.len() + 1);
 
 /// The base path of a unixpipe link's FIFOs.
 #[cfg(feature = "unixpipe")]
@@ -1198,8 +1199,8 @@ pub type UnixpipePath = LinkPath<UNIXPIPE_PATH_LEN>;
 /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `let suffix_str = suffix.to_string();`),
 /// so both ends of every link over the path are named in its faces' rows.
 #[cfg(feature = "unixpipe")]
-pub const UNIXPIPE_PATH_LEN: usize =
-    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
+pub const UNIXPIPE_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
 
 /// The longest suffix a unixpipe link appends to its base path.
 #[cfg(feature = "unixpipe")]
@@ -1219,8 +1220,8 @@ pub type UnixsockPath = LinkPath<UNIXSOCK_PATH_LEN>;
 /// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `unixsock-stream/`, so the
 /// listening end of every link over the path is named in its faces' rows.
 #[cfg(feature = "unixsock-stream")]
-pub const UNIXSOCK_PATH_LEN: usize =
-    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
+pub const UNIXSOCK_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
 
 #[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {

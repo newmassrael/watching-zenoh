@@ -489,7 +489,7 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 /// disturbed. Once that handshake is let go at its bound, the waiting connection is taken, and let
 /// go at its own bound in turn; a client that dials then is taken after them. CONTROL: the first
 /// connection is inside the bound and is kept. Turned red by a listener that takes a connection
-/// past its handshakes and closes it unread (`Core::hold_ports_while_handshaking`), or that does
+/// past its handshakes and closes it unread (`AddedFaces::hold_ports_while_handshaking`), or that does
 /// not take it once the handshake under way ends. Run under each seed of `SEEDS`: the world does
 /// not rest while a connection waits on a port, so the waiting one is read after a run of turns,
 /// and the bounds pass on a clock moved 10 ms a turn.
@@ -543,7 +543,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
 /// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`Core::hold_ports_while_handshaking`).
+/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
     each_seed(|seed| {
@@ -581,7 +581,7 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
 /// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
 /// the handshake under way is kept either way. CONTROL: the first connection is inside the bound
 /// and is kept. Turned red by a hold of the ports that does not read the policy
-/// (`Core::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
+/// (`AddedFaces::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
 #[cfg(feature = "accept-pending-close")]
 #[test]
 fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
@@ -1313,7 +1313,7 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
 /// dialled in, is held in the client's link until the window is flushed, as zenoh-pico's window
 /// holds what its transport sends to a peer it takes later: the window is the session's, and a link
 /// brought up while it is open opens its own. CONTROL: `a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched`.
-/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `Core::bring_up`) or a
+/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `FaceLinks::bring_up_with`) or a
 /// window step that records nothing (`CoopEngine::batch_all`). Run under each seed of `SEEDS`.
 #[test]
 fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
@@ -2141,7 +2141,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Core::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
+/// now (`Timing::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
 /// client declares a subscriber while the listener is quiet, which lands in the listener's link at
 /// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back

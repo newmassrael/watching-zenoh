@@ -869,7 +869,7 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
 /// which keeps none unless the image states some, so a build that keeps none checks that a cache
 /// takes the common row as before. Turned red by the arena lending no kept row
 /// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
-/// declaring a cache's queryable as an application's (`Core::declare_row` dropping the
+/// declaring a cache's queryable as an application's (`CoopEngine::declare_row` dropping the
 /// order's `history`), or by a share taken past the kept rows.
 #[cfg(feature = "queryable")]
 #[test]
@@ -1464,7 +1464,7 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
 /// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
 /// link's refusal, or by a key taken back with its place left in a replay's count
-/// (`Core::take_back_keyexpr`).
+/// (`Declarations::take_back_keyexpr`).
 #[test]
 fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
     each_seed(|seed| {

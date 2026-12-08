@@ -470,7 +470,7 @@ mod listen {
     /// closed unread, and the face it holds stands: the face table gives the link no row. CONTROL:
     /// with room for another face the connection is kept, its handshake under way. Twin of
     /// `listen::a_connection_past_max_faces_is_closed_unread`. Turned red by a take of a face
-    /// past `max_faces` (`Core::takes_a_face`), or an accept that makes a link's session where
+    /// past `max_faces` (`AddedFaces::takes_a_face`), or an accept that makes a link's session where
     /// the table gave no row (`CoopEngine::accept_links`).
     #[test]
     fn a_connection_past_max_faces_is_closed_unread_by_a_listener_of_one_thread() {
@@ -526,7 +526,7 @@ mod listen {
     /// A listener of one thread with room for one face takes a second client in the place of the
     /// first once it went, and hears it: the row the first face's going let go of is made anew for
     /// the next link. CONTROL: the first client is heard. Turned red by a going that keeps the
-    /// face's record (`Core::remove_face` in `CoopEngine::look`), or a row whose place a
+    /// face's record (`FaceLinks::remove_face` in `CoopEngine::look`), or a row whose place a
     /// link taken after it finds still holding the last one's (`DirectFace::clear`).
     #[test]
     fn a_listener_of_one_thread_takes_a_client_in_the_place_of_one_that_went() {
@@ -865,7 +865,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Core::ask_group_for_keyexprs` in `CoopEngine::group_look`). Twin of
+    /// join's ask owed (`Groups::ask_group` in `CoopEngine::group_look`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {
@@ -915,7 +915,7 @@ mod group {
     /// period later, its new session built in the place of the read slot its first join was
     /// given: the members learn each other again and a put crosses the group joined again, and
     /// the member made one place for the group's session in all. Turned red by a join again that
-    /// gives the group's session a place of its own (`Core::join_group`). Twin of
+    /// gives the group's session a place of its own (`GroupFaces::join_group`). Twin of
     /// `group::a_member_whose_group_link_is_lost_joins_the_group_again`.
     #[test]
     fn a_member_of_one_thread_whose_group_link_is_lost_joins_again_in_the_same_place() {
@@ -1038,7 +1038,7 @@ mod group {
     /// refused join leaves the stack holding no link of it, so the same member opens again over
     /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
     /// with the session up and no group, or by a refused join that leaves its link with the stack
-    /// (`Core::join_groups`).
+    /// (`Groups::join_groups`).
     #[cfg(not(feature = "multicast-beside-unicast"))]
     #[test]
     fn a_refused_join_leaves_no_carrier() {
