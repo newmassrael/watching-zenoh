@@ -906,7 +906,6 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
 fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
     use std::sync::mpsc::{channel, RecvTimeoutError};
     use std::time::Duration;
-    use wz_capi_port::SessionApi;
 
     let router = Router::start(CatchAll::Held);
     let engine = open_delivering(&router);

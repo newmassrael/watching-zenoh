@@ -4653,7 +4653,6 @@ fn an_open_lends_a_place_for_each_row_of_an_entity_kind_from_its_own_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, EntityKind, HeldPlaces};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
-    use wz_capi_port::PlaceLender;
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::policy::SessionPolicy;
 
@@ -4741,7 +4740,6 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
     use crate::arena::{AllocatorMemory, EntityKind, HeldPlaces, OpenStorage};
     use crate::OpenKeyIds;
     use core::alloc::Layout;
-    use wz_capi_port::PlaceLender;
     use wz_session_core::policy::SessionPolicy;
 
     // The lock is the session's whatever the kind: any kind the build lays a place of its own for.
@@ -4776,7 +4774,6 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
 #[cfg(feature = "advanced-cache")]
 #[test]
 fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::caps::ADVANCED_CACHE_BYTES;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
@@ -4819,7 +4816,6 @@ fn an_open_keeps_a_zeroed_ring_of_its_own_for_its_caches() {
 #[test]
 fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
     use core::ffi::c_void;
-    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::{ExtListener, EXT_LISTENER_ROWS};
 
     unsafe extern "C" fn ignore(_event: *const c_void, _context: *mut c_void) {}
@@ -4855,7 +4851,6 @@ fn an_advanced_session_holds_a_fixed_table_of_listener_rows_of_its_own() {
 #[cfg(feature = "advanced")]
 #[test]
 fn a_sessions_listener_rows_are_reentrant_only_under_its_policy() {
-    use wz_capi_port::SessionApi;
     use wz_session_core::ext_listeners::ExtListenerRows;
     use wz_session_core::policy::AdvancedMissSelfRetract;
 
