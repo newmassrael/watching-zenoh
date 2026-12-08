@@ -1047,3 +1047,70 @@ and what holds it, not that it is green; the run that holds it is the lane named
 |---|---|---|---|
 | the unicast batch size is fixed when the library is built | zenoh-pico's `BATCH_UNICAST_SIZE` (2048) is a CMake cache value written into its `config.h`: each size is a build of the library of its own | `PICO_UNICAST_BATCH_BYTES` in the `zext/limits` of a session's configuration document, read at open (`zext_config_apply_document`, the `config-document` capability): sessions of one process run on different sizes, every batch on the wire stays within its session's size and a burst fills batches to it, and a size past the build's ceiling (65535, the two bytes the InitSyn carries it in) is refused by name | `crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs` (512, 8192 and the build's 2048 in one process, read off the wire through a relay; the `config-document` leg of the non-default test table); `scripts/pico-compare.sh batch` (the same burst through the same relay on both, zenoh-pico built once per size against one wz build) |
 | a blocking ask for a session's shared-memory provider leaves the provider its transport uses unmade | zenoh-c 1.10.2's `z_obtain_shm_provider` with `blocking` set waits on the receiver of the provider's build (zenoh-c's `src/session.rs` @ `waiter.recv_async()`), a channel of one message (`io/zenoh-transport/src/common/shm/interop.rs` @ `let (sender, receiver) = flume::bounded(1);`). The ask takes that message, and the transport's lazy provider, which reads the same channel without blocking, finds it empty for good (`io/zenoh-transport/src/common/shm/interop.rs` @ `Err(_) => ProviderInitState::Initializing(join_handle.clone()),`): it stays initializing and every message above the threshold goes plain for the life of the session | the build's outcome is one state under a mutex and a condition variable, so a blocking ask and the transport read the same state and both see it ready | `crates/wz-capi-c/src/shm.rs` @ `fn a_blocking_ask_leaves_the_provider_ready_for_the_transport` (C1cc); the promotion differential's sender asks without blocking, the form under which libzenohc's own transport promotes, and ends when the state is not ready (`crates/wz-integration-tests/tests/it/files/zenoh_c_shm_session_keys_twice_and_diff.rs` @ `static z_shm_provider_state await_provider`) |
+
+
+## 9. Release-blocking debts read again on a tree
+
+Two debts the store holds as release-blocking were read again on 2026-12-08 on the tree whose
+fixes their reasons name. A run here says what was run, on which tree, and what it showed; it
+does not pay a debt, whose paid condition is its store reason's, and it changes no store entry.
+
+The tree is 663de46851, an ancestor of main 8503b41286. Between the two, `crates/wz-capi-pico`
+gains two mode constants and nothing else (`config.rs`, `config_members.rs`), while the
+cooperative engine of `crates/wz-capi-coop` changes (`engine/owners.rs`, `engine/direct.rs`,
+`engine/deliveries.rs`, `engine/group.rs`), so the runs below are statements about 663de46851,
+not about 8503b41286. Each command ran through `bx --`, one crate a command; `ran=` is the count
+of tests that ran, read from cargo's result line.
+
+### 9.1 `debt-pico-connect-keeps-one-endpoint`
+
+The original keeps every connect endpoint a program inserts
+(`vendor/zenoh-pico/src/protocol/config.c` @ `res = _z_str_intmap_insert_push(ps, key, _z_str_clone(value));`),
+and a peer opens a transport over the first that answers
+(`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open_locators_peer(_z_session_rc_t *zn, _z_string_t *listen_locator,`)
+and adds the others behind it
+(`vendor/zenoh-pico/src/net/session.c` @ `z_result_t ret = _z_add_peers(&_Z_RC_IN_VAL(zn)->_tp, zid, &pending_peers, config, connect_exit_on_failure);`).
+
+| command | rc | ran= |
+|---|---|---|
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --lib connect` | 0 | 9 |
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen --lib dial_set` | 0 | 9 |
+
+What they showed: a connect key inserted more than once keeps every endpoint, in the config and
+in its clone (`every_endpoint_inserted_to_connect_to_is_kept_the_last_first`,
+`a_clone_holds_every_endpoint_to_connect_to` in `crates/wz-capi-pico/src/config.rs`); the open
+reads every one (`every_connect_locator_is_read_the_last_inserted_first` in
+`crates/wz-capi-pico/src/session.rs`); and a peer of the cooperative engine opens with a face to
+each endpoint it dials and adds the others once its first link is up
+(`a_peer_opens_with_a_face_up_to_each_endpoint_it_dials`,
+`a_session_stepped_from_its_first_dial_adds_the_others_once_its_link_is_up` in
+`crates/wz-capi-coop/src/tests/dial_set.rs`). The defect the debt was opened for, one endpoint
+kept of several, did not appear.
+
+Left, as the store reason states it: scenario S4 of `docs/link-policy-effects.md` measured on the
+release library, whose table still holds the run of 2026-12-01.
+
+### 9.2 `debt-pico-stability-put-refused-out-of-memory`
+
+| command | rc | ran= |
+|---|---|---|
+| `env WZ_STABILITY_SEED=1765170000 WZ_LOCK_ORDER=panic cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --features app-transport --test stability calls_on_every_thread -- --ignored --nocapture --test-threads=1 a_refusal_is_explained sessions_opened_and_closed` | 0 | 4 |
+| `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico --no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread --test allocation_faults allocation -- --ignored --nocapture --test-threads=1 the_left_behind_reading` | 0 | 9 |
+
+What they showed, under seed 1765170000, four workers for 20 s a leg:
+
+- The stream leg (`calls_on_every_thread_over_a_stream_that_blocks_splits_and_cuts_neither_stall_nor_leak`,
+  the test the debt names): 66,204 puts, 11,855 refused, none with -78. The refusals are -100 for a
+  dropped link (11,667) or a closing one (68) and -103 for a closing one (120).
+- The datagram leg: 60,947 puts, 7,982 refused, none with -78 (-100 dropped 7,932, closing 4;
+  -103 closing 46).
+- -78 is still answered, to gets only, each counted under the cause `Full`: 3 of the stream
+  leg's 10,846 gets and 7,105 of the datagram leg's 10,227. The debt names puts; whether these
+  gets are a debt of their own is not decided by this run.
+- The sequence leg held 38 allocations after each of its 40 pairs, and the allocation-fault leg
+  passed its nine tests.
+
+The defect the debt was opened for, puts refused with -78 by `z_bytes_copy_from_buf`, did not
+appear. Left, as the store reason states it: a run of Layer S on main under its seed that reaches
+every leg. The link legs (`pico_link_qos_on_wz_capi` of `crates/wz-integration-tests`) and the
+leak checker's leg under valgrind were not run here, and nothing here ran on 8503b41286.
