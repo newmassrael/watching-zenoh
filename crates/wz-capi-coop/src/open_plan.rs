@@ -1594,7 +1594,7 @@ mod tests {
             ROUTER,
         );
         assert!(open.config.shared_memory.is_none());
-        assert!(!CoopBuild::CARRIES.shared_memory);
+        const { assert!(!CoopBuild::CARRIES.shared_memory) };
     }
 
     /// A build with `stream-socket-buffers` acts on a document's socket buffers of each stream kind:
