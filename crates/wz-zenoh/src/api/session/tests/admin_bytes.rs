@@ -6,9 +6,9 @@
 //! payload), against the bytes the tokio engine answered (`admin_bytes.expected`). The test runs
 //! in a build of either engine, so both are held to the same bytes.
 //!
-//! The router asks itself: the tokio engine answers `linkstate` from a queryable of its own
-//! session only, so a remote query would not reach it there. The ports the stack hands out are the
-//! only bytes no engine chooses, and are named before the comparison.
+//! The router asks its own space, so no reply waits on a link. The ports the stack hands out are
+//! the only bytes no engine chooses, and they and the crate's version are named before the
+//! comparison.
 
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use super::*;
 const ROUTER: &str = "a1b2c3d4e5f60718";
 /// The client's id.
 const CLIENT: &str = "f1e2d3c4b5a69788";
-/// The bytes the tokio engine's router answers, the ports named.
+/// The bytes the tokio engine's router answers, the ports and the version named.
 const EXPECTED: &str = include_str!("admin_bytes.expected");
 /// How long the router is given to hold what the client declared: a guard against a hang.
 const WAIT: Duration = Duration::from_secs(10);
@@ -51,7 +51,7 @@ fn client(port: u16) -> Session {
 }
 
 /// Each document the router answers its own query on its whole space with, one line each,
-/// `key`, encoding and payload separated by a tab, sorted, the ports named.
+/// `key`, encoding and payload separated by a tab, sorted, the ports and the crate's version named.
 fn answered(session: &Session, router_port: u16) -> String {
     let space = format!("@/{ROUTER}/router/**");
     let replies = session.get(space.as_str()).wait().expect("the router asks");
@@ -69,6 +69,7 @@ fn answered(session: &Session, router_port: u16) -> String {
     }
     lines.sort();
     name_ports(&(lines.join("\n") + "\n"), router_port)
+        .replace(env!("CARGO_PKG_VERSION"), "<version>")
 }
 
 /// `text` with the router's port named `<router>` and every other loopback port `<client>`:

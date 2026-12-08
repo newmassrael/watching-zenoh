@@ -103,12 +103,15 @@ pub(crate) fn start(session: &WeakSession) {
         tracing::error!("Unable to serve the config space of the admin space: {}", e);
     }
 
-    // The tokio engine answers the graph of each region the node holds,
+    // A node of the tokio engine answers its whole space, the graph of each region it holds among
+    // the rest, from views of its tables, as the cooperative engine's node does. A registry of
+    // faces holds no tables, and answers the graph of its gossip,
     // `@/<own_zid>/<whatami>/linkstate/<region>`, from a queryable of its own
-    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`),
-    // and the rest from views of its tables.
+    // (`zenoh/src/net/runtime/adminspace.rs` @ `add_handler!("linkstate", "*", linkstate_data);`).
     #[cfg(feature = "engine-tokio")]
-    {
+    if session.admin_views().node().is_some() {
+        host_admin_space(session, whatami);
+    } else {
         let prefix: OwnedKeyExpr = format!("@/{own_zid}/{whatami}/linkstate")
             .try_into()
             .expect("the linkstate space of a node is a key");
@@ -353,16 +356,14 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                 wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
             );
         }
-        // A router's node and a peer's hold router tables, and answer their planes; only a
-        // router's hats hold successor routes (`zenoh/src/net/runtime/adminspace.rs` @
-        // `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`). A
+        // A router's node and a peer's hold router tables, and answer their graphs and their
+        // planes; only a router's hats hold successor routes (`RouterAdminViews::facts`). A
         // denial is the root's to report: the same permission refuses both.
         if let Some(facts) = facts.filter(|_| whatami != "client") {
             let routes = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami,
-                // The regions' graphs are the `linkstate` queryable's, by region.
-                linkstate: &[],
+                linkstate: &facts.linkstate,
                 successors: &facts.successors,
                 limits: &facts.limits,
                 read,
