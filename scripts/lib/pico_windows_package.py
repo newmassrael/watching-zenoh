@@ -192,7 +192,9 @@ a reading whose zenoh-pico is not the same build of a library it builds (a featu
 switch of zenoh-pico's on), a reading of the single-threaded library, whose twin is not built here
 (`features_arm_refusal`), and the release's features that are not `LIKE_PROFILE`'s and exactly
 `HELD_APART` are a finding. The DLL and the PDB of each library a failed row reads are kept in
-`READING-DIR/libraries` (`SIZE_LIBRARIES`), which the job uploads, and each failed row of a feature
+`READING-DIR/libraries` (`SIZE_LIBRARIES`), which the job uploads, and so are the twin's on every
+run (`kept_after`), which the job uploads apart, so the twin is read by area against its Linux twin
+from the run that built it; each failed row of a feature
 prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
 it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
 the release DLL's is from its symbols, and no build is made again to find its bytes.
@@ -599,7 +601,8 @@ REFERENCE_HEADER = "config.h"
 # Where `--size-features` keeps, in the reading directory, the DLL and the PDB of each library a row
 # it failed reads, a directory each (`kept_library_dir`). Every library is built into one target
 # directory, so the next build writes over the one before: without these copies the bytes of a red
-# row could be found only by building its libraries again.
+# row could be found only by building its libraries again. The twin's are kept whatever its rows
+# read (`kept_after`): its DLL and PDB are the like-for-like library's by area, which no Linux run reads.
 SIZE_LIBRARIES = "libraries"
 # zenoh-pico built as the same build, besides its switches: its own Release build (its CMake gives
 # an MSVC build of another type `/Od`), shared, without examples and tests, and linked as rustc links
@@ -2490,6 +2493,13 @@ def kept_library_dir(library: tuple[str, ...]) -> str:
     return "+".join((LIKE_PROFILE, *library))
 
 
+def kept_after(red: set[tuple[str, ...]]) -> set[tuple[str, ...]]:
+    """The libraries `--size-features` keeps once every row is graded: each a red row reads, and the
+    like-for-like twin (`()`) whatever it read, whose DLL and PDB the Platform job uploads on every
+    run, so the twin is read by area (`size_ledger_gate.py --explain --dll`) without a build."""
+    return set(red) | {()}
+
+
 def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
     """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
     kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
@@ -4067,10 +4077,8 @@ def size_features(reading_dir: pathlib.Path) -> int:
                 say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
         failed = failed or bool(graded)
     for library in feature_builds(bases):
-        if library not in red:
+        if library not in kept_after(red):
             shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
-    if not red:
-        shutil.rmtree(kept, ignore_errors=True)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
     return 1 if failed else 0
 
@@ -6768,6 +6776,9 @@ def selftest() -> int:
            and explain_lines("t", (), ()) == [
                f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
                f"{LIKE_PROFILE}/{LIBRARY}.dll t"])
+    expect("the twin's library is kept whatever its rows read, beside each library a red row reads, "
+           "and no other",
+           kept_after(set()) == {()} and kept_after({("x",), ("x", "y")}) == {(), ("x",), ("x", "y")})
     looped = {**caps, "switch-doors": {"implies": ["keyexpr-on-links"]}}
     expect("a feature that what it implies implies again is a finding, as is a host not held apart",
            len(base_findings(case_bases(looped, {}))) == 2
