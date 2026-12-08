@@ -327,7 +327,7 @@ impl Source for ZDeserializer<'_> {
     }
 
     fn advance(&mut self, n: usize) {
-        self.pos += n.min(self.remaining());
+        self.pos = self.pos.saturating_add(n.min(self.remaining()));
     }
 }
 

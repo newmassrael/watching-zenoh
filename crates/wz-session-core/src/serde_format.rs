@@ -126,7 +126,7 @@ impl<'a> Lent<'a> {
 
     /// What was written, from the start of the storage.
     pub fn written(&self) -> &[u8] {
-        &self.bytes[..self.len]
+        self.bytes.get(..self.len).unwrap_or_default()
     }
 }
 
@@ -134,13 +134,13 @@ impl Sink for Lent<'_> {
     type Refusal = Full;
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), Full> {
-        let end = self
-            .len
-            .checked_add(bytes.len())
-            .filter(|end| *end <= self.bytes.len())
+        let room = self
+            .bytes
+            .get_mut(self.len..)
+            .and_then(|rest| rest.get_mut(..bytes.len()))
             .ok_or(Full)?;
-        self.bytes[self.len..end].copy_from_slice(bytes);
-        self.len = end;
+        room.copy_from_slice(bytes);
+        self.len = self.len.saturating_add(bytes.len());
         Ok(())
     }
 }
@@ -307,14 +307,21 @@ impl Source for &[u8] {
     }
 
     fn peek(&mut self, buf: &mut [u8]) -> usize {
-        let n = buf.len().min(self.len());
-        buf[..n].copy_from_slice(&self[..n]);
-        n
+        let rest: &[u8] = self;
+        let from = rest.get(..buf.len()).unwrap_or(rest);
+        match buf.get_mut(..from.len()) {
+            Some(to) => {
+                to.copy_from_slice(from);
+                from.len()
+            }
+            // `from` is no longer than `buf` by its choice.
+            None => 0,
+        }
     }
 
     fn advance(&mut self, n: usize) {
         let rest: &[u8] = self;
-        *self = &rest[n.min(rest.len())..];
+        *self = rest.get(n..).unwrap_or_default();
     }
 }
 
@@ -352,7 +359,7 @@ macro_rules! fixed_by_documents {
             #[inline]
             fn read(bytes: &[u8]) -> Option<Self> {
                 let from: fn($bits) -> $ty = $from;
-                let window = &bytes[..bytes.len().min(Self::WIDTH)];
+                let window = bytes.get(..Self::WIDTH).unwrap_or(bytes);
                 format::$value::$value(window).ok().map(from)
             }
         }
@@ -403,11 +410,47 @@ macro_rules! fixed_by_hand {
 }
 fixed_by_hand!(i128, u128);
 
+/// The first [`FixedWidth::WIDTH`] bytes of `bytes`: a width is 1 to [`FIXED_MAX`] bytes, held at
+/// compile time where `T` is named.
+#[inline]
+fn width_of<T: FixedWidth>(bytes: &mut [u8; FIXED_MAX]) -> &mut [u8] {
+    const {
+        assert!(
+            T::WIDTH > 0 && T::WIDTH <= FIXED_MAX,
+            "a number takes 1 to FIXED_MAX bytes"
+        )
+    };
+    bytes.get_mut(..T::WIDTH).unwrap_or_default()
+}
+
+/// How many numbers of `T` a block of `BLOCK` bytes holds whole: at least one, since a block is at
+/// least [`FIXED_MAX`] bytes and a width 1 to [`FIXED_MAX`], each held at compile time.
+#[inline]
+fn per_block<const BLOCK: usize, T: FixedWidth>() -> usize {
+    const {
+        assert!(BLOCK >= FIXED_MAX, "a block holds the widest number");
+        assert!(
+            T::WIDTH > 0 && T::WIDTH <= FIXED_MAX,
+            "a number takes 1 to FIXED_MAX bytes"
+        );
+    };
+    BLOCK.checked_div(T::WIDTH).unwrap_or(1)
+}
+
+/// The bytes of `count` numbers of `T` at the start of `block`, `count` being at most
+/// [`per_block`]'s.
+#[inline]
+fn block_of<const BLOCK: usize, T: FixedWidth>(block: &mut [u8; BLOCK], count: usize) -> &mut [u8] {
+    block
+        .get_mut(..count.saturating_mul(T::WIDTH))
+        .unwrap_or_default()
+}
+
 /// Write one fixed-width number into `sink`, in one write.
 #[inline]
 pub fn put_fixed<T: FixedWidth, S: Sink>(value: T, sink: &mut S) -> Result<(), S::Refusal> {
     let mut bytes = [0u8; FIXED_MAX];
-    let bytes = &mut bytes[..T::WIDTH];
+    let bytes = width_of::<T>(&mut bytes);
     value.encode(bytes);
     sink.put(bytes)
 }
@@ -425,11 +468,11 @@ pub fn put_run_in<const BLOCK: usize, T: FixedWidth, S: Sink>(
     run: &[T],
     sink: &mut S,
 ) -> Result<(), S::Refusal> {
-    const { assert!(BLOCK >= FIXED_MAX, "a block holds the widest number") };
+    let per_block = per_block::<BLOCK, T>();
     sink.reserve(run.len().saturating_mul(T::WIDTH));
     let mut block = [0u8; BLOCK];
-    for values in run.chunks(BLOCK / T::WIDTH) {
-        let bytes = &mut block[..values.len() * T::WIDTH];
+    for values in run.chunks(per_block) {
+        let bytes = block_of::<BLOCK, T>(&mut block, values.len());
         for (value, out) in values.iter().zip(bytes.chunks_exact_mut(T::WIDTH)) {
             value.encode(out);
         }
@@ -443,7 +486,7 @@ pub fn put_run_in<const BLOCK: usize, T: FixedWidth, S: Sink>(
 #[inline]
 pub fn take_fixed<T: FixedWidth, R: Source>(source: &mut R) -> Option<T> {
     let mut bytes = [0u8; FIXED_MAX];
-    let bytes = &mut bytes[..T::WIDTH];
+    let bytes = width_of::<T>(&mut bytes);
     if !source.take(bytes) {
         return None;
     }
@@ -463,13 +506,13 @@ pub fn take_run_in<const BLOCK: usize, T: FixedWidth, R: Source>(
     source: &mut R,
     out: &mut [T],
 ) -> Option<()> {
-    const { assert!(BLOCK >= FIXED_MAX, "a block holds the widest number") };
+    let per_block = per_block::<BLOCK, T>();
     if source.remaining() < out.len().checked_mul(T::WIDTH)? {
         return None;
     }
     let mut block = [0u8; BLOCK];
-    for values in out.chunks_mut(BLOCK / T::WIDTH) {
-        let bytes = &mut block[..values.len() * T::WIDTH];
+    for values in out.chunks_mut(per_block) {
+        let bytes = block_of::<BLOCK, T>(&mut block, values.len());
         // The whole run is there: a block is never short.
         if !source.take(bytes) {
             return None;
@@ -486,7 +529,7 @@ pub fn put_varint<S: Sink>(sink: &mut S, value: u64) -> Result<(), S::Refusal> {
     let mut bytes = [0u8; VARINT_MAX];
     // At most `VARINT_MAX`, the bound of `serde_leb128_length`.
     let n = format::serde_leb128_length::serde_leb128_length(value) as usize;
-    let bytes = &mut bytes[..n.min(VARINT_MAX)];
+    let bytes = bytes.get_mut(..n).unwrap_or_default();
     for (k, b) in bytes.iter_mut().enumerate() {
         *b = format::serde_leb128_byte::serde_leb128_byte(value, k as u32);
     }
@@ -496,7 +539,7 @@ pub fn put_varint<S: Sink>(sink: &mut S, value: u64) -> Result<(), S::Refusal> {
 /// The value of the `VarInt` at the start of `bytes` and how many bytes it took; none where it is
 /// cut short or passes 64 bits.
 pub fn read_varint(bytes: &[u8]) -> Option<(u64, usize)> {
-    let window = &bytes[..bytes.len().min(VARINT_MAX)];
+    let window = bytes.get(..VARINT_MAX).unwrap_or(bytes);
     let read = format::serde_leb128_value::serde_leb128_value(window).ok()?;
     Some((read.value, read.length as usize))
 }
@@ -506,7 +549,7 @@ pub fn read_varint(bytes: &[u8]) -> Option<(u64, usize)> {
 pub fn take_varint<R: Source>(source: &mut R) -> Option<u64> {
     let mut window = [0u8; VARINT_MAX];
     let n = source.peek(&mut window);
-    let (value, length) = read_varint(&window[..n])?;
+    let (value, length) = read_varint(window.get(..n).unwrap_or_default())?;
     source.advance(length);
     Some(value)
 }
