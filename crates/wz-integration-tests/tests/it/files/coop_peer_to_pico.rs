@@ -101,11 +101,18 @@ impl Drop for PicoClient {
 /// A peer of the zenoh API on the cooperative engine that listens on a free port of loopback and
 /// looks for nobody, and the endpoint a client dials it at.
 pub(super) fn listening_peer() -> (Session, String) {
+    listening_peer_stating("")
+}
+
+/// [`listening_peer`] whose configuration also states the members `more` (JSON5 members of the
+/// document's top level, each followed by a comma).
+pub(super) fn listening_peer_stating(more: &str) -> (Session, String) {
     let port = free_port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
     let config = Config::from_json5(&format!(
         r#"{{ mode: "peer",
               listen: {{ endpoints: ["{endpoint}"] }},
+              {more}
               scouting: {{ multicast: {{ enabled: false }} }} }}"#
     ))
     .expect("a configuration zenoh reads");

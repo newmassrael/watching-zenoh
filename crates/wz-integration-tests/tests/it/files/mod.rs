@@ -61,6 +61,7 @@ mod raweth_framing_pico_layout;
 mod reply_keyexpr_contract_zenoh_zget;
 mod reply_qos_zenohd_differential;
 mod usrpwd_zenohd_interop;
+mod wire_tap;
 mod wz_adminspace_query_zenohd_interop;
 mod wz_advanced_pubsub_zenoh_ext_interop;
 mod wz_advertised_locator_zenohd_dial;
