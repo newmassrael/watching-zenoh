@@ -385,6 +385,8 @@ impl CoopSession {
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
+            // A client's lookup attaches the face to the node it finds (`scouted::start`).
+            found: None,
         };
         // The links are made of the plan's certificate material, which the engine's config does
         // not carry: material that cannot make a channel refuses the open here.
@@ -468,7 +470,13 @@ impl CoopSession {
             &policy,
             drive.engine_hold(),
         )
-        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
+        .map_err(|refused| match refused {
+            // A client that found no node fails its open in upstream's words (`bail!("timeout")`).
+            wz_capi_coop::scout::scouted::NotStarted::NoneFound(none) => zerror!("{none}"),
+            wz_capi_coop::scout::scouted::NotStarted::Thread(error) => {
+                zerror!("the session's scouting did not start: {error}")
+            }
+        })?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -819,6 +827,26 @@ impl CoopSession {
     /// Stop the matching listener `id` and let go of its callback.
     pub(super) fn undeclare_matching_listener(&self, id: Id) {
         SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
+    }
+
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Self::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn declare_decl_watch(
+        &self,
+        kind: crate::api::declaration_watch::DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<crate::api::declaration_watch::DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        port_glue::declare_decl_watch(self.drive.engine_ref(), kind, key, callback, notifier)
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn undeclare_decl_watch(&self, row: u64) {
+        port_glue::undeclare_decl_watch(self.drive.engine_ref(), row)
     }
 
     /// Whether anything `kind` counts matches `key` among the declarations `destination`
@@ -1851,8 +1879,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1885,8 +1912,7 @@ mod tests {
             "",
         ))
         .wait()
-        .err()
-        .expect("a key the links drop refuses the open");
+        .expect_err("a key the links drop refuses the open");
         assert!(refused.to_string().contains("iface"), "{refused}");
     }
 
@@ -1919,8 +1945,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1932,7 +1957,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
-        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
 
         let listened = |endpoint: &str, document: &[(&str, &str)]| {
             let port = free_port();
@@ -2795,7 +2820,6 @@ mod tests {
             .info()
             .transports()
             .wait()
-            .into_iter()
             .map(|transport| transport.zid().to_string())
             .collect();
         assert_eq!(zids, vec![dialler.zid().to_string()]);

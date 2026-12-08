@@ -7,7 +7,7 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
-use wz_runtime_coop::faces::{Dial, DialNamed};
+use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
@@ -190,7 +190,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
-    /// Dial `named` as a face of its own beside the dial role's, and return the id it is known by:
+    /// Dial `named` as a face of its own beside the dial role's, for the node `node` names where it
+    /// names one, and return the id it is known by:
     /// the dial begun here and asked at each step, the face's life dialling its one endpoint once.
     /// `make_row` makes the read's row of the place the face is given before anything is dialled,
     /// and answers whether it did (`CoopEngine::make_row`); `hold` has the read turn the face
@@ -199,6 +200,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn dial_named(
         &mut self,
         named: LocatorText,
+        node: Option<NodeZid>,
         make_row: impl FnOnce(&Self, usize) -> bool,
         hold: impl FnOnce(usize),
     ) -> Result<FaceId, Refusal> {
@@ -232,7 +234,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.engine.transport.links.put_dial(
                 &mut self.session.faces,
                 at,
-                Dial::named(DialNamed::apart(named), begun),
+                Dial::named(
+                    match node {
+                        Some(node) => DialNamed::for_node(named, node),
+                        None => DialNamed::apart(named),
+                    },
+                    begun,
+                ),
             );
             hold(at);
             let now_us = self.now_us();
@@ -497,6 +505,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `max_faces` admits, or the endpoint is not reached; the refusal names the endpoint as one
     /// named apart from the config ([`EndpointAt::Named`]), whose text the caller holds.
     pub fn attach_face(&self, endpoint: &str) -> Result<u64, OpenError> {
+        self.attach(endpoint, None)
+    }
+
+    /// [`Self::attach_face`] for the node of zid `node`, in its sixteen-byte form: a link whose
+    /// peer answers its InitAck with another zid closes before its Open and takes the face with
+    /// it, as upstream opens a link to a node it scouted
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`).
+    pub fn attach_face_for(&self, endpoint: &str, node: NodeZid) -> Result<u64, OpenError> {
+        self.attach(endpoint, Some(node))
+    }
+
+    /// Dial `endpoint` as a face beside the dial role's, for `node` where it names one.
+    fn attach(&self, endpoint: &str, node: Option<NodeZid>) -> Result<u64, OpenError> {
         let refused = |why| OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Named, why));
         let Some(mut guard) = self.live() else {
             return Err(refused(Refusal::SessionClosed));
@@ -512,7 +534,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Ok(named) = LocatorText::try_from(endpoint) else {
             return Err(refused(Refusal::TextTooLong));
         };
-        self.dial_named(&mut guard.0, named).map_err(refused)
+        self.dial_named(&mut guard.0, named, node).map_err(refused)
     }
 
     /// [`Core::dial_named`] with the read's row of the face's place made and the face held by the
@@ -521,10 +543,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         core: &mut Core<L, C, Abi>,
         named: LocatorText,
+        node: Option<NodeZid>,
     ) -> Result<FaceId, Refusal> {
         {
             core.dial_named(
                 named,
+                node,
                 |core, at| self.make_row(core, at),
                 |at| self.hold_dialled(at),
             )

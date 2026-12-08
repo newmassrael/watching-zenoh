@@ -53,6 +53,8 @@ use zenoh_runtime::ZRuntime;
 
 #[cfg(feature = "unstable")]
 use crate::api::cancellation::CancellationToken;
+#[cfg(feature = "declaration-watch")]
+use crate::api::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatchBuilder};
 #[cfg(feature = "unstable")]
 use crate::api::info::{Face, FaceLedger, FaceSink, Link, LinkEvent, Transport, TransportEvent};
 #[cfg(feature = "unstable")]
@@ -1811,6 +1813,46 @@ impl Engine {
         }
     }
 
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Engine::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        kind: DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        match self {
+            Engine::Router(router) => port_glue::declare_decl_watch(
+                &*router.node.as_engine(),
+                kind,
+                key,
+                callback,
+                notifier,
+            ),
+            Engine::Tokio(state) => port_glue::declare_decl_watch(
+                state.shared.engine_ref(),
+                kind,
+                key,
+                callback,
+                notifier,
+            ),
+        }
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, row: u64) {
+        match self {
+            Engine::Router(router) => {
+                port_glue::undeclare_decl_watch(&*router.node.as_engine(), row)
+            }
+            Engine::Tokio(state) => port_glue::undeclare_decl_watch(state.shared.engine_ref(), row),
+        }
+    }
+
     /// Announce a liveliness token on `key` to every peer, now and later, until
     /// [`Engine::undeclare_liveliness_token`] is called with the id returned.
     fn declare_liveliness_token(
@@ -1988,8 +2030,11 @@ impl Engine {
                         Ok(shared.liveliness_get_on_links(
                             key,
                             wire,
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            wz_capi_core::runtime::session::LivelinessGetOptions::default()
+                                .with_timeout_ms(timeout_ms)
+                                .with_deadline_told(
+                                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                                ),
                             links,
                             fan,
                             &mut leg,
@@ -2171,6 +2216,22 @@ impl Engine {
     }
 
     fn undeclare_matching_listener(&self, _id: Id) {
+        match *self {}
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        _kind: DeclarationKind,
+        _key: Option<&str>,
+        _callback: Callback<DeclarationEvent>,
+        _notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        match *self {}
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, _row: u64) {
         match *self {}
     }
 
@@ -2419,6 +2480,23 @@ impl Engine {
 
     fn undeclare_matching_listener(&self, id: Id) {
         self.coop().undeclare_matching_listener(id)
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch(
+        &self,
+        kind: DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        self.coop()
+            .declare_decl_watch(kind, key, callback, notifier)
+    }
+
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch(&self, row: u64) {
+        self.coop().undeclare_decl_watch(row)
     }
 
     fn declare_liveliness_token(
@@ -3556,6 +3634,39 @@ impl SessionInner {
         Ok(())
     }
 
+    /// Declare a declaration watch on the engine, which lets go of it at its undeclaration or at
+    /// the close of the session, so the session keeps no record of it. The engine's word for it.
+    #[cfg(feature = "declaration-watch")]
+    fn declare_decl_watch_inner(
+        &self,
+        kind: DeclarationKind,
+        key_expr: Option<&KeyExpr>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        if self.is_closed() {
+            return Err(SessionClosedError.into());
+        }
+        tracing::trace!("declare_declaration_watch({kind:?}: {key_expr:?})");
+        self.engine.declare_decl_watch(
+            kind,
+            key_expr.map(|key_expr| key_expr.as_str()),
+            callback,
+            notifier,
+        )
+    }
+
+    /// Undeclare the declaration watch the engine named `row`. A close has let go of every watch,
+    /// so undeclaring on a closed session is no error.
+    #[cfg(feature = "declaration-watch")]
+    fn undeclare_decl_watch_inner(&self, row: u64) -> ZResult<()> {
+        if self.is_closed() {
+            return Ok(());
+        }
+        self.engine.undeclare_decl_watch(row);
+        Ok(())
+    }
+
     #[cfg(feature = "unstable")]
     fn transport_listeners(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
         self.transport_listeners
@@ -4554,6 +4665,26 @@ impl Session {
     }
 }
 
+/// The door to what the peers of the session's links declare and retract, wz's beyond upstream's
+/// surface (`crate::declaration_watch`).
+#[cfg(feature = "declaration-watch")]
+impl Session {
+    /// A watch of the declarations of `kind` that the peers of the session's links make and
+    /// retract, each told with the id it was declared under, its key and the peer: first what the
+    /// peers hold now, then what they declare and retract from here on.
+    pub fn declare_declaration_watch(
+        &self,
+        kind: DeclarationKind,
+    ) -> DeclarationWatchBuilder<'_, '_, DefaultHandler> {
+        DeclarationWatchBuilder {
+            session: self,
+            kind,
+            key_expr: None,
+            handler: DefaultHandler::default(),
+        }
+    }
+}
+
 impl Clone for Session {
     fn clone(&self) -> Self {
         self.0.strong_counter.fetch_add(1, Ordering::Relaxed);
@@ -4852,6 +4983,25 @@ impl WeakSession {
     /// no error; an id the session does not hold is one.
     pub(crate) fn undeclare_matches_listener_inner(&self, id: Id) -> ZResult<()> {
         self.0.undeclare_matches_listener_inner(id)
+    }
+
+    /// Declare a declaration watch ([`SessionInner::declare_decl_watch_inner`]).
+    #[cfg(feature = "declaration-watch")]
+    pub(crate) fn declare_decl_watch_inner(
+        &self,
+        kind: DeclarationKind,
+        key_expr: Option<&KeyExpr>,
+        callback: Callback<DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        self.0
+            .declare_decl_watch_inner(kind, key_expr, callback, notifier)
+    }
+
+    /// Undeclare a declaration watch ([`SessionInner::undeclare_decl_watch_inner`]).
+    #[cfg(feature = "declaration-watch")]
+    pub(crate) fn undeclare_decl_watch_inner(&self, row: u64) -> ZResult<()> {
+        self.0.undeclare_decl_watch_inner(row)
     }
 
     /// The locators on which the session listens, without the loopback ones, as upstream's runtime
@@ -6187,6 +6337,9 @@ mod tests {
     use zenoh_core::Wait;
 
     use super::*;
+
+    #[cfg(feature = "declaration-watch")]
+    mod declaration_watch;
 
     /// A peer that listens on a port of its own, says who it is, and looks for nobody.
     fn peer(id: &str) -> Config {

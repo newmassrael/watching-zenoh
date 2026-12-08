@@ -295,6 +295,7 @@ mod egress;
 mod seat;
 // The one wait of a send that may not be dropped for its links' room, made with nothing held.
 mod room_wait;
+use room_wait::SendWait;
 // The reads of several threads that lead and follow each other on that seat.
 #[cfg(wz_leaders)]
 mod leader_seat;
@@ -661,6 +662,20 @@ pub struct CoopConfig<E = Vec<String>> {
     /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
     /// `None` for a session that ends with its link.
     pub redial_ms: Option<u64>,
+    /// The node every endpoint the session dials is dialled for, in its sixteen-byte zid: a link
+    /// to them whose InitAck carries another zid closes before its Open, as upstream opens a
+    /// link to a node it found (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`). A client that
+    /// opens to the node its scouting found states it (`crate::scout::lookup`); `None` for a
+    /// session whose endpoints may answer as any node.
+    pub dial_for: Option<[u8; 16]>,
+    /// Whether the session's node is looked up behind its open (`crate::scout::scouted`), as
+    /// zenoh's client finds the node it connects to when it states none
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`): a client that
+    /// states nothing to dial opens alone, and its lookup attaches a face to the node it finds,
+    /// which a build without faces beside the dial role's (`listen`) cannot, and so opens no such
+    /// session. `false` for a session whose open is its endpoints'.
+    pub looks_up: bool,
     /// The longest a read waits for its link to have something to read before it steps the
     /// session, in milliseconds; a read returns as soon as something is there. The wait is made
     /// with nothing of the session held, on a link whose network stack lets its owner wait
@@ -872,6 +887,21 @@ impl<E> CoopConfig<E> {
     }
 }
 
+/// The node a link dialled to `endpoint` is made for, whose zid its InitAck must carry: each of
+/// the session's own endpoints where it dials them for one (`dial_for`, [`CoopConfig::dial_for`]),
+/// and an endpoint named apart for a node (`listen`); `None` for one named apart for no node, a
+/// link taken on a port and one with no endpoint.
+pub(crate) fn dialled_for(
+    endpoint: Option<&DialEndpoint>,
+    dial_for: Option<[u8; 16]>,
+) -> Option<[u8; 16]> {
+    match endpoint? {
+        DialEndpoint::Listed(_) => dial_for,
+        #[cfg(feature = "listen")]
+        named_or_port => named_or_port.node(),
+    }
+}
+
 impl CoopConfig {
     /// The config in a source's form, its lists counted, and the lists, the host's texts.
     pub(crate) fn counted(self) -> (CoopConfig<Counted>, Vec<String>, Vec<String>) {
@@ -891,6 +921,8 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            dial_for,
+            looks_up,
             idle_wait_ms,
             listen,
             accept_pending,
@@ -933,6 +965,8 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
+            dial_for,
+            looks_up,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
             accept_pending,
@@ -3245,6 +3279,9 @@ pub(crate) struct Takes {
     /// The faces of [`Self::faces_owned`] given back to the seat.
     #[cfg(wz_owners)]
     pub(crate) owned_given_back: core::sync::atomic::AtomicUsize,
+    /// The passes of the seat whose program calls an owner of the pool took to make.
+    #[cfg(wz_owners)]
+    pub(crate) calls_owed: core::sync::atomic::AtomicUsize,
     /// The waits the team's owners began on their sets.
     #[cfg(wz_owners)]
     pub(crate) owner_waits: core::sync::atomic::AtomicUsize,
@@ -3266,6 +3303,10 @@ pub(crate) struct Takes {
     /// own no face and lead and follow each other.
     #[cfg(wz_owners)]
     pub(crate) no_owner_sets: core::sync::atomic::AtomicBool,
+    /// Whether every group's row stays with the seat, as one whose session ended does: an owner
+    /// that holds one gives it back at its next turn (`CoopEngine::group_entry`).
+    #[cfg(all(wz_owners, feature = "group"))]
+    pub(crate) groups_kept: core::sync::atomic::AtomicBool,
     /// The links taken on a port and placed in a face (`direct`'s `take_link`).
     #[cfg(all(wz_owners, feature = "listen"))]
     pub(crate) links_taken: core::sync::atomic::AtomicUsize,
@@ -5362,9 +5403,17 @@ struct Fan<'s> {
     no_room: Option<&'s mut DroppedOn>,
     /// The name each face's send is made under (`CoopEngine::chain_sender`), zero for none.
     sender: u64,
+    /// The wait of a put sent by passes, told of the chain a face's link keeps for it
+    /// (`SendWait::kept`); `None` for the caller's own send.
+    wait: Option<&'s SendWait>,
 }
 
-#[cfg(not(wz_face_places))]
+// Only a put sent by no passes of its own is its caller's own send: the dial role's, and a
+// publish handed to the one-lock form's next holder.
+#[cfg(any(
+    wz_dial_alone,
+    all(wz_one_lock, any(feature = "listen", feature = "group"))
+))]
 impl Fan<'_> {
     /// Every face, each by the caller's own send of a put that may be dropped when `droppable`.
     const fn every(droppable: bool) -> Self {
@@ -5375,6 +5424,7 @@ impl Fan<'_> {
             again: None,
             no_room: None,
             sender: 0,
+            wait: None,
         }
     }
 }
@@ -5908,6 +5958,24 @@ fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: En
             wire.try_session(|session| session.actions.keeps_chain_for(sender)),
             Lend::Lent(true)
         ),
+    }
+}
+
+/// How many fragments left of the chain the link `wire` holds keeps for `sender`
+/// (`SessionLinkActions::kept_chain_sent`), read as [`keeps_chain_through`] reads whether it keeps
+/// one. `None` where it keeps none, or while the link is not lent.
+#[cfg(not(wz_face_places))]
+fn kept_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    wire: &direct::DirectWire<'_, L, C, Abi>,
+    tx: LinkTxOf<'_, C, L>,
+    sender: u64,
+) -> Option<usize> {
+    match tx.held_wire(wire) {
+        Some(held) => held.and_then(|held| held.actions.kept_chain_sent(sender)),
+        None => match wire.try_session(|session| session.actions.kept_chain_sent(sender)) {
+            Lend::Lent(sent) => sent,
+            Lend::Held | Lend::Empty => None,
+        },
     }
 }
 
@@ -6845,6 +6913,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
+        // Where the faces go to the pool's owners this thread is the seat's, whose calls a test
+        // counts.
+        #[cfg(all(
+            test,
+            wz_owners,
+            feature = "ticker",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable"
+        ))]
+        self.engine.deliveries.watch_seat();
         // Where the read steps each face itself, the task sits in the reader's seat for its whole
         // run, once a program's read in it stood up: a read of the program's beside it reads
         // nothing (`direct`). Where reads lead and follow each other, the task is one of them,
@@ -6896,6 +6975,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn owners(&self) -> &owners::Owners {
         &self.owners
+    }
+
+    fn hand_owed(&self) {
+        self.make_owed_calls();
     }
 
     fn own_pass(
@@ -10161,13 +10244,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's `listen-in-background` policy a peer or a router that states nothing to open
     /// starts, as zenoh's does (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `async fn start_peer(&self) -> ZResult<()> {`); otherwise a session with nothing to
-    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client never does:
-    /// zenoh's client fails an open that reaches no node.
+    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client does only where
+    /// its node is looked up behind its open ([`CoopConfig::looks_up`]), the lookup failing the
+    /// open that finds no node: zenoh's client fails an open that reaches no node.
     pub(super) fn starts_alone(&self) -> bool {
+        if self.engine.transport.endpoints.dials() != 0 {
+            return false;
+        }
+        #[cfg(feature = "listen")]
+        if self.engine.config.looks_up {
+            return true;
+        }
         #[cfg(feature = "listen-in-background")]
         {
-            self.engine.transport.endpoints.dials() == 0
-                && self.engine.config.whatami != WhatAmI::Client
+            self.engine.config.whatami != WhatAmI::Client
                 && self.engine.policy.listen_in_background()
         }
         #[cfg(not(feature = "listen-in-background"))]
@@ -11789,7 +11879,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_ms,
             #[cfg(feature = "group")]
             group_took,
-        } = self.dues(faces_due_us);
+        } = self.dues(
+            faces_due_us,
+            #[cfg(feature = "group")]
+            lent,
+        );
         // The clock is read when something is due, and that reading serves every bound after it:
         // a wait with nothing due reads it not at all.
         let mut clock_now: Option<u64> = None;
@@ -11818,7 +11912,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// steps the session sleeps for ([`CoopEngine::step_reported`]). `faces_due_us` as
     /// [`Self::idle_wait`] takes it.
     fn left_ms(&mut self, faces_due_us: u64) -> u32 {
-        let due = self.dues(faces_due_us).due_ms;
+        let due = self
+            .dues(
+                faces_due_us,
+                #[cfg(feature = "group")]
+                wz_runtime_coop::faces::NoRowsLent,
+            )
+            .due_ms;
         match due {
             Some(due_ms) => Self::wait_until(u32::MAX, due_ms, self.now_us()),
             None => u32::MAX,
@@ -11826,9 +11926,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// What is due other than input, the earliest of it in milliseconds of the session's clock,
-    /// and whether a group's socket may hold a datagram not yet read. `faces_due_us` as
+    /// and whether a group's socket may hold a datagram not yet read, a group whose row is `lent`
+    /// passed over: its mark is the thread's that holds it. `faces_due_us` as
     /// [`Self::idle_wait`] takes it.
-    fn dues(&mut self, faces_due_us: u64) -> Dues {
+    fn dues(&mut self, faces_due_us: u64, #[cfg(feature = "group")] lent: impl RowsLent) -> Dues {
         // What is due other than input, the earliest of it in milliseconds of the session's clock:
         // a get whose deadline comes first is swept when it is due, not up to a whole wait late
         // (read from the gets' due time with no walk; a get that ended may leave it early, and the
@@ -11839,7 +11940,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (its task took one, or the read's step of it read to its bound), so its own time is
         // not asked.
         #[cfg(feature = "group")]
-        let group_took = TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins());
+        let group_took = TransportState::<L, C, Abi>::group_took_input(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
         // Where every hold leaves the session's own due, its timers (a periodic job, a port
         // refused after the open) are read with it, once, and not again here.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -11913,12 +12019,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// task's receive; a clock the program moves, with no wake to carry its word, at a
     /// millisecond, as it bounds a wait over links (`wake_beside`).
     #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-    fn group_receive_ms(&mut self, faces_due_us: u64, most_ms: u32) -> Option<u32> {
+    fn group_receive_ms(
+        &mut self,
+        faces_due_us: u64,
+        most_ms: u32,
+        lent: impl RowsLent,
+    ) -> Option<u32> {
         if !self
             .engine
             .groups
             .joins()
-            .any(|group| group.awaits_receive())
+            .any(|group| !lent.holds(group.at()) && group.awaits_receive())
         {
             return None;
         }
@@ -11938,7 +12049,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             u32::MAX
         };
-        let Dues { due_ms, group_took } = self.dues(faces_due_us);
+        let Dues { due_ms, group_took } = self.dues(faces_due_us, lent);
         if group_took {
             return Some(0);
         }
@@ -12009,8 +12120,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wake_beside(most, moves, self.engine.wake.as_ref().map(SessionWake::on));
         #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let beside = None;
+        // A group's row a thread of the read team holds is waited on in that thread's set.
         #[cfg(feature = "group")]
-        let groups = TransportState::<L, C, Abi>::group_inputs(self.engine.groups.joins());
+        let groups = TransportState::<L, C, Abi>::group_inputs(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        );
         #[cfg(not(feature = "group"))]
         let groups = core::iter::empty();
         // The scouting group the session answers on, after its links and groups.
@@ -12065,8 +12182,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// what each face's read told its row (`CoopEngine::faces_hold_input`), which makes a read's
     /// wait none ([`Self::idle_wait`]).
     #[cfg(feature = "group")]
-    fn groups_hold_input(&self) -> bool {
-        TransportState::<L, C, Abi>::group_took_input(self.engine.groups.joins())
+    fn groups_hold_input(&self, lent: impl RowsLent) -> bool {
+        TransportState::<L, C, Abi>::group_took_input(
+            self.engine
+                .groups
+                .joins()
+                .filter(move |group| !lent.holds(group.at())),
+        )
     }
 
     /// Let go of every group the session joined (`group`): what the close does once each group's
@@ -12630,8 +12752,12 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     #[cfg(feature = "sample-verdict")]
     sample_judge: Option<SessionSampleJudge>,
     /// The engine's types, which a build that keeps none of the parts names nowhere else.
-    of: core::marker::PhantomData<fn() -> (L, C, Abi)>,
+    of: core::marker::PhantomData<EngineTypesOf<L, C, Abi>>,
 }
+
+/// The engine's types the parts are made for, named as a function's answer: the parts own none
+/// of them.
+type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
@@ -13243,6 +13369,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
         // (a port of the session's own) wakes the waits the reader waits on.
         let waits = links.waits();
+        // What the stack's waits keep for each handle the session's links may hold at once, kept
+        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+        // wait.
+        waits
+            .hold_links(crate::arena::handles_of(&config).ok_or(ArenaRefused::TooLarge)?)
+            .map_err(
+                |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
+                    ArenaRefused::NoMemory { bytes }
+                },
+            )?;
         // The session's one wake (`Core::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
@@ -14314,7 +14450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .into_iter()
             .map(|((file, line), count)| (file, line, count))
             .collect();
-        sites.sort_by(|a, b| b.2.cmp(&a.2));
+        sites.sort_by_key(|site| core::cmp::Reverse(site.2));
         sites
     }
 
@@ -16444,9 +16580,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// `put`'s legs where the faces share the session's lock or the dial role's face is the only
-    /// face (`Self::put_on_links`), each through `Self::put_leg`. A put that may not be dropped,
-    /// where the dial role's face is the only face, waits for its face's room as every such send
-    /// waits, with nothing held (`Self::on_dial_unheld`).
+    /// face (`Self::put_on_links`), each through `Self::put_leg`. Where the dial role's face is
+    /// the only face, a put waits for its face's room as every send that waits does, with nothing
+    /// held, within its own wait (`Self::on_dial_unheld`).
     #[cfg(not(wz_face_places))]
     fn put_legs<'p>(
         &self,
@@ -16454,38 +16590,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         asked: &Asked<'p>,
         droppable: bool,
     ) -> Result<usize, FanoutError> {
-        // One body of the leg for both holds of the dial role's face, its blocking put's and its
-        // droppable put's: a closure of each would carry `Self::put_leg` inlined whole.
-        let leg = |tx: LinkTxOf<'_, C, L>| self.put_leg(put, asked, tx);
+        // A put dropped at a face's place another send holds, before anything of the session is
+        // taken, is answered as one dropped behind the session. The one-lock form holds no place
+        // apart from the session's lock and asks this never.
+        let dropped = |told| {
+            self.dropped_leg(
+                put,
+                asked,
+                told,
+                // Named as every face: no place of a face was read for it.
+                #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+                self.rooms.dropped_on(usize::MAX),
+            )
+        };
+        // Where the dial role's face is the only face, every put waits for its room with nothing
+        // held, by passes of the face's place (`Self::on_dial_unheld`).
         #[cfg(wz_dial_alone)]
-        if !droppable {
-            return self.on_dial_unheld(&leg);
+        {
+            self.on_dial_unheld(
+                droppable,
+                |tx: LinkTxOf<'_, C, L>, first_pass| self.put_leg(put, asked, tx, first_pass),
+                dropped,
+            )
         }
-        self.on_faces(
-            droppable,
-            leg,
-            // A put dropped at a face's place another send holds, before anything of the session
-            // is taken, is answered as one dropped behind the session. The one-lock form holds no
-            // place apart from the session's lock and asks this never.
-            |told| {
-                self.dropped_leg(
-                    put,
-                    asked,
-                    told,
-                    // Named as every face: no place of a face was read for it.
-                    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-                    self.rooms.dropped_on(usize::MAX),
-                )
-            },
-        )
+        // Elsewhere the leg's own passes wait for it (`Self::fan_out_unheld`).
+        #[cfg(not(wz_dial_alone))]
+        {
+            self.on_faces(
+                droppable,
+                |tx: LinkTxOf<'_, C, L>| self.put_leg(put, asked, tx, true),
+                dropped,
+            )
+        }
     }
 
     /// `put`'s leg through `tx`, what the caller holds of the one link (`Self::put_on_links`):
     /// the session taken as the put's options say, the put answered by the first leg that holds
-    /// it (`Self::decide_put`), and sent from its plan, from its plain way or from its options;
-    /// one that may not be dropped by passes that wait for room with the session let go of
-    /// (`Self::fan_out_unheld`). A build that sends each face's leg apart decides a put once for
-    /// its faces instead (`Self::put_on_faces`).
+    /// it (`Self::decide_put`), and sent from its plan, from its plain way or from its options,
+    /// by passes that wait for room with the session let go of (`Self::fan_out_unheld`). A
+    /// droppable put is dropped behind a holder of the session on its `first_pass` alone. A build
+    /// that sends each face's leg apart decides a put once for its faces instead
+    /// (`Self::put_on_faces`).
     #[cfg(not(wz_face_places))]
     #[inline(always)]
     fn put_leg<'p>(
@@ -16493,6 +16638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         put: &PutOn<'p>,
         asked: &Asked<'p>,
         tx: LinkTxOf<'_, C, L>,
+        first_pass: bool,
     ) -> Result<usize, FanoutError> {
         if asked.stops() {
             return Ok(0);
@@ -16504,7 +16650,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let droppable = put.by.droppable() && self.drops_for_room();
         let leg = tx.leg_place();
-        let mut core = match self.live_to_publish(droppable, leg) {
+        // Dropped behind a holder of the session on its first pass alone: a pass after it is of a
+        // put that waits for its room, which takes the session as a blocking put does.
+        let core = match self.live_to_publish(droppable && first_pass, leg) {
             ToPublish::Live(core) => core,
             ToPublish::Closed => return Ok(0),
             ToPublish::DroppedOn {
@@ -16668,39 +16816,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return self.publish_alone(core, &publication, leg, alone, tx, plan);
             }
         }
-        // A blocking put whose faces are sent under the session's lock waits for their room with
-        // the session let go of (`Self::fan_out_unheld`), as zenoh-pico's blocking put waits for
-        // its transmit lock with nothing of the session held: its first pass sends this leg, and
-        // each after it the key named afresh.
+        // A put whose faces are sent under the session's lock waits for their room with the
+        // session let go of (`Self::fan_out_unheld`), as zenoh-pico's put waits for its socket
+        // with nothing of the session held, within its own wait, a droppable one's
+        // `wait_before_drop`: its first pass sends this leg, and each after it the key named
+        // afresh.
         #[cfg(not(wz_dial_alone))]
-        if !droppable {
-            return self.fan_out_unheld(core, &publication, leg, plan, tx);
+        {
+            self.fan_out_unheld(core, &publication, leg, plan, tx, droppable)
         }
-        // Marked as the holder for as long as it holds the session: a droppable publish that
-        // finds it held between this one's sends tries the session again, where one behind what
-        // is not a publish waits for it.
-        let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        // What was handed to the session before this publish leaves before it, and what was
-        // handed while this publish held the session leaves after it.
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        self.send_handed(&mut core.0);
-        let outcome = match &leg {
-            // A planned put is made only while the session joined no group, so it is its links'.
-            #[cfg(feature = "group")]
-            Some(leg) if leg.planned => self.send_on_links(&core.0, leg, Fan::every(droppable), tx),
-            Some(leg) => {
-                self.fan_out_leg(&mut core.0, &publication, leg, Fan::every(droppable), tx)
+        // Where the dial role's face is the only face, the put is sent under the session's lock
+        // within a pass its caller makes with the face's place held (`Self::on_dial_unheld`),
+        // which names how the link is asked for room.
+        #[cfg(wz_dial_alone)]
+        {
+            let mut core = core;
+            // Marked as the holder for as long as it holds the session: a droppable publish
+            // that finds it held between this one's sends tries the session again, where one
+            // behind what is not a publish waits for it.
+            let publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            let outcome = match &leg {
+                // A planned put is made only while the session joined no group, so it is its
+                // links'.
+                #[cfg(feature = "group")]
+                Some(leg) if leg.planned => {
+                    self.send_on_links(&core.0, leg, Fan::every(droppable), tx)
+                }
+                Some(leg) => {
+                    self.fan_out_leg(&mut core.0, &publication, leg, Fan::every(droppable), tx)
+                }
+                None => Err(FanoutError::ExceedsCapacity),
+            };
+            if let (Some((filtered, epoch)), Some(leg)) = (plan, &leg) {
+                Self::keep_plan(&core.0, filtered, epoch, leg.named, tx);
             }
-            None => Err(FanoutError::ExceedsCapacity),
-        };
-        if let (Some((filtered, epoch)), Some(leg)) = (plan, &leg) {
-            Self::keep_plan(&core.0, filtered, epoch, leg.named, tx);
+            drop(publishing);
+            drop(core);
+            outcome
         }
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        self.send_handed(&mut core.0);
-        drop(publishing);
-        drop(core);
-        outcome
     }
 
     /// The faces' part of `put` where each face's leg is sent apart (`Self::put_on_links`): one
@@ -16708,7 +16861,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// own text, so the leg outlives the take) and reads the faces it goes to, those that are up
     /// (`Self::mark_faces_up`), with the plan of a first bare put at a send epoch; the session is
     /// let go of, and each of those faces is sent the leg with its own send place held and nothing
-    /// of the session (`Self::send_leg_alone`), a droppable put's place tried, as zenoh-pico's put
+    /// of the session (`Self::legs_unheld`), a droppable put's place tried, as zenoh-pico's put
     /// writes each peer under that peer's transmit lock. A put the take finds held back is sent
     /// nowhere, and a session none of whose faces may be up takes nothing for them. The take's
     /// answer to the put, `None` for a put no take decided (no face or group it may reach, a closed
@@ -16908,10 +17061,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(epoch) = plan_at {
             Self::keep_plan(&core.0, put, epoch, leg.named, deciding);
         }
-        // A put that may not be dropped sends without waiting for room and waits for it with
-        // nothing held (`Self::legs_unheld`), and so does any put where none is dropped for room.
-        let blocking = !self.drops_for_room()
-            || !face_send::droppable(
+        // Whether the put is dropped once its wait for room is spent: a session that drops none for
+        // room sends every put as one that may not be dropped.
+        let drops = self.drops_for_room()
+            && face_send::droppable(
                 send.reliable,
                 meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
             );
@@ -16930,13 +17083,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let groups: Result<usize, FanoutError> = Ok(0);
-        // A group that failed answers the put, as the faces' failure would.
-        let mut leg_on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-            match tx.alone_wire() {
-                Some(alone) => self.send_leg_alone(&leg, alone, true, Ok(0)),
-                None => Ok(0),
-            }
-        };
         // A put that states the all-or-none form reaches every face it may use or none
         // (`Self::atomic_on_faces`), a retry it states asking the faces again; a session that
         // joins a group refused it before the take. One that reached none is handed to no
@@ -16965,18 +17111,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let sent = groups.and(self.retry_on_faces(&leg, droppable, take, *retry));
             return (Some(Answer::Through(keyexpr)), sent);
         }
-        // A put that may not be dropped waits for a face's room with none of the face's send place
-        // held (`Self::legs_unheld`).
-        if blocking {
-            let sent = groups.and(self.legs_unheld(&leg, take));
-            return (Some(Answer::Through(keyexpr)), sent);
-        }
-        let sent = groups.and(self.on_face_legs(droppable, take, None, &mut leg_on));
+        // Every put waits for a face's room with none of the face's send place held, within its
+        // own wait (`Self::legs_unheld`). A group that failed answers the put, as the faces'
+        // failure would.
+        let sent = groups.and(self.legs_unheld(&leg, take, drops));
         (Some(Answer::Through(keyexpr)), sent)
     }
 
-    /// The faces' legs of a put that may not be dropped, whose take is numbered `take`
-    /// (`Self::put_on_faces`), sent as every such send is (`Self::until_room`): each face the
+    /// The faces' legs of a put whose take is numbered `take` (`Self::put_on_faces`), dropped
+    /// once its wait is spent when `droppable`, sent as every send that waits for room with
+    /// nothing held is (`Self::until_room`), within the put's own wait (`SendWait`): each face the
     /// take found up is sent `leg` under a hold of its send place by a send that waits for
     /// nothing (`FaceSend::Probe`), a face whose link has no room for it now passed by, and once
     /// every place is let go of the leg is offered again to the faces that had no room and to no
@@ -16988,11 +17132,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::waits_for_no_room`), a callback's put on the session's reader among them, is
     /// refused the put by a face that had no room (`FanoutError::NoRoom`).
     #[cfg(wz_face_places)]
-    fn legs_unheld(&self, leg: &LinkLeg<'_>, take: u64) -> Result<usize, FanoutError> {
+    fn legs_unheld(
+        &self,
+        leg: &LinkLeg<'_>,
+        take: u64,
+        droppable: bool,
+    ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
+        let wait = SendWait::of(droppable);
         self.until_room(
             take,
+            &wait,
             |spent, again, no_room| {
                 let how = if spent {
                     FaceSend::Spent
@@ -17010,11 +17161,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     let mut sent = Ok(0);
                     if self.send_alone(leg, alone, how, sender, &mut sent) {
+                        wait.kept(alone.actions.kept_chain_sent(sender));
                         no_room.insert(at);
                     }
                     sent
                 };
-                let pass = self.on_face_legs(false, take, again.map(Again::faces), &mut on);
+                // A droppable put's first pass is dropped where another holder has a face's place
+                // or a wait stands ahead of it there, as its queue profile drops it
+                // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
+                // one's is, and takes the place as one does.
+                let first_droppable = droppable && again.is_none();
+                let pass =
+                    self.on_face_legs(first_droppable, take, again.map(Again::faces), &mut on);
                 if pass.is_err() {
                     outcome = pass;
                 }
@@ -17443,9 +17601,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         row.keep_plan(epoch, named);
     }
 
-    /// A put that may not be dropped where every face is sent under the session's lock, the faces
-    /// sharing it as their one send place or the one-lock form holding the dial role's face under
-    /// it, sent as every such send is (`Self::until_room`): each pass takes the session, sends
+    /// A put where every face is sent under the session's lock, the faces sharing it as their one
+    /// send place or the one-lock form holding the dial role's face under it, dropped once its
+    /// wait is spent when `droppable`, sent as every send that waits for room with nothing held
+    /// is (`Self::until_room`), within its own wait (`SendWait`): each pass takes the session, sends
     /// each face the put by a send that waits for no room (`FaceSend::Probe`), a face whose link
     /// has none passed by, and lets go of the session before the wait for that room, which a wait
     /// under the lock would hold the read of every face up for. The pass after the wait offers the
@@ -17458,7 +17617,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `Ok(0)`; a sender that waits for no room (`Self::waits_for_no_room`), a callback's put on
     /// the session's reader among them, is refused the put by a face that had no room
     /// (`FanoutError::NoRoom`).
-    // Out of line: only a put that may not be dropped is sent by passes.
+    // Out of line: every put of this form is sent by passes.
     #[cfg(not(any(wz_face_places, wz_dial_alone)))]
     #[inline(never)]
     fn fan_out_unheld<'s, 'p>(
@@ -17468,13 +17627,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         first: Option<LinkLeg<'p>>,
         plan: Option<(&PutOn<'_>, u64)>,
         tx: LinkTxOf<'_, C, L>,
+        droppable: bool,
     ) -> Result<usize, FanoutError> {
         let mut held = Some(core);
         let mut first = first;
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
+        let wait = SendWait::of(droppable);
         self.until_room(
             0,
+            &wait,
             |spent, again, no_room| {
                 let Some(mut core) = held.take().or_else(|| self.live()) else {
                     return outcome;
@@ -17497,11 +17659,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             } else {
                                 FaceSend::Probe
                             },
-                            droppable: false,
+                            // Dropped behind a wait ahead of it on its first pass alone, as a
+                            // droppable put's queue profile drops it (`BehindWaiters`).
+                            droppable: droppable && again.is_none(),
                             skip: None,
                             again,
                             no_room: Some(no_room),
                             sender,
+                            wait: Some(&wait),
                         };
                         self.fan_out_leg(&mut core.0, put, leg, fan, tx)
                     }
@@ -17701,11 +17866,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Send `leg` over `alone`, the one link a leg holds, with nothing of the session held, as
-    /// the caller's own send (`Self::publish_alone`, `Self::put_on_faces`): nothing when the link
-    /// was not `up`. The send asks its link for room as the hold of the face's place named it
-    /// (`Self::on_dial_unheld`); a put whose faces' legs are each sent apart and that may not be
-    /// dropped is sent by passes of its own (`Self::legs_unheld`). `outcome` is what the publish
-    /// came to before the leg, which a failed send replaces.
+    /// the caller's own send (`Self::publish_alone`): nothing when the link was not `up`. The
+    /// send asks its link for room as the hold of the face's place named it
+    /// (`Self::on_dial_unheld`); a put whose faces' legs are each sent apart is sent by passes of
+    /// its own (`Self::legs_unheld`). `outcome` is what the publish came to before the leg, which
+    /// a failed send replaces.
+    #[cfg(not(wz_face_places))]
     fn send_leg_alone(
         &self,
         leg: &LinkLeg<'_>,
@@ -17811,10 +17977,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if sent.outcome.is_err() {
                 outcome = sent.outcome;
             }
-            // Only a send that waits for no room finds none, and its pass waits for that face's.
+            // Only a send that waits for no room finds none, and its pass waits for that face's,
+            // within a wait a chain the face's link keeps for it extends.
             if sent.stop {
                 if let Some(no_room) = fan.no_room.as_deref_mut() {
                     no_room.insert(at);
+                }
+                if let Some(wait) = fan.wait {
+                    wait.kept(kept_chain_through(&wire, tx, fan.sender));
                 }
             }
         }

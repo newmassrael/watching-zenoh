@@ -683,6 +683,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "lookup-after-loss": {
+              "description": "What a client that states no endpoint and found its node by scouting does once it loses that node.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "listen-in-background": {
               "description": "Whether the open waits for a listen locator it does not require.",
               "enum": [

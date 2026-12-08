@@ -545,12 +545,6 @@ impl DatagramSocket for WindowsUdpSocket {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 
-        // Each socket keeps the cell its standing operation is posted from; a session that lent
-        // its tables keeps those of its links as it opens, so a link made after takes no heap.
-        fn reserve_links(links: usize) -> wz_runtime_coop::udp_link::LinkReserve {
-            super::posted::reserve(links)
-        }
-
         // The socket itself, whose receive completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
@@ -973,7 +967,7 @@ mod tests {
         /// by a wait over a set bounded at 64 sockets, which looks at the rest and answers all.
         #[test]
         fn a_wait_over_a_hundred_sockets_answers_the_one_a_datagram_came_to() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(101);
             let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
             let sockets: Vec<WindowsUdpSocket> = (0..101)
                 .map(|_| WindowsUdpSocket::bind(LOOPBACK).expect("a socket"))
@@ -997,7 +991,7 @@ mod tests {
         /// completes for (the read after it finds nothing), or a read that arms nothing.
         #[test]
         fn a_read_in_the_call_leaves_a_receive_standing_that_peeks() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let (a, b) = pair();
             let on = quiet_entry(&waits, &b);
             assert_eq!(waits.wait_ready(&mut [on], 50), 0, "CONTROL: quiet");
@@ -1020,8 +1014,8 @@ mod tests {
         /// holds it, or a long datagram read as a failed receive.
         #[test]
         fn a_posted_receive_completes_into_the_links_buffer_with_its_source() {
-            assert!(WindowsUdpSocket::COMPLETES_INTO_BUFFER);
-            let waits = super::super::WindowsWaits::default();
+            const { assert!(WindowsUdpSocket::COMPLETES_INTO_BUFFER) };
+            let waits = super::super::WindowsWaits::holding(8);
             let (a, b) = pair();
             let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
             waits.attach(on.on);
@@ -1054,7 +1048,7 @@ mod tests {
         /// standing to end it).
         #[test]
         fn a_posted_receive_that_took_a_datagram_keeps_its_socket_ready() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let (a, b) = pair();
             let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
             waits.attach(on.on);
@@ -1080,7 +1074,7 @@ mod tests {
         /// returns).
         #[test]
         fn a_socket_dropped_with_a_receive_standing_returns() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let socket = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
             let _on = quiet_entry(&waits, &socket);
             let (done, ended) = std::sync::mpsc::channel();
@@ -1102,7 +1096,7 @@ mod tests {
         /// batch (the drop waits out the other's 10 s).
         #[test]
         fn a_drop_while_another_thread_dequeues_returns_once_that_thread_took_its_receive() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let (kept, dropped) = pair();
             let kept_on = quiet_entry(&waits, &kept);
             let _dropped_on = quiet_entry(&waits, &dropped);
@@ -1136,7 +1130,7 @@ mod tests {
         /// bound past an entry the port cannot tell of, or one that answers the quiet socket too.
         #[test]
         fn a_handle_of_another_stack_is_the_bounded_look_and_answered_alone() {
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let (_a, b) = pair();
             let on = quiet_entry(&waits, &b);
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));

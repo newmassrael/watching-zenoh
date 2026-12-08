@@ -373,6 +373,14 @@ impl FirstHello {
         self.views(&mut [""]) != 0
     }
 
+    /// The node's zid in the sixteen-byte form, for which each link the open dials to it is
+    /// dialled (`CoopConfig::dial_for`), so a locator another node answers at opens nothing;
+    /// `None` where the Hello no longer reads.
+    pub(crate) fn node(&self) -> Option<[u8; 16]> {
+        let read = self.hello()?.read(&mut [])?;
+        wz_session_core::credential_identity::zid_from_wire(read.zid)
+    }
+
     /// The node's locators written into `out` as views of its Hello, in the order it carried
     /// them, as many as `out` holds; how many were written (`TableHello::read`).
     pub(crate) fn views<'a>(&'a self, out: &mut [&'a str]) -> usize {

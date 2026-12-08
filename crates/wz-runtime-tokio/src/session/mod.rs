@@ -6796,8 +6796,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
             let sink = wz_session_core::reply_sink::ConsolidatingSink::new(
                 opts.resolved_consolidation(),
                 self.deferred_reply_sink(on_reply, on_final, opts.deadline_told()),
-            )
-            .at_deadline(self.policy.held_replies_at_deadline());
+                self.policy.held_replies_at_deadline(),
+            );
             // `pubsub-ts-stack`: a reply of an instrumented query is completed as it reaches the
             // registry, ahead of what the consolidation does with it, so a `Latest` query records
             // the receive of a reply when it arrives and not when the final releases it.

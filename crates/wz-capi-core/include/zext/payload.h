@@ -104,6 +104,9 @@ typedef struct zext_moved_instance_keyer_t {
   zext_owned_instance_keyer_t _this;
 } zext_moved_instance_keyer_t;
 
+/* The options of a keyer, read by zext_instance_keyer_new under SIZED
+ * STRUCTS (zext.h): the storage of the last value of each instance. The
+ * program takes the defaults from zext_instance_keyer_options_default. */
 typedef struct zext_instance_keyer_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   uint8_t *storage;      /* the last values, value_capacity bytes per
@@ -113,6 +116,8 @@ typedef struct zext_instance_keyer_options_t {
   size_t value_capacity; /* 0 keeps no last values */
 } zext_instance_keyer_options_t;
 
+/* What a keyer read of one sample, written by the doors that key a payload:
+ * the instance it is, or why it is none, and the drops it reports. */
 typedef struct zext_instance_key_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -142,6 +147,8 @@ typedef struct zext_instance_keyer_counts_t {
   uint64_t not_listed;  /* ZEXT_INSTANCE_KEY_NOT_LISTED */
 } zext_instance_keyer_counts_t;
 
+/* Write the defaults of a keyer's options no further than struct_size: no
+ * storage, so no last values kept. */
 #if defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1
 ZEXT_API void ZEXT_CALL
 zext_instance_keyer_options_default(zext_instance_keyer_options_t *this_);

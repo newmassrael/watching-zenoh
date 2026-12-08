@@ -27,7 +27,7 @@
 
 use std::time::{Duration, Instant};
 
-use wz_runtime_tokio_test_support::unbound_unautoselected;
+use wz_host_test_support::unbound_unautoselected;
 use zenoh::{
     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr},
     sample::{Locality, Sample},

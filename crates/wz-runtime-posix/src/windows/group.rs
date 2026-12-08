@@ -234,7 +234,7 @@ mod tests {
             use wz_runtime_coop::group_transport::{GroupReceive, SplitGroup};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
 
-            let waits = super::super::WindowsWaits::default();
+            let waits = super::super::WindowsWaits::holding(8);
             let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
             let read = WindowsUdpSocket::bind(loopback).expect("a reading socket");
             read.make_nonblocking().expect("non-blocking, as a joined socket is made");

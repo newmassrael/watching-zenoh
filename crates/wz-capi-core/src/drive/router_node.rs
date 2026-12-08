@@ -754,11 +754,14 @@ pub(crate) fn open_router_blocking(
     let _ = auth;
     // The node's own face, told of the tokens of the others its liveliness subscribers ask for:
     // each subscriber is an interest the router answers (`LocalLiveliness::subscribe`).
-    let (liveliness, face_sink) =
-        LocalLiveliness::start(forwarder.downgrade()).map_err(|error| {
-            log_open_failure("the face of the router node", &error);
-            OpenError::DriveFailed
-        })?;
+    let (liveliness, face_sink) = LocalLiveliness::start(
+        forwarder.downgrade(),
+        session_policy.held_replies_at_deadline(),
+    )
+    .map_err(|error| {
+        log_open_failure("the face of the router node", &error);
+        OpenError::DriveFailed
+    })?;
     forwarder.attach_local_face(face_sink);
     let shutdown = Arc::new(Notify::new());
     let stop = Arc::new(AtomicBool::new(false));

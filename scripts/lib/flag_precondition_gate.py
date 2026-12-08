@@ -134,6 +134,10 @@ INDEXED_FLAG_RE = re.compile(
 # The one prefix this gate meets is listed; any other FAILS rather than being
 # guessed, and meeting a new one is the moment to add it here.
 FACADE_CRATES = {"wz::runtime_tokio": "wz-runtime-tokio"}
+# A crate's root handing on a module of another crate: `pub use wz_open_plan::zenoh_config;`,
+# or the same under another name (`pub use other::inner as zenoh_config;`). %s is the name the
+# path reaches it by.
+REEXPORT_RE = r"^\s*pub\s+use\s+([a-z_][a-z0-9_]*)::(?:(%s)|([a-z_][a-z0-9_]*)\s+as\s+%s)\s*;"
 
 
 class GateFailure(Exception):
@@ -416,15 +420,7 @@ def resolve_const(src: str, path: str) -> str:
                 f"flag-precondition: FAIL -- the table `{path}` starts with "
                 f"`{prefix}`, which this reader cannot map to a workspace crate."
             )
-        base = REPO_ROOT / "crates" / crate / "src" / Path(*module[2:])
-        candidates = [base.with_suffix(".rs"), base / "mod.rs"]
-        found = next((p for p in candidates if p.is_file()), None)
-        if found is None:
-            raise GateFailure(
-                f"flag-precondition: FAIL -- the table `{path}` names a module "
-                f"with no file at {candidates[0]} or {candidates[1]}."
-            )
-        text = found.read_text()
+        text = module_file(REPO_ROOT, crate, module[2:], path).read_text()
     else:
         # The WHOLE file, not `src`: the caller hands the expansion's half (cut
         # at the first test module), and a `const` is an item that may be
@@ -437,6 +433,47 @@ def resolve_const(src: str, path: str) -> str:
             f"found for the table `{path}`. The flags it emits would go uncounted."
         )
     return text[m.end() :]
+
+
+def module_file(root: Path, crate: str, module: list[str], path: str) -> Path:
+    """The file of `module` in the crate whose directory is `crates/<crate>` under `root`.
+
+    A module lifted into another crate stays reachable by its old path through a
+    re-export at the old crate's root, which the code compiles through and a path
+    read as a file name does not: the re-export is followed to the crate it names,
+    as the compiler does. A crate the re-export names that has no `src/lib.rs`
+    under `crates/`, and a chain of re-exports that comes back to a crate it left,
+    FAIL.
+    """
+    seen: list[str] = []
+    while True:
+        base = root / "crates" / crate / "src" / Path(*module)
+        candidates = [base.with_suffix(".rs"), base / "mod.rs"]
+        found = next((p for p in candidates if p.is_file()), None)
+        if found is not None:
+            return found
+        lib = root / "crates" / crate / "src" / "lib.rs"
+        head = re.escape(module[0]) if module else None
+        hop = re.search(REEXPORT_RE % (head, head), lib.read_text(), re.M) if head and lib.is_file() else None
+        if hop is None:
+            raise GateFailure(
+                f"flag-precondition: FAIL -- the table `{path}` names a module "
+                f"with no file at {candidates[0]} or {candidates[1]}, and "
+                f"{lib} re-exports no module of that name."
+            )
+        seen.append(crate)
+        crate = hop.group(1).replace("_", "-")
+        module = [hop.group(2) or hop.group(3), *module[1:]]
+        if crate in seen:
+            raise GateFailure(
+                f"flag-precondition: FAIL -- the table `{path}` is re-exported "
+                f"from `{hop.group(1)}`, a crate the chain of re-exports already left."
+            )
+        if not (root / "crates" / crate / "src" / "lib.rs").is_file():
+            raise GateFailure(
+                f"flag-precondition: FAIL -- the table `{path}` is re-exported "
+                f"from `{hop.group(1)}`, which has no {root / 'crates' / crate / 'src' / 'lib.rs'}."
+            )
 
 
 def resolve_table(src: str, call_at: int, binding: str) -> tuple[list[str], list[list[str]]]:

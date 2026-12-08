@@ -57,6 +57,10 @@
 //!     subscriber pattern `demo/**` covers the acceptor's
 //!     `demo/token` per zenoh-pico `**` semantics).
 //!
+//! The same round trip runs with both demos on the cooperative engine
+//! (`wz_liveliness_subscriber_round_trip_on_the_coop_engine`, Layer E4c), where the facts are
+//! the same and the lines carry no token id: the zenoh API gives a token none (see `COOP`).
+//!
 //! Why this test rather than a smaller in-process integration:
 //! the cross-process path proves the OUTBOUND
 //! `Session::declare_liveliness_subscriber` → wire-side `Interest`
@@ -67,18 +71,72 @@
 //! (which the R279 unit tests already cover at the builder level,
 //! but the end-to-end test cross-checks the full path).
 
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary, ChildGuard,
-    PortReservation,
+    graceful_terminate, read_captured, wait_for_substring, wz_ap_demo_binary,
+    wz_ap_demo_coop_engine_binary, ChildGuard, PortReservation, COOP_ENGINE,
+};
+
+/// The engine both demos of a run stand on, and the words its lines say the same facts in.
+struct Engine {
+    /// The demo binary the run spawns.
+    demo: fn() -> PathBuf,
+    /// What both demos are given beside their role.
+    args: &'static [&'static str],
+    /// What the initiator is given beside its subscription.
+    subscribe_args: &'static [&'static str],
+    /// The initiator's line once it reaches the acceptor.
+    dialled: &'static str,
+    /// The acceptor's line once its token is declared.
+    declared: &'static str,
+    /// What a sample's line carries after its key.
+    sample_tail: &'static str,
+}
+
+/// The tokio run: its lines carry the id the tokio session numbers a token with.
+const TOKIO: Engine = Engine {
+    demo: wz_ap_demo_binary,
+    args: &[],
+    subscribe_args: &[],
+    dialled: "connected to",
+    declared: "DECLARED TOKEN id=1",
+    sample_tail: " token_id=1",
+};
+
+/// The run on the zenoh API over the cooperative engine (`--coop-engine`). The API gives a token
+/// no id, so its lines state the token by its key and the sample by the subscriber's slot. The
+/// subscriber asks for the tokens already alive: upstream's subscriber without history is told only
+/// of tokens declared after it (`zenoh/src/api/session.rs` @ `InterestMode::CurrentFuture`), and the
+/// acceptor's token is declared before the initiator dials.
+const COOP: Engine = Engine {
+    demo: wz_ap_demo_coop_engine_binary,
+    args: &[COOP_ENGINE],
+    subscribe_args: &["--liveliness-subscribe-history"],
+    dialled: "OPENED SESSION",
+    declared: "DECLARED TOKEN keyexpr='demo/token'",
+    sample_tail: " slot=0",
 };
 
 #[test]
 #[ignore = "binary-dep e2e (wz-ap-demo bin); Layer E runs via --ignored"]
 fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
-    let demo = wz_ap_demo_binary();
+    round_trip(&TOKIO);
+}
+
+/// The same round trip with both demos on the cooperative engine: the token is declared, its
+/// PUT and, once the acceptor ends, its DELETE reach the subscriber under the subscriber's filter
+/// and the token's key.
+#[test]
+#[ignore = "binary-dep e2e (wz-ap-demo built with engine-coop); Layer E4c runs via --ignored"]
+fn wz_liveliness_subscriber_round_trip_on_the_coop_engine() {
+    round_trip(&COOP);
+}
+
+fn round_trip(engine: &Engine) {
+    let demo = (engine.demo)();
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");
@@ -98,6 +156,7 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
     let mut acceptor_child = ChildGuard::wrap(
         "wz-ap-demo acceptor (--listen --declare-token)",
         Command::new(&demo)
+            .args(engine.args)
             .arg("--listen")
             .arg(&addr)
             .arg("--declare-token")
@@ -138,10 +197,12 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
     let mut initiator_child = ChildGuard::wrap(
         "wz-ap-demo initiator (--connect --liveliness-subscribe)",
         Command::new(&demo)
+            .args(engine.args)
             .arg("--connect")
             .arg(&addr)
             .arg("--liveliness-subscribe")
             .arg(subscribe_pattern)
+            .args(engine.subscribe_args)
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())
             .stderr(Stdio::from(initiator_stderr_writer))
@@ -151,7 +212,7 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
 
     let dialed = wait_for_substring(
         &mut initiator_stderr_reader,
-        "connected to",
+        engine.dialled,
         Duration::from_secs(5),
     );
 
@@ -189,10 +250,11 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
 
     if let Err(c) = &dialed {
         panic!(
-            "wz-ap-demo --connect did not log 'connected to' within 5s — initiator \
+            "wz-ap-demo --connect did not log '{}' within 5s — initiator \
              TCP dial against {addr} failed.\n\
              --- captured initiator stderr ---\n{c}\n\
-             --- captured acceptor stderr ---\n{acceptor_captured}"
+             --- captured acceptor stderr ---\n{acceptor_captured}",
+            engine.dialled
         );
     }
 
@@ -207,9 +269,10 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
         ),
     };
 
-    // PUT line shape: filter + keyexpr + token_id all present.
+    // PUT line shape: filter + keyexpr + the engine's tail all present.
     let expected_put = format!(
-        "LIVELINESS SAMPLE PUT filter='{subscribe_pattern}' keyexpr='{token_keyexpr}' token_id=1"
+        "LIVELINESS SAMPLE PUT filter='{subscribe_pattern}' keyexpr='{token_keyexpr}'{}",
+        engine.sample_tail
     );
     assert!(
         put_text.contains(&expected_put),
@@ -221,10 +284,11 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
     // send_declare_token fires (the source of the matching PUT on
     // the initiator side).
     assert!(
-        acceptor_captured.contains("DECLARED TOKEN id=1"),
-        "acceptor stderr lacks 'DECLARED TOKEN id=1' — \
+        acceptor_captured.contains(engine.declared),
+        "acceptor stderr lacks '{}' — \
          Session::declare_token did not fire on the acceptor side.\n\
-         --- acceptor stderr ---\n{acceptor_captured}"
+         --- acceptor stderr ---\n{acceptor_captured}",
+        engine.declared
     );
 
     // DELETE line shape: same filter + keyexpr + token_id as the
@@ -248,7 +312,8 @@ fn wz_liveliness_subscriber_round_trip_against_wz_acceptor() {
         ),
     };
     let expected_delete = format!(
-        "LIVELINESS SAMPLE DELETE filter='{subscribe_pattern}' keyexpr='{token_keyexpr}' token_id=1"
+        "LIVELINESS SAMPLE DELETE filter='{subscribe_pattern}' keyexpr='{token_keyexpr}'{}",
+        engine.sample_tail
     );
     assert!(
         delete_text.contains(&expected_delete),

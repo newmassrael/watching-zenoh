@@ -3522,6 +3522,16 @@ pub fn links_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
     )
 }
 
+/// The handles a session `config` opens may hold at once in its links' waits
+/// (`LinkWaits::hold_links`): each link [`links_of`] counts, each endpoint it listens on, and the
+/// two sockets of each group it joins, the joined receiver and its sender. `None` past the address
+/// space.
+pub fn handles_of(config: &CoopConfig<impl EndpointList>) -> Option<usize> {
+    links_of(config)?
+        .checked_add(config.listen.count())?
+        .checked_add(config.groups.len().checked_mul(2)?)
+}
+
 /// [`links_of`] of a session by its numbers: whether it dials, the faces it admits besides, the
 /// endpoints it listens on and the handshakes it admits at once while it listens.
 const fn links_for(

@@ -20,6 +20,53 @@ const NAMED_SENDER: u64 = 1 << 63;
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// How long a send waits for its links' room with nothing held (`CoopEngine::until_room`), its
+/// message's own wait. A message that may not be dropped waits its `wait_before_close`, within
+/// the lease (`blocking_wait_us`). A droppable one waits its `wait_before_drop`, extended for
+/// each fragment that left of a chain a face's link keeps for it (`PushDeadline::drop_wait_us`),
+/// as upstream's queue extends a droppable message's deadline for each fragment it pushed
+/// (`io/zenoh-transport/src/common/pipeline.rs` @ `// adopt deadline for the next fragment`):
+/// upstream drops a droppable message only once that deadline passes, never at a link's first
+/// want of room. The wait is spent once over the faces it is made for, as a blocking send's is,
+/// so the face whose chain went furthest names the extension.
+pub(super) struct SendWait {
+    droppable: bool,
+    /// The most fragments that left of a chain a face's link keeps for the send.
+    sent: core::cell::Cell<usize>,
+}
+
+impl SendWait {
+    /// The wait of a message that may be dropped when `droppable`.
+    pub(super) const fn of(droppable: bool) -> Self {
+        Self {
+            droppable,
+            sent: core::cell::Cell::new(0),
+        }
+    }
+
+    /// Whether the message may be dropped.
+    pub(super) const fn droppable(&self) -> bool {
+        self.droppable
+    }
+
+    /// A face's link keeps a chain of the send's, of which `sent` fragments left
+    /// (`SessionLinkActions::kept_chain_sent`), `None` where it keeps none.
+    pub(super) fn kept(&self, sent: Option<usize>) {
+        if let Some(sent) = sent {
+            self.sent.set(self.sent.get().max(sent));
+        }
+    }
+
+    /// The whole wait, in microseconds, under the session's queue `conf` and lease `lease_ms`.
+    fn wait_us(&self, conf: &TxQueueConf, lease_ms: u64) -> u64 {
+        if self.droppable {
+            wz_session_core::tx_deadline::PushDeadline::drop_wait_us(conf, self.sent.get())
+        } else {
+            blocking_wait_us(conf.wait_before_close_us, lease_ms)
+        }
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
@@ -30,13 +77,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that did not waits with nothing of the session or of any face held, on the session's clock,
     /// as a wait under a face's place or the session's lock would hold up the read that steps
     /// the link, which takes them to answer its peer, and two peers so held would wait on each
-    /// other. The wait is the one a message that may not be dropped makes (`blocking_wait_us`),
-    /// counted from the first pass that found no room; once it is spent the last pass asks again
-    /// with the wait spent (`RoomAsk::Spent`), whose want of room is the message's expiry, which
-    /// the session's `tx-expiry-keeps-session` policy settles. What the last pass came to.
+    /// other. The wait is the message's own (`wait`), counted from the first pass that found no
+    /// room, and read again after each pass, as a chain kept for the send extends a droppable
+    /// one's; once it is spent the last pass asks again with the wait spent (`RoomAsk::Spent`),
+    /// whose want of room is a blocking message's expiry, which the session's
+    /// `tx-expiry-keeps-session` policy settles, and a droppable message's drop, its chain cut
+    /// there. What the last pass came to.
     ///
     /// A sender that waits for no room (`Self::waits_for_no_room`) has a pass that found no room
-    /// end the send as `to_reader` answers it, the session kept whatever its expiry policy.
+    /// end the send as `to_reader` answers it, the session kept whatever its expiry policy; a
+    /// droppable message is dropped there and counted, its caller answered as by any drop.
     ///
     /// Where other threads send, the send waits in the line of each face it waits on
     /// (`LinkRooms::waiting_on`) from its first wait until its wait is spent, and each wait is a
@@ -50,6 +100,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
+        wait: &SendWait,
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
@@ -58,7 +109,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
         #[cfg(not(wz_behind_waiters))]
         let mut again: Option<Again> = None;
-        let mut deadline_us: Option<u64> = None;
+        let mut first_us: Option<u64> = None;
         #[cfg(all(test, feature = "listen"))]
         let mut _counted = None;
         loop {
@@ -80,6 +131,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return out;
             }
             if self.waits_for_no_room() {
+                if wait.droppable() {
+                    self.count_unsent_drop();
+                    return out;
+                }
                 return to_reader(out);
             }
             #[cfg(all(test, feature = "listen"))]
@@ -98,12 +153,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return out;
             };
             let now_us = core.0.now_us();
-            let deadline = *deadline_us.get_or_insert_with(|| {
-                now_us.saturating_add(blocking_wait_us(
-                    core.0.engine.config.tx_queue.wait_before_close_us,
-                    core.0.engine.config.lease_ms,
-                ))
-            });
+            let config = &core.0.engine.config;
+            let deadline = first_us
+                .get_or_insert(now_us)
+                .saturating_add(wait.wait_us(&config.tx_queue, config.lease_ms));
             let owing = core
                 .0
                 .engine
@@ -164,6 +217,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.until_room(
             waited.as_of(),
+            &SendWait::of(false),
             |spent, again, no_room| {
                 if spent {
                     return;
@@ -273,7 +327,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a send of the calling thread waits for no room on the session's links, and gives up
-    /// what they have none for now: on the session's reader (`Self::reads_here`), as the room its
+    /// what they have no room for: on the session's reader (`Self::reads_here`), as the room its
     /// links lack is made by the reads of peers that may be waiting for this reader's own; and on
     /// any thread of a session its program drives over its own transport
     /// (`Self::program_drives`), whose links are given room only by the program's steps on its

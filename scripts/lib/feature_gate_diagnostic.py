@@ -584,8 +584,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # `routing-peer`, since the `routing_forward` module it gated was
             # retired with the `RouteTable` engine.
             "routing-routes",
+            # `storage-backend-filesystem` is a forward: the filesystem volume is
+            # `wz-storage-filesystem`'s, and this package gates only its tests on it.
+            "storage-backend-filesystem",
             "storage-history",
             "storage-mgr-complete-flag",
+            # `storage-mgr-dynamic-volume-loading` is a forward: the loaded volume is
+            # `wz-storage-volumes`' (`dynamic_volume`), which the volume a document
+            # declares resolves to, and this package gates nothing public on it.
+            "storage-mgr-dynamic-volume-loading",
             "storage-mgr-strip-prefix",
             "storage-mgr-wildcard-updates",
             "switchboard",
@@ -735,7 +742,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `lifecycle_query` re-export, the two session directories and the
                 # forwarders' `lifecycle_directory`): it was deferred only because
                 # its one public site was compound, and a probe can now name it.
-                "storage-mgr-dynamic-volume-loading",
                 "time-hlc",
                 # R3397 -- `timestamp-wall-clock` gates the SAME `pub mod timestamp_source`
                 # as `time-hlc` above, whose cfg is an `any(..)` over four features.

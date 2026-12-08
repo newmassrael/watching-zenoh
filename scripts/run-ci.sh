@@ -4151,6 +4151,11 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
+    # documents, the register and the examples: every public declaration commented, every name
+    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
+    _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -5646,21 +5651,34 @@ layer_c0i_impact_ref_gate() {
         return 1
     fi
 
+    # Each negative arm holds the refusal it exists for by its own sentence: the script also
+    # runs a build (`scripts/wz-verify.sh`), and a build that fails is a refusal too, so an
+    # arm that read only the exit status would pass on a broken build and show nothing of it.
+    local c0i_neg
+    c0i_neg="$(mktemp)"
+
     # NEGATIVE — Round 1811's actual mistake must still be caught.
-    if bash scripts/append-round.sh --check-only --impact "5.4-session" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: '5.4-session' was ACCEPTED — that is the exact id" \
-            "Round 1811 cited, and accepting it re-opens a class that has leaked" \
-            "six times (193, y327, y503 x2, y579, 1811)" >&2
+    if bash scripts/append-round.sh --check-only --impact "5.4-session" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "impact ref names no section: '5.4-session'" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: '5.4-session' was not refused as an id that names no" \
+            "section — that is the exact id Round 1811 cited, and accepting it re-opens" \
+            "a class that has leaked six times (193, y327, y503 x2, y579, 1811)" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
 
     # NEGATIVE — an absent --impact is its own refusal (workflow rule: empty
     # impact_refs signal incomplete planning), and it is a SEPARATE arm because
     # a matcher bug and an argument-parsing bug are different defects.
-    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: an append with NO --impact was accepted" >&2
+    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "FAIL no --impact given" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: an append with NO --impact was not refused for it" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
 
     # THE TWO PROSE PRECONDITIONS WERE CALLED (open-debt item 797). Both can
     # skip by design on a runner (`$HOME` is a shared CI home; no pinned
@@ -5707,10 +5725,12 @@ layer_c0i_impact_ref_gate() {
     if [[ "$c0i_home_state" -eq 0 ]]; then
         printf 'A Layer C0i fixture naming %s/somewhere.\n' "$HOME" >"$c0i_prose"
         if bash scripts/append-round.sh --check-only --impact "$real" \
-            --decision-file "$c0i_prose" >/dev/null 2>&1; then
+            --decision-file "$c0i_prose" >"$c0i_out" 2>&1 \
+            || ! grep -Fq "names this machine's home directory" "$c0i_out"; then
             echo "  Layer C0i FAIL: prose naming this machine's home directory was" \
-                "accepted, and a frozen entry naming it costs a push that can" \
-                "never pass (pre-push gate 0b)" >&2
+                "not refused for it, and a frozen entry naming it costs a push that" \
+                "can never pass (pre-push gate 0b)" >&2
+            wz_build_evidence "$c0i_out" 20 >&2
             rm -f "$c0i_prose" "$c0i_out"
             return 1
         fi
@@ -5762,10 +5782,16 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
-    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
+    c0i_neg="$(mktemp)"
+    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "no-such-round.toml is not a file" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a descriptor that is" \
+            "not a file for being none" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -14579,9 +14605,11 @@ layer_c1nh_no_heap_after_open() {
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
+    wz_test_args wz-capi-pico no_heap_after_open \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
-        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+        -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
         env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
@@ -19658,9 +19686,9 @@ layer_c1bnl_all_nondefault_test_legs() {
 # ─── Layer C1bg — storage-backend-filesystem: durable fs Volume/Storage ─
 #
 # R311y279: `storage-backend-filesystem` (OFF in the default set) is a durable,
-# filesystem-backed Volume/StorageBackend (the `filesystem_storage` module in
-# wz-runtime-tokio), forwarding ONLY the no_std storage seam (the wz-storage
-# crate since the server-layer split), NOT the runtime storage driver. C1bf's
+# filesystem-backed Volume/StorageBackend (the `wz-storage-filesystem` crate,
+# which names no engine; wz-runtime-tokio's feature of that name takes it for
+# the `fs` backend its storage manager builds), over ONLY the no_std storage seam. C1bf's
 # `--all-features` clippy already COMPILES the module; what no lane does is
 # EXECUTE the durability tests (the atom's whole claim). This lane runs them:
 #   1. cargo TEST the module's unit tests under the feature (put/get/delete, the
@@ -19701,9 +19729,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # and one retired with the name-based rooting it tested.
     # R2804: 35 -> 36, the volume's own status (`{"root", "version"}`).
     # PRINTED by `guarded_count_gate.py --range 69a8d5da..715e936a`.
+    # The crate's own tests, by module: the store at its root, and the two modules
+    # below it, which the root's run skips.
     _runci_guarded_test "C1bg filesystem_storage" 36 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_storage --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib --quiet -- --skip datainfo:: --skip keypath:: || return 1
     # R2801 — the two modules the store now stands on, which no named lane ran:
     # the `.zenoh_datainfo` sidecar (upstream's row, byte for byte, and the
     # lock that refuses a second store) and the key <-> path rules (R2573's six
@@ -19711,11 +19741,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # datainfo 9 -> 10, the ExprId, RequestId and schema bytes carried through (d34329edfc),
     # printed by hosted run 43914611055 and pc5.
     _runci_guarded_test "C1bg filesystem_datainfo" 10 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_datainfo --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib datainfo:: --quiet || return 1
     _runci_guarded_test "C1bg filesystem_keypath" 9 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_keypath --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib keypath:: --quiet || return 1
     # R311y280 — the live-driver composition + durability proof (+ its discriminator).
     _runci_guarded_test "C1bg manager_restart" 2 \
         cargo test -p wz-runtime-tokio \
@@ -19724,8 +19754,7 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features storage-backend-filesystem --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features \
-            --features storage-backend-filesystem --quiet -- -D warnings)
+        && cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings)
 }
 # ─── Layer C1bh — wz-ap-demo storage-host durable backing (--storage-host-dir) ─
 #
@@ -21312,13 +21341,17 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
+        # `coop_engine`, the token every leg that runs the demo on the cooperative engine carries in
+        # its fn name: it needs the demo built with `engine-coop`, which Layer E4c builds and this
+        # sweep's default build is not, so the leg's harness refuses the binary here.
         (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
+            --skip coop_engine) || return 1
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
@@ -26675,6 +26708,25 @@ layer_e4i_demo_inert_flags() {
         || return 1
 }
 
+# ─── Layer E4c — the demo's legs on the cooperative engine ─────────────
+#
+# The demo's single-session run and its sessions mode stand twice until the legs
+# that run them against a peer give the same verdict with `--coop-engine` as
+# without it (docs/design/tokio-engine-exit.md, T9, demo-legs-coop). This lane
+# builds the demo with `engine-coop`, which keeps the tokio run as the default and
+# adds the flag, and runs every leg whose fn name carries the `coop_engine` token:
+# each spawns its demos with `--coop-engine` through
+# `wz_ap_demo_coop_engine_binary`, which refuses a binary built without the
+# feature by its own banner. Layer E's sweep skips the token. Self-contained
+# wz<->wz, no external runner. The count is the number of such legs; a leg added
+# moves it with the leg.
+layer_e4c_demo_coop_engine() {
+    (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
+    _runci_guarded_test E4c 1 cargo test -p wz-integration-tests --test it \
+        -- --ignored --quiet --test-threads=1 coop_engine \
+        || return 1
+}
+
 # ─── Layer E5 — router data-plane FORWARDING e2e (R311qc) ───────────
 #
 # The data-plane counterpart to Layer E3's accept-and-hold: a `wz-ap-demo
@@ -29900,13 +29952,15 @@ layer_c1bv_dynamic_volume_loading() {
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
     _runci_guarded_test "C1bv host" + \
-        cargo test -p wz-runtime-tokio --no-default-features \
+        cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume:: || return 1
     # The WIRE half: the storage-add payload's volume selection, which is what
     # makes a loaded volume reachable from a foreign client at all.
     _runci_guarded_test "C1bv wire" + \
         cargo test -p wz-admin --features adminspace-config-hotreload \
         --lib --quiet adminspace::tests::config_hotreload:: || return 1
+    (cd crates && cargo clippy -p wz-storage-volumes \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \
@@ -31601,6 +31655,7 @@ run_layer E2 layer_e2_facade_subset_e2e || overall=1
 run_layer E3 layer_e3_router_multi_peer || overall=1
 run_layer E4 layer_e4_router_reject || overall=1
 run_layer E4i layer_e4i_demo_inert_flags || overall=1
+run_layer E4c layer_e4c_demo_coop_engine || overall=1
 run_layer E5 layer_e5_router_forward || overall=1
 run_layer E5u layer_e5u_router_unixpipe_forward || overall=1
 run_layer E6u layer_e6u_peer_unixpipe_forward || overall=1
