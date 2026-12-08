@@ -3943,6 +3943,85 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// An advanced subscriber holds samples back in a share of its session's table, reserved whole
+    /// at its declaration and given back at its undeclare, so the next one takes it again. Turned
+    /// red by a declaration that holds samples back elsewhere, an undeclare that keeps the share,
+    /// or a table planned without a share for a subscriber.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn an_advanced_subscriber_holds_a_share_of_its_sessions_table_until_its_undeclare() {
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_close, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move,
+        };
+        use std::sync::atomic::AtomicUsize;
+        use wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) };
+        let engine = engine_held(handle.expect("an open session has its handle")).clone();
+        // How many chunks of the session's table are free.
+        let free = |engine: &crate::session::EngineHold| {
+            let mut free = 0;
+            wz_capi_port::SessionApi::cache_chunks(&**engine)
+                .expect("the session keeps a table")
+                .with_cache_table(&mut |table| free = table.free_in(0));
+            free
+        };
+
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/held".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let before = free(&engine);
+        assert!(
+            HOLD_BACK_CHUNKS > 0 && before >= HOLD_BACK_CHUNKS,
+            "the table holds a share for a subscriber"
+        );
+        let drops = AtomicUsize::new(0);
+        for _ in 0..2 {
+            let mut callback = counted_sample_closure(&drops);
+            let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+            // SAFETY: every pointer is live; null options are pico's defaults.
+            let code = unsafe {
+                ze_declare_advanced_subscriber(
+                    loaned,
+                    &mut subscriber,
+                    ke,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                )
+            };
+            assert_eq!(code, Z_OK);
+            assert_eq!(
+                free(&engine),
+                before - HOLD_BACK_CHUNKS,
+                "the subscriber holds its share"
+            );
+            // SAFETY: the subscriber is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+            };
+            assert_eq!(code, Z_OK);
+            assert_eq!(free(&engine), before, "its undeclare gives the share back");
+        }
+        drop(engine);
+
+        // SAFETY: the session is live and owned here.
+        let code = unsafe { z_close(z_session_loan_mut(&mut session), core::ptr::null()) };
+        assert_eq!(code, Z_OK);
+        // SAFETY: the session is owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
     /// An advanced subscriber that recovers runs a periodic job beside the part its host keeps in
     /// the subscriber's place: an owned one gives the place back with its undeclare, and a
     /// background one by the time its session's close returns, the job ending with the session.
