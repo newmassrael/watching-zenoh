@@ -308,12 +308,14 @@ typedef struct zext_declaration_subscriber_t {
   z_owned_subscriber_t *entity;
 } zext_declaration_subscriber_t;
 
+/* A queryable's member: its closure, options and owned handle. */
 typedef struct zext_declaration_queryable_t {
   z_moved_closure_query_t *callback;
   const z_queryable_options_t *options;
   z_owned_queryable_t *entity;
 } zext_declaration_queryable_t;
 
+/* A publisher's member: its options and owned handle. */
 typedef struct zext_declaration_publisher_t {
   const z_publisher_options_t *options;
   z_owned_publisher_t *entity;
@@ -328,6 +330,7 @@ typedef struct zext_declaration_token_t {
 } zext_declaration_token_t;
 #endif
 
+/* The member of each kind; kind says which one is read. */
 typedef union zext_declaration_data_t {
   zext_declaration_subscriber_t subscriber;
   zext_declaration_queryable_t queryable;
@@ -337,6 +340,8 @@ typedef union zext_declaration_data_t {
 #endif
 } zext_declaration_data_t;
 
+/* One entity declared with the open: its kind, its key expression and its
+ * kind's member. */
 typedef struct zext_declaration_t {
   size_t struct_size;
 #if SIZE_MAX == 0xFFFFFFFFu
