@@ -2,7 +2,8 @@
   "nights": [
     {"workflow": "nightly.yml", "inputs": {}, "title": "Nightly", "event": null},
     {"workflow": "ci.yml", "inputs": {"night": "true"}, "title": "CI night", "event": "workflow_dispatch"},
-    {"workflow": "platform.yml", "inputs": {"host": "both", "only": ""}, "title": "Platform night", "event": "workflow_dispatch"}
+    {"workflow": "platform.yml", "inputs": {"host": "both", "only": ""}, "title": "Platform night", "event": "workflow_dispatch"},
+    {"workflow": "mutation.yml", "inputs": {}, "title": "Mutation", "event": null}
   ],
   "candidate": [
     {"workflow": "ci.yml", "inputs": {"night": "false"}, "title": "CI", "event": "workflow_dispatch"}

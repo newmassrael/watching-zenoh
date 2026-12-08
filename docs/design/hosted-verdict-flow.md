@@ -226,8 +226,8 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
   of the `@` form, a checkout of this repository with that `ref` in every job, and no save a
   candidate's run would make. `soft_job_gate.py` drops a candidate's run from `main`'s runs.
 
-Not a candidate's run: `mutation.yml` (Layer Cmut), which keeps its schedule and is no night of
-the table.
+`mutation.yml` (Layer Cmut) is a night of the table too, named "Mutation", dispatched as the
+others are and owed by a candidate as they are; its schedule (`41 4 * * *`) went with the move.
 
 ## 3. What this leaves
 

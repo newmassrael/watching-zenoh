@@ -19,7 +19,8 @@ event GitHub does not drop, and every hour as the net. A night is a run on `main
 `nights.json` names, beside this file, by the name it carries: a run of `nightly.yml` named
 "Nightly"; a run of `ci.yml` dispatched
 with `night` (named "CI night"); a run of `platform.yml` over both hosts and every target of
-their legs (named "Platform night"; a dispatch narrowed by `host` or `only` is not one). The
+their legs (named "Platform night"; a dispatch narrowed by `host` or `only` is not one); a run
+of `mutation.yml` named "Mutation" (Layer Cmut, every scope of its table). The
 table is data so that the gates that need a workflow to be a night read the same one:
 `platform_trigger_paths_gate` holds `platform.yml` to a whole night there. One is due (`due`) when no night of it is in flight, the newest night that
 ran (a run with a job: a pending run replaced by a newer one ran nothing) did not judge the commit

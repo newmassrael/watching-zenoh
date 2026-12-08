@@ -18,12 +18,24 @@
 name: Mutation
 
 on:
-  schedule:
-    - cron: "41 4 * * *"
+  # No schedule: GitHub delays scheduled events and drops some (docs/design/hosted-verdict-flow.md,
+  # 2.4). night-dispatch.yml starts the night once main has moved, one night of any workflow at a
+  # time (scripts/lib/nights.json).
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), and
+  # the run is named `Mutation @ <sha>` so that scripts/lib/night_dispatch.py --verdict finds a
+  # candidate's run by the commit and no reader of main's nights takes it for one (2.5 there).
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
 
+run-name: ${{ inputs.sha && format('Mutation @ {0}', inputs.sha) || 'Mutation' }}
+
+# One per commit given by `sha`, so a candidate's run and main's night never replace each other.
 concurrency:
-  group: mutation
+  group: mutation-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -43,6 +55,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
 
       - name: Read the scopes
         id: read
@@ -69,6 +83,7 @@ jobs:
         # through the same relative path.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
