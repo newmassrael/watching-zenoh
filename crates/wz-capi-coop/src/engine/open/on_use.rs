@@ -86,7 +86,7 @@ pub(in crate::engine) fn lend_session<
     // The queryables' plane and the declaration watches lie in the session's own state, each in a
     // field of it no other owner reaches; the plain tables take their rows at their first row.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
-    // which writes each once; the block is held after every owner written in it (`Core`), and
+    // which writes each once; the block is held after every owner written in it (`StateHolds`), and
     // neither moves nor goes back before them.
     #[cfg(any(
         feature = "queryable",
@@ -148,7 +148,7 @@ pub(in crate::engine) fn lend_session<
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
-    let core = unsafe { CoopEngine::core_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
+    let core = unsafe { CoopEngine::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     // The application's tables, counted where the session keeps them, from the rows the plan counts
     // for them, none taking a row before its first, their keys counted against the state's budget;
     // the session's one table set holds its tokens as rows, as above. Refused before anything is
@@ -158,7 +158,7 @@ pub(in crate::engine) fn lend_session<
     // for it, of all zero bytes, and reached by nothing else.
     unsafe {
         AppHold::count_at(
-            NonNull::new_unchecked(addr_of_mut!((*core).session.app)),
+            NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
             plan.tables(),
             resolve_limits(config),
@@ -183,7 +183,6 @@ pub(in crate::engine) fn lend_session<
     // lets go of each where it lies on a refusal of the open after this (`OpenHold`).
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
-        let session = addr_of_mut!((*core).session);
         addr_of_mut!((*core).engine.face_chains).write(reassembly);
         addr_of_mut!((*transport).endpoints).write(endpoints);
         // A lock that holds the table, made where it stays; dropped whole, with the table, by a
@@ -193,22 +192,22 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
             |table| table.write(handed),
         );
-        addr_of_mut!((*session).keys).write(keys);
+        addr_of_mut!((*core).keys).write(keys);
         // The table is written where the session keeps it, never in this frame.
         sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*session).faces)),
+            NonNull::new_unchecked(addr_of_mut!((*core).faces)),
             plan.peers().sets(),
             #[cfg(feature = "group")]
             plan.face_peer_rows(),
         );
-        addr_of_mut!((*session).departed).write(departed);
-        addr_of_mut!((*session).decl_watches).write(decl_watches);
-        addr_of_mut!((*session).delivery).write(delivery);
-        addr_of_mut!((*session).gets).write(GetsStore::default());
+        addr_of_mut!((*core).departed).write(departed);
+        addr_of_mut!((*core).decl_watches).write(decl_watches);
+        addr_of_mut!((*core).delivery).write(delivery);
+        addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
-        addr_of_mut!((*session).plane).write(plane);
+        addr_of_mut!((*core).plane).write(plane);
         addr_of_mut!((*engine_at).handle_place).write(handle_place);
-        addr_of_mut!((*core)._handle).write(handle_block);
+        addr_of_mut!((*core).holds._handle).write(handle_block);
         // The ABI's places are laid out in no row: each is an allocation of its own, taken as it
         // is claimed or lent. Counted where the table lies, which the image's zero bytes hold
         // naming no place (`EntityPlaces: ZeroEmpty`).
@@ -222,7 +221,7 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
             |held| held.write(cache),
         );
-        addr_of_mut!((*core)._state).write(state);
+        addr_of_mut!((*core).holds._state).write(state);
     }
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
@@ -259,7 +258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     fn chains(&self) -> &ChainSource {
         // SAFETY: as `Self::endpoints`.
-        unsafe { &(*self.core_at()).engine.face_chains }
+        unsafe { &(*self.state_at()).engine.face_chains }
     }
 
     /// A place for one `T` the session keeps for its life, nothing written in it yet: an

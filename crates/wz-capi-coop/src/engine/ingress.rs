@@ -86,7 +86,7 @@ impl IngressRules {
         Abi: EngineCallbacks,
     >(
         &self,
-        core: &mut Core<L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         face: HeldFace,
         context: &PeerContext<'_>,
         facts: &JudgedFacts<'_>,
@@ -106,7 +106,7 @@ impl IngressRules {
             .engine
             .transport
             .links
-            .face_mut(&mut core.session.faces, face.at())
+            .face_mut(&mut core.faces, face.at())
         else {
             return true;
         };
@@ -275,7 +275,7 @@ pub(super) fn admission<
     Abi: EngineCallbacks,
 >(
     rules: &IngressRules,
-    core: &mut Core<L, C, Abi>,
+    core: &mut EngineState<L, C, Abi>,
     face: HeldFace,
     facts: &JudgedFacts<'_>,
     peer: &dyn FacePeer,

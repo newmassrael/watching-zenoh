@@ -1187,7 +1187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::host_in_router`): read under one hold of the session's lock, hosted after it.
     fn host_session_entities(&self) {
         let rows: Vec<(DeclaredRow, EntityId, String, Locality, HostAs)> = match self.live() {
-            Some(held) => tables(&held.0.session.app)
+            Some(held) => tables(&held.0.app)
                 .entity_rows()
                 .filter_map(|(handle, row)| {
                     // Named by the table its declaration answered, as its undeclaration names it.
@@ -1215,11 +1215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ListenerKind::Tokens => {
                             let history = row.liveliness().is_some_and(|live| live.history());
                             let heard = row.liveliness().map_or_else(Default::default, |live| {
-                                heard_before(
-                                    &held.0.session.app,
-                                    &held.0.session.faces,
-                                    u64::from(live.id()),
-                                )
+                                heard_before(&held.0.app, &held.0.faces, u64::from(live.id()))
                             });
                             (
                                 HostAs::Liveliness { history, heard },
@@ -1505,7 +1501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Before the tables are read, so a write after the read is told again.
         role.router.tables_looked_at();
         let Some(keys) = self.live().map(|held| {
-            tables(&held.0.session.app)
+            tables(&held.0.app)
                 .kept_write_filter_rows()
                 .map(|(_, row)| (row.plane(), row.key().to_owned(), row.node()))
                 .collect::<Vec<_>>()
@@ -1534,7 +1530,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(held) = self.live() else {
             return;
         };
-        held.0.session.matching.wrote();
+        held.0.matching.wrote();
         let changed = self.read_matching(&held.0);
         drop(held);
         self.tell_matching(changed);
@@ -1608,7 +1604,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if let Some(mut held) = self.live() {
             held.0.hand().end_routed_leg(rid);
-            self.note_ended_gets(&held.0.session, ended);
+            self.note_ended_gets(&held.0, ended);
         }
         false
     }
@@ -1717,7 +1713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(held) = self.live() else {
                     return;
                 };
-                let Some(call) = tables(&held.0.session.app).begin_entity(row) else {
+                let Some(call) = tables(&held.0.app).begin_entity(row) else {
                     continue;
                 };
                 // The room is empty, and holds a call at least.
@@ -1749,7 +1745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0.session, ended);
+                self.note_ended_gets(&held.0, ended);
             }
             return false;
         };
@@ -1771,7 +1767,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .retain(|asked| asked.interest != interest);
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
-                self.note_ended_gets(&held.0.session, ended);
+                self.note_ended_gets(&held.0, ended);
             }
         }
         true
@@ -1812,7 +1808,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let Some(ended) = self.live_or_unreleased(|core| {
             core.hand().end_routed_snapshot(get);
-            self.ended_gets(&core.session)
+            self.ended_gets(core)
         }) else {
             return;
         };
@@ -1825,7 +1821,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn end_routed_leg(&self, rid: wz_session_core::wire_id::RequestId) {
         let Some(ended) = self.live_or_unreleased(|core| {
             core.hand().end_routed_leg(rid);
-            self.ended_gets(&core.session)
+            self.ended_gets(core)
         }) else {
             return;
         };
@@ -1849,7 +1845,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = self.live().and_then(|held| {
             let handle =
                 wz_session_core::session_tables::SubscriberHandle::from_bits(query.row.row)?;
-            match tables(&held.0.session.app).subscriber(handle)?.callback() {
+            match tables(&held.0.app).subscriber(handle)?.callback() {
                 wz_session_core::row_callback::Listener::Queries(row) => {
                     super::query::QueryableCall::begin(row)
                 }
@@ -1974,7 +1970,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(held) = self.live() else {
                 return;
             };
-            let tables = tables(&held.0.session.app);
+            let tables = tables(&held.0.app);
             // An aggregate's row hears for the subscribers on it: each whose key the sample's
             // reaches is handed it, as upstream's session hands a sample to its subscribers
             // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`). They are

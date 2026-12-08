@@ -334,7 +334,7 @@ impl<Rec: 'static, Abi: EngineCallbacks> OwnState<Rec, Abi> {
 /// [`Placed`] owns one whose memory an arena or a region holds: the value is dropped where it lies
 /// when this is, and its allocation given back after it, so one owner answers for both and no
 /// field is held for its drop alone. What the faces' rooms lie in where the tables take their
-/// memory on use (`Core::rooms`).
+/// memory on use (`EngineHalf::rooms`).
 #[cfg(wz_on_use)]
 pub(crate) struct OwnPlaced<T> {
     /// Dropped by this owner's drop, before the allocation it lies in is given back.

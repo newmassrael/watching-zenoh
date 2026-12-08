@@ -180,7 +180,7 @@ fn listening_peer(router: &Router, endpoint: String, persistence: OpenPersistenc
 /// peer whose listener opened leaves its connect locators to its background task; told to fail
 /// on them, it fails with partial connectivity, as pico's does. The CONTROL is the same peer that
 /// does not listen, whose open fails as unreachable whatever it is told. Turned red by a dial
-/// role that ends the session of a listening peer (`Core::rest_or_require`), by an open that
+/// role that ends the session of a listening peer (`LinkPlan::rest_or_require`), by an open that
 /// waits on a resting face (`UnicastLink::open_settled`), or by the refusal not mapped
 /// (`dial_refusal`).
 #[test]
@@ -239,7 +239,7 @@ fn a_listening_peer_whose_endpoints_all_refuse_opens_unless_told_to_fail() {
 /// An open told to fail on an endpoint it does not reach fails with partial connectivity when one
 /// dialled besides the dial role's refuses, where the open not told so goes on (the test above
 /// it). Turned red by an open that does not count the faces dialled besides that came up
-/// (`Core::besides_short`).
+/// (`AddedFaces::besides_short`).
 #[test]
 fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open() {
     let router = Router::start(CatchAll::None);
@@ -264,7 +264,7 @@ fn a_required_endpoint_dialled_beside_the_dial_role_that_refuses_fails_the_open(
 /// and returns with a face up to each once its node answers; with no retry it fails. Turned red
 /// by a face dialled besides that goes at its first refusal (`LinkRole::Added`), by a retry not
 /// handed down from the dial role (`UnicastLink::retry_left`), or by an open that does not wait
-/// for a face waiting to dial again (`Core::besides_pending`). Each open dials a router of its
+/// for a face waiting to dial again (`AddedFaces::besides_pending`). Each open dials a router of its
 /// own: a stand-in answers one session.
 #[test]
 fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
@@ -304,8 +304,8 @@ fn an_endpoint_dialled_beside_is_dialled_again_while_the_retry_lasts() {
 /// A port another socket holds is listened on again while the listen's retry lasts, and the open
 /// goes on once it is let go of; with no retry the open fails on it where the port is required,
 /// and goes on without it where it is not, dialling as a peer that does not listen. Turned red by
-/// a listen tried once whatever its retry (`Core::listen_retrying`), or a port not required that
-/// fails the open (`Core::open_ports`). Each open that dials dials a router of its own: a
+/// a listen tried once whatever its retry (`LinkPlan::listen_retrying`), or a port not required that
+/// fails the open (`LinkPlan::open_ports`). Each open that dials dials a router of its own: a
 /// stand-in answers one session.
 #[test]
 fn a_port_held_elsewhere_is_listened_on_again_while_the_retry_lasts() {

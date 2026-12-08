@@ -1395,14 +1395,14 @@ pub trait FaceLives: SessionParts {
 /// What an engine does for a look at one of its session's faces ([`SessionState::look`]): the
 /// I/O of each effect the face's life asks for (its dial, its handshake, the link it brought up
 /// or lost), each handed the session's state the look holds and the face's place. The state is
-/// lent to each call whole, the face's life among it, so an engine reaches the face's row as the
-/// look does; the link half of the engine (its links, its clock) is the implementer's own.
+/// lent to each call whole, the face's life and the engine's part ([`SessionParts::Engine`], its
+/// links and its clock) among it, so an engine reaches the face's row as the look does.
 pub trait FaceIo<P: SessionParts> {
     /// Whether the session holds faces taken beside the dial role's ([`LinkIo::TAKES_FACES`]).
     const TAKES_FACES: bool;
 
-    /// The time now, in microseconds.
-    fn now_us(&mut self) -> u64;
+    /// The time now, in microseconds, by the clock of `state`'s engine.
+    fn now_us(&mut self, state: &SessionState<P>) -> u64;
 
     /// Let go of the dial under way of the face at `at` to endpoint `row`, given up at its
     /// deadline ([`LinkIo::give_up_dial`]): the endpoint the dial under way named, which the look
@@ -1472,7 +1472,7 @@ impl<P: FaceLives, I: FaceIo<P>> LinkIo for StateLook<'_, P, I> {
     }
 
     fn now_us(&mut self) -> u64 {
-        self.io.now_us()
+        self.io.now_us(self.state)
     }
 
     fn give_up_dial(&mut self, row: usize) {
@@ -1523,8 +1523,8 @@ impl<P: FaceLives> SessionState<P> {
     /// to its life, and the effects carried out with the engine's I/O `io` ([`look`]): when the
     /// life is next to be looked at, `None` for no time of its own or a place no face holds.
     /// [`SessionEndedBy`] the refusal the face's place kept once the life ends the session. Under
-    /// the session's lock, which the state is held under; the engine's link half is `io`'s own,
-    /// so the look borrows the two apart.
+    /// the session's lock, which the state is held under, the engine's part among it, which `io`
+    /// reaches through the state each of its calls is lent.
     // Never inlined: each of an engine's looks (its open's first, its read's) runs this one body,
     // which carries every effect.
     #[inline(never)]
@@ -1733,7 +1733,7 @@ mod state_look_tests {
     impl FaceIo<Parts> for Io {
         const TAKES_FACES: bool = false;
 
-        fn now_us(&mut self) -> u64 {
+        fn now_us(&mut self, _state: &SessionState<Parts>) -> u64 {
             0
         }
 
