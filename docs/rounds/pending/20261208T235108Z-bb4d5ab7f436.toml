@@ -1,0 +1,37 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+Twelve red-repay branches land as one batch on main.
+Each branch repays a hosted or local red its own lane attributed.
+Router, capabilities, Layer C1bn, formal root and coop reds are paid.
+The C1nh legs, the integration batch witness and the catalog are paid.
+The pico upstream scenarios a host cannot carry are judged on rates.
+The facade-forward and prose-feature scripts retire into wz-verify.
+The release DLL size rows lock to the profile statement they read.
+A shared half opens its routing spans once per node, not per link.
+'''
+changes = '''
+routerred-b: a face is released when its held message is dropped.
+nhcaps: the no-heap map reads the three capabilities it left unread.
+c1bn-ledger: each check of Layer C1bn runs as a leg of its own.
+fm-abstract-root: one abstract API promise refines every API model.
+reds1209b: C1nh every-capability legs hold to the link's interfaces.
+coop-lib-reds: coop tests gate on their one reader's feature.
+batchw-1209: the integration test witnesses the batch zenohd answers.
+zcrash-catalog: a replay depth is judged by the catalog's own limit.
+zcrash-sprt: pico upstream scenarios are judged by sequential rates.
+c0red-retire: two gate scripts retire into wz-verify ports.
+ad1-1209: the size rows lock to the statement they read.
+z8-spans: routing spans of a shared half open once per node.
+'''
+verification = '''
+Each branch was checked by its lane on its own commit.
+Static gates on the merged batch tree: all exit 0.
+merge_keeps_parents_gate on origin/main..HEAD: exit 0.
+The pre-push hook of the queue integrator judges the batch.
+The lanes the batch moved run hosted on the landed commit.
+'''
+carry = '''
+Read the hosted CI run of the landed commit job by job.
+Count the failed and the skipped jobs against run 48176532883's base.
+The next batch holds z8-liveliness, itcoop12, tsets and c1cn-times.
+'''
