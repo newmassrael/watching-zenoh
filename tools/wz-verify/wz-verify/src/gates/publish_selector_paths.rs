@@ -28,8 +28,19 @@ use std::collections::BTreeSet;
 
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Docstring, Gate, Origin, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-session-core/src/published_selector_paths.txt"],
+    env: &[],
+    outside: &[
+        "the ledger as the ref the command line names holds it, through git",
+        "the location of the tree",
+    ],
+};
 
 const LEDGER_REL: &str = "crates/wz-session-core/src/published_selector_paths.txt";
 const MARK: &str = "PUBLISH\t";
@@ -285,6 +296,10 @@ impl Gate for PublishSelectorPaths {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

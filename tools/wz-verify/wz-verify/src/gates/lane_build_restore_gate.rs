@@ -32,8 +32,16 @@ use wz_corpus::py::{is_space, normpath, split_ws, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Docstring, Gate, Origin, Report};
+use crate::gate::{Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 static FUNCTION: LazyLock<Re> =
@@ -692,6 +700,10 @@ impl Gate for LaneBuildRestoreGate {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

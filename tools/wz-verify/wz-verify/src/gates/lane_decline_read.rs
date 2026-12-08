@@ -36,8 +36,16 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/run-ci.sh"],
+    env: &[],
+    outside: &[],
+};
 
 /// `run_layer`'s own lines: `[2026-09-02T08:18:17+0900] INFO  ...`.
 static FRAMING: LazyLock<Re> = LazyLock::new(|| {
@@ -507,6 +515,10 @@ impl Gate for LaneDeclineRead {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

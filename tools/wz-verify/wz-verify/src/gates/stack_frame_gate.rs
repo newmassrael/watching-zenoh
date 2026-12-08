@@ -36,8 +36,27 @@ use wz_corpus::py;
 use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "deploy/mcu-freertos-demo/src/main.rs",
+        "deploy/mcu-freertos-demo/src/two_session/main.rs",
+        "deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_batching.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_fixed.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_get.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_heap.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_fixed.conf",
+        "deploy/zephyr-mcu-speed/prj.conf",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 /// A frame may take at most this fraction of the declared stack.
 pub const BUDGET_NUM: i64 = 1;
@@ -888,6 +907,10 @@ impl Gate for StackFrame {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The static lane runs `--population`; `--check KEY` judges a built image.
