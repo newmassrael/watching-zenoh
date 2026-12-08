@@ -1,0 +1,350 @@
+[[entry]]
+id = "intro"
+source = "66a924e496713902"
+text = '''
+zext/publication.h 는 쓰기를 하는 방식과 쓰기가 밝히는 것을 선언합니다: 분할 송신, 쓰기와 발행자 선언의 옵션(QoS, 링크, 제한된 재시도, 목적지, 첨부, 보고), 선언된 발행자의 설정, locality 의 도달 범위, 인코딩의 구성 요소입니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "note:intro"
+source = "639750409b4dccb8"
+text = '''
+선언된 분할 프로필의 송신 쪽입니다. 프로그램 자신의 메시지 하나를 조각으로 잘라, 각 조각을 메시지의 키 위의 보통 샘플로 보내며, 그 페이로드는 프로필이 밝히는 헤더(청크의 위치, 전체 크기, 속한 전송 번호, 검사 값)와 청크입니다. 불안정 표면에 속하며, segment-sender 기능이 있는 빌드에만 있습니다. 조각은 그 프로필의 리더가 조각을 합칠 때 쓰는 것과 같은 필드 배치와 CRC 규칙으로 쓰입니다.
+
+필드를 쓰는 주체(WHO WRITES WHICH FIELD). "equals" 가 있는 필드는 그 값을 담습니다. transfer 필드는 송신자의 번호이고, total 필드와 offset 필드는 메시지의 길이와 각 청크의 시작 위치이며, crc 필드는 프로필의 "cover" 목록이 밝히는 CRC 입니다. 다른 모든 필드는 프로그램의 것이며, values_json 에 필드 이름을 키로 하는 JSON 객체로 한 번 밝힙니다({"origin": 4660}, 또는 문자열 "0x1234"). 필드를 빠뜨리거나, 프로필이나 메커니즘이 쓰는 필드를 밝히면 거부됩니다.
+
+전송 번호(THE TRANSFER NUMBER). 첫 메시지는 first_transfer 를 담고, 이후 메시지는 각각 다음 값을 담습니다. 어떤 조각도 보내기 전에 거부된 메시지는 번호를 쓰지 않습니다. 첫 조각을 보낸 메시지는 이후 조각이 나가지 않았어도 번호를 쓴 것입니다. 필드가 담을 수 있는 가장 큰 값 다음의 메시지는 거부되며, 송신자가 다시 시작하는 경우에는 first_transfer 로 돌아갑니다.
+
+소유권(OWNERSHIP). 송신자는 zext_segment_sender_new 부터 zext_segment_sender_drop 까지 프로그램이 소유하며, drop 은 null 상태를 남기고 두 번째 drop 은 아무 일도 하지 않습니다. 송신자를 쓰는 확장 함수는 빌림을 받습니다. 단, 다음 메시지가 담을 번호를 바꾸는 zext_segment_sender_set_next 는 변경 가능한 빌림(zext_segment_sender_loan_mut)을 받습니다. 거부 문자열이 쓰이면 프로그램이 z_string_drop 으로 drop 합니다.
+
+스레드(THREADS). 송신자 하나를 여러 스레드에서 부를 수 있습니다. 메시지의 조각은 한 잠금 아래에서 쓰이고 넘겨지므로, 한 송신자의 두 메시지는 섞이지 않습니다. split 콜백은 호출한 스레드에서 그 잠금 안에서 실행되므로 자기 송신자를 불러서는 안 됩니다.
+'''
+
+[[entry]]
+id = "zext_segment_rollover_t"
+source = "9d548e73edaa6d33"
+text = '''
+송신자가 가장 큰 전송 번호 다음에 하는 일입니다(위의 THE TRANSFER NUMBER).
+'''
+
+[[entry]]
+id = "ZEXT_SEGMENT_ROLLOVER_REFUSE"
+source = "939bb68a63d49005"
+text = '''
+다음 메시지를 거부합니다
+'''
+
+[[entry]]
+id = "ZEXT_SEGMENT_ROLLOVER_RESTART"
+source = "b71db867b6faa172"
+text = '''
+first_transfer 로 돌아갑니다
+'''
+
+[[entry]]
+id = "zext_segment_result_t"
+source = "ccd7979842831322"
+text = '''
+put 이나 split 하나가 어디까지 진행했는지입니다.
+'''
+
+[[entry]]
+id = "zext_segment_put_options_t"
+source = "6b2c0db2cebf26c6"
+text = '''
+put 의 옵션입니다. timestamp 는 호출 동안 빌리는(BORROWED) const z_timestamp_t * 이며 모든 조각이 담습니다. 없으면 NULL 입니다.
+'''
+
+[[entry]]
+id = "zext_segment_sender_new"
+source = "9e081556b6120aac"
+text = '''
+profile_json 이 밝히는 프로필의 송신자를 values_json 의 프로그램 필드로 만들며, 첫 메시지는 first_transfer 를 담습니다. 오류가 나면 언제나 this_ 는 null 상태입니다. refusal 은 NULL 이어도 되며, NULL 이 아니면 성공 시 null 상태를, ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이면 "profile" 이나 "values" 로 시작하고 위치를 밝히는 이유를 담습니다.
+
+Z_OK; this_, profile_json, values_json 이 NULL 이면 ZEXT_ERR_NULL; UTF-8 이 아닌 텍스트이거나 알 수 없는 rollover 이면 Z_EINVAL(-75); 프로필이나 values 텍스트가 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE(-89).
+'''
+
+[[entry]]
+id = "zext_segment_put_options_default"
+source = "696193eada15f34b"
+text = '''
+put 옵션의 기본값을 채웁니다: 타임스탬프 없음.
+'''
+
+[[entry]]
+id = "zext_segment_sender_put"
+source = "fca264139d699f8d"
+text = '''
+message 를 chunk_bytes 크기의 청크로 잘라 각 조각을 순서대로 publisher 에 put 합니다(options 는 NULL 이어도 됨). result 와 refusal 은 NULL 이어도 됩니다.
+
+모든 조각을 put 했으면 Z_OK; 어떤 조각도 보내기 전에 메시지가 거부되면(비어 있음, 프로필이 허용하는 것보다 긺, 청크 크기 0, 필드에 들어가지 않는 값, 번호를 모두 씀) Z_EINVAL(-75)이며 refusal 이 이유를 밝히고 번호는 쓰지 않음; put 하나가 실패하면 result->sent 개 조각 뒤에 실패한 put 의 코드(번호는 쓴 것임); 송신자가 NULL 이거나 drop 되었거나, publisher 가 NULL 이거나, 길이가 있는데 message 가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_segment_sender_split"
+source = "30f7d657ca87b236"
+text = '''
+zext_segment_sender_put 과 같되, 각 조각(헤더와 청크)을 put 하는 대신 context 와 함께 emit 에 넘깁니다. 예를 들어 질의의 응답으로 보내는 것처럼 조각을 다른 방식으로 보내는 프로그램을 위한 것입니다. emit 이 split 을 멈추었으면 emit 이 돌려준 값을 돌려줍니다; 라이브러리에 다음 조각을 합칠 공간이 없으면 result->sent 개 조각 뒤에 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY(번호는 쓴 것임); emit 이 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_segment_sender_get_next"
+source = "1ab258672d3cacfc"
+text = '''
+다음 메시지가 담을 번호입니다. 가장 큰 번호를 보냈고 송신자가 다시 시작하지 않거나, 인자가 NULL 이거나 송신자가 drop 되었으면 false 이며 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_segment_sender_set_next"
+source = "5ce8c85751d2ba3e"
+text = '''
+value 를 다음 메시지가 담을 번호로 정합니다. transfer 필드의 폭을 넘는 값은 첫 번호처럼 다음 메시지에서 거부됩니다. Z_OK; 송신자가 NULL 이거나 drop 되었으면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "section:a-locality-an-encoding"
+source = "25259c35a5e89732"
+title = '''locality, 인코딩'''
+text = '''
+세션과 상관없이 드롭인 API 의 값을 읽는 확장 함수입니다. 불안정 표면에 속하며, 각 확장 함수는 기본으로 꺼진 자기 기능이 있는 빌드에 있습니다.
+'''
+
+[[entry]]
+id = "section:a-locality-s-reach-locality-check"
+source = "e423fbb8b0c91cca"
+title = '''locality 의 도달 범위(locality-check)'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_locality_allows_local"
+source = "5a325b4e0dbf45aa"
+text = '''
+zenoh-pico 라이브러리가 내부에만 두는 locality 판정 두 개입니다: locality 가 세션 자신의 트래픽을 허용하는지, 그리고 다른 세션의 트래픽을 허용하는지입니다. zenoh-pico 가 정의하지 않은 값은 zenoh-pico 판정의 기본 분기처럼 둘 다 허용합니다.
+'''
+
+[[entry]]
+id = "section:an-encoding-s-parts-encoding-parts"
+source = "26b24dcd6c0188ba"
+title = '''인코딩의 구성 요소(encoding-parts)'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_encoding_parts_t"
+source = "64106865221f6866"
+text = '''
+인코딩을 id, id 의 텍스트, 스키마로 나누어 각각의 위치를 읽은 것으로, 힙이 없는 프로그램도 인코딩을 읽을 수 있게 합니다(z_encoding_to_string 은 문자열을 할당함). 아무것도 복사하지 않습니다. mime 은 라이브러리의 정적 표에 있고 NUL 로 끝나지 않으며, 표에 없는 id 이면 NULL 입니다. schema 는 인코딩 안에 있고 인코딩이 유효한 동안 유효하며, 없으면 NULL 입니다(빈 스키마는 없는 것으로 봄). SIZED STRUCTS 규칙에 따라 라이브러리가 쓰는 구조체이며, 기준 크기는 여기 선언된 구조체 전체입니다.
+'''
+
+[[entry]]
+id = "zext_encoding_get_parts"
+source = "e81c92505b34a2db"
+text = '''
+encoding 의 구성 요소를 out 에 씁니다. encoding 이 NULL 이면 기본값으로 쓰이는 zenoh/bytes(스키마 없음)로 읽습니다. Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 쓰지 않음.
+'''
+
+[[entry]]
+id = "section:what-a-write-states"
+source = "2701200de30445f2"
+title = '''쓰기가 밝히는 것'''
+text = '''
+쓰기와 발행자 선언의 확장 함수로, 각각 대응하는 업스트림 호출에 그 동작 자신의 옵션 구조체를 하나 더 받습니다(규칙 N1): 쓰기 자신의 QoS, put 을 보낼 링크, 공간이 없는 링크에 대한 제한된 재시도, 쓰기가 갈 단 하나의 노드, 첨부(delete 의 첨부 포함), 그리고 쓰기의 처리 결과입니다. 불안정 표면에 속합니다. 각 확장 함수는 멤버 중 하나가 필요로 하는 어떤 기능이든 있는 빌드에 있습니다: qos, destination, attachment, report 는 publication-options, retry 는 publish-retry, links 는 switch-doors. 빌드에 없는 기능의 멤버를 설정하면 ZEXT_ERR_UNSUPPORTED 이며, 예약 멤버를 설정해도 마찬가지입니다. 모든 옵션 구조체는 SIZED STRUCTS 규칙에 따라 라이브러리가 읽는 구조체이며, 기준 크기는 여기 선언된 구조체 전체이고, 모든 멤버의 0 은 값이 없음을 뜻하므로 NULL 이거나 0 으로 채운 구조체는 대응하는 업스트림 호출과 같습니다.
+'''
+
+[[entry]]
+id = "zext_send_outcome_t"
+source = "3c5b565c12ec4cbf"
+text = '''
+쓰기의 처리 결과입니다.
+'''
+
+[[entry]]
+id = "ZEXT_SEND_SENT"
+source = "e9223ff04aeb9bd5"
+text = '''
+도달할 수 있는 링크(그리고 세션 자신의 구독자)에 넘겼습니다.
+'''
+
+[[entry]]
+id = "ZEXT_SEND_HELD_BACK"
+source = "2b4f355605ad2e05"
+text = '''
+일치하는 것이 없어 발행자의 쓰기 필터가 보류했습니다. Z_OK.
+'''
+
+[[entry]]
+id = "ZEXT_SEND_NO_ROUTE"
+source = "6dec5b0d1e22658b"
+text = '''
+쓰기 시점에 수립된 링크가 도달하지 않은 노드로 향했습니다. 아무것도 보내지 않으며 Z_OK.
+'''
+
+[[entry]]
+id = "ZEXT_SEND_DROPPED"
+source = "caee2ca348ec3b8e"
+text = '''
+코드가 밝히는 대로 혼잡 때문에 버려졌습니다.
+'''
+
+[[entry]]
+id = "ZEXT_SEND_REFUSED"
+source = "435074a6e2faf348"
+text = '''
+코드가 밝히는 대로 거부되었으며, 아무것도 보내지 않았습니다.
+'''
+
+[[entry]]
+id = "ZEXT_QOS_CONGESTION_CONTROL"
+source = "55d68a25bba97be7"
+text = '''
+zext_qos_t::stated 의 비트로, 각 비트가 쓰기가 밝히는 멤버를 가리킵니다.
+'''
+
+[[entry]]
+id = "zext_send_report_t"
+source = "7552a653d662fc98"
+text = '''
+쓰기 하나의 처리 결과로, 확장 함수가 돌아오기 전에 씁니다. SIZED STRUCTS 규칙에 따라 라이브러리가 쓰는 구조체이며, 기준 크기는 여기 선언된 구조체 전체입니다. reserved 는 0 으로 씁니다.
+'''
+
+[[entry]]
+id = "zext_qos_t"
+source = "f8a1b0808a69bbd0"
+text = '''
+쓰기 하나가 밝히는 QoS 로, 그 쓰기에만 쓰기의 QoS 위에 적용됩니다(발행자는 자기 QoS 를 유지함). 모든 쓰기 옵션의 묶음이며 자체 struct_size 는 없습니다. 각 멤버는 zenoh-pico 열거형의 값을 한 바이트에 담으며, stated 가 가리킬 때만 읽습니다. 밝힌 값이 열거형에 없으면 Z_EINVAL, 밝힌 비트가 이 라이브러리에 없으면 ZEXT_ERR_UNSUPPORTED. 모두 0 이면 아무것도 밝히지 않습니다.
+'''
+
+[[entry]]
+id = "zext_retry_t"
+source = "ab99f5f30b24da24"
+text = '''
+어떤 링크에도 공간이 없는 쓰기의 제한된 재시도입니다(정책 publisher-admission-retry). 모든 쓰기 옵션의 묶음이며 자체 struct_size 는 없습니다. 프레임은 공간을 기다리지 않고 링크에 제공되며, 공간이 없던 링크가 있으면 쓰기는 delay_ms 동안 기다렸다가 공간이 없던 링크에만 다시 제공하기를 최대 attempts 번 더 합니다. 링크마다 따로 진행하므로, 받아들인 링크에는 다시 제공하지 않으며 그 링크가 공간이 없던 링크의 재시도를 끝내지도 않습니다. 마지막 시도에서도 공간이 없던 링크에는 프레임을 보내지 않으며, 쓰기는 혼잡으로 버릴 때처럼 Z_OK 를 돌려줍니다. 모두 0 이면 재시도 없음이며, 그렇지 않으면 0 이거나 범위를 넘는 멤버는 Z_EINVAL 입니다.
+
+링크의 큐보다 긴 조각 사슬로 나갈 put 은 기다리지 않는 송신으로는 시작할 수 없으므로, 재시도는 공간을 기다려야만 그 링크에 도달할 수 있습니다. 그래서 그 링크에서는 put 이 거부되어 아무것도 보내지 않고, 확장 함수는 ZEXT_ERR_UNSUPPORTED 를 돌려줍니다. 같은 시도에서 앞서 put 을 제공받은 링크는 받은 것을 유지합니다.
+'''
+
+[[entry]]
+id = "zext_put_options_t"
+source = "a498229d72b52fbe"
+text = '''
+put 이 업스트림 옵션 외에 밝히는 것입니다.
+'''
+
+[[entry]]
+id = "zext_delete_options_t"
+source = "e5075ed7e80b4a1f"
+text = '''
+delete 가 업스트림 옵션 외에 밝히는 것입니다.
+'''
+
+[[entry]]
+id = "zext_publisher_put_options_t"
+source = "204ae3b01d0878bd"
+text = '''
+발행자의 put 이 업스트림 옵션 외에 밝히는 것입니다.
+'''
+
+[[entry]]
+id = "zext_publisher_delete_options_t"
+source = "114a1af1354843e2"
+text = '''
+발행자의 delete 가 업스트림 옵션 외에 밝히는 것입니다.
+'''
+
+[[entry]]
+id = "zext_publisher_options_t"
+source = "1f9acfa2b39bbd57"
+text = '''
+발행자 선언이 업스트림 옵션 외에 밝히는 것입니다: 발행자가 존재하는 동안의 속성이며, 설정을 바꾸어도 이 속성은 바뀌지 않습니다.
+'''
+
+[[entry]]
+id = "note:zext_publisher_options_t"
+source = "ebe617fdf64527f3"
+text = '''
+쓰기. 각 확장 함수는 ext 가 NULL 이거나 아무것도 밝히지 않으면 대응하는 업스트림 호출과 같습니다. 그렇지 않으면: 밝힌 QoS 는 이 쓰기에만 쓰기의 QoS 위에 적용됩니다. links 는 put 을 그 링크들로 제한하며, 세션의 entity-link-restriction 정책이 허용합니다(정책이 꺼져 있으면 ZEXT_ERR_POLICY_OFF). 재시도는 세션의 publisher-admission-retry 정책이 허용하며(정책이 꺼져 있으면 ZEXT_ERR_POLICY_OFF. 발행자는 선언할 때의 세션 정책을 유지함), 재시도를 수행할 수 없는 엔진은 ZEXT_ERR_UNSUPPORTED 를 돌려줍니다. 첨부는 쓰기의 첨부입니다(put 에서는 옵션에도 첨부가 있으면 Z_EINVAL 이며, 둘 다 소비되고 아무것도 보내지 않음). 목적지는 쓰기를 그 노드에만, 그 노드에 도달하는 하나의 링크로 보내며, 멀티캐스트 그룹이나 세션의 구독자에게는 보내지 않고, 세션의 targeted-publication 정책이 허용합니다(정책이 꺼져 있으면 ZEXT_ERR_POLICY_OFF; id 가 모두 0 이면 Z_EINVAL; 발행자의 쓰기에서는 ZEXT_ERR_UNSUPPORTED. 발행자의 도달 범위는 선언할 때 정해지기 때문이며, 아래 zext_declare_publisher 를 쓰거나 자체 쓰기로 zext_put 을 쓰십시오). 페이로드, 첨부, 옵션의 이동한 값은 구조체를 읽은 모든 경로에서 업스트림 호출처럼 소비되며, 거부되면 아무것도 보내지 않습니다. 검사 순서: 구조체의 크기 규칙, 예약 멤버, 빌드에 없는 기능의 멤버와 짧은 report; 범위를 넘는 멤버; session 이나 publisher 가 NULL 이면 ZEXT_ERR_NULL; 이어서 각 정책. report 는 구조체를 읽은 모든 경로에서 마지막에 쓰이며, 짧은 report 는 Z_EINVAL 입니다. 필요 조건: publication-options, publish-retry, switch-doors 중 하나.
+'''
+
+[[entry]]
+id = "zext_put_options_default"
+source = "cedc15793f773a48"
+text = '''
+아무것도 밝히지 않습니다. struct_size 를 넘지 않게 쓰며 struct_size 는 그대로 둡니다.
+'''
+
+[[entry]]
+id = "zext_delete_options_default"
+source = "29281328c62912a5"
+text = '''
+필요 조건: publication-options, publish-retry 중 하나.
+'''
+
+[[entry]]
+id = "note:zext_delete_options_default"
+source = "f78da6597213b6a1"
+text = '''
+ext 가 NULL 이거나 아무것도 밝히지 않으면 z_declare_publisher 와 같습니다. links 는 발행자의 모든 put 과 delete 를 그 링크들로 제한하며, 발행자의 쓰기 필터가 그 링크들을 유지하고, 세션의 entity-link-restriction 정책이 허용합니다(정책이 꺼져 있으면 ZEXT_ERR_POLICY_OFF). 목적지는 발행자의 모든 put 과 delete 를 그 노드에만, 그 노드에 도달하는 하나의 링크로 보내며, 멀티캐스트 그룹이나 세션의 구독자에게는 보내지 않습니다. 발행자의 쓰기 필터와 매칭 리스너는 그 노드의 구독자만 헤아리고, allowed_destination 은 Z_LOCALITY_REMOTE 로 읽힙니다(옵션이 Z_LOCALITY_SESSION_LOCAL 로 선언하면 Z_EINVAL). 세션의 targeted-publication 정책이 허용합니다: 정책이 꺼져 있으면 ZEXT_ERR_POLICY_OFF; id 가 모두 0 이면 Z_EINVAL; 발행자를 주소로 지정하지 않는 엔진에서는 ZEXT_ERR_UNSUPPORTED. publisher 가 유효한 출력 매개변수이면 옵션의 이동한 인코딩은 모든 경로에서 소비되며, 거부된 선언은 publisher 를 null 로 둡니다. 필요 조건: publication-options, switch-doors 중 하나.
+'''
+
+[[entry]]
+id = "zext_publisher_options_default"
+source = "cedc15793f773a48"
+text = '''
+아무것도 밝히지 않습니다. struct_size 를 넘지 않게 쓰며 struct_size 는 그대로 둡니다.
+'''
+
+[[entry]]
+id = "section:a-live-publisher-s-settings"
+source = "5460cb7ef9bf3591"
+title = '''선언된 발행자의 설정'''
+text = '''
+발행자가 보낼 때 쓰는 QoS 로, 다시 읽고 다음 쓰기부터 바꿀 수 있으며, 발행자를 선언할 때의 인코딩을 구성 요소로 읽습니다. 불안정 표면에 속하며, 기본으로 꺼진 publisher-settings 기능이 있는 빌드에 있습니다.
+'''
+
+[[entry]]
+id = "ZEXT_QOS_DESTINATION"
+source = "12debb1ad62a704b"
+text = '''
+zext_publisher_settings_t::stated 에서 allowed_destination 을 가리키는 비트이며, 나머지는 위의 ZEXT_QOS_* 비트입니다.
+'''
+
+[[entry]]
+id = "zext_publisher_settings_t"
+source = "29f7ec4788068af3"
+text = '''
+발행자의 설정입니다. SIZED STRUCTS 규칙에 따라 라이브러리가 쓰고 읽는 구조체이며, 기준 크기는 여기 선언된 구조체 전체입니다. 멤버는 각각 zenoh-pico 열거형의 값을 한 바이트에 담으며, reserved 는 0 입니다.
+'''
+
+[[entry]]
+id = "zext_publisher_get_settings"
+source = "532a23445faf6ebb"
+text = '''
+모든 멤버를 쓰며, stated 는 모든 멤버를 가리킵니다. Z_OK; publisher 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL.
+'''
+
+[[entry]]
+id = "zext_publisher_set_settings"
+source = "af8d5edd5fc81a06"
+text = '''
+stated 가 가리키는 멤버를 발행자의 다음 쓰기부터 바꿉니다. 다른 스레드에서 진행 중인 쓰기는 바뀌기 전의 설정이나 바뀐 뒤의 설정 중 하나로 온전히 보내집니다. allowed_destination 은 발행자가 가진 값과 같을 때만 받아들이므로(그렇지 않으면 ZEXT_ERR_UNSUPPORTED. 발행자의 쓰기 필터와 매칭 리스너는 선언할 때의 도달 범위를 헤아리기 때문), 다시 읽은 설정은 전체를 그대로 받아들입니다. 거부되면 아무것도 바뀌지 않습니다: 인자가 NULL 이면 ZEXT_ERR_NULL; 짧은 구조체이거나 열거형에 없는 값이면 Z_EINVAL; 이 라이브러리에 없는 stated 비트, 예약 바이트, 구조체 너머의 바이트이면 ZEXT_ERR_UNSUPPORTED.
+'''
+
+[[entry]]
+id = "zext_publisher_get_encoding"
+source = "2167ccc14c1a614e"
+text = '''
+발행자를 선언할 때의 인코딩을 zext_encoding_get_parts 처럼 쓰며, 스키마는 발행자가 있는 동안 유효합니다. 인코딩 없이 선언된 발행자이면 ZEXT_ERR_NOT_FOUND 이며 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''
