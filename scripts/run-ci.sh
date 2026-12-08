@@ -2556,8 +2556,8 @@ layer_c0_test_discipline() {
     # helpers it takes from another test module, unless its row of
     # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
     # moved to the simulated world is stale.
-    _runci_leg deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --selftest
-    _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- python3 scripts/lib/deterministic_test_layer_gate.py --check
+    _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
+    _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
     # The emulator's clock (docs/deterministic-tests.md section 12): QEMU starts only through
     # scripts/qemu-arm.sh, which runs a guest with no host peer on a clock that counts its
     # instructions and keeps a guest with one from running ahead of the host's clock.

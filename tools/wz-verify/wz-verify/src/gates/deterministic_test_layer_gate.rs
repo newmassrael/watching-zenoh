@@ -5,11 +5,30 @@
 //! thread of its own, no host randomness and no process; a module that must is a row of the
 //! system layer's table, with its reason.
 //!
-//! The port of `scripts/lib/deterministic_test_layer_gate.py`, whose docstring states the rule,
-//! the population, how a module is placed in its target and what a reach is. Its output is that
-//! script's, byte for byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! deterministic_test_layer_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
+//! randomness and no process; a module that must is a row of the system layer's table, with its
+//! reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
+//! crate with a tracked manifest under `crates/`, read with comments and literal bodies blanked and
+//! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
+//! row for a module that reaches nothing or is gone, are findings.
+//!
+//! A product file of a crate in `INLINE_CRATES` holds test modules of its own: each outermost
+//! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
+//! build is a module of the population. Its text is the module with the attributes on it, its path
+//! the file's followed by the inline modules that hold it and its own name
+//! (`crates/wz-session-core/src/held_tick.rs::tests`); an inline module inside it is part of its
+//! text. It has no place, so it reaches what its text names: what it takes from its file's product
+//! items is not read, as a product item never is. A crate joins `INLINE_CRATES` with a row for
+//! each of its inline modules that reaches a source. A scoped thread is a thread of the test's
+//! own, so the thread source names `thread::scope` too.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files and the untracked ones git does not
 //!    ignore. The script lists `git ls-files -- crates`, tracked files alone, so an untracked
@@ -67,7 +86,14 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bRouter::start",
         ],
     ),
-    ("thread", &[r"\bthread::spawn\b", r"\bthread::Builder\b"]),
+    (
+        "thread",
+        &[
+            r"\bthread::spawn\b",
+            r"\bthread::Builder\b",
+            r"\bthread::scope\b",
+        ],
+    ),
     (
         "random",
         &[
@@ -94,6 +120,12 @@ static NEEDLES: LazyLock<Vec<Vec<(String, Re)>>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The crates whose product files' inline test modules are modules of the population: a crate is
+/// added with a row for each of its inline modules that reaches a source.
+const INLINE_CRATES: [&str; 1] = ["crates/wz-session-core"];
+/// What joins a product file's path to the inline modules that hold an inline test module.
+const INLINE_SEP: &str = "::";
+
 const IDENT: &str = "[A-Za-z_][A-Za-z0-9_]*";
 
 fn re(pattern: &str, flags: pyre::Flags) -> Re {
@@ -119,6 +151,11 @@ static MOD_DECL: LazyLock<Re> = LazyLock::new(|| {
 static MOD_DECL_HINT: LazyLock<Re> = LazyLock::new(|| re(r"\bmod\s+{IDENT}\s*;", pyre::NONE));
 static PATH_ATTR: LazyLock<Re> =
     LazyLock::new(|| re(r#"#\[\s*path\s*=\s*"([^"\\]*)"\s*\]"#, pyre::NONE));
+static CFG_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*cfg\s*\(([^\]]*)\)\s*\]", pyre::NONE));
+static NOT_TEST: LazyLock<Re> = LazyLock::new(|| re(r"\bnot\s*\(\s*test\s*\)", pyre::NONE));
+static TEST_WORD: LazyLock<Re> = LazyLock::new(|| re(r"\btest\b", pyre::NONE));
+/// A visibility that ends where an item's keyword starts.
+static VIS_TAIL: LazyLock<Re> = LazyLock::new(|| re(r"pub(?:\([^)]*\))?\s+$", pyre::NONE));
 static PACKAGE: LazyLock<Re> = LazyLock::new(|| re(r"^\s*\[package\]\s*$", pyre::M));
 /// A target root cargo finds by itself, as a path below its crate's directory.
 static TARGET_ROOT: LazyLock<Re> = LazyLock::new(|| {
@@ -510,6 +547,91 @@ impl<'c> Tree<'c> {
     }
 }
 
+/// The modules of the population by path, each as its text with comments and literal bodies
+/// blanked.
+pub type Population<'c> = BTreeMap<String, &'c str>;
+
+/// The population of the files at `paths`, read from the tree.
+pub fn population<'c>(tree: &Tree<'c>, paths: &[String]) -> Result<Population<'c>, String> {
+    paths
+        .iter()
+        .map(|path| Ok((path.clone(), tree.blanked(path)?)))
+        .collect()
+}
+
+/// Whether outer attributes hold a `cfg` that names `test` other than as `not(test)`.
+fn under_test_cfg(attrs: &str) -> bool {
+    CFG_ATTR
+        .findall(attrs)
+        .iter()
+        .any(|predicate| TEST_WORD.is_match(&NOT_TEST.sub_str(predicate, "")))
+}
+
+/// Each outermost inline module of a file that a `cfg` naming `test` compiles only into a
+/// test build, found in the file's text with comments and literal bodies blanked: the inline
+/// modules that hold it and its own name, outermost first, and its span with the attributes on
+/// it.
+fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
+    let inline: Vec<(usize, usize, &str)> = INLINE_MOD
+        .finditer(text)
+        .iter()
+        .map(|m| (m.start(), span_end(text, m.end() - 1), m.g(1)))
+        .collect();
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for &(start, end, name) in &inline {
+        if taken.iter().any(|&(a, b)| a < start && start < b) {
+            continue;
+        }
+        // The script looks for a visibility in the 40 characters before the keyword.
+        let window = text[..start]
+            .char_indices()
+            .rev()
+            .nth(39)
+            .map_or(0, |(i, _)| i);
+        let vis = VIS_TAIL.search_in(text, window, start);
+        let head = attrs_before(text, vis.map_or(start, |m| m.start()));
+        if !under_test_cfg(&text[head..start]) {
+            continue;
+        }
+        taken.push((start, end));
+        let mut chain: Vec<String> = inline
+            .iter()
+            .filter(|&&(a, b, _)| a < start && start < b)
+            .map(|&(_, _, n)| n.to_string())
+            .collect();
+        chain.push(name.to_string());
+        out.push((chain, head, end));
+    }
+    out
+}
+
+/// The inline test modules of the product files of the covered crates in `INLINE_CRATES`, by
+/// their path: the file's, then each inline module's name, joined by `INLINE_SEP`.
+fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>, String> {
+    let mut out = Population::new();
+    for path in &tree.paths {
+        let krate = owner(path, crates);
+        if !crates.contains(&krate)
+            || !INLINE_CRATES.contains(&krate.as_str())
+            || !path.ends_with(".rs")
+            || is_test_path(below(path, &krate))
+        {
+            continue;
+        }
+        let source = tree.source(path)?;
+        if !source.contains("test") || !INLINE_MOD.is_match(source) {
+            continue;
+        }
+        let text = tree.blanked(path)?;
+        for (chain, head, end) in inline_test_modules(text) {
+            let module = format!("{path}{INLINE_SEP}{}", chain.join(INLINE_SEP));
+            out.insert(module, &text[head..end]);
+        }
+    }
+    Ok(out)
+}
+
 /// A place: the root of the target that reaches a file, and its module there.
 pub type Placement = (String, ModPath);
 
@@ -890,19 +1012,14 @@ fn known_crates<'a>(
 /// of the targets may read, `crates` the covered ones and `roots` the target paths the
 /// manifests name.
 pub fn reach_of(
-    files: &[String],
+    files: &Population,
     tree: &Tree,
     crates: Option<&[String]>,
     roots: &[String],
 ) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
-    let known = known_crates(files, crates);
-    let mut sorted: Vec<&String> = files.iter().collect();
-    sorted.sort();
-    sorted.dedup();
-    let pops: Vec<Module> = sorted
-        .iter()
-        .map(|path| tree.blanked(path).map(Module::new))
-        .collect::<Result<_, _>>()?;
+    let known = known_crates(files.keys(), crates);
+    let sorted: Vec<&String> = files.keys().collect();
+    let pops: Vec<Module> = files.values().copied().map(Module::new).collect();
     let walked = placements(tree, &known, roots)?;
 
     // A place the walk found comes before one read from a path, so a file placed by its path
@@ -1107,7 +1224,7 @@ pub struct Counts {
 /// Every finding of a population against the table's text, and the counts of what is placed;
 /// [`LostSubject`] for a population or a table that reads as empty.
 pub fn judge(
-    files: &[String],
+    files: &Population,
     table_text: &str,
     tree: &Tree,
     crates: Option<&[String]>,
@@ -1122,7 +1239,7 @@ pub fn judge(
             rows.len()
         ))));
     }
-    let known = known_crates(files, crates);
+    let known = known_crates(files.keys(), crates);
     let reach = reach_of(files, tree, Some(&known), roots)?;
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for (path, ..) in &rows {
@@ -1237,7 +1354,7 @@ pub fn census_rows(
 /// What the script's `tracked` reads: the population, the paths the walk may read, the covered
 /// crates and the target paths their manifests name.
 struct Tracked<'c> {
-    files: Vec<String>,
+    files: Population<'c>,
     tree: Tree<'c>,
     crates: Vec<String>,
     roots: Vec<String>,
@@ -1264,7 +1381,9 @@ fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
         .filter(|p| p.ends_with(".rs"))
         .map(|p| p.to_string())
         .collect();
-    let files: Vec<String> = rust
+    let tree = Tree::new(corpus, rust);
+    let tests: Vec<String> = tree
+        .paths
         .iter()
         .filter(|path| {
             let krate = owner(path, &crates);
@@ -1272,6 +1391,8 @@ fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
         })
         .cloned()
         .collect();
+    let mut files = population(&tree, &tests)?;
+    files.extend(inline_files(&tree, &crates)?);
     let roots: BTreeSet<String> = manifests
         .iter()
         .filter(|(manifest, _)| covered.contains(py::dirname(manifest).as_str()))
@@ -1284,7 +1405,7 @@ fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
         .collect();
     Ok(Tracked {
         files,
-        tree: Tree::new(corpus, rust),
+        tree,
         crates,
         roots: roots.into_iter().collect(),
     })
@@ -1596,8 +1717,9 @@ fn sources_of(reach: &BTreeMap<String, Vec<&'static str>>, path: &str) -> Py {
 
 /// What a module of the fixture crate reaches, by its path below the crate.
 fn reach_cases() -> Vec<Case> {
-    let (corpus, files) = fixture_population();
-    let tree = Tree::new(&corpus, files.clone());
+    let (corpus, paths) = fixture_population();
+    let tree = Tree::new(&corpus, paths.clone());
+    let files = population(&tree, &paths).unwrap_or_default();
     let reach = reach_of(&files, &tree, None, &[]).unwrap_or_default();
     let at = |rel: &str| sources_of(&reach, &format!("{FIXTURE_CRATE}{rel}"));
     vec![
@@ -1702,8 +1824,9 @@ fn fixture_table(change: &[(&str, Option<&str>)], head: &str) -> String {
 
 /// The judgement of the fixture crate against tables.
 fn judge_cases() -> Vec<Case> {
-    let (corpus, files) = fixture_population();
-    let tree = Tree::new(&corpus, files.clone());
+    let (corpus, paths) = fixture_population();
+    let tree = Tree::new(&corpus, paths.clone());
+    let files = population(&tree, &paths).unwrap_or_default();
     let header = HEADER.join("\t");
     let findings = |text: &str| -> Vec<String> {
         match judge(&files, text, &tree, None, &[]) {
@@ -1811,7 +1934,13 @@ fn judge_cases() -> Vec<Case> {
     let empty = Corpus::in_memory(Vec::<(String, String)>::new());
     let none = Tree::new(&empty, Vec::new());
     if matches!(
-        judge(&[], &fixture_table(&[], &header), &none, None, &[]),
+        judge(
+            &Population::new(),
+            &fixture_table(&[], &header),
+            &none,
+            None,
+            &[]
+        ),
         Ok(Err(_))
     ) {
         lost.push("an empty population");
@@ -2024,7 +2153,8 @@ fn placement_cases() -> Vec<Case> {
 fn far() -> BTreeMap<String, Vec<&'static str>> {
     let corpus = Corpus::in_memory(LAYOUTS.iter().copied());
     let tree = Tree::whole(&corpus);
-    reach_of(&layout_population(), &tree, Some(&layout_crates()), &[]).unwrap_or_default()
+    let files = population(&tree, &layout_population()).unwrap_or_default();
+    reach_of(&files, &tree, Some(&layout_crates()), &[]).unwrap_or_default()
 }
 
 /// What a module reaches through the module tree of its target.
@@ -2188,7 +2318,173 @@ fn cases() -> Vec<Case> {
     all.extend(layout_reach_cases());
     all.extend(census_cases());
     all.extend(manifest_cases());
+    all.extend(inline_cases());
     all
+}
+
+/// A product file of an inline crate: inline modules a test `cfg` makes test modules, one under
+/// `not(test)`, one with no `cfg`, one in a comment and one nested in a module that is not.
+const INLINE_PRODUCT: &str = r#"use std::time::Instant;
+
+pub fn stamp() -> u64 {
+    let _ = Instant::now();
+    0
+}
+
+mod imp {
+    fn f() {
+        std::thread::spawn(|| {});
+    }
+}
+
+// #[cfg(test)] mod quoted { fn q() { std::thread::spawn(|| {}); } }
+
+#[cfg(test)]
+mod tests {
+    use super::stamp;
+
+    #[test]
+    fn t() {
+        let _ = stamp();
+        let s = "mod fake {";
+        std::thread::scope(|_| {});
+    }
+
+    mod nested {
+        fn n() {
+            let _ = std::process::Command::new;
+        }
+    }
+}
+
+#[cfg(not(test))]
+mod live {
+    fn l() {
+        std::thread::sleep(D);
+    }
+}
+
+#[cfg(all(test, feature = "x"))]
+pub(crate) mod gated_tests {
+    fn g() {
+        let _ = std::net::UdpSocket::bind;
+    }
+}
+
+mod outer {
+    #[cfg(test)]
+    mod tests {
+        fn o() {}
+    }
+}
+"#;
+
+/// The inline test modules of product files, what they reach and how the table judges them.
+fn inline_cases() -> Vec<Case> {
+    let held = "crates/wz-session-core/src/held.rs";
+    let corpus = Corpus::in_memory([
+        (held, INLINE_PRODUCT),
+        (
+            "crates/wz-session-core/src/held_tests.rs",
+            "#[cfg(test)]\nmod t {\n}\n",
+        ),
+        ("crates/wz-other/src/held.rs", INLINE_PRODUCT),
+    ]);
+    let tree = Tree::whole(&corpus);
+    let crates = [
+        "crates/wz-other".to_string(),
+        "crates/wz-session-core".to_string(),
+    ];
+    let inline = inline_files(&tree, &crates).unwrap_or_default();
+    let module = |chain: &str| format!("{held}{INLINE_SEP}{chain}");
+    let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
+    let reach = reach_of(&inline, &tree, Some(&crates[1..]), &[]).unwrap_or_default();
+    let header = HEADER.join("\t");
+    let table = format!(
+        "{header}\n{}\tsystem\tthread,process\tits threads are its subject\n{}\tpending\tsocket\t\
+         binds a socket\n",
+        module("tests"),
+        module("gated_tests")
+    );
+    let findings = |text: &str| -> Vec<String> {
+        match judge(&inline, text, &tree, None, &[]) {
+            Ok(Ok((found, _))) => found,
+            Ok(Err(LostSubject(message))) | Err(message) => vec![message],
+        }
+    };
+    let chains: Vec<Py> = tree
+        .blanked(held)
+        .map(inline_test_modules)
+        .unwrap_or_default()
+        .iter()
+        .map(|(chain, _, _)| Py::module(chain))
+        .collect();
+    let lost_row = format!("{}` reaches socket and has no row", module("gated_tests"));
+    vec![
+        (
+            "each outermost inline test module of a product file of an inline crate is a module",
+            Py::strs(&inline.keys().collect::<Vec<_>>()),
+            Py::strs(&[
+                module("gated_tests"),
+                module("outer::tests"),
+                module("tests"),
+            ]),
+        ),
+        (
+            "an inline test module's text starts at its attributes and blanks its literals",
+            Py::Tuple(vec![
+                Py::Bool(tests_text.starts_with("#[cfg(test)]\nmod tests {")),
+                Py::Bool(!tests_text.contains("mod fake")),
+            ]),
+            Py::Tuple(vec![Py::Bool(true), Py::Bool(true)]),
+        ),
+        (
+            "an inline test module reaches what it and the modules inside it name, and no product \
+             item's needle",
+            sources_of(&reach, &module("tests")),
+            Py::strs(&["thread", "process"]),
+        ),
+        (
+            "a test cfg among others, before a visibility, makes an inline test module",
+            sources_of(&reach, &module("gated_tests")),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "CONTROL: an inline test module that names no needle reaches nothing",
+            sources_of(&reach, &module("outer::tests")),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "CONTROL: not(test), no cfg or a comment makes no inline test module",
+            Py::List(chains),
+            Py::List(vec![
+                Py::module(&["tests".to_string()]),
+                Py::module(&["gated_tests".to_string()]),
+                Py::module(&["outer".to_string(), "tests".to_string()]),
+            ]),
+        ),
+        (
+            "an inline test module is judged against its row",
+            Py::strs(&findings(&table)),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "an inline test module that reaches a source with no row is a finding",
+            Py::Bool(
+                findings(&table.replace("gated_tests\t", "gone\t"))
+                    .iter()
+                    .any(|f| f.contains(&lost_row)),
+            ),
+            Py::Bool(true),
+        ),
+        (
+            "a scoped thread is a thread of the test's own",
+            Py::strs(&source_names(direct(
+                "std::thread::scope(|s| { s.spawn(|| {}); });",
+            ))),
+            Py::strs(&["thread"]),
+        ),
+    ]
 }
 
 fn selftest() -> Report {
@@ -2243,6 +2539,10 @@ impl Gate for DeterministicTestLayer {
         "scripts/lib/deterministic_test_layer_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -2281,6 +2581,12 @@ impl Gate for DeterministicTestLayer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "deterministic_test_layer_gate");
+    }
+
     fn holds(cases: Vec<Case>) {
         for (name, got, want) in cases {
             assert_eq!(got, want, "{name}: got {} want {}", got.repr(), want.repr());
@@ -2290,6 +2596,11 @@ mod tests {
     #[test]
     fn deterministic_test_layer_reads_what_a_module_reaches() {
         holds(reach_cases());
+    }
+
+    #[test]
+    fn deterministic_test_layer_reads_inline_test_modules_of_product_files() {
+        holds(inline_cases());
     }
 
     #[test]

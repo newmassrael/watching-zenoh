@@ -489,15 +489,16 @@ implementation of the protocol) is declared, with the reason, in the gate's tabl
 
 ## 5. The gate
 
-`scripts/lib/deterministic_test_layer_gate.py`, `--check`, `--selftest` and `--rows`, Python 3.10
-at the lowest, a text read with no build:
+`tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, run as
+`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--rows`, a
+text read with no build:
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
   `tests/` or `benches/` directory, a file named `tests.rs` or `*_tests.rs`). The covered crates
   are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
   `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
-  read with its comments and the bodies of its literals blanked
-  (`scripts/lib/rust_comments.py`). In a crate of `INLINE_CRATES` (`wz-session-core`), each
+  read with its comments and the bodies of its literals blanked by the language's lexer
+  (`wz_corpus::strip`). In a crate of `INLINE_CRATES` (`wz-session-core`), each
   outermost inline module of a product file that a `cfg` naming `test` compiles only into a
   test build is a module too, named by the file's path and its inline modules
   (`src/held_tick.rs::tests`); it reaches what its own text names, its file's product items

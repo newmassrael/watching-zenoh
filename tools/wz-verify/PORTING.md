@@ -254,7 +254,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `deny_diagnostic_gate` |  |  |  |  |  | .rs text | wired |
 | `deploy_sessions` |  |  |  | JSON |  | YAML | not |
 | `depth_axis_census` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML, JSON, MD (via) | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
-| `deterministic_test_layer_gate` | yes |  |  |  |  | .rs text, git | not |
+| `deterministic_test_layer_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `differential_literal_gate` |  |  |  |  |  | .rs text | wired |
 | `discard_site_lint` |  |  |  |  |  | .rs text | wired |
 | `discarded_evidence_lint` |  |  |  |  |  | .rs text | wired |
