@@ -5646,21 +5646,34 @@ layer_c0i_impact_ref_gate() {
         return 1
     fi
 
+    # Each negative arm holds the refusal it exists for by its own sentence: the script also
+    # runs a build (`scripts/wz-verify.sh`), and a build that fails is a refusal too, so an
+    # arm that read only the exit status would pass on a broken build and show nothing of it.
+    local c0i_neg
+    c0i_neg="$(mktemp)"
+
     # NEGATIVE — Round 1811's actual mistake must still be caught.
-    if bash scripts/append-round.sh --check-only --impact "5.4-session" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: '5.4-session' was ACCEPTED — that is the exact id" \
-            "Round 1811 cited, and accepting it re-opens a class that has leaked" \
-            "six times (193, y327, y503 x2, y579, 1811)" >&2
+    if bash scripts/append-round.sh --check-only --impact "5.4-session" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "impact ref names no section: '5.4-session'" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: '5.4-session' was not refused as an id that names no" \
+            "section — that is the exact id Round 1811 cited, and accepting it re-opens" \
+            "a class that has leaked six times (193, y327, y503 x2, y579, 1811)" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
 
     # NEGATIVE — an absent --impact is its own refusal (workflow rule: empty
     # impact_refs signal incomplete planning), and it is a SEPARATE arm because
     # a matcher bug and an argument-parsing bug are different defects.
-    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: an append with NO --impact was accepted" >&2
+    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "FAIL no --impact given" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: an append with NO --impact was not refused for it" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
 
     # THE TWO PROSE PRECONDITIONS WERE CALLED (open-debt item 797). Both can
     # skip by design on a runner (`$HOME` is a shared CI home; no pinned
@@ -5707,10 +5720,12 @@ layer_c0i_impact_ref_gate() {
     if [[ "$c0i_home_state" -eq 0 ]]; then
         printf 'A Layer C0i fixture naming %s/somewhere.\n' "$HOME" >"$c0i_prose"
         if bash scripts/append-round.sh --check-only --impact "$real" \
-            --decision-file "$c0i_prose" >/dev/null 2>&1; then
+            --decision-file "$c0i_prose" >"$c0i_out" 2>&1 \
+            || ! grep -Fq "names this machine's home directory" "$c0i_out"; then
             echo "  Layer C0i FAIL: prose naming this machine's home directory was" \
-                "accepted, and a frozen entry naming it costs a push that can" \
-                "never pass (pre-push gate 0b)" >&2
+                "not refused for it, and a frozen entry naming it costs a push that" \
+                "can never pass (pre-push gate 0b)" >&2
+            wz_build_evidence "$c0i_out" 20 >&2
             rm -f "$c0i_prose" "$c0i_out"
             return 1
         fi
@@ -5762,10 +5777,16 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
-    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
+    c0i_neg="$(mktemp)"
+    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "no-such-round.toml is not a file" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a descriptor that is" \
+            "not a file for being none" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
