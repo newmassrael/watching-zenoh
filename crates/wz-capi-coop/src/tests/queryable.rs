@@ -754,20 +754,27 @@ fn a_kept_query_answered_once_its_link_has_room_sends_every_reply() {
 }
 
 /// A link that takes no bytes for longer than the session's wait for room has what the reader
-/// owes it settled by the session's expiry policy: with the policy that keeps the session, each
-/// answer owed is let go of past its wait and counted, the read of the link goes on, and once the
-/// link takes bytes again every query of the frame reaches the callback; with the policy that
-/// closes it, the session is closed. The CONTROL is the read before the wait is spent, stopped at
-/// the first query. Turned red by a stop the wait does not end, by an owed answer let go of before
-/// its wait, or by one let go of uncounted.
+/// owes it settled by the session's expiry policy: the first query's reply is the one frame the
+/// stream link keeps of what its stream did not take, its Final finds no room and is left in its
+/// row, and the read of the link stops there. With the policy that keeps the session, the Final
+/// is let go of past its wait and counted, the read goes on, and once the link takes bytes again
+/// the reply the link kept and the next query's answer reach the router, the Final let go of
+/// among none of them; with the policy that closes it, the session is closed. The CONTROL is the
+/// read before the wait is spent, stopped at the first query. Turned red by a stop the wait does
+/// not end, by an owed answer let go of before its wait, by one let go of uncounted, or by an
+/// answer of the next query lost.
 #[cfg(wz_finals_kept)]
 #[test]
 fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
     use wz_session_core::session_init_params::TxQueueConf;
-    /// Three times the Finals the session holds.
-    const QUERIES: u8 = 6;
     /// The session's wait for room, well inside its lease.
     const WAIT_US: u64 = 50_000;
+    // A query whose answers block, as zenoh-pico's replies always do.
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
     for keeps in [true, false] {
         each_seed(|seed| {
             let sim = Sim::new(seed);
@@ -775,7 +782,6 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let base = sim.config();
             let engine = sim.open_ip(CoopConfig {
                 zid: config_zid(0xf3),
-                limits: lowered(|l| l.select_max_pending_finals(Quota::at_most(2))),
                 endpoints: vec![format!("tcp/{STAND_IN_AT}")],
                 tx_queue: TxQueueConf {
                     wait_before_close_us: WAIT_US,
@@ -788,14 +794,15 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
             let count = asked.clone();
             declare(&engine, "demo/late/**", move |engine, query, row| {
                 *count.lock().unwrap() += 1;
-                let _ = reply_own(engine, query, row, b"one");
+                reply_own(engine, query, row, b"one").expect("a reply held or sent");
             });
             sim.steps_until(&engine, 0, "the router to see the queryable", || {
                 router.seen(|s| s.declares) >= 1
             });
             sim.rest(&engine);
             sim.withhold_room(STAND_IN_AT);
-            router.send(Command::QueryBatch(43, QUERIES, "demo/late/a"));
+            router.send(Command::QueryOf(43, "demo/late/a", blocking));
+            router.send(Command::QueryOf(44, "demo/late/b", blocking));
             sim.steps_until(&engine, 0, "the first query to be read", || {
                 *asked.lock().unwrap() >= 1
             });
@@ -818,24 +825,26 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
                 engine.answers_expired() >= 1 || SessionDrive::is_closed(&*engine)
             });
             if !keeps {
-                assert!(
-                    SessionDrive::is_closed(&*engine),
-                    "the policy that closes the session closes it"
-                );
+                sim.steps_until_closed(&engine, "the policy that closes the session to close it");
                 return;
             }
             assert!(!SessionDrive::is_closed(&*engine), "the session is kept");
+            assert!(
+                router.seen(|s| s.answers.is_empty()),
+                "nothing reached the router while the link took no bytes"
+            );
             sim.give_room(STAND_IN_AT);
             sim.rest(&engine);
             assert_eq!(
                 *asked.lock().unwrap(),
-                QUERIES,
-                "the read went on: every query of the frame reaches the callback"
+                2,
+                "the read went on: the next query reaches the callback"
             );
+            assert_eq!(engine.answers_expired(), 1, "only the first query's Final");
             assert_eq!(
-                engine.queries_refused(),
-                0,
-                "no query of the frame is refused"
+                router.seen(|s| (s.answers.clone(), s.answer_ids.clone())),
+                (vec!["reply", "reply", "final"], vec![43, 44, 44]),
+                "the reply the link kept, then the next query's reply and Final"
             );
         });
     }

@@ -505,6 +505,9 @@ struct Seen {
     /// `final` for a ResponseFinal.
     #[cfg(feature = "queryable")]
     answers: Vec<&'static str>,
+    /// The request id each of `answers` names, in their order.
+    #[cfg(feature = "queryable")]
+    answer_ids: Vec<u32>,
     /// The header of each ResponseFinal, in the order they arrived: its Z flag says whether an
     /// extension, the QoS of the query it ends, follows.
     #[cfg(feature = "queryable")]
@@ -1121,12 +1124,13 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         seen.pushes += 1;
                     }
                     #[cfg(feature = "queryable")]
-                    if let Some(_response) = record.response() {
+                    if let Some(response) = record.response() {
                         seen.answers.push("reply");
+                        seen.answer_ids.push(response.request_id);
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
-                                &_response.keyexpr.body,
+                                &response.keyexpr.body,
                             )
                         {
                             seen.response_keys.push(whole.to_owned());
@@ -1135,7 +1139,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         {
                             let (id, rest, sender) =
                                 wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
-                                    &_response.keyexpr.body,
+                                    &response.keyexpr.body,
                                 );
                             seen.reply_keys.push((id, rest.map(str::to_owned), sender));
                         }
@@ -1143,6 +1147,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     #[cfg(feature = "queryable")]
                     if let Some(response_final) = record.response_final() {
                         seen.answers.push("final");
+                        seen.answer_ids.push(response_final.request_id);
                         seen.final_headers.push(response_final.header);
                     }
                     #[cfg(feature = "query")]
