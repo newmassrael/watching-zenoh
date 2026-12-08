@@ -3,7 +3,7 @@
 
 //! What a row of a face's link names of where the session keeps what the link said as it came up
 //! (`FaceLinkRow::said`), read back with no lock held between the two reads
-//! (`CoopEngine::with_said_link`): the face's record while that link stands, and nothing once
+//! (`Session::with_said_link`): the face's record while that link stands, and nothing once
 //! it went or the link dialled again came up at its place. Each test runs in the simulated world
 //! (`tests::sim`) under each seed of its list, whose sockets name no NIC; the NICs a host's stack
 //! names are `tests::link_accessors_host`'s.

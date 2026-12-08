@@ -7201,7 +7201,7 @@ fn link_priorities<C: ClockSource + 'static, D: ?Sized + DynSink>(
 }
 
 /// What a link said of itself as it came up, read back by where its row names it
-/// ([`CoopEngine::with_said_link`]).
+/// ([`Session::with_said_link`]).
 #[cfg(feature = "link-accessors")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaidLink<'a> {

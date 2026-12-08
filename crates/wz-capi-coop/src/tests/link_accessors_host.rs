@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The NICs a link of the host's loopback names, read back by its row
-//! (`CoopEngine::with_said_link`): what the host's stack names for the link's own end, read
+//! (`Session::with_said_link`): what the host's stack names for the link's own end, read
 //! when the link came up, while the link stands, and nothing once its peer closed it. Each session
 //! is stepped by its read task, as an ABI's session is.
 
