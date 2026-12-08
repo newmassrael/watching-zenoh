@@ -1,0 +1,223 @@
+# The control plane as one non-generic body (lane CP)
+
+The coordinator's decision of 2026-12-09, option (b): the session's control plane is separated from
+its data plane as a matter of structure, not of size levels. The control plane is made non-generic
+over the host's callback type, and over the link and clock types as well, so that it is compiled
+once, in its own crate, whatever the engine is instantiated with. This document is the design that
+decision asked for, written before any code: the boundary, the steps, the size expected, and how
+the lane relates to D3 (`docs/design/d3-one-call-path.md`), U1 (`docs/design/u1-one-session-core.md`)
+and T9 (`docs/design/tokio-engine-exit.md`). No code of the lane lands before the coordinator has
+read it. One exception is allowed now: CP-1 below, which removes the duplication between `told_of`
+and `Told::delta` in `crates/wz-capi-coop/src/engine/replay.rs`, written in the form the boundary
+gives it.
+
+## 1. What this lane is, and what it is not
+
+- **Planes.** The data plane is the work done once per message: a put and the turn of a get
+  (`z_put`, `z_publisher_put`, `z_get` and its replies), the receive of a Push down to a
+  subscriber's callback, and the answer to a query. The control plane is the work done once per
+  object, per link event or per timer: the open plan and assembly, the replay of declarations to a
+  face that comes up (`engine/replay.rs`), the declarations and interests that arrive, scouting,
+  the admin space's answers, and the close. The two planes are told apart by measurement
+  (section 2), not by guess, as section 7 of `docs/win-budget/text.md` requires.
+- **Not a size level.** In `capi-nostd`, `ship` and `capi-small` (`lto = "fat"`,
+  `codegen-units = 1`, `crates/Cargo.toml`), the whole library is one LLVM module, optimised at
+  the root's level. Cell M1 read this on 2026-11-26: code moved into a crate built at
+  `opt-level = "s"` read -1,899 bytes where it left and +1,875 where it arrived
+  (`docs/win-budget/text.md`, section 1 and section 9, O1). So the crate this lane makes buys no
+  size level in any shipped library. A per-crate level is honoured only in a profile without fat
+  LTO (`release`, `lto = "thin"`), which ships nothing; cell CP-M2 reads it there before anyone
+  relies on it. The crate is for ownership, and for making "one body" a property the dependency
+  graph enforces (section 3.5).
+- **Not PGO.** Profile-guided optimisation binds the build to a training input, costs
+  reproducibility, and would hide the structural problem this lane removes. It is not part of the
+  lane.
+- **The form is P5's.** `docs/win-budget/text.md` P5 already states the rule for cold planes: no
+  type parameter, one call site, out of line, no new adapter. This lane applies P5 to the whole
+  control plane at once, and gives the boundary its types.
+
+## 2. Readings
+
+Read on 2026-12-09 from the `pico-api-coop-nostd` case of the capability-cost lane (x86_64 Linux,
+`capi-nostd`, `libwz_capi_pico.so` with its DWARF): every body reachable from the exports was
+classified by the roots that reach it. A body reachable only from control entries is
+control-exclusive; a body any data entry reaches is the data plane's.
+
+| set | bytes |
+|---|---:|
+| data plane (reachable from a data entry) | 286,091 |
+| control-exclusive | 266,578 |
+| of which codegen'd in the `wz_capi_pico` unit (instantiated there) | 211,050 |
+| of which outside it (`wz_session_core` 21.2 K, `wz_ext_pubsub` 15.8 K, `wz_capi_coop` 10.1 K, others) | 55,528 |
+
+The 211,050 bytes in the `wz_capi_pico` unit split by the crate whose source they come from:
+
+| source | bytes | what it is |
+|---|---:|---|
+| `wz_capi_pico` | 65.5 K | the doors themselves (D3's, not this lane's) |
+| `wz_capi_coop` | 86 K | the engine's control methods, instantiated for `Session<L, C, PicoCallbacks>` |
+| `wz_session_core` | 23 K | generic helpers of the tables and the declarations, instantiated with the engine's rows |
+| `wz_runtime_coop` | 18.5 K | the link runtime's control paths (`LinkActions<C, D>`, dial, lease) |
+| `wz_ext_pubsub` | 11.4 K | the advanced plane's control paths |
+| others | 6.4 K | |
+
+So about 145 K of the control plane's code is generic code of other crates, compiled where the
+engine is instantiated. Fat LTO makes that location irrelevant to its size. What it decides is the
+form: a generic body may be inlined into every caller and specialised to the link and clock types,
+and it is copied into every build that instantiates the engine with other types. That copying is
+the cost this lane removes. Section 1 of `docs/win-budget/text.md` measured 30% of the sessions
+area as inlined copies; cell CP-M1 reads the same figure for the control set before CP-4.
+
+## 3. The boundary
+
+### 3.1 Today
+
+The engine is `Session<L: CoopLinks, C: ClockSource, Abi: EngineCallbacks>`
+(`crates/wz-capi-coop/src/engine.rs`, `pub struct Session<`), and its state is
+`EngineState<L, C, Abi>`. The control code is written as methods of those two, and as the trait
+`Replays<L, C, Abi>` of `engine/replay.rs` over `Legs<'_, C, L, Abi>`. Each type parameter
+reaches the control code in a different way:
+
+- `Abi`, through the rows: the tables are `CoopTables<Abi>`, whose row types
+  (`SubscriberRow<Abi>`, `QueryableRow<Abi>`, `ListenerRow<Abi::Matching>`, `ReplyRow<Abi>`, via
+  `CoopRows<Abi>`) carry the callback column beside the row's own facts. A walk over the rows is
+  generic because one column is.
+- `L` and `C`, through the link actions: a declaration, an interest or an answer is sent by a
+  closure over `&LinkActions<C, SinkOf<L>>`, handed to the face walk as `&dyn SendTo<C, D>`
+  (`engine/replay.rs`, `pub(super) trait SendTo`). Each site writes its own closure, so each is
+  its own body, specialised to `C` and `D`.
+- `C`, through time: the control code reads the clock where it needs the time.
+
+The face's facts are already non-generic (`FaceUp`), and so is the replay's plan
+(`Replay`, `Plan`, `Told`, `Delta`).
+
+### 3.2 After
+
+The control plane is a set of functions with no type parameter, each `#[inline(never)]`, each
+called from one generic shell. A shell is a short inherent method of `Session<L, C, Abi>`: it
+gathers the plain inputs, calls the plane once, and carries out what the plane returns.
+
+| parameter | today | after | dyn? |
+|---|---|---|---|
+| `Abi` (host callbacks) | in the row types (`CoopTables<Abi>`) | the rows split into a non-generic head (entity id, kind, key handle, interest state, flags) and the callback column (`Columns<Abi>`), both addressed by the same handle; the plane takes the heads alone; what the plane decides the program is told (a matching status, a token, a hello, a row let go of) it returns as a `HostEvent` value, and the shell hands each to the callback column | no |
+| `L` (links) | each send a closure over `LinkActions<C, SinkOf<L>>` | the plane writes each message as a plain value (`ControlMsg`, the form `Delta` has today) into a non-generic `ControlOut` with the faces it is for; the shell writes each through one generic `write_control(actions, &ControlMsg) -> bool`, one body for every kind, where every site has a closure today | no |
+| `C` (clock) | read inside the control code | the shell reads it once and passes `now_ms` (the replay's `plan` and `begin` already take it this way) | no |
+| a dial during the open | generic over `L` | the plane returns the dial it wants (a `Verdict`); where it must reach the platform itself, it uses the link record of P7, R1's `LinkDriver`, which is already a trait object | already dyn |
+
+No new trait object is made. That is P5's third rule, and M1's reason for it (an adapter of
+`&dyn` cost +880 bytes). No callback runs inside a walk of the plane: the plane returns each event
+as a `HostEvent` value and the shell calls the callback after the walk. Only an event whose answer
+the walk's result depends on may take a `&mut dyn HostCalls`, for that event alone, and such an
+event is named in this section before the step that adds it lands. None is named yet; CP-5 reads
+the control code for one.
+
+### 3.3 Cost, counted in calls
+
+| event | calls the split adds | indirect calls |
+|---|---|---|
+| a put, a get's turn, a reply | 0 | 0 |
+| a received Push | 0 (the receive's one branch on a non-Push header exists today) | 0 |
+| a received control message (declare, interest, final, OAM) | 1 out-of-line call into the plane (text.md S4's `control_in`) | 0 |
+| a declaration or undeclaration by the program | 1 call into the plane, then one `write_control` per face it reaches, which is the number of sends today | 0 |
+| a face that comes up (the replay) | 1 call per replay turn | 0 |
+| open, close, a scout tick, an admin query | 1 each | 0 beyond today's `LinkDriver` |
+
+The per-message path takes no call it does not take today, and no table lookup (P1; D3 3.5,
+"interpret where a door runs per object, specialise where it runs per message").
+
+### 3.4 The plane's state
+
+`ControlState`: the row heads, the replay state (`Replay`, `Plan`), the faces' `FaceUp` facts,
+the key arena's handles, the session's plan of counts (U1 3.6, "the open as a const region plan"),
+all non-generic. The shell lends it to the plane under the session's one lock, as the state is
+lent today (`CoreGuard`); the plane takes no lock of its own (D3 3.7, one critical section per
+operation).
+
+### 3.5 Where it lives
+
+A crate of its own, `wz-session-control`, made in CP-1 so that the graph holds the boundary from
+the first step. Its dependencies are the session core and the codecs alone, and nothing that names
+a link stack, a clock source or an ABI's callbacks: none of the cooperative runtime's link stacks,
+the C ABI's port or the pico ABI. The engine's crate takes the plane from it and holds the shells.
+The crate does not make the code smaller (section 1); it makes "the plane names no `L`, `C` or
+`Abi`" a fact the build checks, because the plane cannot name a type of a crate it is not built
+against. Each step moves into the crate what names none of the three; what still names one (the
+rows, until CP-4) stays in the engine's crate until the step that frees it, and CP-8 moves the
+last of it. The rule that a product's name carries no `wz` is for products; this crate is internal.
+
+## 4. Steps
+
+Each step lands alone and is judged by section 6's criteria.
+
+| # | step | depends on | removes |
+|---|---|---|---|
+| CP-0 | cells CP-M1 (the inlined copies inside the control set, from the image's DWARF) and CP-M2 (a crate's level under `release`) read and written here | none | nothing; decides CP-4's and section 5's estimates |
+| CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
+| CP-2 | `ControlMsg` and `write_control`: the control sites' `SendTo` closures become messages written by one generic writer | CP-1 | one closure body per control site |
+| CP-3 | the clock out: the control code takes `now_ms` | none | the control code's `C` |
+| CP-4 | the row heads: `CoopTables<Abi>` becomes a non-generic head table and `Columns<Abi>` | text.md S2 (T-ROWS), D3-6, the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
+| CP-5 | the replay as plane functions: `Replays<L, C, Abi>`'s methods (`announce`, `reannounce`, `retract`, `end_interest`, `redeclare`, `transfer`, `begin_replay`) take `&mut ControlState` and `&mut ControlOut`; the trait and `Legs<'_, C, L, Abi>` go | CP-2, CP-3, CP-4 | the replay's three parameters |
+| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
+| CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
+| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
+
+CP-6 and CP-7 are the rows text.md names T-READ and T-OPEN. No lane holds those now, and this lane
+writes them, so one lane holds the boundary from its first step to its last.
+
+## 5. Size expected
+
+No credit is taken for a size level (M1). The estimate is the form's alone, against the pico image
+of section 2:
+
+| part | today | expected change | basis |
+|---|---:|---:|---|
+| open, assembly, close (CP-7) | about 15,200 (text.md S3) | -8 to -10.7 K | text.md S3's estimate, which holds by P5's form alone |
+| replay and its writers (CP-1, CP-2, CP-5) | to be read in CP-0 | -3 to -6 K | the per-site closures become one writer; one walk over the kinds |
+| control in (CP-6) | part of text.md S4's 11,600 | -2 to -4 K | the control arms out of the generic receive |
+| scouting, admin (CP-8) | to be read in CP-0 | -1 to -3 K | the same form |
+| total on the pico image | 145 K of generic control code | -15 to -25 K | |
+
+Where the engine is instantiated more than once, each further instantiation now copies the whole
+control plane; after the split it copies the shells alone. That is the larger effect, and it is
+the one T9 needs (section 6). CP-M1 can move these numbers in either direction; it is read before
+CP-4, and this table is rewritten with it.
+
+## 6. Relation to D3, U1 and T9
+
+- **D3 (`SessionApi`).** D3-8 makes the doors generic over `SessionApi`, instantiated once, each
+  method an `#[inline(always)]` forwarder to the session's inherent method, so the trait compiles to
+  nothing in the pico image (D3 4.3, G1). This lane changes nothing above that line: `SessionApi`
+  keeps its methods, and the inherent methods it forwards to become the shells of section 3.2. The
+  plane is part of L3, below the session's inherent methods, not a third layer between the doors and
+  L3 (D3 3.1). D3-8 and CP-1 to CP-3 are independent; CP-4 lands on D3-6's row layout. D3-9 (the
+  tokio path deleted with P5) is not a precondition: the tokio engine does not reach the cooperative
+  session's control code.
+- **U1.** U1 3.6's open as a const region plan is CP-7's input: the plan is the plane's, the placing
+  of cells at its offsets the shell's. U1's S3 (the close and the drive's calls of the C ABI on the
+  pump) leaves the type deletion to D3-8 (U1 5.13), and this lane's close (CP-7) is the plan read
+  backwards, as text.md S3 states it.
+- **T9.** T9 moves the remaining consumers of `wz-runtime-tokio` onto the cooperative engine. Each
+  of them instantiates the session with its own link stack, clock and callbacks (`std` links, the
+  Rust API's callbacks), so each would carry a copy of today's control plane. The condition this
+  lane sets for T9 is the one section 3.5 enforces: the plane names no link stack, clock or ABI, so a
+  T9 consumer adds its shells and its data plane, and shares the one control plane. A T9 row that
+  would need a control behaviour only one consumer has adds it to the plane as data (a kind, a flag),
+  not as a type parameter.
+
+## 7. Acceptance
+
+1. **The per-message path does not move.** The receive and send callgrind of text.md section 7
+   (cell M2) read no higher Ir per message after each step.
+2. **One body.** After CP-8, no function of the plane's crate has a type parameter, and the image of
+   each case links one copy of each plane entry (read with `nm`).
+3. **The bytes.** Each step reads the control-exclusive bytes of section 2's image before and after,
+   with the reachability classification of section 2, and reports them against section 5's table.
+4. **The tests.** The engine's replay, declaration, interest, open and close tests pass unchanged; a
+   step that changes what a face is sent changes no test's expectation of the wire.
+
+## 8. Decisions
+
+1. No callback runs inside a walk; an event whose answer a walk's result depends on takes a
+   `&mut dyn HostCalls` for itself alone and is named in section 3.2 (coordinator, 2026-12-09).
+2. The crate is `wz-session-control`, made in CP-1 (coordinator, 2026-12-09).
+3. This lane writes CP-6 and CP-7 (coordinator, 2026-12-09).
