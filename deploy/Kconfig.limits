@@ -813,10 +813,10 @@ config WZ_LIMIT_LINK_INTERFACES
 	default 4
 	help
 	  The network interfaces one link names as the ones its local address sits on,
-	  read from the stack once when the link is made (link-interfaces). A fixed
-	  image holds this many names in each link; on the heap the list is refused
-	  past it. A link whose stack names more is reported as on interfaces it could
-	  not tell, never on a part of them.
+	  read from the stack once when the link is made (link-interfaces). Every
+	  link holds this many names in place, on the heap as in a fixed image, so a
+	  link made after the open takes no memory for them. A link whose stack names
+	  more is reported as on interfaces it could not tell, never on a part of them.
 
 config WZ_LIMIT_LINK_INTERFACE_NAME_BYTES
 	int "LINK_INTERFACE_NAME_BYTES"
