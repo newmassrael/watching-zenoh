@@ -17,6 +17,7 @@ mod bsd_af_tcpdump_adjudicator;
 mod close_scope_zenohd_witness;
 mod coop_group_to_pico;
 mod coop_peer_to_pico;
+mod coop_sample_reliability;
 mod hal_timer_routing;
 mod ip_protocol_opinion_split;
 mod layer3_inbound_declare;
