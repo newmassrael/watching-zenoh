@@ -228,7 +228,7 @@ mod tests {
     const STATS_FEATURE: &str = "CARGO_FEATURE_TRANSPORT_STATS";
 
     fn only<'a>(on: &'a [&'a str]) -> impl Fn(&str) -> bool + 'a {
-        move |name| on.iter().any(|set| *set == name)
+        move |name| on.contains(&name)
     }
 
     fn stating<'a>(said: &'a [(&'a str, bool)]) -> impl Fn(&str) -> Option<bool> + 'a {
