@@ -2619,10 +2619,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 /// exactly while the pump is written. The row drops it with itself (`drop_receive`).
 type RowRead<L, C, Abi> = FaceRead<LinkRx<L, C, Abi>, Option<LinkRecords<C, SinkOf<L>, Abi>>>;
 
-/// The slot of a row a pass keeps across its wait (`kept_slot`), or none.
-#[cfg(not(wz_leaders))]
-type KeptSlot<'a, L, C, Abi> = Option<RankedGuard<'a, Confined<RowRead<L, C, Abi>>>>;
-
 /// What a departed face's place holds of the link it lost (`CoopEngine::departed_places`).
 #[cfg(all(
     test,
