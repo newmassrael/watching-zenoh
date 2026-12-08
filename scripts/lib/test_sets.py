@@ -624,14 +624,14 @@ _CHECKED = tuple(_glob(p) for p in GUARDED_FILES + RECORD_FILES)
 
 def worktree_texts(root: pathlib.Path) -> dict[str, str]:
     """The checked files of the checkout at `root`, by their path from it."""
-    out = {}
-    for pattern in GUARDED_FILES + RECORD_FILES:
-        for path in root.glob(pattern):
-            if path.is_file():
-                out[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8",
-                                                                        errors="replace")
-    return out
-
+    records = root / "deploy" / "test-sets"
+    paths = [p for pattern in GUARDED_FILES for p in root.glob(pattern)]
+    for directory in (records, records / "pending", records / "pending" / GONE_DIR, records / "times",
+                      records / "pending" / "times"):
+        paths += directory.glob("*.txt")
+    paths.append(records / "removed.toml")
+    return {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8", errors="replace")
+            for p in paths if p.is_file()}
 
 def index_texts(root: pathlib.Path, env: dict[str, str] | None = None) -> dict[str, str]:
     """The checked files as the index of the repository at `root` holds them: what a commit

@@ -1568,10 +1568,17 @@ _runci_read_lane() {
     return 0
 }
 
-# The names each guarded test of a layer ran, a directory a layer, read when the layer ends
-# (`_runci_guarded_test`, `scripts/lib/test_legs.py`).
-_RUNCI_TEST_SETS="${RUNCI_TEST_SETS:-$WZ_ARTIFACTS/target/test-sets}"
+# The names each guarded test of a layer ran, in a temporary directory of the layer's own, read
+# when the layer ends (`_runci_guarded_test`, `scripts/lib/test_legs.py`). Not under the cargo
+# target: what a lane writes there is read as a product of the build.
+_RUNCI_TEST_SETS=""
 _RUNCI_TEST_LAYER=""
+
+_runci_test_sets_end() {
+    [[ -z "$_RUNCI_TEST_SETS" ]] || rm -rf "$_RUNCI_TEST_SETS"
+    _RUNCI_TEST_SETS=""
+    _RUNCI_TEST_LAYER=""
+}
 
 run_layer() {
     local name="$1"
@@ -1596,7 +1603,12 @@ run_layer() {
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
     local start=$SECONDS
     _RUNCI_TEST_LAYER="$name"
-    rm -rf "${_RUNCI_TEST_SETS:?}/$name"
+    if ! _RUNCI_TEST_SETS="$(mktemp -d)"; then
+        echo "[$(_runci_ts)] ERROR Layer $name FAIL (no temporary directory for its test names)" >&2
+        FAILED_LAYERS+=("$name (test record)")
+        _RUNCI_TEST_SETS=""
+        return 1
+    fi
     _RUNCI_LANE_LINE=0
     _runci_legs_reset
     if [[ -n "$_lane_lo" ]]; then
@@ -1612,12 +1624,16 @@ run_layer() {
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (its leg ledger refuses the" \
                  "pass, $((SECONDS - start))s)" >&2
             FAILED_LAYERS+=("$name (leg ledger)")
+            _runci_test_sets_end
             return 1
         fi
         # The rows the layer's legs ran, for the verification run to judge against the layer's
         # record: no lane reads the records, whose every landing would otherwise move the lane's
         # digest, nor runs the module that does (scripts/lib/test_legs.py, its docstring).
-        if ! python3 -I scripts/lib/test_legs.py close --layer "$name" --sets "$_RUNCI_TEST_SETS"; then
+        local closed=0
+        python3 -I scripts/lib/test_legs.py close --layer "$name" --sets "$_RUNCI_TEST_SETS" || closed=$?
+        _runci_test_sets_end
+        if (( closed )); then
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (the rows its legs ran could not be" \
                  "printed, above; $((SECONDS - start))s)" >&2
             FAILED_LAYERS+=("$name (test record)")
@@ -1636,6 +1652,7 @@ run_layer() {
         trap - DEBUG
         set +T
         echo "[$(_runci_ts)] ERROR Layer $name FAIL (rc=$rc, $((SECONDS - start))s)" >&2
+        _runci_test_sets_end
         _runci_legs_settle "$name" "$rc" || true
         if [[ -n "$_RUNCI_LEGS_VERDICT" && "$_RUNCI_LEGS_CLOSED" == "$name" ]]; then
             # The ledger ran every leg it could and named each red and each
