@@ -120,7 +120,9 @@ impl<P: SessionParts> SessionState<P> {
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
 /// link, between what the engine keeps beside them and what is held only to be dropped after them.
 /// Its fields are dropped in the order they are declared: the engine's part, the faces' table, the
-/// application's half, and the held parts last.
+/// application's half, and the held parts last. Laid out as declared (`repr(C)`), so the engine's
+/// part stays at the start, where its small fields lead.
+#[repr(C)]
 pub struct SessionState<P: SessionParts> {
     /// What the engine keeps beside the session ([`SessionParts::Engine`]).
     pub engine: P::Engine,

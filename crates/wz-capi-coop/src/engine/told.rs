@@ -6,11 +6,11 @@
 //!
 //! Each face's place holds its arrival and its departure untold (`Face::untold`, two changes at
 //! most), and each peer row of a group's face, one member each, its own (`group`): the hand-out
-//! takes them out in the order the face table made them (`Core::take_face_change`). A taken face that goes keeps its place,
+//! takes them out in the order the face table made them (`Telling::take_face_change`). A taken face that goes keeps its place,
 //! departed, until its departure is told, and the place is not given up for a face that comes: the
 //! state the watchers are told is never lost, and a face refused for those places is counted apart
-//! (`Core::full_for_untold`). A history of the faces reads them as the changes taken out announced
-//! them (`Core::announced_face_link_at`), from those places and nothing kept beside them.
+//! (`Telling::full_for_untold`). A history of the faces reads them as the changes taken out announced
+//! them (`Telling::announced_face_link_at`), from those places and nothing kept beside them.
 //!
 //! A session's unicast face holds one link, so a face's place holds one row, but in a build that
 //! joins a second link to a peer to the face it is up to (`wz_face_joins`): a face that holds
@@ -158,7 +158,7 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Telling<L, C, Abi> for Core<L, C, Abi>
+    Telling<L, C, Abi> for EngineState<L, C, Abi>
 {
     fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)> {
         // A change told by no row (an arrival whose row went with its facts before it was told,
@@ -181,7 +181,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Member(wz_session_core::face_table::PeerId),
         }
         let mut first: Option<(u64, First)> = None;
-        for (at, place) in self.session.faces.placed() {
+        for (at, place) in self.faces.placed() {
             if let Some(stamp) = place.told.untold.first() {
                 if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                     first = Some((stamp, First::Face(at)));
@@ -195,7 +195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         #[cfg(feature = "group")]
-        if let Some((stamp, id)) = self.session.faces.first_untold_peer() {
+        if let Some((stamp, id)) = self.faces.first_untold_peer() {
             if first.as_ref().is_none_or(|(held, _)| stamp < *held) {
                 first = Some((stamp, First::Member(id)));
             }
@@ -205,7 +205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
         match first {
             First::Face(at) => {
-                let place = self.session.faces.place_mut(at)?;
+                let place = self.faces.place_mut(at)?;
                 let face = &*place.face;
                 let change = match place.told.untold.take_first()? {
                     UntoldChange::Came(went) => went
@@ -224,7 +224,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 });
                 // A face taken besides the dial (`listen`) alone departs and keeps its place.
                 #[cfg(feature = "listen")]
-                self.engine.let_go_if_spent(&mut self.session, at);
+                self.let_go_if_spent(at);
                 Some((stamp, change))
             }
             // A link that joined is told by the row it joined as, or by the row it went as when
@@ -232,7 +232,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the face, by the row the face came up with.
             #[cfg(wz_face_joins)]
             First::Link(at) => {
-                let place = self.session.faces.place_mut(at)?;
+                let place = self.faces.place_mut(at)?;
                 // Told by the texts copied as the link changed, not read again here.
                 let change = match place.told.links.take_first()? {
                     UntoldChange::Came(went) => went
@@ -240,20 +240,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .map(|(row, texts)| (FaceEventKind::LinkUp, row, texts)),
                     UntoldChange::Went((row, texts)) => Some((FaceEventKind::LinkDown, row, texts)),
                 };
-                self.engine.let_go_if_spent(&mut self.session, at);
+                self.let_go_if_spent(at);
                 Some((stamp, change))
             }
             #[cfg(feature = "group")]
             First::Member(id) => {
                 // The row's place is read before the change is taken: a departure told frees it.
-                let at = self.session.faces.peer_place(id)?;
-                let (change, facts) = self.session.faces.take_peer_untold(id)?;
+                let at = self.faces.peer_place(id)?;
+                let (change, facts) = self.faces.take_peer_untold(id)?;
                 let kind = match change {
                     UntoldChange::Came(_) => FaceEventKind::Up,
                     UntoldChange::Went(()) => FaceEventKind::Down,
                 };
                 // A member of a group no longer held at its place is told by no row.
-                let change = group_at(&self.session.faces, &self.engine.groups, at).map(|group| {
+                let change = group_at(&self.faces, &self.engine.groups, at).map(|group| {
                     let texts = FaceTexts {
                         names: None,
                         #[cfg(feature = "group")]
@@ -311,7 +311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut at = at;
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        for (index, place) in self.session.faces.placed() {
+        for (index, place) in self.faces.placed() {
             let face = place.face;
             let Some(facts) = face.facts(place.row) else {
                 continue;
@@ -360,7 +360,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         {
-            let faces = &self.session.faces;
+            let faces = &self.faces;
             let member = self
                 .engine
                 .groups
@@ -391,7 +391,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut at = at;
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        for (_, place) in self.session.faces.placed() {
+        for (_, place) in self.faces.placed() {
             let face = place.face;
             let row = match place.told.untold.announced() {
                 Announced::Absent => None,
@@ -418,7 +418,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(feature = "group")]
         {
-            let faces = &self.session.faces;
+            let faces = &self.faces;
             let member = self
                 .engine
                 .groups
@@ -454,7 +454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a {
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
-        let rows = &self.session.faces;
+        let rows = &self.faces;
         let faces = rows.placed().filter_map(move |(index, place)| {
             let face = place.face;
             // What the link says beyond its row is read off it here, with the snapshot that
@@ -502,7 +502,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::locality::Locality;
         use wz_session_core::row_callback::ListenerKind;
 
-        let app = tables(&self.session.app);
+        let app = tables(&self.app);
         let mut own = Declared::default();
         for (_, row) in app.entity_rows() {
             if row.origin() == Locality::SessionLocal {
@@ -535,7 +535,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let faces: Vec<FaceDeclared<'_>> = self
-            .session
             .faces
             .placed()
             .filter_map(|(_, place)| {
@@ -575,7 +574,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "listen")]
     fn full_for_untold(&self) -> bool {
-        let faces = &self.session.faces;
+        let faces = &self.faces;
         let untold = || {
             faces
                 .placed()

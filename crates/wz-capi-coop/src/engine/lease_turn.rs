@@ -168,17 +168,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 #[cfg(feature = "query")]
                 let gets = {
-                    core.session.time_out_gets(now_us / 1000);
+                    core.time_out_gets(now_us / 1000);
                     let clock_ms = now_us / 1000;
                     let due_in_ms = core
-                        .session
                         .next_get_deadline_ms()
                         .map_or(u64::MAX, |due_ms| due_ms.saturating_sub(clock_ms));
                     core.engine
                         .ledger
                         .lease_turn_by(clock_ms.saturating_add(due_in_ms.min(tick_ms)));
                     GetsSwept {
-                        ended: self.ended_gets(&core.session),
+                        ended: self.ended_gets(core),
                         due_in_ms,
                     }
                 };

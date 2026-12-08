@@ -1807,11 +1807,13 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
    its last, and is laid out as declared (`repr(C)`), so the engine's half stays at offset 0 and its
    small fields lead, the order `EngineHalf`'s own layout was measured for. The parts of the
    crate's tests name `()` for both.
-2. wz-capi-coop: `CoopSession<L, C, Abi>` in place of `CoopSession<Rec, Abi>`, its record the one
-   the engine makes (`FaceRec<C, L, Abi>`), with `Engine = EngineHalf<L, C, Abi>` and
-   `Holds = StateHolds<C, Abi>`, whose fields are `_handle`, `_admission`, `_state` and `arena` in
-   that order, each under the `cfg` it has in `Core`. The lock confines
-   `SessionState<CoopSession<L, C, Abi>>`, and `Core` and `CoopEngine::core_place` go.
+2. wz-capi-coop: `CoopSession<Rec, Abi, Eng = (), Held = ()>`, the record still a parameter so
+   the dispatch's tests keep a state of `()` records and no engine; the engine's parts are
+   `StateParts<L, C, Abi>`, its record `FaceRec<C, L, Abi>`, `Engine = EngineHalf<L, C, Abi>` and
+   `Holds = StateHolds<L, C, Abi>`, whose fields are `_handle`, `_admission`, `_state` and `arena`
+   in that order, each under the `cfg` it had in `Core`. The lock confines `EngineState<L, C, Abi>`
+   (the session's state of those parts); `Core` goes, and `CoopEngine::core_place` is
+   `state_place`. The dispatch (`registry::Dispatch`) takes the two parameters too.
 3. **Drop order** is as it stands: the engine's half (a link let go of before the tables and keys
    its declarations name), the session's parts in their order, then the held parts, the arena last
    so every table lent from it goes before it. The open's hold (`OpenHold`) lets go of the same
@@ -1858,6 +1860,22 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
    written twice. Refused: a newtype of the state behind `Deref` (a `Core` by another name, and a
    borrow of two parts through `DerefMut` borrows the whole), and free functions (every call
    rewritten and every body without its receiver).
+5. **What the engine's half took the session for.** Nineteen methods of `EngineHalf` were handed
+   the session's state beside their receiver; with the half a part of that state, each is a method
+   of the state, in the trait of its responsibility: `FaceLinks` (8: what a face's tables are told
+   of its link, and a link up, joined, lost or taken out: `link_tables`, `link_joined`,
+   `joined_link_lost`, `own_link_left`, `lose_face_link`, `bring_up_with`, `remove_face`,
+   `lose_link`), `Timing` (`seen`, `settle_ledger`), `AddedFaces` (`note_besides_up`,
+   `keep_departed`, `let_go_if_spent`, `let_go_retracted`) and `Replays` (`sequence_len`,
+   `begin_replay`, `start_replay`, `transfer`, `owe_link_initial_final`). The read's methods
+   that took the two halves (`DirectFace::dial_row`, `dial_endpoint`, `begin_look`, `step_look`,
+   `take_dial_answer`; `CoopEngine::begin_handshake`, `owe_placing`, `place_link_session`)
+   take the state, and `direct`'s `Halves` goes. The look's I/O (`DirectIo`) holds no half:
+   wz-session-core's `FaceIo::now_us` is lent the state as the trait's other calls are. A link's
+   maker (`LinkMaking`) holds the plane and the key ids it reads, not the state, so the transport
+   beside them is borrowed apart. A get's leg (`CoopEngine::hold_leg`) reads the ledger through
+   its dispatch, which now reaches the whole state, and a group's leg reads the group again by its
+   place once the leg is held.
 
 | Method | Module | What it touches | Goes to |
 |---|---|---|---|
@@ -2006,8 +2024,9 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
   the engine's half enters the state.
 - **(3b)** the three methods to wz-session-core, and the rest of `Core`'s methods into the
   extension traits of the table, implemented for `Core`.
-- **(3c)** wz-capi-coop: the parts named (`EngineHalf`, `StateHolds`), the traits implemented for the
-  state, `Core` deleted, `.session.` taken out of every path.
+- **(3c)** wz-capi-coop: the parts named (`EngineHalf`, `StateHolds`) and the state laid out as
+  declared (`repr(C)`), the traits implemented for the state, `Core` deleted, `.session.` taken
+  out of every path, and the half's methods that took the session moved onto the state (item 5).
 
 The rename of (2) follows af70's P1 and is not part of these steps.
 

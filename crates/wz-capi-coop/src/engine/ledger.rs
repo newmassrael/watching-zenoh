@@ -55,7 +55,7 @@ pub(super) struct Ledger {
     #[cfg(all(feature = "query", feature = "lease-beside-read"))]
     lease_turn_ms: u64,
     /// The changes of the ledger since it was made, a count that moves at every change of what it
-    /// answers and only then reads equal: what the session's due is read off (`Core::due_inputs`).
+    /// answers and only then reads equal: what the session's due is read off (`Timing::due_inputs`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     moves: u32,
 }
@@ -182,7 +182,7 @@ impl Ledger {
 
     /// Whether the bookkeeping is owed whatever the time and the counts (`Self::owe`, or no
     /// service yet): what the session's due word reads beside the due time
-    /// (`Core::quiet_due_ms`).
+    /// (`Timing::quiet_due_ms`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     #[inline]
     pub(super) fn owed(&self) -> bool {

@@ -120,7 +120,7 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
 /// of the router's yet: the filter is declared after C's subscriber, and the write is made before
 /// the session serves its own entry, which asks the router. That the filter still reads nothing
 /// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
-/// in the router role (`Core::publish_verdicts` without the router's case: C hears nothing), as
+/// in the router role (`Declarations::publish_verdicts` without the router's case: C hears nothing), as
 /// the router routes each write by its own tables.
 #[test]
 fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
@@ -170,7 +170,7 @@ const MATCHED: &str = "demo/matched/**";
 /// and as that one goes, as the router holds them, and the hub's matching status of the other
 /// nodes reads the same; a status of the session's own entities alone reads none of C's, nor does
 /// a listener of them. Turned red by filters read off the faces' peers once the router speaks for
-/// the session (`Peers::routed` in `Core::peers`: no peer of a face declares anything to the
+/// the session (`Peers::routed` in `Declarations::peers`: no peer of a face declares anything to the
 /// session), answers the router is not asked again for when its tables are written
 /// (`CoopEngine::match_in_router`), or a status read off the faces
 /// (`CoopEngine::routed_matching` in `CoopEngine::matching_status`).
@@ -539,7 +539,7 @@ fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
 /// The routing session's write filter reads what the faces' peers declare off the router, which
 /// they declare to: it matches nothing until C declares its key, and then C's subscriber. A write
 /// of its publisher goes to the router, and a write that brings nothing of its own is answered as
-/// the general publish's. Turned red by a filter read off the faces' peers (`Core::peers`: it
+/// the general publish's. Turned red by a filter read off the faces' peers (`Declarations::peers`: it
 /// never reads C's subscriber), or a plain write sent the plain way, which the router is never
 /// handed (`CoopEngine::put_on_links`).
 #[test]
@@ -1260,7 +1260,7 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
 /// at the closed link takes C out of the router, and D hears every put B sent, in order. Turned
 /// red by a router that closes the face without letting go of the faces it held back
 /// (`FaceRouter::sweep_egress` without its `release_gates`: B is let go only once C is taken
-/// out), by a session whose due misses the router's next tick (`Core::due_inputs`), or a router
+/// out), by a session whose due misses the router's next tick (`Timing::due_inputs`), or a router
 /// whose deadlines run on the wall's clock (`router_clock`): C is never closed in time.
 #[test]
 fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
@@ -3884,7 +3884,7 @@ mod node_shared_key_ids {
 
     /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
     /// after its open, as its scouting and its gossip attach one to a node they find
-    /// (`CoopEngine::attach_face`, `Core::dial_named`): L listens under `shared` with the
+    /// (`CoopEngine::attach_face`, `AddedFaces::dial_named`): L listens under `shared` with the
     /// dictionary, and the node holds the dictionary when `held`.
     fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
         let sim = Sim::new(seed);

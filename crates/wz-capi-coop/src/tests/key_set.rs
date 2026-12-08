@@ -83,7 +83,7 @@ fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal>
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
 /// on its key, refuses a key outside it as outside and a role it does not declare as that role,
 /// and keeps the first catalogue it was handed. Turned red by an open that installs no gate
-/// (`Core::install_key_gates`), a gate over the build's policy in place of the session's, or a
+/// (`Declarations::install_key_gates`), a gate over the build's policy in place of the session's, or a
 /// second catalogue that replaces the first.
 #[test]
 fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
