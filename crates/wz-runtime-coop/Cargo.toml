@@ -80,8 +80,9 @@ feature-sets = [
     # one form of the task pool it holds: without it the runtime has none, which src/lib.rs
     # refuses, and what a build without the heap compiles is the slot profile's.
     { name = "heap", except = ["session-slot"], keeps = ["alloc"] },
-    # The slot profile, with every other feature beside it: the build `--all-features` makes.
-    { name = "slot", except = [] },
+    # The slot profile, with every other feature beside it but the NICs a link states, which are
+    # kept on the heap and refused beside the slot selector (src/lib.rs).
+    { name = "slot", except = ["link-interfaces"] },
 ]
 
 # R311av — `alloc` feature gates the CoopRuntime + CoopTime + executor
