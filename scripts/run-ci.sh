@@ -1437,6 +1437,7 @@ _runci_legs_selftest() {
         _runci_legs_open FX || exit 9
         _runci_legs_at_once 2 || exit 9
         _runci_leg first -- printf '<%s>' 'a b' '*' ''
+        # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
         _runci_leg second -- printf '<%s>\n' '$HOME' "two  blanks"
         _runci_legs_close
     } 2>&1 )"
@@ -5504,14 +5505,16 @@ layer_fm_formal_models() {
         2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    local bin manifest rc failed=0 shard=()
+    # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
+    # it hold their part number in a string named shard.
+    local bin manifest rc failed=0 fm_shard_args=()
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
         "$bin" formal install --tool tlc || return 1
         "$bin" formal install --tool apalache || return 1
     fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
-        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+        fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
     fi
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
     # with the TLC the judge installed (formal_tools.py reads the same cache), once: on the first
@@ -5531,7 +5534,7 @@ layer_fm_formal_models() {
         esac
     fi
     for manifest in docs/formal/models.json docs/formal/*/models.json; do
-        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}"
         rc=$?
         case $rc in
             0) ;;
