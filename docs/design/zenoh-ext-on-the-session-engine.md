@@ -223,7 +223,11 @@ Upstream's `serialization.rs` is carried as a file of this crate over the zenoh 
 items are typed in `ZBytes` (`zenoh-ext/src/serialization.rs:132`, `:249`, `:320`), and a user's
 type implements upstream's traits against `ZSerializer`. The session core's codec writes the same
 format into a `Vec<u8>` without the standard library, for an application of the session core; its
-traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here.
+traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here. The rules
+under both are one: a number's bytes, a length and a `bool` are written and read by
+`wz_session_core::serde_format`, the SCE documents of the format, into `ZBytes` through a private
+sink over `ZBytesWriter` and from it through a private source over `ZBytesReader`, so no public
+item of upstream's gains an implementation.
 
 The bytes are upstream's: the tests of `crates/wz-zenoh-ext/src/serialization/tests.rs` hold the
 vectors of upstream's `binary_format` test (`zenoh-ext/src/serialization.rs:681-699`), the bytes
@@ -231,9 +235,12 @@ upstream's rules give for the other types, and the session core's codec writing 
 the same values. Where this file differs, a payload upstream reads to a value or an error reads to
 the same one here:
 
-- A length is written and read as unsigned LEB128 by two functions of the file, where upstream
+- A length is written and read as unsigned LEB128 by the session core's rules, where upstream
   calls the `leb128` crate (`zenoh-ext/src/serialization.rs:580`, `:585`): the same bytes, and the
-  same refusal of a tenth byte past 64 bits, without a third-party crate for two loops.
+  same refusal of a tenth byte past 64 bits, without a third-party crate.
+- A length that is cut short, or passes 64 bits, is refused with the reader where it was before the
+  length, where upstream's has read the bytes it tried (`zenoh-ext/src/serialization.rs:585`):
+  intended, so the state after a failed read is the state before it, and the same refusal.
 - A sequence whose count is more than the bytes left is read one element at a time, so its first
   missing element fails the read, where upstream reserves the count first
   (`zenoh-ext/src/serialization.rs:400`) and a count from the payload panics or aborts the process.
