@@ -48,6 +48,14 @@ impl<V: PortLiveliness> super::LatchedRow<V, super::LivelinessShown> {
             self.sink.hand(sample);
         }
     }
+
+    /// [`Self::hand`] of a token that reached the session through the leg `leg` names
+    /// (`PortLiveliness::hand_through`): a face's place, or the session's own tokens'.
+    fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        if !self.latch.retired() {
+            self.sink.hand_through(leg, sample);
+        }
+    }
 }
 
 /// Send the Interest of liveliness subscriber `id` on `keyexpr` over `actions`: the tokens to
@@ -102,6 +110,13 @@ impl<V: PortLiveliness> LivelinessCall<V> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a row's sink after it is declared.
         unsafe { self.call.0.as_ref() }.hand(sample);
+    }
+
+    /// Hand `sample`, a token that reached the session through the leg `leg` names, to the
+    /// row's callback.
+    pub(crate) fn hand_through(&self, leg: u64, sample: LivelinessSample<'_>) {
+        // SAFETY: as `Self::hand`'s.
+        unsafe { self.call.0.as_ref() }.hand_through(leg, sample);
     }
 
     /// End the call: what its ender does of the row, the last call of an undeclared subscriber

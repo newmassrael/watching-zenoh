@@ -20491,12 +20491,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `sample` to the liveliness subscriber `call` was begun on, made where this engine hands
     /// the call: a side row's is walked through the column of the row its route names, a callback's
-    /// handed to it, neither once the subscriber was undeclared.
+    /// handed to it, through the leg `leg` names where the token came through one, neither once the
+    /// subscriber was undeclared.
     #[cfg(feature = "liveliness")]
     pub(super) fn tell_token(
         &self,
         call: &LivelinessCall<Abi::Liveliness>,
         sample: LivelinessSample<'_>,
+        leg: Option<u64>,
     ) {
         #[cfg(feature = "advanced")]
         if let Some(row) = call.route() {
@@ -20509,7 +20511,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             return;
         }
-        call.hand(sample);
+        match leg {
+            Some(leg) => call.hand_through(leg, sample),
+            None => call.hand(sample),
+        }
     }
 }
 
