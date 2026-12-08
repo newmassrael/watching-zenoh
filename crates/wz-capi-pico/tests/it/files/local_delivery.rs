@@ -48,18 +48,19 @@ use wz_capi_pico::matching::{
     z_publisher_get_matching_status,
 };
 use wz_capi_pico::query::{
-    z_closure_query, z_closure_query_move, z_declare_queryable, z_loaned_query_t,
-    z_owned_closure_query_t, z_owned_queryable_t, z_query_keyexpr, z_query_reply, z_queryable_drop,
-    z_queryable_move,
+    z_closure_query, z_closure_query_move, z_declare_background_queryable, z_declare_queryable,
+    z_loaned_query_t, z_owned_closure_query_t, z_owned_queryable_t, z_query_keyexpr, z_query_reply,
+    z_queryable_drop, z_queryable_move,
 };
 use wz_capi_pico::session::z_subscriber_options_t;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t, z_open,
-    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
+    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
+    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber, z_loaned_sample_t,
+    z_open, z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_session_t,
     z_owned_subscriber_t, z_put, z_put_options_default, z_put_options_t, z_session_drop,
-    z_session_loan, z_session_move, z_subscriber_drop, z_subscriber_move, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_session_loan, z_session_loan_mut, z_session_move, z_subscriber_drop, z_subscriber_move,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+    Z_CONFIG_LISTEN_KEY, Z_OK,
 };
 #[cfg(feature = "locality-options-sub")]
 use wz_capi_pico::{
@@ -641,6 +642,141 @@ fn a_sessions_own_get_reaches_its_own_queryable_inside_the_call() {
         assert_eq!(replied.threads.lock().unwrap().as_slice(), &[me]);
 
         z_queryable_drop(z_queryable_move(&mut queryable));
+        z_session_drop(z_session_move(&mut session));
+    }
+}
+
+/// A background queryable's closure, and how many times its drop ran.
+#[derive(Default)]
+struct Held {
+    asked: Seen,
+    drops: AtomicUsize,
+}
+
+unsafe extern "C" fn answer_held(query: *const z_loaned_query_t, ctx: *mut c_void) {
+    answer(
+        query,
+        std::ptr::addr_of!((*(ctx as *const Held)).asked) as *mut c_void,
+    );
+}
+
+unsafe extern "C" fn held_dropped(ctx: *mut c_void) {
+    (*(ctx as *const Held)).drops.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A background queryable on `keyexpr` with the default options, which answers each query and
+/// records it, and its drop, in `held`.
+unsafe fn declare_background_answering(
+    session: &z_owned_session_t,
+    keyexpr: &std::ffi::CStr,
+    held: &'static Held,
+) {
+    let mut closure: z_owned_closure_query_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_query(
+            &mut closure,
+            Some(answer_held),
+            Some(held_dropped),
+            held as *const Held as *mut c_void
+        ),
+        Z_OK
+    );
+    let ke = key(keyexpr);
+    assert_eq!(
+        z_declare_background_queryable(
+            z_session_loan(session),
+            z_view_keyexpr_loan(&ke),
+            z_closure_query_move(&mut closure),
+            std::ptr::null()
+        ),
+        Z_OK
+    );
+}
+
+/// A session's own get reaches its own background queryable inside the call, as it reaches one
+/// with a handle, and the session's close lets the queryable's closure go once. Turned red by a
+/// background declaration the session's own delivery does not see.
+#[test]
+fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut session = open_alone();
+        let held: &'static Held = Box::leak(Box::default());
+        declare_background_answering(&session, c"demo/local/bq", held);
+        let replied: &'static Seen = Box::leak(Box::default());
+        get(&session, c"demo/local/bq", replied);
+        assert_eq!(
+            held.asked.calls(),
+            1,
+            "the get returned before its own background queryable ran"
+        );
+        assert_eq!(
+            replied.calls(),
+            1,
+            "the get returned before its own reply arrived"
+        );
+        assert_eq!(
+            held.drops.load(Ordering::SeqCst),
+            0,
+            "the queryable let go before the close"
+        );
+
+        assert_eq!(
+            z_close(z_session_loan_mut(&mut session), std::ptr::null()),
+            Z_OK
+        );
+        assert_eq!(
+            held.drops.load(Ordering::SeqCst),
+            1,
+            "the close did not let the background queryable's closure go once"
+        );
+        z_session_drop(z_session_move(&mut session));
+    }
+}
+
+/// zenoh-pico's own test of a background queryable's drop on close
+/// (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c`, its local arm): another
+/// thread gets on the key of the session's own background queryable, which answers it inside that
+/// thread's call, before the session is closed. CONTROL: the same get from another thread reaches
+/// a queryable with a handle. Turned red by a get from another thread that does not reach the
+/// session's own background queryable.
+#[cfg(feature = "multi-thread")]
+#[test]
+fn a_get_from_another_thread_reaches_the_sessions_own_background_queryable() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut session = open_alone();
+        let asked: &'static Seen = Box::leak(Box::default());
+        let mut queryable = declare_answering(&session, c"demo/local/tq", asked);
+        let held: &'static Held = Box::leak(Box::default());
+        declare_background_answering(&session, c"demo/local/tb", held);
+        let at = &session as *const z_owned_session_t as usize;
+        let from = std::thread::spawn(move || {
+            let session = &*(at as *const z_owned_session_t);
+            let replied: &'static Seen = Box::leak(Box::default());
+            get(session, c"demo/local/tq", replied);
+            get(session, c"demo/local/tb", replied);
+            replied.calls()
+        });
+        let replies = from.join().unwrap();
+        assert_eq!(
+            asked.calls(),
+            1,
+            "CONTROL: a get from another thread did not reach the session's own queryable"
+        );
+        assert_eq!(
+            held.asked.calls(),
+            1,
+            "a get from another thread did not reach the session's own background queryable"
+        );
+        assert_eq!(replies, 2, "each get returned before its reply arrived");
+
+        z_queryable_drop(z_queryable_move(&mut queryable));
+        assert_eq!(
+            z_close(z_session_loan_mut(&mut session), std::ptr::null()),
+            Z_OK
+        );
+        assert_eq!(held.drops.load(Ordering::SeqCst), 1);
         z_session_drop(z_session_move(&mut session));
     }
 }
