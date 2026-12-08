@@ -55,7 +55,7 @@ fn sent_under(doc: &str, key: &str) -> Vec<String> {
     let label = format!("key=\"{key}\"");
     doc.lines()
         .filter(|line| {
-            line.starts_with("zenoh_tx_network_message_payload_per_key_count{")
+            line.starts_with("zenoh_tx_network_message_payload_per_key_bytes_count{")
                 && line.contains(&label)
         })
         .filter_map(|line| line.rsplit(' ').next().map(String::from))
