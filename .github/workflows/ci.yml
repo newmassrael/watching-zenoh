@@ -2004,9 +2004,11 @@ jobs:
           profile: host-peer-all-st
 
       # The package's zip and its `.zip.sha256`, and its symbols kept apart (`symbols/`), one
-      # artifact per package.
+      # artifact per package, uploaded whether or not the package passed its test: a package whose
+      # regression test failed is the one whose DLL and PDB are read to find why. Only a package
+      # whose build wrote nothing uploads nothing, and only then is a missing file not an error.
       - name: Upload the multi-threaded package and its symbols
-        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-x64-host-peer-all
@@ -2015,11 +2017,11 @@ jobs:
             ${{ steps.package-mt.outputs.directory }}/*.zip.sha256
             ${{ steps.package-mt.outputs.symbols }}/*.zip
             ${{ steps.package-mt.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package-mt.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Upload the single-threaded package and its symbols
-        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-x64-host-peer-all-st
@@ -2028,7 +2030,7 @@ jobs:
             ${{ steps.package-st.outputs.directory }}/*.zip.sha256
             ${{ steps.package-st.outputs.symbols }}/*.zip
             ${{ steps.package-st.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package-st.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The router is built by the first of the two; the second finds it installed.

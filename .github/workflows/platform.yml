@@ -1548,26 +1548,30 @@ jobs:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
 
+      # Uploaded whether or not the package passed its test, as ci.yml's push lane uploads its own:
+      # a package whose test failed is the one whose DLL and symbols are read to find why.
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
       # dump of this build is read against them.
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The package's examples and check program compiled with MSVC's AddressSanitizer
