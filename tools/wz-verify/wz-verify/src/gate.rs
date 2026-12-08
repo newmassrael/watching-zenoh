@@ -25,6 +25,19 @@ pub const HOSTED_WORKFLOWS: [&str; 3] = [
 /// (`gate_reason_claims` reads a port's tables, and a constant of this type is not one).
 pub type Docstring = &'static str;
 
+/// What a run of a gate reads of the tree beside the sources of the binary, as its port declares it
+/// in `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
+/// the digest of what it reads. `scripts/lib/lane_digest.py` and `wz-plan` read the declaration
+/// from the port's file, in the form rustfmt writes and with the fields in this order; the
+/// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reads {
+    /// Whether it asks cargo about the graph of a workspace (`cargo metadata`, `cargo tree`).
+    pub graph: bool,
+    /// The files and directories of the tree it reads, from the root.
+    pub paths: &'static [&'static str],
+}
+
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
 /// where `<module>` is the Python module's name, and exposes `pub const GATE: &dyn Gate`;
 /// `build.rs` finds it there, so adding a gate edits no list.
@@ -57,6 +70,12 @@ pub trait Gate: Sync {
     /// has nothing to compare the gate with.
     fn wired(&self) -> bool {
         false
+    }
+
+    /// What a run reads, where the port declares it (`const READS`, see [`Reads`]). None leaves
+    /// every run of the gate whose output a lane captures unkeyed, run again by every plan.
+    fn reads(&self) -> Option<Reads> {
+        None
     }
 
     /// Hold the tree to the rule.

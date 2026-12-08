@@ -35,6 +35,10 @@ use wz_corpus::{Corpus, Entry};
 pub const SCHEMA: &str = "wz-lane-digest/3";
 pub const RUNCI: &str = "scripts/run-ci.sh";
 pub const PLANNER: &str = "scripts/lib/runci_plan.py";
+/// The one way a lane, a hook or a script runs a gate of tools/wz-verify, and the directory of the
+/// gates' ports, each of which may declare what a run of its gate reads (`gate_reads`).
+pub const WZ_VERIFY: &str = "scripts/wz-verify.sh";
+pub const GATE_PORTS: &str = "tools/wz-verify/wz-verify/src/gates";
 pub const TOOLCHAIN: &str = "rust-toolchain.toml";
 pub const BX_TOML: &str = "bx.toml";
 pub const ORACLE_PIN: &str = "scripts/zenoh-c-oracle.pin";
@@ -193,6 +197,84 @@ fn tools_re() -> &'static Re {
 fn upstream_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"(?m)^UPSTREAM_VERSION\s*=.*$")
+}
+
+/// `_GATE_RUN`: a shell line's run of a gate through the wrapper, the word after the wrapper's
+/// name, read from the executed lines with a newline after them.
+fn gate_run_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r#"wz-verify\.sh["']?[ \t]+["']?([a-z_][a-z0-9_]*)[\s"';)|&]"#,
+    )
+}
+
+/// `_GATE_READS`: a port's declaration of what a run of its gate reads, in the form rustfmt
+/// writes it: whether it asks cargo about the graph, then the paths it reads.
+fn gate_reads_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
+    )
+}
+
+fn gate_path_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#""([^"\\\n]*)""#)
+}
+
+/// `gate_port`: the file of the port of `gate`, a gate of tools/wz-verify.
+pub fn gate_port(gate: &str) -> String {
+    format!("{GATE_PORTS}/{gate}.rs")
+}
+
+/// `gate_reads`: what a run of `gate` reads of the tree beside the binary's sources, as its port
+/// declares it (`const READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns):
+/// whether it asks cargo about the graph, and the files and directories it reads; Err says why
+/// there is no declaration, so no plan keys a run of the gate.
+pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<(bool, Vec<String>), String>, Error> {
+    let Some(text) = tree.text(&gate_port(gate))? else {
+        return Ok(Err(format!("no gate {gate} is in {GATE_PORTS}")));
+    };
+    let Some(m) = gate_reads_re().search(&text) else {
+        return Ok(Err(format!(
+            "the port of {gate} declares no READS this reader reads"
+        )));
+    };
+    let paths = gate_path_re()
+        .finditer(m.g(2))
+        .iter()
+        .map(|p| p.g(1).to_string())
+        .collect();
+    Ok(Ok((m.g(1) == "true", paths)))
+}
+
+/// `_reach_gate`: into `r`, what a run of `gate` reads as its port declares it: the port, the
+/// paths it names and the graph where it asks cargo about it; why there is no declaration in
+/// `r.gates`.
+fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach) -> Result<(), Error> {
+    if r.gates.contains_key(gate) {
+        return Ok(());
+    }
+    match gate_reads(tree, gate)? {
+        Err(why) => {
+            r.gates.insert(gate.to_string(), Some(why));
+        }
+        Ok((graph, paths)) => {
+            r.gates.insert(gate.to_string(), None);
+            r.reads_graph = r.reads_graph || graph;
+            r.files.insert(gate_port(gate));
+            for path in paths {
+                if tree.entries().contains_key(&path) {
+                    r.files.insert(path);
+                } else {
+                    r.named_dirs.insert(path);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn runs_lane_re() -> &'static Re {
@@ -595,6 +677,9 @@ struct Reach {
     /// What a python text reads of the environment that a program's key does not hold: a lane
     /// does not read it (its env is its unit's), a program's run is keyed by none of it.
     environ: Vec<String>,
+    /// Each gate a shell text runs through the wrapper, and why a plan has no declaration of what
+    /// a run of it reads (None where its port declares one, which the reach holds).
+    gates: IndexMap<String, Option<String>>,
     /// The modes each script has been read in, keyed by the path and whether it is read as the
     /// planner's code, which names no input: a module the planner and a lane's script both
     /// import is read for each.
@@ -1187,6 +1272,10 @@ impl Digester {
                         r.unresolved.push(why);
                     }
                 }
+                let lines = format!("{body}\n");
+                for m in gate_run_re().finditer(&lines) {
+                    reach_gate(tree, m.g(1), r)?;
+                }
             }
             let named = self.names_in(b, &text, &base, kind, &modes, &used);
             for link in &named.links {
@@ -1284,7 +1373,10 @@ impl Digester {
     /// which of the paths that decide the targets cargo discovers are there where it asks cargo
     /// about the graph (`lane_graph::graph_file`), the machine and the variables
     /// `program_environ` matches. None for a path that is no python program of the tree, and for
-    /// a program that builds, runs a lane or does what this reader cannot read.
+    /// a program that builds, runs a lane or does what this reader cannot read. `path` the
+    /// wrapper (`WZ_VERIFY`) is a run of the gate the word after it in `argv` names: it reads
+    /// the wrapper and the code it sources, the sources of what the wrapper builds and what the
+    /// gate's port declares (`gate_reads`); a gate whose port declares nothing has no key.
     pub fn program_record(
         &mut self,
         rev: &str,
@@ -1303,26 +1395,63 @@ impl Digester {
             return Ok(None);
         }
         let data = tree.read(path)?.unwrap_or_default();
-        if !(path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python")) {
+        let text = py::decode_replace(&data);
+        let mut r = Reach::default();
+        r.scripts.insert(path.to_string(), listed_oid(tree, path)?);
+        if path == WZ_VERIFY {
+            let tail = format!("/{path}");
+            let at = argv
+                .iter()
+                .position(|w| w == path || w.ends_with(&tail))
+                .unwrap_or(argv.len());
+            let gate = argv.get(at + 1).cloned().unwrap_or_default();
+            if gate.is_empty() {
+                self.unkeyed
+                    .insert(refused, format!("it names no gate of {GATE_PORTS}"));
+                return Ok(None);
+            }
+            reach_gate(tree, &gate, &mut r)?;
+            if let Some(Some(why)) = r.gates.get(&gate) {
+                self.unkeyed.insert(refused, why.clone());
+                return Ok(None);
+            }
+            let seed = (
+                text,
+                py::dirname(path),
+                "shell",
+                path.to_string(),
+                None,
+                None,
+            );
+            self.walk(&b, vec![seed], &mut r)?;
+            // What the wrapper builds is the binary the gate runs in: its sources are read by
+            // the run.
+            let mut built: Vec<(String, BTreeSet<String>)> =
+                std::mem::take(&mut r.builds).into_iter().collect();
+            built.sort();
+            for (space, keys) in built {
+                let (paths, space_links, _) = lane_graph::inputs(tree, &b.spaces[&space], &keys);
+                r.files.extend(paths);
+                r.links.extend(space_links);
+            }
+        } else if !(path.ends_with(".py") || data.starts_with(b"#!/usr/bin/env python")) {
             self.unkeyed
                 .insert(refused, "it is no python program".into());
             return Ok(None);
+        } else {
+            let opts = self.py_options(&text);
+            let mode = call_modes(&argv.join(" "), path, opts.as_ref());
+            r.modes_read.insert((path.to_string(), false), mode.clone());
+            let seed = (
+                text,
+                py::dirname(path),
+                "python",
+                path.to_string(),
+                mode,
+                None,
+            );
+            self.walk(&b, vec![seed], &mut r)?;
         }
-        let text = py::decode_replace(&data);
-        let opts = self.py_options(&text);
-        let mode = call_modes(&argv.join(" "), path, opts.as_ref());
-        let mut r = Reach::default();
-        r.scripts.insert(path.to_string(), listed_oid(tree, path)?);
-        r.modes_read.insert((path.to_string(), false), mode.clone());
-        let seed = (
-            text,
-            py::dirname(path),
-            "python",
-            path.to_string(),
-            mode,
-            None,
-        );
-        self.walk(&b, vec![seed], &mut r)?;
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
         {
             let first_of = |all: &[String]| {
@@ -2335,11 +2464,17 @@ pub const GUARD_RUNS: GuardRuns<'static> = GuardRuns {
     unkeyed: GUARD_UNKEYED,
 };
 
-/// A command of a guard as the argv it runs: `python3`, the path and its words.
+/// `_guard_argv`: a command of a guard as the argv a lane runs it with: a shell script (the
+/// wrapper of the gates) under `bash`, any other under `python3`, then the path and its words.
 fn guard_argv(command: &str) -> (String, Vec<String>) {
     let words: Vec<&str> = command.split_whitespace().collect();
     let path = words.first().copied().unwrap_or("").to_string();
-    let argv = std::iter::once("python3")
+    let interpreter = if path.ends_with(".sh") {
+        "bash"
+    } else {
+        "python3"
+    };
+    let argv = std::iter::once(interpreter)
         .chain(words.iter().copied())
         .map(str::to_string)
         .collect();

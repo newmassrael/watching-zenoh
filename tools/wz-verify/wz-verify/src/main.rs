@@ -13,7 +13,8 @@
 //! the two outputs is the parity check. `run` holds several gates to the tree in one process,
 //! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
 //! once for all of them. `parity` runs a gate and its script on the same arguments and compares
-//! the bytes (`parity.rs`). `list` names every gate and the script it ports. The tree is the git
+//! the bytes (`parity.rs`). `list` names every gate and the script it ports, and what a run of
+//! it reads where its port declares that (`gate::Reads`). The tree is the git
 //! top level of the current directory unless `--root` names one, which may be any directory: one
 //! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
 //! (`Context::corpus`).
@@ -91,14 +92,30 @@ fn gate(name: &str) -> Option<&'static dyn Gate> {
     gates::ALL.iter().copied().find(|gate| gate.name() == name)
 }
 
-/// Every gate and the script it ports, one per line.
+/// Every gate and the script it ports, one per line, with `reads=` and what a run of it reads
+/// where its port declares that: `graph` for the cargo graph, then the paths, or `nothing`.
 fn list(args: &[String]) -> u8 {
     if let Some(extra) = args.first() {
         return usage_error("wz-verify list", &format!("takes no argument: {extra}"));
     }
     let mut out = String::new();
     for gate in gates::ALL {
-        out.push_str(&format!("{} {}\n", gate.name(), gate.python()));
+        out.push_str(&format!("{} {}", gate.name(), gate.python()));
+        if let Some(reads) = gate.reads() {
+            let items: Vec<&str> = reads
+                .graph
+                .then_some("graph")
+                .into_iter()
+                .chain(reads.paths.iter().copied())
+                .collect();
+            let items = if items.is_empty() {
+                "nothing".to_string()
+            } else {
+                items.join(",")
+            };
+            out.push_str(&format!(" reads={items}"));
+        }
+        out.push('\n');
     }
     let _ = std::io::stdout().lock().write_all(out.as_bytes());
     0

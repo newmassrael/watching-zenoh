@@ -45,7 +45,8 @@ evaluated in the order it is written, with the values the text itself gives:
     with every feature. Any other loop is read once, every value its variable takes at once;
   * a variable no text binds is unset where the lane runs, under the environment of its hosted job:
     `${X:-d}` is `d` and `${X:+w}` is empty;
-  * `$(python3 x.py ...)` of a program of the tree, with words the text gives, is what it prints:
+  * `$(python3 x.py ...)` of a program of the tree, and `$(bash scripts/wz-verify.sh <gate> ...)`
+    of a gate (`lane_digest.gate_reads` keys it), with words the text gives, is what it prints:
     the plan runs it (`Queries`, in the root, the root's path read back as the root), as
     `pico_tokio_args` and the footprint lane's `RUSTFLAGS` read `wz_config.py` and
     `build_normalization.py`;
@@ -1706,14 +1707,14 @@ class Evaluator:
         elif prog in self.primitives:
             self.primitives[prog](rest)
         elif prog in ("bash", "sh"):
-            self.shell_script(here, cwd, env, rest, depth)
+            self.shell_script(here, cwd, env, rest, depth, [prog, *rest])
         elif prog in INTERPRETERS:
             self.python_script(here, cwd, rest, [prog, *rest], env)
         elif _SCRIPT_PATH.search(prog) and not self.defined(prog):
             if prog.endswith(".py"):
                 self.python_script(here, cwd, [prog, *rest], [prog, *rest], env)
             else:
-                self.shell_script(here, cwd, env, [prog, *rest], depth)
+                self.shell_script(here, cwd, env, [prog, *rest], depth, [prog, *rest])
         elif prog in MACHINE_FUNCTIONS:
             return
         elif self.defined(prog) and (self.builds(prog) or self.capture is not None or self.follow):
@@ -1724,9 +1725,15 @@ class Evaluator:
             finally:
                 self.cwd = saved
 
-    def shell_script(self, here: str, cwd: str | None, env: list[str], rest: list[str], depth: int) -> None:
-        """A shell script run as a program: its cargo calls are the lane's, read in a process of its
-        own that inherits only what is exported (or read through `PROVIDERS`)."""
+    def shell_script(self, here: str, cwd: str | None, env: list[str], rest: list[str], depth: int,
+                     argv: list[str]) -> None:
+        """A shell script run as a program (`argv`, its words after the interpreter `rest`): its
+        cargo calls are the lane's, read in a process of its own that inherits only what is
+        exported (or read through `PROVIDERS`). A gate's run through the wrapper of the gates,
+        where a lane captures it, is what it prints when the plan runs it (`ask`), as a python
+        program's is."""
+        from lane_digest import WZ_VERIFY
+
         i = 0
         code = None
         while i < len(rest) and rest[i].startswith("-"):
@@ -1755,6 +1762,9 @@ class Evaluator:
             args, text = rest[i + 1:], self.tree.text(path)
             if text is None:
                 return
+            if path == WZ_VERIFY and self.capture is not None:
+                self.capture.append(self.ask(cwd, env, list(argv), path,
+                                             "$(" + " ".join(shown(w) for w in argv)[:60] + ")"))
         self.scripts.append((here, path, args))
         provider = self.providers.get(path)
         if provider is not None:
@@ -3526,9 +3536,10 @@ def read_compile_env(root: Path, tree: Tree) -> frozenset[str]:
 
 
 class Queries:
-    """The python programs of the tree whose output a lane captures (`$(python3 x.py ...)`,
-    `< <(python3 x.py ...)`), run while the plan is made: each once, in the directory of the root the
-    lane runs it in, with the words the lane passes. The root's path in what one prints is read
+    """The python programs of the tree, and the gates run through `scripts/wz-verify.sh`, whose
+    output a lane captures (`$(python3 x.py ...)`, `< <(python3 x.py ...)`), run while the plan
+    is made: each once, in the directory of the root the lane runs it in, with the words the lane
+    passes. The root's path in what one prints is read
     back as the root, so the plan says the same on every checkout. What a run printed is kept by
     the digest of what it reads (`lane_digest.program_digest`) and read back where that digest
     stands, so a program runs again only when something it reads moved; a run whose reads the
@@ -4063,6 +4074,24 @@ def selftest() -> int:
         asked.append((path, argv))
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
+    # A gate's run through the wrapper whose output a lane captures is asked as a program's is.
+    gate_runci = ('#!/usr/bin/env bash\nlayer_w() {\n    local p\n    p="$(bash scripts/wz-verify.sh g)"\n'
+                  '    (cd crates && cargo build -p "$p")\n}\nrun_layer W layer_w || overall=1\n')
+    gate_tree = DictTree({"scripts/wz-verify.sh": "exec wz-verify \"$@\"\n", RUNCI: gate_runci})
+    gate_asked: list[tuple[str, list[str]]] = []
+
+    def gate_query(cwd: str, env: list[str], argv: list[str], path: str) -> str | int:
+        gate_asked.append((path, argv))
+        return "wz-g\n" if argv == ["bash", "scripts/wz-verify.sh", "g"] else 1
+
+    gate_read, _ = read_lanes(gate_runci, gate_tree, clock=still, providers={}, query=gate_query)
+    shown_w = [s.shown() for s, _ in gate_read["W"].shapes]
+    # Red if the wrapper's run is read as a script whose output is unknown, so the package the
+    # lane builds is unread, or the plan runs it with other words than the lane gives.
+    expect("a gate's run a lane captures is what the plan's run of it prints",
+           shown_w == ["cd crates && cargo check -p wz-g --keep-going --message-format=short"]
+           and gate_asked == [("scripts/wz-verify.sh", ["bash", "scripts/wz-verify.sh", "g"])],
+           (shown_w, gate_asked))
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, clock=still, names=names, providers={}, query=query)
     # Red when a lane is read back where something it read moved, or read again where nothing did.
     with tempfile.TemporaryDirectory(prefix="wz-readings-") as kept_dir:

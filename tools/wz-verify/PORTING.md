@@ -100,7 +100,7 @@ port gates side by side and merge without a conflict.
 ## Wiring a ported gate
 
 Wiring is a change of its own, after the port has landed and its parity has been shown on the
-port's commit against the whole script. It follows four rules, in this order.
+port's commit against the whole script. It follows five rules, in this order.
 
 1. One entry point. Every hook, lane and script runs a wired gate as
    `bash scripts/wz-verify.sh <module> [ARGS...]`, with the script's own arguments. The entry
@@ -128,8 +128,14 @@ port's commit against the whole script. It follows four rules, in this order.
    `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
    `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
    sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
-   reader sees the manifest and the package; nothing is declared per gate. The work list below
-   marks the gate `wired`.
+   reader sees the manifest and the package. The work list below marks the gate `wired`.
+5. A gate whose output a lane captures (`x="$(bash scripts/wz-verify.sh <module>)"`) declares what
+   a run of it reads beside the binary's sources: `pub const READS: Reads` in its port, returned by
+   `Gate::reads`, whether it asks cargo about the graph and the paths it reads. The plan reads that
+   declaration from the port's file (`lane_digest.gate_reads` and `wz-plan`'s `gate_reads`) to key
+   the run, and keeps what it printed while nothing it reads moves; a lane that runs the gate reads
+   the same paths. It is the one list of them: no reader keeps its own, and `wz-verify list` shows
+   it. A gate that declares nothing is run again by every plan that captures it.
 
 ## Patterns the backtracking VM still runs
 

@@ -23,7 +23,13 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Reads, Report};
+
+/// What a run reads: the cargo graph of the workspace, and no file of the tree beside it.
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+};
 
 const TARGET: &str = "sce-rust-runtime";
 const FEATURE_NODE: &str = "sce-rust-runtime feature \"no_std\"";
@@ -289,6 +295,10 @@ impl Gate for NostdWorkspaceMembers {
 
     fn check_args(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
