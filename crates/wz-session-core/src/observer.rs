@@ -551,6 +551,20 @@ impl ApplicationLayerObserver {
         observer
     }
 
+    /// Whether this observer's application half is one the faces of a node share
+    /// ([`Self::sharing`]) rather than its own: what a runtime asks before it installs on the half
+    /// what belongs to the half, not to one face, which the node then installs once.
+    pub fn shares_application_half(&self) -> bool {
+        #[cfg(feature = "shared-application-half")]
+        {
+            matches!(self.app, AppHalf::Shared(_))
+        }
+        #[cfg(not(feature = "shared-application-half"))]
+        {
+            false
+        }
+    }
+
     /// Say which link this face came in on: the rows of the shared half hear its peer, and are
     /// told to it, by their links ([`crate::link_restriction::RowLinks::admits`]).
     #[cfg(feature = "shared-application-half")]
@@ -3214,13 +3228,16 @@ mod shared_half_tests {
         );
     }
 
-    /// An observer made alone keeps a half of its own: nothing registered on another is seen.
-    /// Red on `new` handing out a half another observer shares.
+    /// An observer made alone keeps a half of its own: nothing registered on another is seen, and
+    /// it says it shares none, as one made over a half says it does. Red on `new` handing out a
+    /// half another observer shares, or on `shares_application_half` reading the wrong form.
     #[test]
     fn an_observer_made_alone_shares_no_half() {
         let limits = crate::limits::SessionLimits::defaults();
         let mut shared = ApplicationLayerObserver::sharing(half(), &limits);
         let alone = ApplicationLayerObserver::with_limits(&limits);
+        assert!(shared.shares_application_half());
+        assert!(!alone.shares_application_half());
         shared
             .with_app(|app| app.subscribers.register("demo/a", |_| {}))
             .expect("a table of the build's bound has room");
