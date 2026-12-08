@@ -64,7 +64,9 @@ use wz_capi_port::{EngineHolder, EntityOrder, EntityRow, QueryRow, QueryableSink
 use crate::session::EngineHold;
 
 /// What reaches a queryable's session without keeping it open: a query kept past its callback,
-/// and a queryable's row, answer through it while the session stands.
+/// and a queryable's row, answer through it while the session stands. It is cloned through
+/// `Clone`, the one bound the port gives it: a plain copy in a build whose engine type is `Copy`
+/// (the cooperative engine with no link that holds a resource), a weak reference in another.
 type EngineReach = <EngineHold as EngineHolder>::Handle;
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -707,7 +709,7 @@ fn queryable_sink(
                 return;
             };
             let mut marshal = QueryMarshal::new(view)
-                .with_call(row, engine.clone())
+                .with_call(row, Clone::clone(&engine))
                 .with_promotion(promotion.clone());
             // Bind AFTER the move out of `new` — final address only here.
             marshal.bind();
@@ -771,7 +773,7 @@ fn escaped(
         return std::ptr::null_mut();
     };
     let held = KeptQuery {
-        engine: engine.clone(),
+        engine: Clone::clone(engine),
         row,
     };
     let mut boxed = Box::new(marshal.deep_copy_deferred(held));
