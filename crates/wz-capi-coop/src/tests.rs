@@ -219,6 +219,9 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
 /// What the test tells the router to do.
 enum Command {
     DeclareSubscriber(wz_session_core::wire_id::EntityId, &'static str),
+    /// Answer Interest `.0` with subscriber `.1` on the key `.2`, stamped with the Interest, as a
+    /// router answers one: the stand-in is then a peer that answers the session's Interests.
+    AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
@@ -459,6 +462,8 @@ struct Seen {
     #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
+    /// The id of each Interest the router was sent, in the order they arrived.
+    interest_ids: Vec<u64>,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(wz_initial_final)]
     subscriber_answers: Vec<u64>,
@@ -1077,11 +1082,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                         }
                     }
-                    if let Some(_interest) = record.interest() {
+                    if let Some(interest) = record.interest() {
                         seen.interests += 1;
+                        seen.interest_ids.push(interest.interest_id);
                         #[cfg(feature = "open-plan")]
                         match wz_session_core::interest_build::interest_body(
-                            &_interest.header_c_or_f,
+                            &interest.header_c_or_f,
                         ) {
                             None => seen.interest_asks.push(None),
                             Some(body) => {
@@ -1101,7 +1107,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             feature = "queryable"
                         ))]
                         if let Some(keyexpr) =
-                            wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
+                            wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
                                 .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
@@ -1223,6 +1229,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     id,
                     wz_session_core::named_key::NamedKey::literal(key).expect("a key"),
                 );
+            }
+            Command::AnswerSubscriber(interest, id, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                self.actions
+                    .send_declare_subscriber_reply(id, key, interest);
             }
             #[cfg(any(
                 feature = "key-matching-listener",

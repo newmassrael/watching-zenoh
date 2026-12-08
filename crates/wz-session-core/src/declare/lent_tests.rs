@@ -176,6 +176,81 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     );
 }
 
+/// A peer that has answered an Interest of the session's (a Declare naming an Interest other than
+/// the initial one) has its subscribers read by equality under `KeyRule::Aggregated`, and one that
+/// has only pushed what it holds, under the initial interest or none, by intersection, in either
+/// form; a lost link forgets which it was. The CONTROL is `KeyRule::Equals`, which reads the
+/// pushed wider key as no subscriber on the key throughout. Turned red by `KeyRule::for_peer`
+/// reading `Aggregated` as `Equals` for every peer, by a dispatch that does not hand the
+/// Declare's Interest to the peer (`RemoteDeclPeer::interest_named`), by one that takes the
+/// initial interest for an answer (`answers_an_interest`), or by a link loss that keeps it
+/// (`RemoteDeclPeer::final_forgotten`).
+#[cfg(feature = "keyexpr-wildcard-double")]
+#[test]
+fn a_peer_that_answers_no_interest_is_read_by_intersection_under_an_aggregated_rule() {
+    use super::remote::KeyRule;
+    use super::subscriber::RemoteSubscriberRegistry;
+    let mut owned = RemoteSubscriberRegistry::new();
+    let mut lent = RemoteSubscriberRegistry::new();
+    let table: HashMap<u64, String> = HashMap::new();
+    let pushed = [
+        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 1, 0, Some("home/**"))
+            .expect("build"),
+        build_declare_final_reply(
+            crate::policy::DeclareQosExt::Stamped,
+            crate::extbound::INITIAL_INTEREST_ID,
+        ),
+    ];
+    for declare in &pushed {
+        both_declare(
+            declare,
+            |messages| owned.dispatch_messages(messages, &table),
+            |record| lent.dispatch_record(record, &table),
+        );
+    }
+    for (form, registry) in [("owned", &owned), ("lent", &lent)] {
+        assert!(
+            !registry.peer().has_by("home/temp", KeyRule::Equals),
+            "{form}: CONTROL: the wider key is no subscriber on the key itself"
+        );
+        assert!(
+            registry.peer().has_by("home/temp", KeyRule::Aggregated),
+            "{form}: a peer that only pushed is read by intersection"
+        );
+    }
+    both_declare(
+        &build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 7),
+        |messages| owned.dispatch_messages(messages, &table),
+        |record| lent.dispatch_record(record, &table),
+    );
+    for (form, registry) in [("owned", &owned), ("lent", &lent)] {
+        assert!(
+            !registry.peer().has_by("home/temp", KeyRule::Aggregated),
+            "{form}: once it answered an Interest, by equality"
+        );
+        assert!(
+            registry.peer().has_by("home/**", KeyRule::Aggregated),
+            "{form}: which its own key meets"
+        );
+    }
+    for registry in [&mut owned, &mut lent] {
+        assert_eq!(registry.flush_declarations_on_link_loss(&|_| false), 1);
+    }
+    for declare in &pushed {
+        both_declare(
+            declare,
+            |messages| owned.dispatch_messages(messages, &table),
+            |record| lent.dispatch_record(record, &table),
+        );
+    }
+    for (form, registry) in [("owned", &owned), ("lent", &lent)] {
+        assert!(
+            registry.peer().has_by("home/temp", KeyRule::Aggregated),
+            "{form}: a lost link forgets the answer, and the peer reached again only pushed"
+        );
+    }
+}
+
 #[test]
 fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does() {
     use super::queryable::{QuerierCriterion, RemoteQueryableRegistry};
