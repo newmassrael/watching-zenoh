@@ -160,6 +160,10 @@ def functions_only_source(text, fns, neutralise):
 # the process. Every command that is not a builtin or a function is absent
 # (PATH points nowhere) and `command_not_found_handle` makes its absence a
 # silent success, which is what lets a lane keep running.
+# `dirname` and `basename` are programs, absent here, and a function the script sources computes
+# a path with them (`wz_test_args`): they are given as the string operations they are. A library
+# the dispatch script sources (`LIB_FILES`) is sourced after every program is gone, with
+# `repo_root` set to the checkout, so its functions read the tree's files and run nothing.
 HARNESS = r"""
 exec 9>"$REC_FILE"
 exec </dev/null
@@ -168,6 +172,8 @@ __rec() { printf '%s\0' "$@" >&9; }
 _runci_guarded_test() { __rec helper "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 cargo() { __rec cargo "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 command_not_found_handle() { return 0; }
+dirname() { local p="${1%/}"; if [[ "$p" == */* ]]; then printf '%s\n' "${p%/*}"; else printf '.\n'; fi; }
+basename() { local p="${1%/}"; printf '%s\n' "${p##*/}"; }
 cd() { return 0; }
 pushd() { return 0; }
 popd() { return 0; }
@@ -175,6 +181,7 @@ set() { return 0; }
 exec() { return 0; }
 source() { return 0; }
 PATH=/nonexistent
+for __lib in $LIB_FILES; do builtin source "$__lib"; done
 "$LANE_FN"
 """
 
@@ -213,9 +220,11 @@ def parse_records(blob):
     return calls
 
 
-def record_lane(text, fns, lane, bash="/bin/bash"):
+def record_lane(text, fns, lane, bash="/bin/bash", libraries=(), repo_root=""):
     """Every call the lane function `lane` makes to the helper or to cargo, as
-    bash expanded them. `None` when the sandbox itself could not start."""
+    bash expanded them. `None` when the sandbox itself could not start.
+    `libraries` are the paths of the scripts the dispatch script sources, and
+    `repo_root` the checkout they read."""
     src = functions_only_source(text, fns, {lane})
     with tempfile.TemporaryDirectory(prefix="wz-runci-sandbox-") as tmp:
         funcs = Path(tmp) / "funcs.sh"
@@ -230,6 +239,8 @@ def record_lane(text, fns, lane, bash="/bin/bash"):
             "REC_FILE": str(rec),
             "FUNCS_FILE": str(funcs),
             "LANE_FN": lane,
+            "LIB_FILES": " ".join(str(p) for p in libraries),
+            "repo_root": str(repo_root),
         }
         try:
             subprocess.run(
@@ -292,25 +303,44 @@ def template_regex(word):
     return re.compile("^" + rx + "$", re.S)
 
 
+# A word that is nothing but an array's expansion, `"${NAME[@]}"`: any number of words.
+ARRAY_WORD_RE = re.compile(r'^"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?$')
+
+
+def _word_matches(word, got):
+    """`(True, "")` when one static word produced `got`, else `(False, reason)`."""
+    if not re.search(r"[$`\"']", word):
+        return (True, "") if word == got else (False, f"`{word}` came out as `{got}`")
+    rx = template_regex(word)
+    if rx is None:
+        return False, f"`{word}` is built from a command substitution"
+    if not rx.match(got):
+        return False, (
+            f"`{word}` came out as `{got}`, which a variable that expanded "
+            "to nothing explains"
+        )
+    return True, ""
+
+
 def match_call(static_words, argv):
     """`(True, "")` when `argv` is what the static words produce, else
-    `(False, reason)`."""
-    if len(static_words) != len(argv):
+    `(False, reason)`. An array's expansion stands for any number of words."""
+    if not static_words:
+        return (True, "") if not argv else (
+            False, f"the shell produced {len(argv)} word(s) the line does not spell")
+    word = static_words[0]
+    if ARRAY_WORD_RE.match(word):
+        why = ""
+        for take in range(len(argv) + 1):
+            ok, why = match_call(static_words[1:], argv[take:])
+            if ok:
+                return True, ""
+        return False, why
+    if not argv:
         return False, (
-            f"the shell produced {len(argv)} word(s) where the line spells "
-            f"{len(static_words)}"
+            f"the shell produced fewer words than the line spells (`{word}` and after)"
         )
-    for word, got in zip(static_words, argv):
-        if not re.search(r"[$`\"']", word):
-            if word != got:
-                return False, f"`{word}` came out as `{got}`"
-            continue
-        rx = template_regex(word)
-        if rx is None:
-            return False, f"`{word}` is built from a command substitution"
-        if not rx.match(got):
-            return False, (
-                f"`{word}` came out as `{got}`, which a variable that expanded "
-                "to nothing explains"
-            )
-    return True, ""
+    ok, why = _word_matches(word, argv[0])
+    if not ok:
+        return False, why
+    return match_call(static_words[1:], argv[1:])

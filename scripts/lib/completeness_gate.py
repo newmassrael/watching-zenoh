@@ -73,6 +73,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import runci_plan  # noqa: E402
 import runci_sandbox  # noqa: E402
+import test_sets  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RATCHET = "deploy/completeness_ratchet.json"
@@ -202,13 +203,22 @@ def private_internal_programs() -> frozenset[str]:
                      for path in pico_upstream_programs.private_internals())
 
 
+def file_tests(stem: str, names: set[str]) -> set[str]:
+    """The names of the tests of the integration test file `stem` among a record's names."""
+    prefix = f"files::{stem}::"
+    return {n for n in names
+            if n.startswith("wz-integration-tests|") and n.split("|", 2)[2].startswith(prefix)}
+
+
 def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
                upstream: list[str] | None,
-               private: frozenset[str] = frozenset()) -> SuiteReading:
+               private: frozenset[str] = frozenset(), *, recorded) -> SuiteReading:
     """The figures of one suite. `sources` maps a file stem to its text; `upstream` is the
     list of upstream program names when the tree holds them, else None; `private` names the
     programs that reach the original's private layer, which a file may pin and no file may run,
-    and which neither count holds."""
+    and which neither count holds. `recorded(layers)` is the names the test records of those
+    layers hold (`test_sets.recorded`): the whole-file run's tests the harness listed, which must
+    be as many as the file declares."""
     runs: set[str] = set()
     control: set[str] = set()
     everything: set[str] = set()
@@ -220,7 +230,15 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
         if not decl.tests():
             raise Fatal(f"{stem}.rs declares no upstream program: the reader lost its subject")
         line = whole_file_guard(runci, stem)
-        lanes |= set(lanes_of_line(line))
+        layers = sorted(lanes_of_line(line))
+        lanes |= set(layers)
+        tests = file_tests(stem, recorded(layers))
+        if not tests:
+            raise Fatal(f"the test record of {', '.join(layers) or 'no layer'} holds no test of "
+                        f"{stem} (deploy/test-sets): `test_sets.py --bootstrap <layer>` lists them")
+        if len(tests) != decl.tests():
+            raise Fatal(f"the test record of {', '.join(layers)} holds {len(tests)} test(s) of "
+                        f"{stem} and the file declares {decl.tests()}")
         stray = sorted(set(decl.runs) & private)
         if stray:
             raise Fatal(f"{stem}.rs runs {', '.join(stray)} on wz, which the program lane leaves "
@@ -551,6 +569,10 @@ def read_board() -> Board:
 
     runci = (ROOT / RUNCI).read_text(encoding="utf-8")
     lanes_of_line = lane_resolver(runci)
+
+    def recorded_of(layers: list[str]) -> set[str]:
+        return {n for layer in layers for n in test_sets.recorded(test_sets.RECORD_DIR, layer)}
+
     suites: list[SuiteReading] = []
     for suite in SUITES:
         sources = {}
@@ -564,7 +586,8 @@ def read_board() -> Board:
             found = {p.stem for glob in suite.upstream_globs for p in vendored.glob(glob)}
             upstream = sorted(found) or None
         private = private_internal_programs() if suite.private_internals else frozenset()
-        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream, private))
+        suites.append(read_suite(suite, runci, sources, lanes_of_line, upstream, private,
+                                 recorded=recorded_of))
     try:
         partial = sorted(depth_axis_census.partial_atoms())
     except depth_axis_census.Fatal as exc:
@@ -776,33 +799,44 @@ def selftest() -> int:
            "0 whole-file" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "absent")), True)
     lanes = lane_resolver(RUNCI_SAMPLE)
     suite = Suite("s", "sample", ("one_file",), "", ())
+
+    def rec3(layers: list[str]) -> set[str]:
+        return {f"wz-integration-tests|tests/it/main.rs|files::one_file::t{i}" for i in range(3)} \
+            | {"wz-integration-tests|tests/it/main.rs|files::other::t0", "p|src/lib.rs|files::one_file::x"} \
+            if layers == ["X"] else set()
     # z_a and z_b run on wz; z_c only on the control: the three tests the sample lane guards.
     three = (RUST_SAMPLE.replace('run_upstream_test("z_e");', "")
              .replace('pinned("z_d", &WITH_HOOKS, &["_z_x"], Control::CannotLink(&["_z_x"]));',
                       ""))
-    got = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None)
+    got = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, recorded=rec3)
     expect("wz passes the programs it runs", got.wz_passes, 2)
     expect("the original also passes the pinned program it runs", got.control_passes, 3)
     expect("the shortfall is what the original passes and wz does not", got.shortfall, 1)
-    private = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, frozenset({"z_c"}))
+    private = read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, frozenset({"z_c"}), recorded=rec3)
     expect("a pinned program that reaches the private layer is counted on neither library",
            (private.wz_passes, private.control_passes, private.shortfall, private.population),
            (2, 2, 0, 3))
     expect("a program classified private and run on wz is refused",
            "private layer" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three},
-                                                        lanes, None, frozenset({"z_a"}))), True)
+                                                        lanes, None, frozenset({"z_a"}), recorded=rec3)), True)
     expect("the suite's lane is the lane of its guard", got.lanes, ["X"])
+    expect("a file whose layer's test record holds none of its tests is refused",
+           "holds no test of one_file" in raises(lambda: read_suite(
+               suite, RUNCI_SAMPLE, {"one_file": three}, lanes, None, recorded=lambda _: set())), True)
+    expect("a record that holds another number of the file's tests than it declares is refused",
+           "holds 3 test(s) of one_file and the file declares 5" in raises(lambda: read_suite(
+               suite, RUNCI_SAMPLE, {"one_file": RUST_SAMPLE}, lanes, None, recorded=rec3)), True)
     expect("a missing file is refused",
-           "missing" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {}, lanes, None)), True)
+           "missing" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {}, lanes, None, recorded=rec3)), True)
     expect("an upstream program no file declares is refused",
            "z_new" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                                                ["z_a", "z_b", "z_c", "z_new"])), True)
+                                                ["z_a", "z_b", "z_c", "z_new"], recorded=rec3)), True)
     expect("a declared program upstream does not have is refused",
            "z_c" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                                              ["z_a", "z_b"])), True)
+                                              ["z_a", "z_b"], recorded=rec3)), True)
     expect("an upstream population the files cover is cross-checked",
            read_suite(suite, RUNCI_SAMPLE, {"one_file": three}, lanes,
-                      ["z_a", "z_b", "z_c"]).population_checked, True)
+                      ["z_a", "z_b", "z_c"], recorded=rec3).population_checked, True)
 
     # ---- (b)
     decl_sample = {

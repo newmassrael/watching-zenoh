@@ -249,8 +249,64 @@ impl SuiteReading {
     }
 }
 
+/// The directory of the test records (`scripts/lib/test_sets.py`).
+pub const TEST_SETS: &str = "deploy/test-sets";
+const TEST_SETS_SEP: &str = " :: ";
+
+/// The keys of a row table's rows (`scripts/lib/row_table.py`): a row is `"<key>" = "<value>"`
+/// on one line, and a key holds no quote (the record's writer escapes one).
+fn row_keys(text: &str) -> impl Iterator<Item = &str> {
+    text.split('\n')
+        .filter_map(|line| line.strip_prefix('"'))
+        .filter_map(|rest| rest.split_once("\" = \"").map(|(key, _)| key))
+}
+
+/// The names a layer's record and its pending files hold, less the names `removed.toml` lets go
+/// (`test_sets.recorded`).
+pub fn recorded(corpus: &Corpus, layer: &str) -> Result<BTreeSet<String>, Fatal> {
+    let mut paths = vec![format!("{TEST_SETS}/{layer}.txt")];
+    paths.extend(corpus.glob(&format!("{TEST_SETS}/pending/{layer}.*.txt"))?);
+    let mut names = BTreeSet::new();
+    for path in &paths {
+        if let Some(text) = corpus.text(path).map_err(|e| e.to_string())? {
+            names.extend(
+                row_keys(text)
+                    .filter_map(|k| k.split_once(TEST_SETS_SEP).map(|(_, n)| n.to_string())),
+            );
+        }
+    }
+    if let Some(text) = corpus
+        .text(&format!("{TEST_SETS}/removed.toml"))
+        .map_err(|e| e.to_string())?
+    {
+        for key in row_keys(text) {
+            if let Some((l, name)) = key.split_once(TEST_SETS_SEP) {
+                if l == layer {
+                    names.remove(name);
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The names of the tests of the integration test file `stem` among a record's names.
+pub fn file_tests(stem: &str, names: &BTreeSet<String>) -> usize {
+    let prefix = format!("files::{stem}::");
+    names
+        .iter()
+        .filter(|n| {
+            n.strip_prefix("wz-integration-tests|")
+                .and_then(|rest| rest.split_once('|'))
+                .is_some_and(|(_, test)| test.starts_with(&prefix))
+        })
+        .count()
+}
+
 /// The figures of one suite: `sources` maps a file stem to its text, `upstream` lists the
-/// upstream program names when the tree holds them, `private` the programs neither count holds.
+/// upstream program names when the tree holds them, `private` the programs neither count holds,
+/// and `recorded(layers)` the names the test records of those layers hold, of which the file's
+/// must be as many as it declares.
 pub fn read_suite(
     suite: &Suite,
     runci: &str,
@@ -258,6 +314,7 @@ pub fn read_suite(
     lanes: &Lanes,
     upstream: Option<&[String]>,
     private: &BTreeSet<String>,
+    recorded: &dyn Fn(&[String]) -> Result<BTreeSet<String>, Fatal>,
 ) -> Result<SuiteReading, Fatal> {
     let mut runs: BTreeSet<String> = BTreeSet::new();
     let mut control: BTreeSet<String> = BTreeSet::new();
@@ -276,7 +333,31 @@ pub fn read_suite(
             ));
         }
         let line = whole_file_guard(runci, stem)?;
-        lane_set.extend(lanes.of_line(line));
+        let layers: Vec<String> = lanes
+            .of_line(line)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let tests = file_tests(stem, &recorded(&layers)?);
+        if tests == 0 {
+            let named = if layers.is_empty() {
+                "no layer".to_string()
+            } else {
+                layers.join(", ")
+            };
+            return Err(format!(
+                "the test record of {named} holds no test of {stem} ({TEST_SETS}): `test_sets.py --bootstrap <layer>` lists them"
+            ));
+        }
+        if tests != decl.tests() {
+            return Err(format!(
+                "the test record of {} holds {tests} test(s) of {stem} and the file declares {}",
+                layers.join(", "),
+                decl.tests()
+            ));
+        }
+        lane_set.extend(layers);
         let stray: BTreeSet<&String> = decl.runs.iter().filter(|r| private.contains(*r)).collect();
         if !stray.is_empty() {
             let stray: Vec<&str> = stray.into_iter().map(String::as_str).collect();
@@ -1070,6 +1151,13 @@ pub fn read_board(corpus: &Corpus) -> Result<Board, Fatal> {
             name.rsplit_once('.').map_or(name, |(s, _)| s).to_string()
         })
         .collect();
+    let recorded_of = |layers: &[String]| -> Result<BTreeSet<String>, Fatal> {
+        let mut out = BTreeSet::new();
+        for layer in layers {
+            out.extend(recorded(corpus, layer)?);
+        }
+        Ok(out)
+    };
     let mut suites = Vec::new();
     for suite in &SUITES {
         let mut sources = BTreeMap::new();
@@ -1092,6 +1180,7 @@ pub fn read_board(corpus: &Corpus) -> Result<Board, Fatal> {
             &lanes,
             upstream.as_deref(),
             &private,
+            &recorded_of,
         )?);
     }
     let partial =
@@ -1484,10 +1573,29 @@ pub fn selftest() -> Report {
     let one = |text: &str| -> BTreeMap<String, String> {
         [("one_file".to_string(), text.to_string())].into()
     };
+    let rec3 = |layers: &[String]| -> Result<BTreeSet<String>, Fatal> {
+        if layers != ["X".to_string()] {
+            return Ok(BTreeSet::new());
+        }
+        let mut out: BTreeSet<String> = (0..3)
+            .map(|i| format!("wz-integration-tests|tests/it/main.rs|files::one_file::t{i}"))
+            .collect();
+        out.insert("wz-integration-tests|tests/it/main.rs|files::other::t0".to_string());
+        out.insert("p|src/lib.rs|files::one_file::x".to_string());
+        Ok(out)
+    };
     let read = |sources: &BTreeMap<String, String>,
                 upstream: Option<&[String]>,
                 private: &BTreeSet<String>| {
-        read_suite(&suite, RUNCI_SAMPLE, sources, &lanes, upstream, private)
+        read_suite(
+            &suite,
+            RUNCI_SAMPLE,
+            sources,
+            &lanes,
+            upstream,
+            private,
+            &rec3,
+        )
     };
     let got = read(&one(&three), None, &none);
     let (wz, control, shortfall, got_lanes) = match &got {
@@ -1529,6 +1637,27 @@ pub fn selftest() -> Report {
         "the suite's lane is the lane of its guard",
         got_lanes,
         strings(&["X"]),
+    );
+    let empty = |_: &[String]| -> Result<BTreeSet<String>, Fatal> { Ok(BTreeSet::new()) };
+    c.expect(
+        "a file whose layer's test record holds none of its tests is refused",
+        raises(read_suite(
+            &suite,
+            RUNCI_SAMPLE,
+            &one(&three),
+            &lanes,
+            None,
+            &none,
+            &empty,
+        ))
+        .contains("holds no test of one_file"),
+        true,
+    );
+    c.expect(
+        "a record that holds another number of the file's tests than it declares is refused",
+        raises(read(&one(RUST_SAMPLE), None, &none))
+            .contains("holds 3 test(s) of one_file and the file declares 5"),
+        true,
     );
     c.expect(
         "a missing file is refused",
@@ -1966,7 +2095,7 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report.stdout.ends_with("completeness selftest: OK\n"));
-        assert_eq!(report.stdout.matches(": ok\n").count(), 56);
+        assert_eq!(report.stdout.matches(": ok\n").count(), 58);
         assert!(!report.stdout.contains("FAIL"));
     }
 

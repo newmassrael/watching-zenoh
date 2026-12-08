@@ -69,6 +69,8 @@ import argparse
 import hashlib
 import pathlib
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -76,8 +78,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import row_table  # noqa: E402
+import runci_sandbox  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+RUNCI = "scripts/run-ci.sh"
+_DISPATCH = re.compile(r"^run_layer ([A-Za-z0-9]+) ([A-Za-z_][A-Za-z0-9_]*) \|\| overall=1$", re.M)
+_SHELL_STOP = {"||", "&&", "|", ";", "&"}
+# A library the dispatch script sources by its path from the root.
+_SOURCED = re.compile(r"^source (scripts/lib/[A-Za-z0-9_.-]+\.sh)$", re.M)
 RECORD_DIR = ROOT / "deploy" / "test-sets"
 PENDING_DIR = RECORD_DIR / "pending"
 REMOVED = RECORD_DIR / "removed.toml"
@@ -121,11 +129,12 @@ _PASSED_COUNT_PY = re.compile(r"ok\\{1,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w
 def leg_argv(argv: list[str], listing: bool) -> list[str]:
     """The command a leg runs to list (`listing`) or to run its tests: `argv` without cargo's own
     `-q` / `--quiet` and with `--format pretty` (and `--list`) among libtest's arguments, after
-    its `--`, one added when it has none. ValueError when no word of `argv` is cargo."""
+    its `--`, one added when it has none. A command with no cargo runs a test binary, whose
+    every argument is libtest's: the words are added at its end."""
     at = next((i for i, w in enumerate(argv) if pathlib.PurePath(w).name in ("cargo", "cargo.exe")),
               None)
     if at is None:
-        raise ValueError("the guarded command runs no cargo: " + " ".join(argv))
+        return argv + ["--format", "pretty"] + (["--list"] if listing else [])
     end = argv.index("--", at) if "--" in argv[at:] else len(argv)
     cargo = [w for w in argv[at:end] if w not in ("-q", "--quiet")]
     libtest: list[str] = []
@@ -189,24 +198,44 @@ def package_of(argv: list[str]) -> str | None:
     return None
 
 
-def binaries(text: str) -> dict[str, list[str]]:
+def binary_key(argv: list[str]) -> str:
+    """The key of the one binary a command that runs a test binary itself prints for: the file's
+    name without its hash, the last word naming a built test binary, else the first path."""
+    paths = [w for w in argv if "/" in w and not w.startswith("-")]
+    built = [w for w in paths if _HASH.search(pathlib.PurePath(w).name)]
+    word = (built or paths or argv[:1] or ["test"])[-1 if built else 0]
+    return f"{_HASH.sub('', pathlib.PurePath(word).name)}|bin"
+
+
+def binaries(text: str, single: str | None = None) -> dict[str, list[str]]:
     """The lines of a cargo test output each binary printed, keyed `<crate>|<target>`: the
-    crate the binary's file is named after (its hash taken off) and the target cargo names."""
+    crate the binary's file is named after (its hash taken off) and the target cargo names.
+    An output that names no binary is one binary's, keyed `single` when it is given."""
     out: dict[str, list[str]] = {}
-    current: list[str] | None = None
+    current: list[str] | None = [] if single is not None else None
+    if current is not None:
+        out[single] = current
     for line in text.splitlines():
         m = _RUNNING.match(line)
         if m:
+            if single is not None and out.get(single) is current and not _ran_any(current):
+                del out[single]
             stem = _HASH.sub("", pathlib.PurePath(m.group(2).strip()).name.removesuffix(".exe"))
             current = out.setdefault(f"{stem}|{m.group(1).strip()}", [])
             continue
         m = _DOCTESTS.match(line)
         if m:
+            if single is not None and out.get(single) is current and not _ran_any(current):
+                del out[single]
             current = out.setdefault(f"{m.group(1)}|doc", [])
             continue
         if current is not None:
             current.append(line)
     return out
+
+
+def _ran_any(lines: list[str]) -> bool:
+    return any(_LISTED.match(line) or _RAN.match(line) for line in lines)
 
 
 def listed(lines: list[str]) -> set[str]:
@@ -255,8 +284,10 @@ def judge(list_text: str, run_text: str, rc: int, argv: list[str]) -> tuple[list
     if rc != 0:
         findings.append(f"the command exited {rc}")
     package = package_of(argv)
-    want = {key: listed(lines) for key, lines in binaries(list_text).items()}
-    got = binaries(run_text)
+    single = None if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in argv) \
+        else binary_key(argv)
+    want = {key: listed(lines) for key, lines in binaries(list_text, single).items()}
+    got = binaries(run_text, single)
     names: list[str] = []
     for key in sorted(set(want) | set(got)):
         crate, target = key.split("|", 1)
@@ -407,6 +438,124 @@ def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
     return said
 
 
+def recorded(records: pathlib.Path, layer: str) -> set[str]:
+    """The names a layer's record and its pending files hold, less the names removed.toml lets go:
+    what the tree says the layer's legs run, read without running them."""
+    texts = [records / f"{layer}.txt", *sorted((records / "pending").glob(f"{layer}.*.txt"))]
+    names = {key.partition(SEP)[2] for path in texts if path.is_file()
+             for key in record_rows(path.read_text(encoding="utf-8"))}
+    removed = records / "removed.toml"
+    gone = set()
+    if removed.is_file():
+        gone = {row.key.partition(SEP)[2]
+                for row in row_table.parse(removed.read_text(encoding="utf-8")).rows
+                if row.key.partition(SEP)[0] == escape(layer)}
+    return names - gone
+
+
+# ---------------------------------------------------------------------------
+# --bootstrap: a layer's record from its legs' listings, the layer not run
+# ---------------------------------------------------------------------------
+
+def static_words(text: str, lineno: int) -> list[str]:
+    """The words of the guarded call that starts at line `lineno` of `text` as written, its
+    quotes kept, from `_runci_guarded_test` to the end of its command."""
+    lines = text.split("\n")
+    logical = ""
+    n = lineno - 1
+    while n < len(lines):
+        line = lines[n].rstrip()
+        if line.endswith("\\"):
+            logical += line[:-1] + " "
+            n += 1
+            continue
+        logical += line
+        break
+    try:
+        words = shlex.split(logical, posix=False, comments=True)
+    except ValueError:
+        return []
+    if "_runci_guarded_test" not in words:
+        return []
+    words = words[words.index("_runci_guarded_test") + 1:]
+    for i, word in enumerate(words):
+        if word in _SHELL_STOP:
+            return words[:i]
+    return words
+
+
+def bootstrap_legs(text: str, calls, lister) -> tuple[dict[str, set[str]], list[str]]:
+    """The names each label's command lists, and what could not be listed. `calls` are the
+    sandbox's (`runci_sandbox.Call`); a call whose words the shell did not assemble faithfully is
+    skipped by name. `lister(argv)` returns (exit status, output) of a listing run in crates/."""
+    legs: dict[str, set[str]] = {}
+    said: list[str] = []
+    seen: set[tuple[str, ...]] = set()
+    for call in calls:
+        if call.kind != "helper" or tuple(call.args) in seen or len(call.args) < 2:
+            continue
+        seen.add(tuple(call.args))
+        label, command = call.args[0], call.args[1:]
+        ok, why = runci_sandbox.match_call(static_words(text, call.line), call.args)
+        if not ok:
+            said.append(f"{RUNCI}:{call.line}: {label}: not listed, {why}; its first run records it")
+            continue
+        rc, output = lister(leg_argv(command, True))
+        if rc != 0:
+            said.append(f"{RUNCI}:{call.line}: {label}: the listing exited {rc}")
+            continue
+        single = None if any(pathlib.PurePath(w).name in ("cargo", "cargo.exe") for w in command) \
+            else binary_key(command)
+        package = package_of(command)
+        names = {f"{package or key.split('|', 1)[0]}|{key.split('|', 1)[1]}|{name}"
+                 for key, lines in binaries(output, single).items() for name in listed(lines)}
+        if not names:
+            said.append(f"{RUNCI}:{call.line}: {label}: the listing names no test")
+            continue
+        legs.setdefault(label, set()).update(names)
+    return legs, said
+
+
+def lane_function(text: str, layer: str) -> str | None:
+    return next((m.group(2) for m in _DISPATCH.finditer(text) if m.group(1) == layer), None)
+
+
+def list_in_crates(argv: list[str]) -> tuple[int, str]:
+    run = subprocess.run(argv, cwd=ROOT / "crates", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, errors="replace", check=False)
+    return run.returncode, run.stdout
+
+
+def bootstrap(layer: str, plan: bool = False) -> int:
+    text = (ROOT / RUNCI).read_text(encoding="utf-8")
+    fn = lane_function(text, layer)
+    if fn is None:
+        print(f"test-sets: {RUNCI} dispatches no layer {layer}", file=sys.stderr)
+        return 2
+    libraries = [ROOT / m.group(1) for m in _SOURCED.finditer(text) if (ROOT / m.group(1)).is_file()]
+    calls = runci_sandbox.record_lane(text, runci_sandbox.functions(text), fn, libraries=libraries,
+                                      repo_root=ROOT)
+    if calls is None:
+        print(f"test-sets: the sandbox could not run {fn}", file=sys.stderr)
+        return 1
+    if plan:
+        def lister(argv: list[str]) -> tuple[int, str]:
+            print("test-sets: would list: (cd crates && " + shlex.join(argv) + ")")
+            return 1, ""
+        bootstrap_legs(text, calls, lister)
+        return 0
+    legs, said = bootstrap_legs(text, calls, list_in_crates)
+    for line in said:
+        print(f"test-sets: {line}")
+    rows = {row_key(label, name) for label, names in legs.items() for name in names}
+    rows -= record_rows((RECORD_DIR / f"{layer}.txt").read_text(encoding="utf-8")) \
+        if (RECORD_DIR / f"{layer}.txt").is_file() else set()
+    for path in write_pending(PENDING_DIR, {layer: rows}):
+        print(f"test-sets: pending {path.relative_to(ROOT)} ({len(rows)} name(s))")
+    print(f"test-sets: {layer}: {len(legs)} leg label(s) listed, {len(said)} left to the first run")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # --check
 # ---------------------------------------------------------------------------
@@ -537,11 +686,16 @@ def selftest() -> int:
     expect("a command with no -- is given one, and the run has no --list",
            leg_argv(["timeout", "600", "/x/bin/cargo", "test", "-q", "--lib", "f"], False)
            == ["timeout", "600", "/x/bin/cargo", "test", "--lib", "f", "--", "--format", "pretty"])
-    try:
-        leg_argv(["bash", "x.sh"], True)
-        expect("a command without cargo is refused", False)
-    except ValueError:
-        expect("a command without cargo is refused", True)
+    expect("a test binary run by itself takes the words at its end",
+           leg_argv(["sudo", "-E", "target/debug/deps/t-0123456789abcdef", "f", "--ignored"], True)
+           == ["sudo", "-E", "target/debug/deps/t-0123456789abcdef", "f", "--ignored", "--format",
+               "pretty", "--list"])
+    binary = ["sudo", "-E", "target/debug/deps/wz_tap-0123456789abcdef", "live::"]
+    findings, names = judge("live::a: test\nlive::b: test\n",
+                            "running 2 tests\ntest live::a ... ok\ntest live::b ... ok\n"
+                            "test result: ok. 2 passed; 0 failed; 0 ignored\n", 0, binary)
+    expect("a binary's own output, which names no binary, is that binary's",
+           findings == [] and names == ["wz_tap|bin|live::a", "wz_tap|bin|live::b"], (findings, names))
 
     argv = ["cargo", "test", "-p", "wz-x", "--", "a::"]
     findings, names = judge(LIST_OUT, RUN_OUT, 0, argv)
@@ -590,6 +744,55 @@ def selftest() -> int:
                                      ["test", "--manifest-path", "Cargo.toml"],
                                      ["test", "-p", "a", "-p", "b"])]
            == ["a", "a", "a", "a", "a", None, None])
+
+    runci = ('layer_x() {\n'
+             '    wz_test_args p one\n'
+             '    _runci_guarded_test "X $kind" \\\n'
+             '        cargo test -p p "${WZ_TEST_ARGS[@]}" -- --ignored || return 1\n'
+             '    _runci_guarded_test X2 cargo test -p p --lib "$(f)" || return 1\n'
+             '}\n')
+    expect("a call's words are read as written, from its label to its command's end",
+           static_words(runci, 3) == ['"X $kind"', "cargo", "test", "-p", "p",
+                                      '"${WZ_TEST_ARGS[@]}"', "--", "--ignored"],
+           static_words(runci, 3))
+    expect("an array's expansion stands for any number of words, a variable for one or more",
+           runci_sandbox.match_call(static_words(runci, 3),
+                                    ["X a", "cargo", "test", "-p", "p", "--test", "it", "files::one::",
+                                     "--", "--ignored"])[0]
+           and runci_sandbox.match_call(static_words(runci, 3),
+                                        ["X a", "cargo", "test", "-p", "p", "--", "--ignored"])[0]
+           and not runci_sandbox.match_call(static_words(runci, 3),
+                                            ["X ", "cargo", "test", "-p", "p", "--", "--ignored"])[0])
+
+    class Call:
+        def __init__(self, line, args):
+            self.kind, self.line, self.args = "helper", line, args
+
+    asked: list[list[str]] = []
+
+    def lister(argv: list[str]) -> tuple[int, str]:
+        asked.append(argv)
+        return 0, ("     Running tests/it/main.rs (target/debug/deps/it-0123456789abcdef)\n"
+                   "files::one::a: test\nfiles::one::b: test\n")
+
+    one = ["X a", "cargo", "test", "-p", "p", "--test", "it", "files::one::", "--", "--ignored"]
+    legs_, said = bootstrap_legs(runci, [Call(3, one), Call(3, one), Call(5, ["X2", "cargo", "test",
+                                                                               "-p", "p", "--lib", ""])],
+                                 lister)
+    expect("a layer's legs are listed without running them, each command once",
+           legs_ == {"X a": {"p|tests/it/main.rs|files::one::a", "p|tests/it/main.rs|files::one::b"}}
+           and asked == [leg_argv(one[1:], True)], (legs_, asked))
+    expect("a call the shell did not assemble faithfully is left to the first run, by name",
+           len(said) == 1 and ":5: X2:" in said[0] and "command substitution" in said[0], said)
+    with tempfile.TemporaryDirectory() as scratch:
+        records = pathlib.Path(scratch)
+        (records / "C1x.txt").write_text(render_record({row_key("l", "p|t|a"), row_key("l", "p|t|b")}))
+        write_pending(records / "pending", {"C1x": {row_key("m", "p|t|c")}, "C1y": {row_key("m", "p|t|d")}})
+        (records / "removed.toml").write_text(row_table.render(row_table.Table(
+            REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|t|b", "merged into a"),
+                             row_table.Row(f"C1y{SEP}p|t|a", "another layer's")))))
+        expect("a layer's recorded names are its record and pending files less its removed rows",
+               recorded(records, "C1x") == {"p|t|a", "p|t|c"}, recorded(records, "C1x"))
 
     legs = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}, "C1x two": {"p|tests/t.rs|c"}}
     record = {row_key("C1x one", "p|src/lib.rs|a"), row_key("C1x one", "p|src/lib.rs|b"),
@@ -778,6 +981,10 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pend", action="store_true")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
+    mode.add_argument("--bootstrap", metavar="LAYER",
+                      help="write a pending record of LAYER from its legs' listings, the layer not run")
+    p.add_argument("--plan", action="store_true",
+                   help="with --bootstrap: print each leg's listing command and list nothing")
     p.add_argument("--log", type=pathlib.Path, action="append", default=[])
     p.add_argument("--pending", type=pathlib.Path)
     args = p.parse_args(argv)
@@ -794,6 +1001,8 @@ def main(argv: list[str]) -> int:
         for path in write_pending(args.pending, grown):
             print(f"test-sets: pending {path}")
         return 0
+    if args.bootstrap:
+        return bootstrap(args.bootstrap, plan=args.plan)
     if args.file_pending is not None:
         for line in file_pending(args.file_pending, RECORD_DIR):
             print(f"test-sets: {line}")

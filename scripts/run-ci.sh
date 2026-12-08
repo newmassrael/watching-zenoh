@@ -1573,6 +1573,11 @@ _runci_read_lane() {
     return 0
 }
 
+# The names each guarded test of a layer ran, a directory a layer, read when the layer ends
+# (`_runci_guarded_test`, `scripts/lib/test_sets.py`).
+_RUNCI_TEST_SETS="${RUNCI_TEST_SETS:-$WZ_ARTIFACTS/target/test-sets}"
+_RUNCI_TEST_LAYER=""
+
 run_layer() {
     local name="$1"
     shift
@@ -1595,6 +1600,8 @@ run_layer() {
     fi
     echo "[$(_runci_ts)] INFO  ──── Layer $name ────"
     local start=$SECONDS
+    _RUNCI_TEST_LAYER="$name"
+    rm -rf "${_RUNCI_TEST_SETS:?}/$name"
     _RUNCI_LANE_LINE=0
     _runci_legs_reset
     if [[ -n "$_lane_lo" ]]; then
@@ -1610,6 +1617,12 @@ run_layer() {
             echo "[$(_runci_ts)] ERROR Layer $name FAIL (its leg ledger refuses the" \
                  "pass, $((SECONDS - start))s)" >&2
             FAILED_LAYERS+=("$name (leg ledger)")
+            return 1
+        fi
+        if ! python3 -I scripts/lib/test_sets.py close --layer "$name" --sets "$_RUNCI_TEST_SETS"; then
+            echo "[$(_runci_ts)] ERROR Layer $name FAIL (a test its record holds is gone, above;" \
+                 "$((SECONDS - start))s)" >&2
+            FAILED_LAYERS+=("$name (test record)")
             return 1
         fi
         echo "[$(_runci_ts)] INFO  Layer $name pass ($((SECONDS - start))s)"
@@ -1638,32 +1651,48 @@ run_layer() {
     fi
 }
 
-# ─── _runci_guarded_test — a cargo-test call that must run what it selects ───
+# ─── _runci_guarded_test — a test command judged by the names it lists ─────────
 #
 # `cargo test <filter>` EXITS 0 WHEN THE FILTER MATCHES ZERO TESTS, and a
 # `--test <bin>` whose cases all cfg out prints `0 passed` and exits 0 too. A
 # bare invocation therefore reports success BY SILENCE the moment a cfg gate, a
 # rename or a feature-set edit elides its subject.
 #
-#   _runci_guarded_test <label> <cargo> <args...>
+#   _runci_guarded_test <label> <command> <args...>
 #
-# The command runs in `crates/`. Its output is STREAMED (`tee /dev/stderr`, so a
-# lane killed by the job's `timeout-minutes` still leaves its diagnostics in the
-# log) AND captured for the verdict, which reads the captured copy rather than
-# sitting in the pipe: a `... | grep -q` stage races its upstream's SIGPIPE
-# against `grep`'s early exit under this script's `set -o pipefail`.
+# The command (a `cargo test`, or a test binary run by itself) runs in `crates/`
+# twice: once listing its tests and once running them, both as
+# `scripts/lib/test_sets.py argv` writes them. The names the run printed must be
+# the names the listing gave, none failed, at least one listed and one passed
+# (`test_sets.py verdict`); the names are left for the layer's record, which
+# `run_layer` holds them to when the layer ends. The run's output is STREAMED
+# (`tee /dev/stderr`, so a lane killed by the job's `timeout-minutes` still
+# leaves its diagnostics in the log) and the verdict reads the captured copy.
 _runci_guarded_test() {
     local label="$1"
     shift
-    local out
-    if ! out="$( (cd crates && "$@") 2>&1 | tee /dev/stderr )"; then
-        echo "  ${label} FAIL: \`$*\` exited non-zero"
+    local work rc=0
+    local -a list_argv=() run_argv=()
+    work="$(mktemp -d)"
+    if ! mapfile -d '' list_argv < <(python3 -I scripts/lib/test_sets.py argv list -- "$@") \
+        || ! mapfile -d '' run_argv < <(python3 -I scripts/lib/test_sets.py argv run -- "$@") \
+        || (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
+        echo "  ${label} FAIL: \`$*\` gives no command to list and run (test_sets.py argv)"
+        rm -rf "$work"
         return 1
     fi
-    if [[ "$(_runci_passed_count <<< "$out")" -eq 0 ]]; then
-        echo "  ${label} FAIL: \`$*\` passed no test, so it selected none (which still exits 0)"
+    if ! (cd crates && "${list_argv[@]}") >"$work/list" 2>&1; then
+        cat "$work/list" >&2
+        echo "  ${label} FAIL: \`$*\` could not list its tests"
+        rm -rf "$work"
         return 1
     fi
+    (cd crates && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
+    python3 -I scripts/lib/test_sets.py verdict --list "$work/list" --run "$work/run" --rc "$rc" \
+        --label "$label" --layer "${_RUNCI_TEST_LAYER:-none}" --sets "$_RUNCI_TEST_SETS" -- "$@" \
+        || rc=1
+    rm -rf "$work"
+    return "$rc"
 }
 
 # Run one QEMU MCU case, CAPTURING qemu stdout+stderr so a FAIL is diagnosable
