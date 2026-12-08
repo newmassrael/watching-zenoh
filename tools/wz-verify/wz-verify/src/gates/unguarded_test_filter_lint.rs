@@ -700,8 +700,8 @@ fn selftest_findings() -> Vec<String> {
         "bare_filter",
         "captured_uncounted",
         "counted",
-        "in_another_lane",
         "grepped",
+        "in_another_lane",
         "under_a_leg",
     ];
     if flagged != want {
