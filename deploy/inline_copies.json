@@ -82,7 +82,7 @@
         "copies": 22,
         "bytes": 846
       },
-      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+      "wz_keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
         "copies": 9,
         "bytes": 838
       },
@@ -208,7 +208,7 @@
         "copies": 5,
         "bytes": 861
       },
-      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+      "wz_keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
         "copies": 9,
         "bytes": 838
       },
@@ -366,7 +366,7 @@
         "copies": 10,
         "bytes": 843
       },
-      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+      "wz_keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
         "copies": 9,
         "bytes": 838
       },
@@ -612,7 +612,7 @@
         "copies": 60,
         "bytes": 2115
       },
-      "wz_session_core::keyexpr_match::generated::key_facts::key_facts": {
+      "wz_keyexpr_match::generated::key_facts::key_facts": {
         "copies": 6,
         "bytes": 2079
       },
@@ -672,7 +672,7 @@
         "copies": 17,
         "bytes": 1743
       },
-      "wz_session_core::keyexpr_match::of": {
+      "wz_keyexpr_match::of": {
         "copies": 5,
         "bytes": 1741
       },
@@ -1096,7 +1096,7 @@
         "copies": 7,
         "bytes": 842
       },
-      "wz_session_core::keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
+      "wz_keyexpr_match::generated::keyexpr_chunk_kind::keyexpr_chunk_kind": {
         "copies": 9,
         "bytes": 838
       },

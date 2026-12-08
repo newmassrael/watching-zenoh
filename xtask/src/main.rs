@@ -489,15 +489,16 @@ fn regen_codec_deployment(
 ///                      peer_connection, clock_quality, supervision,
 ///                      stream_activation, app_link, replay_round,
 ///                      replay_serving, unicast_link (statecharts);
-///                      tick_elapsed, tick_until_due, key_facts, the keyexpr matcher,
-///                      stream_deadline, declaration_stall_deadline,
+///                      tick_elapsed, tick_until_due, stream_deadline, declaration_stall_deadline,
 ///                      take_generation, capacity_quotient, capacity_liveness_bound,
 ///                      capacity_service_bound, capacity_lateness_limit,
 ///                      capacity_cost_with_margin, capacity_calibrated_emission
 ///                      (algorithms);
-///                      key_facts_schema, reset_peer_schema, take_generation_duplicate
+///                      reset_peer_schema, take_generation_duplicate
 ///                      (event-schemas); take_generation_kind, put_outcome (enums);
 ///                      take_generation_result (union)
+///   wz-keyexpr-match : key_facts, the keyexpr matcher (algorithms); key_facts_schema,
+///                      keyexpr_shape_schema (event-schemas)
 ///   wz-app-frame     : e2e_counter_step, e2e_counter_verdict, drop_report_due,
 ///                      replay_reply_admission, counter_after (algorithms)
 ///   wz-runtime-tokio : reassembly_pool_ap, session_rx_pool_ap,
@@ -568,25 +569,6 @@ fn regen_statecharts_and_pools(root: &Path) {
         "tick_elapsed",
         // The resource snapshot's sampler — how long until a period is over.
         "tick_until_due",
-        // The keyexpr matcher's facts of a key's text, read once (docs/query-answer-path.md L0).
-        "key_facts",
-        // The keyexpr wildcard matcher (wz-session-core `keyexpr_match`): the three relations
-        // over two key texts and the chunk steps they share. Each document names those it calls
-        // as sibling modules (`super::<name>`), so they are emitted into one directory and
-        // included as siblings.
-        "keyexpr_relation",
-        "keyexpr_matches",
-        "keyexpr_walk",
-        "keyexpr_relation_dp",
-        "keyexpr_chunk_intersects",
-        "keyexpr_chunk_includes",
-        "keyexpr_chunk_matches",
-        "keyexpr_dsl_matches",
-        "keyexpr_range_equal",
-        "keyexpr_has_dsl",
-        "keyexpr_shape",
-        "keyexpr_chunk_end",
-        "keyexpr_chunk_kind",
         // Reception supervision per stream — a stream's deadline, `period x factor` in range.
         "stream_deadline",
         // The declaration-sync watch — when a peer's initial declarations have stalled.
@@ -631,8 +613,6 @@ fn regen_statecharts_and_pools(root: &Path) {
     // The record types the algorithms above take and return, emitted beside them: an
     // algorithm names its record's schema as the sibling module `super::<schema>`.
     for stem in [
-        "key_facts_schema",
-        "keyexpr_shape_schema",
         "reset_peer_schema",
         "take_generation_duplicate",
         "fragment_pacing_step",
@@ -647,6 +627,37 @@ fn regen_statecharts_and_pools(root: &Path) {
     codegen.emit_union("take_generation_result", &algorithms, &sc_out);
     let std_collection = repo_relative(root, &root.join("vendor/sce/stdlib/collection"));
     codegen.emit_enum("put_outcome", &std_collection, &sc_out);
+    // The keyexpr wildcard matcher (wz-keyexpr-match): the three relations over two key texts,
+    // the chunk steps they share, and the facts of a key's text read once
+    // (docs/query-answer-path.md L0). A set of its own, in the matcher's crate, which reads no
+    // build configuration. Each document names those it calls, and the records it returns, as
+    // sibling modules (`super::<name>`), so they are emitted into one directory and included as
+    // siblings.
+    let keyexpr_out = root.join("out/wz-keyexpr-match");
+    mkdir(&keyexpr_out);
+    codegen.emit_algorithm_set(
+        &[
+            "key_facts",
+            "keyexpr_relation",
+            "keyexpr_matches",
+            "keyexpr_walk",
+            "keyexpr_relation_dp",
+            "keyexpr_chunk_intersects",
+            "keyexpr_chunk_includes",
+            "keyexpr_chunk_matches",
+            "keyexpr_dsl_matches",
+            "keyexpr_range_equal",
+            "keyexpr_has_dsl",
+            "keyexpr_shape",
+            "keyexpr_chunk_end",
+            "keyexpr_chunk_kind",
+        ],
+        &algorithms,
+        &keyexpr_out,
+    );
+    for stem in ["key_facts_schema", "keyexpr_shape_schema"] {
+        codegen.emit_event_schema(stem, &algorithms, &keyexpr_out);
+    }
     // The receiving judge of end-to-end protected frames (wz-app-frame `e2e_judge`): the step of
     // a counter from its baseline in the counter's own width, and what that step is. And the
     // instance keys' (`instance_key`): whether the drops held are reported now.
@@ -718,6 +729,7 @@ fn regen_statecharts_and_pools(root: &Path) {
     // artifact and its content depends on which stem was emitted last).
     for krate in [
         "wz-session-core",
+        "wz-keyexpr-match",
         "wz-runtime-tokio",
         "wz-runtime-coop",
         "wz-link-lwip",

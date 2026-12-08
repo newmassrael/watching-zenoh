@@ -222,7 +222,7 @@
         "wz_capi_coop": "sessions",
         "wz_session_core": "sessions",
         "wz_session_core::keyexpr_canon": "keyexpr",
-        "wz_session_core::keyexpr_match": "keyexpr",
+        "wz_keyexpr_match": "keyexpr",
         "wz_session_core::inbound": "codec",
         "wz_session_core::network_message": "codec",
         "wz_session_core::handshake_encode": "codec",

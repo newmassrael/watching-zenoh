@@ -479,7 +479,7 @@ transport-shm = [
     "wz-shm-host/session-extshm",
 ]
 # R311jf — keyexpr matching composition toggles, forwarded to the
-# runtime-agnostic core gate (keyexpr_match.rs). The MCU facade routes
+# runtime-agnostic core gate (the matcher, wz-keyexpr-match). The MCU facade routes
 # the same atomic feature here; a literal-only preset (preset-mcu-
 # minimal omits the wildcards) strips the corresponding branch on the
 # bare-metal profile too.

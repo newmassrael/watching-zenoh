@@ -16,10 +16,10 @@
 // src/key_expr/intersect/classical.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2).
 
 //! The default intersection algorithm: watching-zenoh's one key expression matcher
-//! (`wz_session_core::keyexpr_match`), so this crate and the sessions that route by key
+//! (`wz_keyexpr_match`), so this crate and the sessions that route by key
 //! expression answer from the same code.
 
-use wz_session_core::keyexpr_match::keyexpr_intersects;
+use wz_keyexpr_match::keyexpr_intersects;
 
 use super::{restriction::NoSubWilds, Intersector};
 use crate::key_expr::key_texts;

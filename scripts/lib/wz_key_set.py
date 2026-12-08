@@ -36,7 +36,7 @@ adding an entity renumbers none that sort before it.
 
 An entity of kind `c` is in the selection of key `k` and kind `c` when its pattern intersects `k`.
 `intersects` here is a port of the matcher the receive path runs
-(`wz-session-core/src/keyexpr_match.rs`, `keyexpr_intersects_text`, every wildcard on). A port can
+(`wz-keyexpr-match/src/lib.rs`, `keyexpr_intersects_text`, every wildcard on). A port can
 drift, so it is not trusted: `--write` also writes the matcher corpus (every pair of keys over a
 small vocabulary, up to three chunks deep, with this module's answer), and
 `crates/wz-session-core/tests/it/files/key_catalogue_model.rs` compares each answer with the real matcher and

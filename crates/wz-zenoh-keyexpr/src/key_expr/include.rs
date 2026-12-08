@@ -17,11 +17,11 @@
 
 //! Inclusion between key expressions: does every key of one set belong to the other?
 //!
-//! The answer is watching-zenoh's one key expression matcher (`wz_session_core::keyexpr_match`),
+//! The answer is watching-zenoh's one key expression matcher (`wz_keyexpr_match`),
 //! the code the sessions route by: [`keyexpr::includes`] asks it about the two key texts, and
 //! [`LTRIncluder`] about the bytes it is given.
 
-use wz_session_core::keyexpr_match::keyexpr_includes;
+use wz_keyexpr_match::keyexpr_includes;
 
 use super::{key_texts, keyexpr};
 
