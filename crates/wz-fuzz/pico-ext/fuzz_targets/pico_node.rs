@@ -364,9 +364,8 @@ fuzz_target!(|data: &[u8]| {
             None => break,
         };
     }
-    assert_eq!(
-        zext_supervision_get_healthy(),
-        false,
+    assert!(
+        !zext_supervision_get_healthy(),
         "nothing supervised is healthy"
     );
     for handle in handles {
