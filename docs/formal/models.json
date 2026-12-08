@@ -16,11 +16,13 @@
         {
           "config": "QueryFinals.cfg",
           "expect": "holds",
+          "states": 12343,
           "possible": "NoRowHeld"
         },
         {
           "config": "QueryFinals_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 426
         },
         {
           "config": "QueryFinals_live_without_fairness.cfg",
@@ -103,7 +105,8 @@
       "runs": [
         {
           "config": "ResetGenerations.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 91
         },
         {
           "config": "ResetGenerations_without_remember.cfg",
@@ -155,7 +158,8 @@
       "runs": [
         {
           "config": "SecondLinks.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 17
         },
         {
           "config": "SecondLinks_without_zid_rule.cfg",
@@ -192,7 +196,8 @@
       "runs": [
         {
           "config": "FaceCollisions.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 61
         },
         {
           "config": "FaceCollisions_without_park.cfg",
@@ -239,11 +244,13 @@
       "runs": [
         {
           "config": "E2eCounters.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 185
         },
         {
           "config": "E2eCounters_refuse.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 20
         },
         {
           "config": "E2eCounters_without_refusal_keeps.cfg",
@@ -372,7 +379,8 @@
           "expect": "violates",
           "invariant": "InOrder",
           "without": "KeysFirst",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise states what a peer holds once it has read its link (held is Apply of what is on the link), which the order of one transfer's two messages does not change; the order a peer reads them in is the wire's clause, InOrder"
         }
       ],
       "promise": "Refines",
@@ -468,7 +476,8 @@
       "runs": [
         {
           "config": "WzApiService_samples.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 767107
         },
         {
           "config": "WzApiService_samples_without_timely_link.cfg",
@@ -533,15 +542,18 @@
       "runs": [
         {
           "config": "WzApi_samples.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 889114
         },
         {
           "config": "WzApi_queries.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 82794
         },
         {
           "config": "WzApi_liveliness.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 366464
         },
         {
           "config": "WzApi_samples_without_timely_link.cfg",

@@ -44,7 +44,7 @@ TLC checks the same refinement at the holding sizes.
 
 | Part (constant) | What it keeps | Without it TLC finds | Promise |
 |---|---|---|---|
-| `SeeWritables` | a would-block heard after a writable that came during the send is retried | a writer parked although the program owes no writable (`BlockedOwed`); under `LiveSpec`, the link left blocked for good (`Unblocks`, a run of its own) | broken (progress) |
+| `SeeWritables` | a would-block heard after a writable that came during the send is retried | a writer parked although the program owes no writable (`BlockedOwed`); under `LiveSpec`, the link left blocked for good (`Unblocks`, a run of its own) | kept: the promise is of safety alone, and what is lost is progress |
 | `ResumeAtOffset` | a partial send moves the writer's offset by what the program took | bytes offered again that the program took (`OffsetIsTaken`) | broken |
 | `OneCallPerLink` | the table lets one call of the program's through on a link at a time, and next_due passes over a link with a call out | a send let through while the open the program reported up from inside it is still out (`OneCall`) | broken |
 | `RefuseTakesNothing` | a run refused as full takes none of its bytes | bytes taken twice when the program hands the run in again (`HandedIsGiven`) | broken |
@@ -56,8 +56,8 @@ TLC checks the same refinement at the holding sizes.
 | `ReleaseAcceptedWithListener` | letting a listener go lets go, in the same step, every link accepted on it that the session never took (`close_accepted_of`) | those links stay held with no one to take them (`Refines`; `AcceptedLetGo`: each by a run of its own) | broken |
 | `ListenerCarriesNothing` | bytes handed in on a listener are refused (`ZEXT_ERR_LINK_KIND`) | bytes taken on a link that carries none (`Refines`) | broken |
 | `OneLender` | the front run of a remainder is lent to one writer at a time | a second writer lent the same run offers bytes the program already took (`OfferFromTaken`) | broken |
-| `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | broken |
-| `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | broken (progress) |
+| `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | kept: the promise names no row, and the link has ended in both |
+| `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | kept: the promise is of safety alone, and what is lost is progress |
 | `EndByEvent` (`AppTransportEndCause`) | every reach tells the cause the table decided for the link's end | the link up, the program closes it, and a write that meets the end tells a failure with no number where the read tells the peer's close (`EndToldAsDecided`) | kept: the service promise states no cause; zext.h's link event does |
 | `DecideOnce` (`AppTransportEndCause`) | the cause is decided in the step that ends a link that carried, and in no step after it | the program's close of a link the peer closed deciding anew (`DecidedOnce`) | kept: a superposition |
 | `DecideAtEnd` (`AppTransportEndCause`) | a step decides only when it ends the link | a send answered on a link it leaves up deciding a cause (`DecidedOnEnd`) | kept: a superposition |

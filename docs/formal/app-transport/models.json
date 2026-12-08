@@ -97,14 +97,16 @@
           "expect": "violates",
           "invariant": "BlockedOwed",
           "without": "SeeWritables",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): a writer parked with no writable owed sends nothing more, which no clause of the promise forbids; what the part keeps is that the link sends again, Unblocks under LiveSpec (AppTransport_without_see_writables_unblocks.cfg)"
         },
         {
           "config": "AppTransport_without_see_writables_unblocks.cfg",
           "expect": "violates",
           "property": "Unblocks",
           "without": "SeeWritables",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "Unblocks is a progress of the table, stated under LiveSpec; the promise AppTransportService states is of safety alone (its Spec has no fairness), so a link left blocked for good is still one of its behaviours"
         },
         {
           "config": "AppTransport_without_resume_at_offset.cfg",
@@ -202,14 +204,16 @@
           "expect": "violates",
           "invariant": "LentRowHeld",
           "without": "KeepLentRow",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise names no row: the link has ended in both, and what the part keeps is the memory a lent run points into (LentRowHeld), which no clause of the promise reads; the promise's own clause on a released link, that no call of the session's is out on it, still holds"
         },
         {
           "config": "AppTransport_counter_wraps.cfg",
           "expect": "violates",
           "invariant": "BlockedOwed",
           "against": "WritableMark = \"counter\" at WrapAt = 2",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): two writables read as none park a writer that then sends nothing more, which no clause of the promise forbids; what is lost is progress"
         },
         {
           "config": "AppTransport_mutant_writables_over_wrap.cfg",
@@ -306,7 +310,8 @@
           "expect": "violates",
           "invariant": "BlockedOwed",
           "without": "SeeWritables",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise AppTransportService states is of safety alone (its Spec has no fairness): a writer parked with no writable owed sends nothing more, which no clause of the promise forbids; what the part keeps is that the link sends again, Unblocks under LiveSpec (AppTransport_without_see_writables_unblocks.cfg)"
         },
         {
           "config": "AppTransportEndCause_without_resume_at_offset.cfg",
@@ -348,7 +353,8 @@
           "expect": "violates",
           "invariant": "LentRowHeld",
           "without": "KeepLentRow",
-          "promise": "broken"
+          "promise": "kept",
+          "why": "the promise names no row: the link has ended in both, and what the part keeps is the memory a lent run points into (LentRowHeld), which no clause of the promise reads; the promise's own clause on a released link, that no call of the session's is out on it, still holds"
         },
         {
           "config": "AppTransportEndCause_without_drained_at_half.cfg",

@@ -253,7 +253,7 @@ profiles); it still refines the service, whose promise without the switch does n
 |---|---|---|---|
 | `Exclusion` | a destination that refuses a delta is excluded and told the state again when it returns | a synced peer that lacks a row (`Exact`) | kept (the preset's own) |
 | `Synced` | a delta waits for the destination's transfer | a row told twice, by the delta and by the transfer (`AtMostOnce`) | broken |
-| `KeysFirst` | the transfer sends key expressions before the entities that name them | an entity told before its key expression (`InOrder`) | broken |
+| `KeysFirst` | the transfer sends key expressions before the entities that name them | an entity told before its key expression (`InOrder`) | kept: the promise states what a peer holds once its link is read, which the order of one transfer does not change; the order is the wire's clause |
 
 Not modelled: the paced transfer (its cursor keeps the order and the once of the one-lap form,
 and is compiled only where the pacing policy is reachable), the Interests a peer asks (a filtered
@@ -483,6 +483,7 @@ refused of the other two, each met by adding a run, never by taking a check out:
 | `models.json` | `EntityLifecycles_without_fairness.cfg` and `_inside_waits_without_program_order.cfg` do not say whether the promise is broken or kept | broken without the fairness (`EntityLifecycleService`'s `Spec` carries it: TLC finds `Refines` violated); kept without the program's order (the promise takes `ProgramOrder` as given: `Refines` holds) |
 | `models.json` | `WzApiService` and `WzApi` check invariants no run shows can fail | each part of `PicoApiService` taken out of `WzApiService` by a run of its own; `TimelyLink` and `StreamLink` out of `WzApi`; the refinements broken by mutants (section 8) |
 | `models.json` | `WzApiService` refines `PicoApiService` and `WzApi` refines `WzApiService`, neither abstract | kept as declared: SCE separates refinement from `abstract` (its ADR 0211, D14, accepted); the refusal goes with the pin move that brings it |
+| `models.json`, `app-transport/models.json` | `DeclarationReplicas_without_order.cfg`, and the runs without `SeeWritables` or `KeepLentRow` and `AppTransport_counter_wraps.cfg`, say the promise broken where TLC finds it kept | each declared kept, with why: the replicas' promise states what a peer holds once its link is read, not the order it reads in; the transport's promise is of safety alone and names no row |
 | `app-transport/models.json` | `AppTransport_without_release_accepted_with_listener.cfg` declares `AcceptedLetGo` violated and checks `Refines` too (TLC names no temporal property it finds violated) | two runs of the same part, each checking one property |
 | `app-transport/models.json` | `Unblocks`, `DrainedTold`, `Forgotten`, `CloseOnce` and `TypeOK` of `AppTransport`, and the checks of `AppTransportEndCause`, shown by no run to fail | runs of parts and mutants (`app-transport/README.md`, "Each check has a run that fails it"), and three parts of the causes |
 
