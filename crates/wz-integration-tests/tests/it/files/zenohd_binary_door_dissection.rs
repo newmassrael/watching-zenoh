@@ -112,8 +112,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpStream;
-
 use wz_capi_dissect::live::{KIND_UNDECODABLE, NO_TIMESTAMP};
 use wz_capi_dissect::{
     wz_dissect_live_close, wz_dissect_live_drain, wz_dissect_live_lost, wz_dissect_live_open,
@@ -129,15 +127,8 @@ use wz_integration_tests::common::{
     wz_ap_demo_binary, zenoh_pico_cli_binary,
 };
 use wz_integration_tests::wire_tap::{synthesise_packets, tap_proxy, Side};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{initiate_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::{Config, Wait};
 
-const ITER_CAP: usize = 4096;
 /// What WZ publishes into the router — the dialer half's record layer.
 const PUBLISH_KEYEXPR: &str = "demo/binary-door";
 /// What PICO publishes into the router, and what wz subscribes to. This is what
@@ -377,7 +368,7 @@ fn grade_against_bytes(
 }
 
 /// Capture one genuine zenohd session through the tap.
-async fn capture_zenohd_session() -> Capture {
+fn capture_zenohd_session() -> Capture {
     // The demo is not the subject here — this leg opens its own in-process
     // session — but `spawn_zenohd_on_ephemeral_tcp` spawns it as the
     // handshake-readiness probe, and a stale one makes that probe fail to
@@ -389,20 +380,14 @@ async fn capture_zenohd_session() -> Capture {
     });
     let (proxy_port, recording) = tap_proxy(zenohd_port);
 
-    let params = zenohd_interop_session_init_params();
-    let stream = TcpStream::connect(("127.0.0.1", proxy_port))
-        .await
-        .expect("wz dials the tap proxy");
-    let opened = initiate_and_open_session(
-        DialedLink::Tcp(stream),
-        params,
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await;
-    let mut opened = match opened {
-        Ok(opened) => opened,
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{proxy_port}"] }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+    ))
+    .expect("a configuration zenoh reads");
+    let session = match zenoh::open(config).wait() {
+        Ok(session) => session,
         Err(e) => {
             let _ = zenohd.child_mut().kill();
             let _ = zenohd.child_mut().wait();
@@ -410,92 +395,56 @@ async fn capture_zenohd_session() -> Capture {
         }
     };
 
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-
-    // Bound to a named `_subscriber` (NOT `_`) so the RAII handle stays alive
-    // through the drive; a `_`-drop emits `Declare(UndeclSubscriber)` and
-    // withdraws the route from zenohd before pico publishes.
+    // Bound to a named `_subscriber` (NOT `_`) so the handle stays alive
+    // through the capture; a `_`-drop withdraws the route from zenohd before
+    // pico publishes.
     let deliveries = Arc::new(AtomicUsize::new(0));
     let _subscriber = {
         let deliveries = Arc::clone(&deliveries);
         session
-            .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |_sample| {
+            .declare_subscriber(SUB_KEYEXPR)
+            .callback(move |_sample| {
                 deliveries.fetch_add(1, Ordering::SeqCst);
             })
+            .wait()
             .expect("wz declares the routed subscriber (emits Declare(DeclSubscriber))")
     };
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive = {
-        let session_drive = session.clone();
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| session_drive.dispatch_iteration_event(event),
-        )
-    };
+    // pico is spawned only AFTER wz's routed subscriber has been declared, so
+    // zenohd installs the route first. The spawn helper blocks until the child
+    // prints "Putting Data".
+    let _z_pub_child = spawn_publishing_zpub(
+        &zenoh_pico_cli_binary("z_pub"),
+        PICO_KEYEXPR,
+        PICO_VALUE,
+        &format!("tcp/127.0.0.1:{zenohd_port}"),
+        "zenohd",
+        || tempfile::tempfile().expect("tempfile for z_pub stdout"),
+    );
 
-    let z_pub = zenoh_pico_cli_binary("z_pub");
-    let endpoint = format!("tcp/127.0.0.1:{zenohd_port}");
-    let scenario = async {
-        // pico is spawned only AFTER wz's routed subscriber has been declared,
-        // so zenohd installs the route first. The spawn helper BLOCKS until the
-        // child prints "Putting Data", so it runs on a blocking thread: holding
-        // the async executor there would stall the drive loop above.
-        let _z_pub_child = tokio::task::spawn_blocking(move || {
-            spawn_publishing_zpub(
-                &z_pub,
-                PICO_KEYEXPR,
-                PICO_VALUE,
-                &endpoint,
-                "zenohd",
-                || tempfile::tempfile().expect("tempfile for z_pub stdout"),
-            )
-        })
-        .await
-        .expect("z_pub spawn task");
-
-        // wz publishes on its own cadence so the DIALER half carries a record
-        // layer too, and waits for at least one routed Sample so the ROUTER
-        // half does. Both halves matter: the leg asserts a record from each.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            session
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    b"binary-door-payload",
-                    PublishOptions::put(),
-                )
-                .expect("publish builds and routes through the send seam");
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            if deliveries.load(Ordering::SeqCst) >= 2 {
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(format!(
-                    "zenohd routed {} Sample(s) to wz's subscriber within 20s; \
-                     the ROUTER half of this capture would be the handshake \
-                     alone and the leg would grade the wrong thing",
-                    deliveries.load(Ordering::SeqCst)
-                ));
-            }
+    // wz publishes on its own cadence so the DIALER half carries a record
+    // layer too, and waits for at least one routed Sample so the ROUTER half
+    // does. Both halves matter: the leg asserts a record from each.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let routed = loop {
+        session
+            .put(PUBLISH_KEYEXPR, b"binary-door-payload".to_vec())
+            .wait()
+            .expect("the put is sent");
+        std::thread::sleep(Duration::from_millis(120));
+        if deliveries.load(Ordering::SeqCst) >= 2 {
+            break Ok(());
+        }
+        if Instant::now() >= deadline {
+            break Err(format!(
+                "zenohd routed {} Sample(s) to wz's subscriber within 20s; the ROUTER half \
+                 of this capture would be the handshake alone and the leg would grade the \
+                 wrong thing",
+                deliveries.load(Ordering::SeqCst)
+            ));
         }
     };
-    let routed = tokio::select! {
-        _ = drive => Err("wz drive loop reached a terminal state during capture".to_string()),
-        r = scenario => r,
-    };
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    std::thread::sleep(Duration::from_millis(200));
 
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
@@ -557,10 +506,10 @@ fn locate(recording: &[(Side, Vec<u8>)], side: Side, position: usize) -> Option<
 
 // wz-proves: codec-init-body zenohd->wz
 // wz-proves: codec-frame zenohd->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn the_binary_door_reports_offsets_a_genuine_zenohd_capture_confirms() {
-    let capture = capture_zenohd_session().await;
+fn the_binary_door_reports_offsets_a_genuine_zenohd_capture_confirms() {
+    let capture = capture_zenohd_session();
     let (records, lost) = drive_binary_door(&capture.recording);
 
     // The population, before anything is claimed over it.
@@ -643,10 +592,10 @@ fn shift(records: &[WzDissectRecord], f: impl Fn(&mut WzDissectRecord)) -> Vec<W
 // leg supplied rather than against a foreign implementation. The bytes are
 // zenohd's, but the timestamps are the harness's, so nothing about a foreign
 // impl is witnessed here and claiming an atom would over-report.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn the_zenohd_binary_door_reports_the_instant_a_push_fell_in() {
-    let capture = capture_zenohd_session().await;
+fn the_zenohd_binary_door_reports_the_instant_a_push_fell_in() {
+    let capture = capture_zenohd_session();
     let (records, _) = drive_binary_door(&capture.recording);
     assert!(!records.is_empty(), "no records to grade");
 
@@ -696,10 +645,10 @@ async fn the_zenohd_binary_door_reports_the_instant_a_push_fell_in() {
 // wz-proves: none -- a DAMAGE sweep. It grades the door's own numbers against
 // mutated bytes; the bytes started genuine but no message in the sweep is one a
 // foreign implementation would send, so no cross-impl claim can rest on it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn the_zenohd_binary_doors_offsets_survive_a_single_byte_damage_sweep() {
-    let capture = capture_zenohd_session().await;
+fn the_zenohd_binary_doors_offsets_survive_a_single_byte_damage_sweep() {
+    let capture = capture_zenohd_session();
     let (clean, _) = drive_binary_door(&capture.recording);
     assert!(
         !clean.is_empty(),
