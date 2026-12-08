@@ -2873,8 +2873,8 @@ pub struct CoopEngine<
     changed: os::monitor::Condvar,
     /// Beside the lock, the verdict of each of the session's write filters, and (`ways`) where a
     /// dropped put is handed to the next holder each filter's plain way, which every hold that moved
-    /// what they are read off writes as it lets go (`Core::publish_verdicts`) and a put that finds
-    /// the session held reads with nothing of it held (`CoopEngine::dropped_filter`).
+    /// what they are read off writes as it lets go (`Core::publish_verdicts`) and every put reads
+    /// with nothing of it held (`CoopEngine::way_of`).
     verdicts: FilterVerdicts,
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     ways: FilterWays,
