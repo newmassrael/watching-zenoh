@@ -335,7 +335,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// the group is under way.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_session_at(&self, row: usize) -> Option<(usize, bool)> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: the place lies in the group's row while the session stands, and no step of the
         // group, its one writer, is under way while the session's lock is held between two steps.
@@ -353,7 +353,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// no session or the row no transmit state. Read as [`Self::group_session_at`] is.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_params_held_once(&self, row: usize) -> Option<bool> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: as `Self::group_session_at`.
         let place = unsafe { slot.place().as_ref() };

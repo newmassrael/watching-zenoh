@@ -258,7 +258,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records.owe_query_final(rid, qos);
         }
         #[cfg(wz_one_lock)]
-        let _closed = live.is_none().then(|| self.core.lock());
+        let _closed = live.is_none().then(|| self.lock());
         #[cfg(not(wz_one_lock))]
         drop(live);
         records.release_answers(replies);

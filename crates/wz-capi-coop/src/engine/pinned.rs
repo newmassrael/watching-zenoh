@@ -295,7 +295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_lost_tokens(&self) {
         let mut news = TokenNews::default();
         while {
-            let mut guard = self.core.lock();
+            let mut guard = self.lock();
             let core = &mut guard.0;
             let taken = core.session.departed.take_lost_token(
                 &core.session.matching,
@@ -649,7 +649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return self.live();
         }
         Some(LiveCore {
-            core: core::mem::ManuallyDrop::new(self.core.lock()),
+            core: core::mem::ManuallyDrop::new(self.lock()),
         })
     }
 }
