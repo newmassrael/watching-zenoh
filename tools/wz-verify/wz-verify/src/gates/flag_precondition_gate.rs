@@ -47,6 +47,9 @@ pub const READS: Reads = Reads {
     paths: &[
         "crates/wz-ap-demo/src/args.rs",
         "crates/wz-ap-demo/src/main.rs",
+        "crates/wz-open-plan/src/lib.rs",
+        "crates/wz-open-plan/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/lib.rs",
         "crates/wz-runtime-tokio/src/zenoh_config.rs",
         "crates/wz-runtime-tokio/src/zenoh_config/mod.rs",
     ],
