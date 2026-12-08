@@ -1164,7 +1164,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     }
 }
 
-/// The take that decides a publisher's first bare put at a send epoch plans its way only when
+/// The take that decides a publisher's first bare put with no plan plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
 /// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face
 /// whose place another sender holds is not asked: the take may not wait for a place under the

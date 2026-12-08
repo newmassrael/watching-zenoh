@@ -1783,10 +1783,11 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// general way.
     #[cfg(feature = "alloc")]
     plain: Cell<Option<PlainWay>>,
-    /// The sender's epoch at which the plain way was found written from its head on every link
-    /// ([`Self::keep_plan`]): a put at the same epoch is written from it with nothing asked again.
+    /// Whether the plain way was found written from its head on every link ([`Self::keep_plan`]):
+    /// a put is written from it with nothing asked again until its sender forgets it
+    /// ([`Self::forget_plan`]).
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    planned: Cell<Option<u64>>,
+    planned: Cell<bool>,
 }
 
 /// Who a write filter is declared for. A build that keeps no matching listener declared on a key
@@ -2050,14 +2051,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.matching.get()
     }
 
-    /// The put of the plain way on `key` as planned at `epoch`, while the plan stands there:
-    /// `None` for a row planned at another epoch or never, which the sender plans again, and for a
-    /// put on a key other than the row's, whose way the plan says nothing of. Its key is named on
-    /// `key`, the text the sender holds itself, so a send made once the tables are let go of names
-    /// the key as the plan does.
+    /// The put of the plain way on `key` as planned, while the plan stands: `None` for a row
+    /// whose plan was forgotten or never made, which the sender plans again, and for a put on a
+    /// key other than the row's, whose way the plan says nothing of. Its key is named on `key`, the
+    /// text the sender holds itself, so a send made once the tables are let go of names the key as
+    /// the plan does.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn planned_put<'k>(&self, epoch: u64, key: &'k str) -> Option<PlannedPut<'k>> {
-        if self.planned.get() != Some(epoch) {
+    pub fn planned_put<'k>(&self, key: &'k str) -> Option<PlannedPut<'k>> {
+        if !self.planned.get() {
             return None;
         }
         // By its place first: a publisher puts on the text its row lent it at its declaration,
@@ -2076,14 +2077,15 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         })
     }
 
-    /// Plan the plain way at the sender's `epoch`, `named` being the key a put of the way was
-    /// sent on as the session names it: kept when that is the filter's key named by the way's
-    /// head's declaration alone, and dropped when it is the filter's key named otherwise. A put on
-    /// another key says nothing of the way, so a plan standing for the filter's key stands on.
-    /// The sender answers for the rest its epoch stands for (its links, and what the filter's
-    /// answer and the put's way are read from). Whether the plan was kept.
+    /// Plan the plain way, `named` being the key a put of the way was sent on as the session
+    /// names it: kept when that is the filter's key named by the way's head's declaration alone,
+    /// and dropped when it is the filter's key named otherwise. A put on another key says nothing
+    /// of the way, so a plan standing for the filter's key stands on. The sender answers for the
+    /// rest a plan stands for (its links, and what the filter's answer and the put's way are read
+    /// from), and forgets the plan as one of them moves ([`Self::forget_plan`]). Whether the plan
+    /// was kept.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn keep_plan(&self, epoch: u64, named: crate::named_key::NamedKey<'_>) -> bool {
+    pub fn keep_plan(&self, named: crate::named_key::NamedKey<'_>) -> bool {
         if named.text() != self.key.as_str() {
             return false;
         }
@@ -2092,8 +2094,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             .get()
             .and_then(|way| way.head)
             .is_some_and(|head| head.names(named.wire()));
-        self.planned.set(holds.then_some(epoch));
+        self.planned.set(holds);
         holds
+    }
+
+    /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn forget_plan(&self) {
+        self.planned.set(false);
     }
 }
 
@@ -5670,7 +5678,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
-            planned: Cell::new(None),
+            planned: Cell::new(false),
         });
         // A filter's row holds one declaration at most, the one its key is named by (its own is
         // that one, or none), so its refusal took no hold before the one refused and keeps none.
@@ -6097,7 +6105,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "alloc")]
         row.plain.set(None);
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        row.planned.set(None);
+        row.planned.set(false);
         true
     }
 
@@ -6119,7 +6127,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
-        row.planned.set(None);
+        row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
         row.plain.set(plain.map(|(params, key)| {
