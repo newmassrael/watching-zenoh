@@ -845,6 +845,26 @@ def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
     return trees
 
 
+def corrected_register(root: Path, family: Family | None = None) -> dict:
+    """The register of 'family' (the pico one by default) in the checkout at 'root' with its pending
+    corrections filed: what a reader of it is told on this tree (a manual built from it). The other
+    pending records number nothing here; they are the landing's to number."""
+    family = family or PICO
+    read = read_fs(root)
+    text = read(family.register)
+    if text is None:
+        raise Refusal(f"{family.register}: no register")
+    register = read_register(text, family)
+    trees = {family.name: {"family": family, "register": register, "catalog": []}}
+    fixes = []
+    for name in pending_fs(root):
+        body = read(PENDING / f"{name}.toml") or ""
+        data = _toml(body, (PENDING / f"{name}.toml").as_posix())
+        if data.get("change") == CORRECTION and data.get("family", DEFAULT_FAMILY) == family.name:
+            fixes.append(read_record(body, name, trees))
+    return assign(register, fixes, family)
+
+
 def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str, str | None],
           families: tuple[Family, ...] = FAMILIES,
           shipped: tuple[tuple[str, ...], Callable[[str], list[str]]] | None = None) -> list[str]:
@@ -1513,6 +1533,9 @@ def correction_arms(arm, base: dict, text: str) -> None:
         arm("correction: a family no package ships is not judged", findings(()) == [], findings(()))
         lay(named_text, ("fix", fix()))
         arm("correction: a pending correction of it passes", findings() == [], findings())
+        told = corrected_register(root)
+        arm("correction: the register a reader is told on the tree has the pending correction filed",
+            shown_summary(told, 1) == "What it does.\n" and told["revisions"] == named["revisions"], told)
         lay(named_text, ("fix", fix()), token=True)
         arm("correction: a token beside a correction alone is refused, as it numbers nothing",
             any("door.rs: holds" in f for f in findings()), findings())
