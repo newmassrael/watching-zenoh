@@ -247,12 +247,12 @@ session 이 보유하는 것의 index 번째 행을 out 에 씁니다. 행은 ze
 
 [[entry]]
 id = "section:an-advanced-publisher-s-history"
-source = "eff3ee76bb261b8a"
+source = "ca2efb75d0662550"
 title = '''advanced 발행자의 이력'''
 text = '''
-advanced 발행자의 캐시는 샘플 전체(키, 페이로드, 인코딩, 첨부, 타임스탬프, 출발지 정보, 종류)를 보관하고, 캐시 옵션의 응답 QoS 로 zenoh 의 캐시 질의에 응답합니다. 기본으로는 세션의 캐시 샘플 링에 보관하며, 세션의 모든 캐시가 이 링을 공유하고 새 샘플을 위해 어느 캐시의 가장 오래된 샘플이든 놓아줍니다. 프로그램은 대신 그 발행자의 깊이에 맞춘 자기 바이트를 캐시에 빌려주고, 가득 찬 캐시가 새 샘플을 어떻게 다룰지 정할 수 있습니다. 한 세션의 이력 타임스탬프를 읽는 시계도 정할 수 있습니다. advanced 구독자는 복구와 이력이 기다리는 샘플을 라이브러리가 구독자마다 두는 공간(ADVANCED_SUBSCRIBER_PENDING_BYTES)에 보관합니다. 프로그램은 대신 그 구독자에 맞춘 자기 바이트를 빌려줄 수 있으며, 가득 찬 바이트가 새 샘플을 어떻게 다룰지도 같은 방식으로 정합니다. 불안정 표면에 속하며, advanced 기능으로 빌드한 라이브러리에 있습니다.
+advanced 발행자의 캐시는 샘플 전체(키, 페이로드, 인코딩, 첨부, 타임스탬프, 출발지 정보, 종류)를 보관하고, 캐시 옵션의 응답 QoS 로 zenoh 의 캐시 질의에 응답합니다. 기본으로는 세션의 캐시 메모리(ADVANCED_CACHE_BYTES)에 보관합니다. 이 메모리는 세션의 모든 캐시가 가져다 쓰는 고정 크기 청크이며, 각 캐시는 자기 큐를 가지고 다른 캐시의 샘플이 아니라 자기의 가장 오래된 샘플만 놓아줍니다. 프로그램은 대신 그 발행자의 깊이에 맞춘 자기 바이트를 캐시에 빌려주고, 가득 찬 캐시가 새 샘플을 어떻게 다룰지 정할 수 있습니다. 한 세션의 이력 타임스탬프를 읽는 시계도 정할 수 있습니다. advanced 구독자는 복구와 이력이 기다리는 샘플을 라이브러리가 구독자마다 두는 공간(ADVANCED_SUBSCRIBER_PENDING_BYTES)에 보관합니다. 프로그램은 대신 그 구독자에 맞춘 자기 바이트를 빌려줄 수 있으며, 가득 찬 바이트가 새 샘플을 어떻게 다룰지도 같은 방식으로 정합니다. 불안정 표면에 속하며, advanced 기능으로 빌드한 라이브러리에 있습니다.
 
-빌려준 바이트(LENT BYTES). 프로그램은 zext_declare_advanced_publisher 나 zext_declare_advanced_subscriber 에 건네는 옵션의 storage 멤버로 바이트를 빌려줍니다(규칙 N1). storage.bytes 가 NULL 이면 아무것도 빌려주지 않습니다. 발행자는 zenoh-pico 의 확장 함수처럼 세션의 링에, 구독자는 라이브러리의 공간에 샘플을 보관하며, 이때 storage 의 다른 멤버는 모두 0 입니다. 빌려준 바이트는 ZEXT_HISTORY_STORAGE_ALIGN 에 정렬되며, len 은 바이트가 없는 샘플 하나에 대해 zext_history_storage_size 가 돌려주는 값(구독자이면 zext_advanced_subscriber_storage_size 의 값) 이상입니다. 키, 페이로드, 인코딩 스키마, 첨부가 합쳐서 b 바이트인 샘플 n 개라면 확장 함수에 (n, b) 를 물으십시오. 라이브러리는 바이트를 0 으로 채우고, 확장 함수가 불린 때부터 release(bytes, release_context) 를 부를 때까지 소유합니다. release 는 옵션을 읽은 뒤의 모든 경로에서 한 번 불립니다. 확장 함수가 거부하면 돌아오기 전에, 그렇지 않으면 발행자나 구독자의 선언 해제 중에, 아직 바이트를 읽는 응답이나 넘김이 끝난 뒤에 불립니다. release 는 NULL 이어도 됩니다. 라이브러리가 struct_size 때문에 거부한 옵션은 읽지 않으며, 그 바이트도 돌려주지 않습니다.
+빌려준 바이트(LENT BYTES). 프로그램은 zext_declare_advanced_publisher 나 zext_declare_advanced_subscriber 에 건네는 옵션의 storage 멤버로 바이트를 빌려줍니다(규칙 N1). storage.bytes 가 NULL 이면 아무것도 빌려주지 않습니다. 발행자는 세션의 캐시 메모리에, 구독자는 라이브러리의 공간에 zenoh-pico 의 확장 함수처럼 샘플을 보관하며, 이때 storage 의 다른 멤버는 모두 0 입니다. 빌려준 바이트는 ZEXT_HISTORY_STORAGE_ALIGN 에 정렬되며, len 은 바이트가 없는 샘플 하나에 대해 zext_history_storage_size 가 돌려주는 값(구독자이면 zext_advanced_subscriber_storage_size 의 값) 이상입니다. 각각 b 바이트인 샘플 n 개라면 확장 함수에 (n, b) 를 물으십시오. 발행자의 샘플은 페이로드, 인코딩 스키마, 첨부를 세고, 구독자의 샘플은 키도 셉니다. 라이브러리는 바이트를 0 으로 채우고, 확장 함수가 불린 때부터 release(bytes, release_context) 를 부를 때까지 소유합니다. release 는 옵션을 읽은 뒤의 모든 경로에서 한 번 불립니다. 확장 함수가 거부하면 돌아오기 전에, 그렇지 않으면 발행자나 구독자의 선언 해제 중에, 아직 바이트를 읽는 응답이나 넘김이 끝난 뒤에 불립니다. release 는 NULL 이어도 됩니다. 라이브러리가 struct_size 때문에 거부한 옵션은 읽지 않으며, 그 바이트도 돌려주지 않습니다.
 
 넘침(OVERFLOW). ZEXT_HISTORY_EVICT_OLDEST 는 max_samples 나 바이트를 넘으면 새 샘플을 위해 가장 오래된 샘플을 놓아줍니다. ZEXT_HISTORY_REFUSE_NEW 는 보관한 모든 샘플을 유지합니다. 샘플 하나를 놓아주어야만 보관할 수 있는 put 이나 delete(max_samples 만큼 보관 중이거나 바이트가 가득 참)는 아무것도 보내거나 번호를 매기기 전에 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY 로 거부됩니다.
 '''
@@ -287,9 +287,9 @@ advanced 구독자가 잃었지만 어떤 miss 리스너에게도 알릴 수 없
 
 [[entry]]
 id = "zext_history_storage_size"
-source = "92fe72251d93c9c8"
+source = "4ee67596f3fc89b8"
 text = '''
-각 샘플의 키, 페이로드, 인코딩 스키마, 첨부가 합쳐서 최대 sample_bytes 일 때 샘플 samples 개(최소 한 개)의 이력이 차지하는 바이트를 out 에 씁니다(규칙 E4). Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; 주소 공간을 넘는 크기이면 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY 이며 out 은 0. 필요 조건: Z_FEATURE_ADVANCED_PUBLICATION.
+각 샘플의 페이로드, 인코딩 스키마, 첨부가 합쳐서 최대 sample_bytes 일 때(키는 보관하지 않습니다. 모든 샘플이 발행자의 키 위에 있습니다) 샘플 samples 개(최소 한 개)의 이력이 차지하는 바이트를 out 에 씁니다(규칙 E4). Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; 주소 공간을 넘는 크기이면 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY 이며 out 은 0. 필요 조건: Z_FEATURE_ADVANCED_PUBLICATION.
 '''
 
 [[entry]]

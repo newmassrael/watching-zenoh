@@ -668,7 +668,7 @@ typedef struct zext_history_storage_t {
  * zext_advanced_publisher_options_default. */
 typedef struct zext_advanced_publisher_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
-  zext_history_storage_t storage; /* bytes NULL: the session's ring */
+  zext_history_storage_t storage; /* bytes NULL: the session's cache memory */
 } zext_advanced_publisher_options_t;
 
 /* What zext_declare_advanced_subscriber adds to
