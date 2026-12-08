@@ -566,6 +566,7 @@ mod tests {
             mtu: 0,
             group: None,
             closed_whole: false,
+            said: crate::face::SaidAt::NONE,
         }
     }
 
