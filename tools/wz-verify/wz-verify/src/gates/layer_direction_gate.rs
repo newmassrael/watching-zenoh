@@ -4,11 +4,20 @@
 //! `layer-direction`: the server layer sits above the session engine, never below it, and the
 //! extension doors of the pico C ABI reach its core only as a library of their own could.
 //!
-//! The port of `scripts/lib/layer_direction_gate.py`, whose docstring states the nine rules, the
-//! tables they read and why. Its output is that script's, byte for byte, on a tree where the two
-//! readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! layer_direction_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The server layer sits above the session engine, never below it, and the extension doors of the
+//! pico C ABI reach its core only as a library of their own could. A server-layer module
+//! (`storage_*`, `admin*`, `extauth_*`) in `crates/wz-session-core/src` is a finding; the core, and
+//! every crate the server layer is built on, names none of the server-layer crates (`wz-storage`,
+//! `wz-admin`, `wz-auth`, `wz-app-frame`, `wz-app-schema`) as a dependency or by path in its
+//! source; and the tables the rules read are held to the tree in both directions.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments and literal bodies are blanked by the language's lexer (`SourceFile::stripped`),
 //!    not by `rust_comments.strip_comments`. Lines agree.
@@ -76,11 +85,10 @@ static UPPER_PATH: LazyLock<Re> = LazyLock::new(|| {
 const PICO: &str = "wz-capi-pico";
 
 /// The modules of the extension layer.
-const EXTENSION_DOORS: [&str; 13] = [
+const EXTENSION_DOORS: [&str; 12] = [
     "e2e",
     "e2e_sender",
     "e2e_receiver",
-    "stream_supervision",
     "instance_key",
     "replay_publisher",
     "replay_subscriber",
@@ -95,19 +103,34 @@ const EXTENSION_DOORS: [&str; 13] = [
 /// The versioned C interface the core exports for the doors.
 const EXTENSION_INTERFACE: &str = "ext_interface";
 
-/// Helpers of a core module that hold no state of the core.
-const BOUNDARY_TOOLKIT: [(&str, &[&str]); 4] = [
+/// Helpers of a core module that hold no state of the core: a panic guard and a pointer marked
+/// `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
+/// reader of one (`sized_in`, with its test of the size rule), the one writer of an options
+/// struct's defaults with the row a door hands it and the macro that names a row's field
+/// (`option_defaults`), the test that a sized struct's defaults stop at its size (`sized_options`,
+/// whose file also gives a row the program's size), the runtime's rows and the program's time base
+/// held as a clock, each read through the interface (`door_reads`), and a judge's verdict as C reads
+/// it with its writer (`e2e_verdict`).
+const BOUNDARY_TOOLKIT: [(&str, &[&str]); 7] = [
     ("ffi", &["catch", "guarded", "guard_val", "SendPtr"]),
     (
         "sized",
         &["Out", "SizedOut", "a_short_struct_is_refused_untouched"],
     ),
     ("sized_in", &["SizedIn", "read_in", "the_size_rule_holds"]),
+    ("option_defaults", &["Defaults", "preset", "write_defaults"]),
     (
         "sized_options",
+        &["the_default_writes_no_further_than_its_size"],
+    ),
+    ("door_reads", &["Clock", "TimeBaseLoan", "runtime_facts"]),
+    (
+        "e2e_verdict",
         &[
-            "write_default",
-            "the_default_writes_no_further_than_its_size",
+            "to_c",
+            "zext_e2e_verdict_t",
+            "ZEXT_E2E_FIRST",
+            "ZEXT_E2E_INTEGRITY",
         ],
     ),
 ];
@@ -115,7 +138,7 @@ const TOOLKIT_MODULES: [&str; 1] = ["prelude"];
 
 const LIBRARY_CRATES: [&str; 2] = ["wz_app_frame", "wz_host_sync"];
 const SESSION_CORE_IDENT: &str = "wz_session_core";
-const SESSION_CORE_LIBRARY: [&str; 8] = [
+const SESSION_CORE_LIBRARY: [&str; 9] = [
     "keyexpr_canon",
     "limit_binding",
     "policy",
@@ -124,6 +147,8 @@ const SESSION_CORE_LIBRARY: [&str; 8] = [
     "replay_subscriber",
     "session_zid",
     "stream_supervisor",
+    // The macro that builds a sentence of its pieces (`text_out`), exported at the crate's root.
+    "sentence",
 ];
 const EXTENSION_LIMITS: [&str; 6] = [
     "E2E_SENDER_SLOTS",
@@ -1277,6 +1302,10 @@ impl Gate for LayerDirection {
         "scripts/lib/layer_direction_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -1883,8 +1912,8 @@ fn extension_rows() -> Vec<ExtRow> {
         ),
         refused(
             "a name of the defaults writer that is no helper",
-            "use crate::sized_options::Defaults;\n",
-            "boundary helpers of `crate::sized_options`",
+            "use crate::option_defaults::Preset;\n",
+            "boundary helpers of `crate::option_defaults`",
         ),
         refused(
             "an inline path to a restricted helper",
@@ -2186,6 +2215,12 @@ fn selftest() -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "layer_direction_gate");
+    }
 
     #[test]
     fn layer_direction_gate_graph_and_source_rows_hold() {

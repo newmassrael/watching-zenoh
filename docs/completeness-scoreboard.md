@@ -99,7 +99,7 @@ such finding, so the figure is locked at 0.
 
 | Contract | What holds | Gates (the text a lane runs it by) |
 |---|---|---|
-| `layer-direction` | the session core names no crate above it, and the pico ABI's core none of its extension doors | `scripts/lib/layer_direction_gate.py` (C0) |
+| `layer-direction` | the session core names no crate above it, and the pico ABI's core none of its extension doors | `scripts/wz-verify.sh layer_direction_gate` (C0) |
 | `hourglass-c-abi` | each C ABI crate exports a C surface only, its symbol set graded against the upstream library and its ABI pinned | `feature_public_surface_census.py` (C0), `pico_abi_symbol_census`, `zenoh_c_abi_symbol_census`, `capi_c_abi_pin.py` (C1ch), `abi_stamp_gate.py` |
 | `no-allocation-in-operation` | an MCU image links no allocator, and a session of the MCU profile allocates nothing once it is open | `no_allocator_link_gate.py` (C0), `session_slot_allocations`, `rx_frame_allocations`, `tx_allocations` (C1m) |
 | `lock-order` | no two of the runtime's locks are taken in both orders; a debug build stops the thread that closes a cycle | `crates/wz-runtime-tokio/src/sync/lock_order.rs`, armed by `WZ_LOCK_ORDER=panic` (Layer S) |

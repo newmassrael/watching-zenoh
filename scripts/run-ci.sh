@@ -3603,8 +3603,8 @@ layer_c0_test_discipline() {
     # The atomic store counts as PROSE here, deliberately: it is a ledger of
     # sentences in a JSON wrapper, and counted as code this round's own entry
     # would resolve the name the round was opened to remove.
-    _runci_leg prose_named_identifier_gate.selftest -- python3 scripts/lib/prose_named_identifier_gate.py --selftest
-    _runci_leg prose_named_identifier_gate --after prose_named_identifier_gate.selftest -- python3 scripts/lib/prose_named_identifier_gate.py --check
+    _runci_leg prose_named_identifier_gate.selftest -- bash scripts/wz-verify.sh prose_named_identifier_gate --selftest
+    _runci_leg prose_named_identifier_gate --after prose_named_identifier_gate.selftest -- bash scripts/wz-verify.sh prose_named_identifier_gate --check
     # R2250b (open-debt item 603) — the SELFTEST only. `debt_plane_census.py`
     # reads an agent-memory register no runner carries, so its `--check` cannot
     # be a lane; its own docstring says the split exists precisely so the RULES
@@ -4435,8 +4435,8 @@ layer_c0_test_discipline() {
     # names no upper crate and the list of server modules not yet moved out of it only shrinks.
     # The pico ABI's extension doors sit above its core the same way: they reach it through the
     # C ABI and the versioned extension interface only, and the core names none of them.
-    _runci_leg layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --selftest
-    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- python3 scripts/lib/layer_direction_gate.py --check
+    _runci_leg layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --selftest
+    _runci_leg layer_direction_gate --after layer_direction_gate.selftest -- bash scripts/wz-verify.sh layer_direction_gate --check
     # Every fact the dissection has published to a selector stays published: the registry
     # crates/wz-session-core/src/published_selector_paths.txt only grows, and a line
     # origin/main holds that this tree lost or changed is refused (a moved field is renamed in
@@ -4730,8 +4730,8 @@ layer_c0_test_discipline() {
     # to join `target/mbedtls/include` itself reds it with that route UNCHECKED.
     # The selftest additionally drives the two population-zero refusals, which
     # a live tree cannot produce on demand.
-    _runci_leg oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --selftest
-    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --check
+    _runci_leg oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --selftest
+    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --check
     # R2327 (unregistered open-debt item 11) — several guarded calls run the
     # SAME cargo-test filter under DIFFERENT feature unions, and nothing
     # required their asserted counts to be consistent with each other. R311y772

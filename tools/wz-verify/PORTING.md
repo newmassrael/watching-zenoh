@@ -315,7 +315,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `lane_locality_claim_gate` |  |  |  | JSON | yes |  | wired |
 | `lane_reach_gate` |  | yes |  |  |  | .rs text | wired |
 | `lanes_gate` | via gate_reason_claims | yes | via lane_graph, wz_config, ... | TOML (via), JSON (via), MD | via lane_decl, upstream_citation_anchor_gate, ... | .rs text (via), git (via), cargo (via), YAML, ELF tools (via) | not |
-| `layer_direction_gate` | yes |  | yes |  |  | .rs text | not |
+| `layer_direction_gate` | yes |  | yes |  |  | .rs text | wired |
 | `layer_e_oracle_scope_gate` |  | yes |  |  |  | .rs text | not |
 | `limit_read_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | ported |
 | `link_drop_disposition_gate` | yes |  |  |  |  | .rs text | wired |
@@ -343,7 +343,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `offline_build` |  |  | yes | JSON |  | .rs text, git, cargo | not |
 | `one_sided_wait_lint` |  |  |  |  |  | .rs text | wired |
 | `oracle_pin_gate` |  |  |  | JSON |  |  | wired |
-| `oracle_provenance_gate` |  |  |  |  |  | .rs text | not |
+| `oracle_provenance_gate` |  |  |  |  |  | .rs text | wired |
 | `oracle_store` |  |  |  | JSON (via) |  | git (via) | not |
 | `own_space_witness_lint` |  |  |  |  |  | .rs text | wired |
 | `packet_fixture_lint` |  |  |  |  |  | .rs text | wired |
@@ -360,7 +360,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `prose_build_closure_gate` |  |  | yes |  | yes | .rs text, git | wired |
 | `prose_dep_graph_gate` |  |  | yes | MD | yes | .rs text, git | not |
 | `prose_feature_gate` |  | yes | yes | JSON, MD | yes | git, cargo | not |
-| `prose_named_identifier_gate` |  |  |  | MD | yes | .rs text, git | not |
+| `prose_named_identifier_gate` |  |  |  | MD | yes | .rs text, git | wired |
 | `publish_selector_paths` |  |  |  |  |  | git | wired |
 | `python_floor_lint` |  |  | yes | TOML |  |  | not |
 | `python_selftest_determinism` |  |  |  |  |  | git | not |
