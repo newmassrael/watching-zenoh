@@ -34,10 +34,10 @@ use super::{CoopDrive, CoopEngine, CoopLinks, EngineHold};
 
 /// The thread that sends a session's keep-alives beside its read ([`CoopEngine::lease_turn`]), as
 /// upstream zenoh's transmit task sends a link's KeepAlive apart from the receive task that calls
-/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @ `let message:
-/// TransportMessage = KeepAlive.into();`): a callback that blocks past the lease leaves the peers
-/// hearing the session. The same thread writes what the session's senders leave in the windows
-/// they pace ([`CoopEngine::pace_batches`]) once the batching time limit has passed, as that task
+/// the callbacks (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `let message: TransportMessage = KeepAlive.into();`): a callback that blocks past the lease
+/// leaves the peers hearing the session. The same thread writes what the session's senders leave
+/// in the windows they pace ([`CoopEngine::pace_batches`]) once the batching time limit has passed, as that task
 /// also writes the batches its producers stage. It ends when it is stopped or dropped, or when the
 /// session it turns is closed, and closes those windows as it ends.
 pub struct LeaseTask {

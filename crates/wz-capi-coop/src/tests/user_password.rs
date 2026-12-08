@@ -4,7 +4,8 @@
 //! The user-password authentication a session's links run (`CoopConfig::usrpwd`): a link the
 //! session takes with a dictionary reaches Established only with a peer that presents a user of it
 //! and that user's password, as upstream's responder admits
-//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`), and a link it dials
+//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+//! `async fn recv_open_syn(`), and a link it dials
 //! presents its user and password, and owes them a challenge: a peer that asks nothing is not
 //! reached by a session that presents a credential, as upstream's initiator refuses an InitAck
 //! with no challenge.
@@ -72,7 +73,8 @@ fn a_listener_that_asks_admits_no_client_without_the_right_password() {
 
 /// A client that presents a credential reaches no listener that asks none: upstream's initiator
 /// takes the challenge of the listener's InitAck as owed and ends a handshake whose InitAck
-/// carries none (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs`, the
+/// carries none (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
+/// `async fn recv_init_ack(`, the
 /// initiator's `recv_init_ack`). The CONTROL is the same pair with neither stating anything,
 /// which opens. Turned red by an initiator that presents its credential only when asked.
 #[test]

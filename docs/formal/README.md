@@ -496,7 +496,8 @@ refused of the other two, each met by adding a run, never by taking a check out:
 
 Two defects of the pico C ABI broke what `PicoApiService` and `EntityLifecycleService` state: a
 close returned while a queryable's or a liveliness subscriber's callback it ended still ran on
-another thread (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c`, the close of
+another thread (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c` @
+`void test_queryable_callback_drop_on_undeclare(bool background) {`, the close of
 the background form), and a declared publisher's samples did not reach a peer that did not answer
 its Interest. No check tied the code to the models, so the models did not see either.
 

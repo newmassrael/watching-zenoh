@@ -4,8 +4,10 @@
 //! The batch compression a session's links offer (`CoopConfig::compression`): a link both ends of
 //! which offered it writes each batch after its handshake behind a header of one byte, its payload
 //! lz4-compressed where that is shorter, and inflates each batch it reads, as upstream's handshake
-//! settles it (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs`) and its batch
-//! wraps it (`io/zenoh-transport/src/common/batch.rs`); a link whose ends did not both offer it
+//! settles it (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs` @
+//! `pub(crate) struct CompressionFsm<'a> {`) and its batch
+//! wraps it (`io/zenoh-transport/src/common/batch.rs` @
+//! `lz4_flex::block::compress_into(payload, b)`); a link whose ends did not both offer it
 //! runs bare. A build that sends only from the slots its links lend refuses it at the open.
 //!
 //! The links are the world's streams (`tests::sim`), read where the listener is bound.

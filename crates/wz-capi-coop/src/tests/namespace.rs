@@ -4,7 +4,8 @@
 //! A session's routing namespace (`CoopConfig::namespace`): what the session originates on its
 //! links goes out under the namespace, what a peer sends outside it is dropped, and the keys the
 //! program names and reads stay bare, as upstream's `Namespace` and `ENamespace` decorate a
-//! session's face (`zenoh/src/net/routing/namespace.rs`). The world's stand-in holds no namespace,
+//! session's face (`zenoh/src/net/routing/namespace.rs` @
+//! `pub(crate) struct ENamespace {`). The world's stand-in holds no namespace,
 //! so what it records is the wire.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list, and what a

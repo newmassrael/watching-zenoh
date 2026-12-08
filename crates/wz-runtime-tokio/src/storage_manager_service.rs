@@ -883,7 +883,7 @@ mod tests {
                 .clone()
         };
         // Upstream answers `version` with the plugin's crate version, the one its
-        // record states (`zenoh-plugin-storage-manager/src/lib.rs` @
+        // record states (`plugins/zenoh-plugin-storage-manager/src/lib.rs` @
         // `StoragesPlugin::PLUGIN_VERSION.into(),`), as a JSON string.
         assert_eq!(
             by_suffix("version"),

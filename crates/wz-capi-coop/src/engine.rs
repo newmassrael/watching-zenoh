@@ -1257,7 +1257,8 @@ pub enum SessionTransport {}
 #[cfg(feature = "transport-compression")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCompression {
-    /// The LZ4 block, zenoh's one codec of a batch (`io/zenoh-transport/src/common/batch.rs`).
+    /// The LZ4 block, zenoh's one codec of a batch (`io/zenoh-transport/src/common/batch.rs` @
+    /// `lz4_flex::block::compress_into(payload, b)`).
     Lz4,
 }
 

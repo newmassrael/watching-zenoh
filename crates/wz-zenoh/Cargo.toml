@@ -90,7 +90,7 @@ engine-coop = [
     "wz-runtime-posix/owner-ports",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
-    # (`zenoh/src/net/routing/namespace.rs`).
+    # (`zenoh/src/net/routing/namespace.rs` @ `pub(crate) struct ENamespace {`).
     "wz-capi-coop/routing-namespace",
     # The user-password and the public-key authentication of each link (`transport/auth/usrpwd`,
     # `transport/auth/pubkey`), which upstream's default build runs (its `auth_usrpwd` and

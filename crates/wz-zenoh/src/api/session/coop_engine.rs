@@ -935,8 +935,9 @@ impl CoopSession {
     /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
     ///
     /// Upstream's declaration also asks its peers for their queryables on the key
-    /// (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS +
-    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads. Here a matching
+    /// (`zenoh/src/api/session.rs` @
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), which only the
+    /// querier's matching reads. Here a matching
     /// listener and a matching status read what the peers declared to the session themselves
     /// ([`Self::matching_status`]), and each get is routed as the session's own is.
     pub(super) fn declare_querier(&self) -> ZResult<Id> {
