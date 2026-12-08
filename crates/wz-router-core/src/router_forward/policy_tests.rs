@@ -177,6 +177,7 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
         let heard = Arc::new(Mutex::new(0usize));
         let counted = Arc::clone(&heard);
         fwd.host_subscriber_from(
+            test_entity_id(),
             "demo/own",
             Locality::Any,
             Box::new(move |_: &wz_session_core::sink::SampleRef<'_>| *counted.lock().unwrap() += 1),
@@ -197,12 +198,15 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
         let asked = Arc::new(Mutex::new(0usize));
         let counted = Arc::clone(&asked);
         fwd.host_queryable_from(
+            test_entity_id(),
             "demo/q",
             true,
             Locality::Any,
-            Box::new(move |_: &QueryRef<'_>, _: &mut dyn ReplyOut| {
-                *counted.lock().unwrap() += 1;
-            }),
+            Box::new(
+                move |_: &QueryRef<'_>, _: &mut dyn ReplyOut, _queryable: EntityId| {
+                    *counted.lock().unwrap() += 1;
+                },
+            ),
         );
         let request = wz_session_core::request_build::build_request_query(
             7,

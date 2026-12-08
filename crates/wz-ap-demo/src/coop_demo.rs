@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use wz::ext::declaration_watch::{DeclarationEvent, DeclarationKind, DeclarationWatch};
 use wz::zenoh_family::zenoh;
+use zenoh::internal::runtime::ZRuntime;
 use zenoh::session::ZenohId;
 use zenoh::{Config, Session, Wait};
 
@@ -44,15 +45,10 @@ const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the run looks at the nodes its session reaches.
 const WATCH_PERIOD: Duration = Duration::from_millis(100);
 
-/// The run-modes other than the single-session one. Each runs on the tokio engine and would take
-/// `--coop-engine` and ignore it.
-const OTHER_RUN_MODES: [&str; 5] = [
-    "--peer",
-    "--client-node",
-    "--router",
-    "--router-hat",
-    "--storage-host",
-];
+/// The run-modes other than the single-session one and the storage host
+/// (`crate::coop_storage_host`). Each runs on the tokio engine and would take `--coop-engine` and
+/// ignore it.
+const OTHER_RUN_MODES: [&str; 4] = ["--peer", "--client-node", "--router", "--router-hat"];
 
 /// Whether the arguments ask the single-session run on the cooperative engine; a run-mode that
 /// does not carry it, named beside the flag, is refused by name.
@@ -65,8 +61,8 @@ pub(crate) fn coop_engine_flag(args: &[String]) -> Result<bool, String> {
         .find(|mode| args.iter().any(|a| a == *mode))
     {
         Some(mode) => Err(format!(
-            "--coop-engine runs the single-session run (--listen / --connect); {mode} runs on \
-             the tokio engine and does not take it"
+            "--coop-engine runs the single-session run (--listen / --connect) and the storage \
+             host (--storage-host); {mode} runs on the tokio engine and does not take it"
         )),
         None => Ok(true),
     }
@@ -128,10 +124,7 @@ impl CoopRun {
             "--aggregation-subscribers/--aggregation-publishers",
         );
         refuse(declare.group_join.is_some(), "--group-join");
-        refuse(
-            !tuning_is_carried(&self.tuning),
-            "--link-config, --stats-filters, and wz's policies and runtime limits",
-        );
+        refuse(!tuning_is_carried(&self.tuning), TUNING_NOT_CARRIED);
         refused
     }
 }
@@ -170,11 +163,15 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
     refused
 }
 
+/// The tuning the configuration does not carry to the cooperative engine ([`tuning_is_carried`]).
+pub(crate) const TUNING_NOT_CARRIED: &str =
+    "--link-config, --stats-filters, and wz's policies and runtime limits";
+
 /// Whether `tuning` differs from the build's only in what the configuration carries to the
 /// cooperative engine ([`tuning_members`]). What it does not carry is the socket keys of a link
 /// kind (`--link-config`), the statistics filters and wz's own policies and runtime limits, with
 /// what they derive.
-fn tuning_is_carried(tuning: &TransportTuning) -> bool {
+pub(crate) fn tuning_is_carried(tuning: &TransportTuning) -> bool {
     let build = TransportTuning::default();
     let mut rest = tuning.clone();
     rest.batch_size = build.batch_size;
@@ -213,7 +210,7 @@ const QUEUE_SIZE_KEYS: [&str; 8] = [
 /// keys the `--config` expansion reads each flag from (`args::expand_stock_zenoh_config`): the
 /// lease, the batch size, the sequence numbers' width, the open's bound, what a link reads and
 /// the queues it sends from.
-fn tuning_members(tuning: &TransportTuning) -> Vec<(&'static str, String)> {
+pub(crate) fn tuning_members(tuning: &TransportTuning) -> Vec<(&'static str, String)> {
     let build = TransportTuning::default();
     let mut members = Vec::new();
     let mut state = |differs: bool, key: &'static str, value: String| {
@@ -513,7 +510,7 @@ fn one_of<'a>(
 
 /// `endpoint` as the locator the configuration names: the demo's scheme-less `HOST:PORT` is a
 /// tcp endpoint, as its tokio run reads it; any other is kept.
-fn locator_of(endpoint: &str) -> String {
+pub(crate) fn locator_of(endpoint: &str) -> String {
     if endpoint.contains('/') {
         endpoint.to_owned()
     } else {
@@ -628,7 +625,7 @@ fn scouting_members(
 /// The members of the configuration that state the admin space `admin` hosts: enabled, under the
 /// permits the flags state, serving the metadata, as upstream's `adminspace` block and `metadata`
 /// hold them. A run that hosts none states nothing and keeps upstream's, which enables none.
-fn admin_members(admin: Option<&SessionAdminSpec>) -> Vec<(&'static str, String)> {
+pub(crate) fn admin_members(admin: Option<&SessionAdminSpec>) -> Vec<(&'static str, String)> {
     let Some(admin) = admin else {
         return Vec::new();
     };
@@ -704,7 +701,7 @@ fn reaches_a_node(session: &Session) -> bool {
 /// (`wz accept: listening on <address> (<transport>)`): one for each locator its ports got,
 /// a port named 0 being the one the host chose, or the endpoint as written when it lists none,
 /// as a port bound to every address does on a host whose only addresses are loopback ones.
-fn listening_lines(locators: &[String], listen: &str) -> Vec<String> {
+pub(crate) fn listening_lines(locators: &[String], listen: &str) -> Vec<String> {
     let named = if locators.is_empty() {
         vec![locator_of(listen)]
     } else {
@@ -836,7 +833,11 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let (mut late_trigger, late_liveliness) = match &declare.liveliness_subscriber_on_sample {
         Some(filter) if !declare.liveliness_subscriber_keyexpr.is_empty() => {
             let (trigger, triggered) = tokio::sync::oneshot::channel();
-            let late = tokio::spawn(late_liveliness(session.clone(), filter.clone(), triggered));
+            let late = ZRuntime::Application.spawn(late_liveliness(
+                session.clone(),
+                filter.clone(),
+                triggered,
+            ));
             (Some(LateTrigger::new(filter.clone(), trigger)), Some(late))
         }
         _ => (None, None),
@@ -865,9 +866,9 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             _ => None,
         };
     let matching_polling = match (&matching, &publisher) {
-        (Some((watched, _)), Some(spec)) if spec.matching_poll => Some(tokio::spawn(
-            poll_matching(session.clone(), watched.clone()),
-        )),
+        (Some((watched, _)), Some(spec)) if spec.matching_poll => {
+            Some(ZRuntime::Application.spawn(poll_matching(session.clone(), watched.clone())))
+        }
         _ => None,
     };
     let _queriers = match declare.querier_matching_log_keyexpr.as_deref() {
@@ -916,14 +917,16 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             advanced_lines::subscriber_inert(filter, &advanced_asked)
         );
     }
-    let publishing = publisher.map(|spec| tokio::spawn(publish(session.clone(), spec, reconnect)));
-    let asking = query.map(|spec| tokio::spawn(ask(session.clone(), spec, reply_log)));
-    let asking_liveliness =
-        liveliness_get_spec.map(|spec| tokio::spawn(liveliness_get(session.clone(), spec)));
+    let publishing = publisher
+        .map(|spec| ZRuntime::Application.spawn(publish(session.clone(), spec, reconnect)));
+    let asking =
+        query.map(|spec| ZRuntime::Application.spawn(ask(session.clone(), spec, reply_log)));
+    let asking_liveliness = liveliness_get_spec
+        .map(|spec| ZRuntime::Application.spawn(liveliness_get(session.clone(), spec)));
     #[cfg(feature = "advanced")]
     let advanced_publishing = declare
         .advanced_publish
-        .map(|spec| tokio::spawn(advanced_publish(session.clone(), spec)));
+        .map(|spec| ZRuntime::Application.spawn(advanced_publish(session.clone(), spec)));
     #[cfg(not(feature = "advanced"))]
     let advanced_publishing: Option<tokio::task::JoinHandle<()>> = {
         if let Some(spec) = &declare.advanced_publish {
@@ -1811,6 +1814,15 @@ mod tests {
                 .expect_err("refused beside another run-mode");
             assert!(refused.contains(mode), "{refused}");
         }
+        assert_eq!(
+            coop_engine_flag(&words(&[
+                "--coop-engine",
+                "--storage-host",
+                "127.0.0.1:7447"
+            ])),
+            Ok(true),
+            "the storage host runs on the cooperative engine"
+        );
         assert_eq!(
             coop_engine_flag(&words(&["--peer", "127.0.0.1:7447"])),
             Ok(false),

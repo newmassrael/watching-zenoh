@@ -107,6 +107,8 @@ wz-rest = { path = "../wz-rest", optional = true }
 # §5.24 the durable storage volume over a directory tree (storage-backend-filesystem). AP-only;
 # it names no engine, so the storage host that registers it chooses one.
 wz-storage-filesystem = { path = "../wz-storage-filesystem", optional = true }
+# The storage manager hosted on a session of the Rust API, re-exported as `wz::storage_host`.
+wz-storage-host = { path = "../wz-storage-host", optional = true }
 # §5.27 api-compat-pico — the zenoh-pico-compatible C ABI (cdylib+rlib), on its own
 # cooperative engine (`os-host`) and not on the facade, which only re-exports it as
 # `wz::capi_pico`.
@@ -1187,6 +1189,7 @@ storage-backend-external-db = []
 storage-backend-filesystem = [
     "dep:wz-storage-filesystem",
     "wz-runtime-tokio?/storage-backend-filesystem",
+    "wz-storage-host?/storage-backend-filesystem",
 ]
 storage-backend-memory-volume = []
 storage-backend-rocksdb = []
@@ -1199,7 +1202,10 @@ storage-mgr-config = []
 # `dynamic_volume` dlopen host, wz-storage-volumes'); forward through wz-runtime-tokio rather
 # than the no-op `= []` it was (the facade-forward-separate-edit dead-stub trap).
 # AP/std/unix-only: a runtime loader is beyond every MCU and no_std profile.
-storage-mgr-dynamic-volume-loading = ["wz-runtime-tokio?/storage-mgr-dynamic-volume-loading"]
+storage-mgr-dynamic-volume-loading = [
+    "wz-runtime-tokio?/storage-mgr-dynamic-volume-loading",
+    "wz-storage-host?/storage-mgr-dynamic-volume-loading",
+]
 # R311wt slice 4 — storage-mgr-garbage-collection is now a real cfg gate (the
 # periodic wildcard-registry sweep + its timer driver); forward through
 # wz-runtime-tokio to the wz-session-core cfg site, not a no-op `= []`.
@@ -1305,9 +1311,22 @@ zenoh-engine-coop = ["dep:zenoh", "zenoh/engine-coop"]
 # (docs/design/zenoh-ext-on-the-session-engine.md), re-exported as `wz::zenoh_family::zenoh_ext`:
 # that crate's `unstable`, upstream's arm of them, which hosts them on the session's engine.
 zenoh-ext-advanced = ["zenoh-engine-coop", "dep:zenoh-ext", "zenoh-ext/unstable"]
+# The storage manager as a plugin of a node of the zenoh crate on the cooperative engine,
+# re-exported as `wz::storage_host` (wz-storage-host's `plugins`), and the `storage-placement` door
+# of that crate, which `wz::ext::storage_host` names. The volumes beside the in-memory one are
+# `storage-backend-filesystem` and `storage-mgr-dynamic-volume-loading`.
+zenoh-storage-host = [
+    "zenoh-engine-coop",
+    "dep:wz-storage-host",
+    "wz-storage-host/storage-placement",
+]
 # Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
 # crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]
+# Upstream's `internal` on that crate, for a program that puts its own tasks on the crate's runtime
+# pool (`zenoh::internal::runtime::ZRuntime`) as the crate puts its own; it selects no crate of the
+# family by itself.
+zenoh-internal = ["zenoh?/internal"]
 # The zenoh crate's declaration watch (`wz::ext::declaration_watch`), wz's own door: what the peers
 # of a session's links declare and retract, a declaration at a time. It selects no crate of the
 # family by itself.

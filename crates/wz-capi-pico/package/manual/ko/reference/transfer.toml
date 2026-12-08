@@ -1,0 +1,483 @@
+[[entry]]
+id = "intro"
+source = "f8ab90b3b4f519b4"
+text = '''
+zext/transfer.h 는 프레임 하나보다 큰 메시지 하나를 각각 종단 간 보호되는 세그먼트로 잘라 보내고, 수신할 때 다시 합치는 기능을 선언합니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "971d002ec2b36f8d"
+title = '''상수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_transfer_outcome_t"
+source = "6f33374115e0af67"
+text = '''
+프레임 하나의 처리 결과입니다(zext_transfer_receipt_t 의 outcome).
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_FIRST"
+source = "2f2e382a4c55a0c6"
+text = '''
+저장됨. 전달의 첫 세그먼트이며 전달을 완성하지 않았습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_CONTINUING"
+source = "f0d08f99d0c20968"
+text = '''
+저장됨. 첫 세그먼트도, 전달을 완성한 세그먼트도 아닙니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_CLOSING"
+source = "6bcbfcaf7c6ae127"
+text = '''
+저장됨. 이 세그먼트가 전달을 완성했습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_WHOLE"
+source = "0119add7ce594306"
+text = '''
+저장됨. 첫 세그먼트이며 그 자체로 메시지 전체입니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_DUPLICATE"
+source = "d2bfdce3a5b1f1b9"
+text = '''
+이미 보유한 세그먼트이며, 보유한 바이트와 같습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_DUPLICATE_DIFFERS"
+source = "b3bbba02e96f415b"
+text = '''
+이미 보유한 세그먼트이며 바이트가 다릅니다. 보유한 바이트를 유지합니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_LATE"
+source = "5c7768cf3aaafca3"
+text = '''
+스트림의 이전 전달의 세그먼트로, 더 이상 보유하지 않습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSED"
+source = "a3495dd83d06037f"
+text = '''
+거부된 세그먼트입니다. refusal 이 이유를 밝힙니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_NOT_INTACT"
+source = "67067da917fd8c46"
+text = '''
+보호가 프레임을 온전하지 않다고 판정했습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_NOT_SEGMENT"
+source = "0f470de94d4c6929"
+text = '''
+온전하지만 페이로드가 프로필의 세그먼트가 아닙니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_UNSLOTTED"
+source = "cd1b2b33607c2c11"
+text = '''
+보호의 어떤 슬롯도 보유하지 않은 송신자의 프레임입니다
+'''
+
+[[entry]]
+id = "zext_transfer_refusal_t"
+source = "7893518714690c5a"
+text = '''
+세그먼트가 거부된 이유이며, 아무것도 바뀌지 않았습니다.
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_EMPTY_TOTAL"
+source = "2422f390e8653cd2"
+text = '''
+total 이 0 입니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_TOTAL_PAST_MAX"
+source = "dd5820b111b45dca"
+text = '''
+total 이 shape 의 total_max 보다 깁니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_EMPTY_CHUNK"
+source = "5d76ea6e21db1c62"
+text = '''
+바이트가 없습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_PAST_TOTAL"
+source = "309dcca0a7022429"
+text = '''
+청크가 total 을 넘어서 끝납니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_MISALIGNED"
+source = "8a3bdf7866b25e0c"
+text = '''
+offset 이 세그먼트 크기의 정수배가 아닙니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_WRONG_LENGTH"
+source = "5655ad582187f610"
+text = '''
+세그먼트 길이가 아니며, 마지막 세그먼트라면 메시지의 나머지 길이도 아닙니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_END_MARKER_DISAGREES"
+source = "f693e495e42b4521"
+text = '''
+마지막 세그먼트 플래그가 청크가 끝나는 위치와 맞지 않습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_REFUSAL_TOTAL_DISAGREES"
+source = "e1ab7e2f7e6a871c"
+text = '''
+다른 total 로 보유한 전달입니다
+'''
+
+[[entry]]
+id = "zext_transfer_ending_t"
+source = "4db2756a41922549"
+text = '''
+전달이 완성되기 전에 놓아준 이유입니다.
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ENDING_NONE"
+source = "0d3dfcc13332312b"
+text = '''
+없음: 아무것도 끝나지 않았거나 전달이 완성되었습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ENDING_SUPERSEDED"
+source = "8a2faf48de393b42"
+text = '''
+다른 전달의 세그먼트가 다음 전달을 시작했습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ENDING_SILENCE"
+source = "5579642e9eb1417d"
+text = '''
+silence_ms 보다 오래 세그먼트가 저장되지 않았습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ENDING_DEADLINE"
+source = "f73494085d1f7240"
+text = '''
+전달이 첫 세그먼트부터 whole_ms 를 넘겼습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ENDING_RESET"
+source = "ae0f307f2ae31533"
+text = '''
+프로그램이 스트림을 재설정했습니다
+'''
+
+[[entry]]
+id = "zext_transfer_phase_t"
+source = "25a66a1b02644475"
+text = '''
+수신자 스트림의 진행 단계입니다(zext_transfer_receiver_get_phase).
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_IDLE"
+source = "ac3d13e60ab99d75"
+text = '''
+열린 전달도 보유한 메시지도 없습니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_RECEIVING"
+source = "3f8fe879e73984ed"
+text = '''
+전달을 합치는 중입니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_COMPLETE"
+source = "7a6437b888daf2a3"
+text = '''
+마지막 전달이 완성되었고 그 메시지를 보유합니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_NO_RECEIVER"
+source = "7789f98fa358938e"
+text = '''
+NULL 이거나 drop 된 수신자, 또는 없는 스트림
+'''
+
+[[entry]]
+id = "zext_transfer_rollover_t"
+source = "210baf428a8f8efd"
+text = '''
+필드가 담을 수 있는 가장 큰 전달 번호를 담은 메시지 다음에 송신자가 하는 일입니다(zext_transfer_sender_options_t 의 rollover).
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ROLLOVER_REFUSE"
+source = "939bb68a63d49005"
+text = '''
+다음 메시지를 거부합니다
+'''
+
+[[entry]]
+id = "ZEXT_TRANSFER_ROLLOVER_RESTART"
+source = "b71db867b6faa172"
+text = '''
+first_transfer 로 돌아갑니다
+'''
+
+[[entry]]
+id = "section:the-receiver"
+source = "55a27911fbf2f6cb"
+title = '''수신자'''
+text = '''
+전달(TRANSFER)은 프로그램이 밝힌 크기까지의 프로그램 메시지 하나를 세그먼트(SEGMENTS)로 나누어 나르는 것입니다. 각 세그먼트는 종단 간 보호 프로필이 보호하는 프레임 하나의 페이로드이며(zext/e2e.h), 세그먼트 자체는 분할 프로필이 밝히는 헤더(청크의 위치, 전체 크기, 속한 전달)와 청크입니다. 불안정 표면에 속하며, transfer-receiver 기능이 있는 빌드에만 있습니다.
+
+수신자(THE RECEIVER)는 각 프레임을 건네받은 e2e 수신자로 판정하고, 온전한 프레임의 페이로드를 분할 프로필의 세그먼트로 읽고, 각 스트림의 세그먼트를 프로그램이 빌려준 저장소에서 합칩니다. 저장소는 스트림마다 가장 긴 메시지와, 그 메시지의 세그먼트마다 비트 하나입니다. 스트림은 한 번에 전달 하나를 합칩니다. 다른 전달의 세그먼트는 다음 전달을 시작하고 열린 전달을 놓아주며, 이전 전달의 세그먼트는 늦은 것입니다. 프레임마다 할당하지 않습니다. 핸들 자신의 상태는 만들 때 한 번 할당합니다.
+
+스트림(THE STREAMS)은 보호의 스트림입니다. 인덱스 키 지정에서는 프로그램이 밝히는 스트림, 송신자 키 지정에서는 보호가 선택한 송신자 슬롯입니다. shape 의 streams 는 보호의 개수이며, 저장소는 스트림 하나의 zext_transfer_receiver_storage_size 에 그 개수를 곱한 크기입니다.
+
+세그먼트의 offset(THE OFFSET)은 바이트를 헤아리며, 분할 프로필이 "offset_unit": "segments" 를 밝히면 shape 의 segment_bytes 단위 세그먼트를 헤아립니다(이때 프로필의 "segment_bytes" 는 shape 의 값입니다). "last" 필드가 있는 프로필에서는 각 세그먼트의 플래그가 청크가 끝나는 위치와 맞아야 합니다.
+
+시간(TIME)은 만들 때 준 프로그램의 시간 기준(drop 할 때까지 보유)이거나, NULL 이면 라이브러리의 단조 시계이며, 밀리초로 읽고 32비트 순환을 넘어서도 수신자가 확장합니다. silence_ms 보다 오래 세그먼트를 저장하지 않거나, 첫 세그먼트 뒤 whole_ms 보다 오래 열린 전달은 놓아줍니다(0: 한도 없음). 프레임은 자기 스트림의 시간을, zext_transfer_receiver_poll 은 모든 스트림의 시간을 확인합니다.
+
+프로그램이 받는 알림(WHAT THE PROGRAM IS TOLD). 모든 프레임은 영수증(receipt)으로 응답합니다. 완성된 전달의 메시지는 영수증이 가리키고, 놓아준 전달은 영수증이 끝난 이유와 함께 밝힙니다. 프로그램이 클로저를 주었으면 같은 두 가지를 일어날 때 클로저에도 알리므로, 프로그램은 영수증을 확인하거나, 클로저를 쓰거나, 둘 다 할 수 있습니다.
+
+소유권(OWNERSHIP). 수신자는 _new_in 부터 _drop 까지 프로그램의 것이며, _drop 은 null 상태를 남깁니다. 저장소는 drop 이 돌아올 때까지 수신자의 것입니다. 완성된 메시지는 저장소 안을 가리키며 스트림의 다음 receive 나 reset, 또는 drop 까지 유효합니다. 수신자는 모든 경로에서 e2e 수신자와 클로저를 받아들입니다. 거부 문자열은 프로그램이 drop 합니다.
+
+스레드(THREADS). 수신자 하나를 여러 스레드에서 부를 수 있으며, 각 확장 함수는 수신자의 잠금 아래에서 실행됩니다. 시간 기준과 클로저는 그 잠금 안에서 호출한 스레드로 실행되므로, 어느 것도 자기 수신자의 확장 함수를 불러서는 안 됩니다.
+'''
+
+[[entry]]
+id = "zext_transfer_shape_t"
+source = "75b6c045d2658da6"
+text = '''
+전달의 최대 크기와 자르는 방식입니다.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_options_t"
+source = "40e04315d6828f7c"
+text = '''
+수신자가 열린 전달을 놓아주는 방식이며, 0 은 한도 없음입니다.
+'''
+
+[[entry]]
+id = "zext_transfer_receipt_t"
+source = "ebbc59edb0aa7cd9"
+text = '''
+프레임 하나에 대한 응답으로, 64비트 대상에서 72 바이트, 32비트 대상에서 56 바이트이며 패딩이 없습니다. 해당하지 않는 수는 0 입니다.
+'''
+
+[[entry]]
+id = "zext_transfer_counts_t"
+source = "e55aa81fd12eb16a"
+text = '''
+수신자가 만들어진 뒤 모든 스트림에 걸쳐 한 일이며, 각 개수는 최댓값에서 멈춥니다.
+'''
+
+[[entry]]
+id = "zext_transfer_event_t"
+source = "2649538bab999321"
+text = '''
+완성되었거나 놓아준 전달 하나로, 클로저가 읽는 형태입니다. 64비트 대상에서 56 바이트, 32비트 대상에서 40 바이트이며 패딩이 없습니다. 이 구조체와 가리키는 메시지는 호출 동안만 유효합니다.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_storage_size"
+source = "6b959c0c1e995683"
+text = '''
+shape 의 스트림 하나가 차지하는 저장소 바이트입니다: 가장 긴 메시지, 이어서 그 메시지의 세그먼트마다 비트 하나. Z_OK; shape 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작거나, total_max 나 segment_bytes 가 0 이거나, 객체 하나가 차지할 수 있는 크기를 넘으면 Z_EINVAL.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_options_default"
+source = "2260178ab8d85f86"
+text = '''
+두 시간 모두 한도 없음.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_new_in"
+source = "81755c0f1bc8a367"
+text = '''
+storage 에 있는 len 바이트 위에 shape 대로 배치한 수신자를 만듭니다. 각 프레임을 protection 으로 판정하고, 각 페이로드를 segment_profile_json 의 세그먼트로 읽으며, 시간은 time_base(NULL 이면 라이브러리의 시계)에서 읽고, options(NULL 이면 기본값)대로 만들며, 완성되거나 놓아준 각 전달을 on_transfer(NULL 이어도 됨)에 알립니다. 모든 경로에서 protection 과 on_transfer 를 받아들이며, 오류가 나면 언제나 this_ 는 null 상태입니다. refusal 은 NULL 이어도 됩니다.
+
+Z_OK; this_, storage, shape, segment_profile_json 이 NULL 이거나, protection 이 NULL 이거나 drop 되었거나, 시간 기준이 drop 되었으면 ZEXT_ERR_NULL; 시간 기준 확장 함수가 없는 빌드에서 시간 기준을 주면 ZEXT_ERR_UNSUPPORTED; UTF-8 이 아닌 텍스트, 구조체보다 작은 struct_size, zext_transfer_receiver_storage_size 가 거부하는 shape, 또는 streams 와 스트림 하나 크기의 곱보다 짧은 저장소이면 Z_EINVAL; 분할 프로필이 거부되거나, shape 의 streams 가 보호의 개수와 다르거나, segment_bytes 가 프로필의 값과 다르면 ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이며 refusal 이 이유를 밝힘.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_receive"
+source = "0a45440ff0a81b0a"
+text = '''
+지금 stream(송신자 키 지정에서는 0)에서 받은 frame 을 판정하고, 세그먼트를 합치고, 영수증을 씁니다. verdict(NULL 이어도 됨)는 보호의 판정을 받습니다. 클로저에는 먼저 프레임이 놓아준 전달을, 이어서 프레임이 완성한 전달을 알립니다.
+
+결과와 상관없이 영수증과 함께 Z_OK; 없는 스트림이면 Z_EINVAL(영수증은 0 으로 채우고 아무것도 바뀌지 않음), struct_size 가 구조체보다 작아도 Z_EINVAL 이며 이때 아무것도 쓰지 않음; 수신자가 NULL 이거나 drop 되었거나, receipt 가 NULL 이거나, 길이가 있는데 frame 이 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_poll"
+source = "c3a868de6ef2f85d"
+text = '''
+now 시점에서 모든 스트림의 열린 전달을 판정하고 시간이 다 된 전달을 놓아주며, 각각을 클로저에 알립니다. out_ended(NULL 이어도 됨)는 그 개수를 받습니다. Z_OK; 수신자가 NULL 이거나 drop 되었으면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_reset"
+source = "851f23fa9ac81f34"
+text = '''
+스트림의 전달과 보유한 메시지를 잊으며, 개수는 유지합니다. 열린 전달은 놓아주고 클로저에 알립니다. Z_OK; 수신자가 NULL 이거나 drop 되었으면 ZEXT_ERR_NULL; 없는 스트림이면 Z_EINVAL.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_get_phase"
+source = "e1a04ee9b0f304c5"
+text = '''
+스트림의 진행 단계입니다: ZEXT_TRANSFER_IDLE, _RECEIVING, _COMPLETE, 또는 ZEXT_TRANSFER_NO_RECEIVER.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_get_counts"
+source = "92c00d52e2ebf9c9"
+text = '''
+수신자가 한 일을 out 에 씁니다. Z_OK; 수신자가 NULL 이거나 drop 되었거나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 이때 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_drop"
+source = "0144e3cea6155f64"
+text = '''
+이 호출이 돌아오면 저장소는 다시 프로그램의 것이고, 시간 기준의 보유는 끝났으며, 클로저의 drop 은 실행되었습니다. 클로저나 시간 기준 안에서 부르지 마십시오.
+'''
+
+[[entry]]
+id = "section:the-sender"
+source = "5fd326e1126aeffc"
+title = '''송신자'''
+text = '''
+송신자(THE SENDER)는 메시지 하나를 분할 프로필이 밝히는 세그먼트(각각 segment_bytes, 마지막은 나머지)로 자르고, 각 세그먼트를 건네받은 e2e 송신자(zext/e2e.h)의 스트림 하나에서 보호하며, 각 프레임을 순서대로 발행자에 put 하거나 프로그램의 방문자에 넘깁니다. 불안정 표면에 속하며, transfer-sender 기능이 있는 빌드에만 있습니다.
+
+어느 한쪽이 거부할 메시지(비어 있음, 프로필의 total_max 보다 긺, 보호의 카운터에 남은 프레임보다 세그먼트가 많음, 필드를 넘는 값, ZEXT_TRANSFER_ROLLOVER_REFUSE 에서 다 쓴 전달 번호)는 어떤 세그먼트보다도 먼저 거부되며, 전달 번호도 카운터도 움직이지 않습니다. 첫 프레임이 나가면 번호는 쓴 것이며, 실패한 프레임은 전달을 그 자리에서 멈춥니다.
+
+메시지마다 할당하지 않습니다. 세그먼트와 프레임을 쓰는 영역은 송신자를 만들 때 한 번 할당합니다.
+
+소유권(OWNERSHIP). 송신자는 _new 부터 _drop 까지 프로그램의 것이며, _drop 은 null 상태를 남깁니다. 송신자는 모든 경로에서 e2e 송신자를 받아들입니다. 거부 문자열은 프로그램이 drop 합니다.
+
+스레드(THREADS). 송신자 하나를 여러 스레드에서 부를 수 있으며, 각 확장 함수는 송신자의 잠금 아래에서 실행되므로 두 메시지의 프레임은 섞이지 않습니다. 방문자는 그 잠금 안에서 실행되므로 자기 송신자를 불러서는 안 됩니다.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_options_t"
+source = "64b2fc020b709d7f"
+text = '''
+송신자를 만드는 방식입니다: 16 바이트와 워드 두 개이며 패딩이 없습니다.
+'''
+
+[[entry]]
+id = "zext_transfer_result_t"
+source = "ccd7979842831322"
+text = '''
+put 이나 split 하나가 어디까지 진행했는지입니다.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_options_default"
+source = "09d0c31bcfd4dcef"
+text = '''
+스트림 0 에서 첫 전달 번호 0, 가장 큰 번호 다음에는 거부.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_new"
+source = "d85587743572ca0d"
+text = '''
+각 메시지를 segment_profile_json 이 밝히는 대로 segment_bytes 크기의 세그먼트로 자르고, values_json 의 프로그램 필드를 쓰며, 각 세그먼트를 options 가 밝힌 protection 의 스트림에서 보호하는 송신자를 options(NULL 이면 기본값)대로 만듭니다. 모든 경로에서 protection 을 받아들이며, 오류가 나면 언제나 this_ 는 null 상태입니다. refusal 은 NULL 이어도 됩니다.
+
+Z_OK; this_, segment_profile_json, values_json 이 NULL 이거나, protection 이 NULL 이거나 drop 되었으면 ZEXT_ERR_NULL; UTF-8 이 아닌 텍스트, 구조체보다 작은 struct_size, 이 라이브러리가 모르는 rollover 이면 Z_EINVAL; options 의 예약 바이트가 설정되었으면 ZEXT_ERR_UNSUPPORTED; 분할 프로필이나 값이 거부되거나, segment_bytes 가 0 이거나 프로필의 값과 다르거나, 보호가 두지 않는 스트림이거나, 보호의 길이 필드가 밝힐 수 없는 프레임의 세그먼트이면 ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이며 refusal 이 이유를 밝힘.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_put"
+source = "32f6ae91bed25077"
+text = '''
+message 를 세그먼트로 잘라 보호한 각 프레임을 순서대로 publisher 에 put 합니다. result 와 refusal 은 NULL 이어도 됩니다. refusal 은 모든 프레임이 나가면 null 상태이고, 그렇지 않으면 이유를 밝힙니다.
+
+모든 프레임을 put 했으면 Z_OK; 어떤 세그먼트보다도 먼저 메시지가 거부되었거나(번호는 쓰지 않음) 전달이 시작된 뒤 프레임을 보호할 수 없었으면(result.sent 가 어디까지 진행했는지 밝힘) Z_EINVAL; put 이 실패하면 result.sent 개 프레임 뒤에 실패한 put 의 코드; 송신자가 NULL 이거나 drop 되었거나, publisher 가 NULL 이거나, 길이가 있는데 message 가 NULL 이면 ZEXT_ERR_NULL. struct_size 가 구조체보다 작은 result 는 아무것도 보내기 전에 Z_EINVAL 로 거부되며 result 에 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_split"
+source = "f02e78651e340403"
+text = '''
+zext_transfer_sender_put 과 같되, 보호한 각 프레임을 put 하는 대신 context 와 함께 emit 에 넘깁니다. emit 이 Z_OK 가 아닌 값을 돌려주면 그 값을 돌려주고, emit 이 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_get_frame_size"
+source = "ba969c3a4b3a2f0f"
+text = '''
+가장 큰 프레임의 바이트입니다: 보호의 헤더, 세그먼트 헤더, 그리고 세그먼트 하나 전체. Z_OK; 송신자가 NULL 이거나 drop 되었거나 out 이 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_get_next"
+source = "3ac497c62d401268"
+text = '''
+다음 메시지가 담을 번호를 out 에 씁니다. 송신자가 NULL 이거나 drop 되었거나, out 이 NULL 이거나, 번호를 다 썼으면 false 이며 out 은 그대로입니다.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_set_next"
+source = "b9f24b29d1424cee"
+text = '''
+value 를 다음 메시지가 담을 번호로 정합니다. 전달 번호 필드를 넘는 값은 다음 메시지에서 거부됩니다. Z_OK; 송신자가 NULL 이거나 drop 되었으면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_transfer_sender_drop"
+source = "13c0272dcb8745f8"
+text = '''
+방문자 안에서 부르지 마십시오.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''

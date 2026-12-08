@@ -24,6 +24,7 @@ use tokio::sync::watch;
 use wz::runtime_tokio::session_glue::SessionZid;
 use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
 use wz::zenoh_family::zenoh;
+use zenoh::internal::runtime::ZRuntime;
 use zenoh::{Config, Session, Wait};
 
 use crate::args::ScoutSocketArgs;
@@ -186,8 +187,8 @@ async fn serve_session(
         Ok(config) => config,
         Err(why) => return failed(&why),
     };
-    let opening =
-        tokio::task::spawn_blocking(move || zenoh::open(config).wait().map_err(|e| e.to_string()));
+    let opening = ZRuntime::Application
+        .spawn_blocking(move || zenoh::open(config).wait().map_err(|e| e.to_string()));
     let session = tokio::select! {
         opened = opening => match opened {
             Ok(Ok(session)) => session,
@@ -241,7 +242,10 @@ async fn serve_session(
     )
     .await;
     let closing = session.clone();
-    match tokio::task::spawn_blocking(move || closing.close().wait()).await {
+    match ZRuntime::Application
+        .spawn_blocking(move || closing.close().wait())
+        .await
+    {
         Ok(Ok(())) => {}
         Ok(Err(why)) => eprintln!("wz-ap-demo session {name}: close: {why}"),
         Err(lost) => eprintln!("wz-ap-demo session {name}: close did not finish: {lost}"),

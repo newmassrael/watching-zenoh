@@ -674,6 +674,25 @@ pub const MAX_FACES: usize = generated::MAX_FACES;
 /// a link past either bound is taken off its port and closed rather than left waiting there.
 pub const MAX_ACCEPT_PENDING: usize = generated::MAX_ACCEPT_PENDING;
 
+/// Maximum number of subscribers a node that routes holds for all its faces at once, those its
+/// clients declared and those its mesh neighbours sourced. The heap profile holds no bound unless
+/// a session's limits state one, as zenoh's router holds none; the fixed profile holds this many.
+/// A declaration that would add one more is refused and counted, and is not passed on.
+pub const ROUTER_MAX_SUBSCRIBERS: usize = generated::ROUTER_MAX_SUBSCRIBERS;
+
+/// Maximum number of queryables a node that routes holds for all its faces at once, held as
+/// [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_QUERYABLES: usize = generated::ROUTER_MAX_QUERYABLES;
+
+/// Maximum number of liveliness tokens a node that routes holds for all its faces at once, held
+/// as [`ROUTER_MAX_SUBSCRIBERS`] is.
+pub const ROUTER_MAX_TOKENS: usize = generated::ROUTER_MAX_TOKENS;
+
+/// Maximum number of future interests a node that routes holds for all its faces at once, one row
+/// per kind of declaration an interest asks for, held as [`ROUTER_MAX_SUBSCRIBERS`] is. Past it an
+/// interest is answered with what the node holds now and is not kept.
+pub const ROUTER_MAX_INTERESTS: usize = generated::ROUTER_MAX_INTERESTS;
+
 /// How many receive buffers the links of a session whose engine lends them from its arena share
 /// at most: a link holds one only while it holds part of a batch or something it was asked to
 /// keep, and reads into a free one otherwise, as zenoh-pico reads every peer into its transport's
@@ -787,6 +806,11 @@ pub const E2E_SUPERVISED_STREAMS: usize = generated::E2E_SUPERVISED_STREAMS;
 /// what a writer that cannot wait handed over that the program has not taken. A quota: past it the
 /// program's bytes are refused and nothing is sized by it.
 pub const APP_LINK_QUEUE_BYTES: usize = generated::APP_LINK_QUEUE_BYTES;
+
+/// The most bytes the storage of one message's serialized values takes under the build's quota
+/// (`serde_format::Quota::of_build`). A quota: a value `serde_codec::serialize_into` writes past
+/// it is refused whole and counted, and nothing is sized by it. `0` states none, every preset's.
+pub const SERIALIZE_QUOTA_BYTES: usize = generated::SERIALIZE_QUOTA_BYTES;
 
 /// How many event records the node's event ring holds (`event_ring::EventRing`). A count of
 /// records of a fixed size, so it sizes the ring's memory. At least `1`.

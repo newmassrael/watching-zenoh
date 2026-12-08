@@ -6,9 +6,9 @@
 //! Every such key lives under one root, [`WZ_EXTENSION_ROOT`]: the documents wz serves and the key
 //! a new link's barrier asks about. The root is outside upstream's `@/` admin namespace: a query
 //! for upstream's admin space (`@/**`) cannot intersect any key under it, so upstream's answers
-//! are the bytes they were before wz added a key. The one leg wz adds inside a node's admin space,
-//! [`ADMIN_SURFACE_LEG`], starts with the root as its chunk, so no name upstream gives a leg of
-//! its own can be it. The root is a key every peer on the network
+//! are the bytes they were before wz added a key. The legs wz adds inside a node's admin space,
+//! [`ADMIN_SURFACE_LEG`] and [`ADMIN_LIMITS_LEG`], start with the root as their chunk, so no name
+//! upstream gives a leg of its own can be one of them. The root is a key every peer on the network
 //! reads, so it is an interface and is spelled in the public namespace of wz's interfaces
 //! (`zext`), as the C names and the schema keywords are. The keys are here, and not with the code
 //! that serves or asks about them, so that a host that serves one of them without the rest of the
@@ -42,6 +42,12 @@ pub const DOCUMENT_SPACE: &str = concat!(extension_root!(), "/@");
 /// the node describes its own admin space. Inside `@/`, because it describes that space; its
 /// first chunk is the root, because upstream registers no handler under it.
 pub const ADMIN_SURFACE_LEG: &str = concat!(extension_root!(), "/surface");
+
+/// `zext/limits`: the legs below a node's admin root (`@/<zid>/<whatami>/zext/limits/<plane>`)
+/// where a node that routes reports, for each plane of its tables, the limit it holds the plane to,
+/// the rows it holds and the rows it refused. Inside `@/`, because the tables are the node's; its
+/// first chunk is the root, because upstream bounds no such table and registers no handler under it.
+pub const ADMIN_LIMITS_LEG: &str = concat!(extension_root!(), "/limits");
 
 /// `zext/@/<zid>/<document>`: the key of a document of the node `zid_hex`.
 #[cfg(feature = "alloc")]
@@ -99,5 +105,11 @@ mod tests {
     #[test]
     fn the_admin_surface_leg_starts_with_the_root() {
         assert_eq!(ADMIN_SURFACE_LEG, "zext/surface");
+    }
+
+    // Stated as the wire's bytes, as the surface leg is.
+    #[test]
+    fn the_admin_limits_leg_starts_with_the_root() {
+        assert_eq!(ADMIN_LIMITS_LEG, "zext/limits");
     }
 }

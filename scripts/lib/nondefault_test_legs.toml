@@ -1037,6 +1037,11 @@
 "wz-capi-coop:link_sets:::e25902b5" = "wz-capi-coop|hook|link_sets::|"
 "wz-capi-coop:link_sets:::e25902b5 set-reads" = ""
 
+# A session's lookup as the first dial of its walk (`lookup-walk`): the look over a platform's
+# sockets in their arena place, opened as it begins and let go of as it ends (`look_up::tests`).
+"wz-capi-coop:look_up::tests:::f7c60ffa" = "wz-capi-coop|hook|look_up::tests::|"
+"wz-capi-coop:look_up::tests:::f7c60ffa lookup-walk" = ""
+
 # The open plan a zenoh document makes (`open-plan`, which takes `retry-schedule` and
 # `transport-qos`): its retry schedules, transport, handshake bounds and endpoints, with the
 # keys of what the build does not carry refused by key; then the same with the namespace, the
@@ -2004,6 +2009,13 @@
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-compression" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-lowlatency" = ""
 "wz-capi-coop:tests::transport_mode:::e1936ebc transport-qos" = ""
+
+# The walk that looks its node up over the simulated network's scouting group, its node's
+# answer read over the scouting window's datagram socket (`scout-datagram`): opened to the node
+# that answered and no other, looked up again after a loss under the policy, with no allocation.
+"wz-capi-coop:tests::walk_lookup:::b3954f36" = "wz-capi-coop|hook|tests::walk_lookup::|"
+"wz-capi-coop:tests::walk_lookup:::b3954f36 lookup-walk" = ""
+"wz-capi-coop:tests::walk_lookup:::b3954f36 scout-datagram" = ""
 
 # The session's clock and word over a time base the program supplies (`time_base::tests::`,
 # 3, compiled with `time-base`): the clock reads the program's time, the word is the session's
@@ -6504,6 +6516,7 @@
 "wz-storage-host:*:8338adeb storage-aligner" = ""
 "wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+"wz-storage-host:*:8338adeb storage-placement" = ""
 
 # The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
 # of a named backend and of a declared volume, and the volume loaded from a library at run time
@@ -6658,6 +6671,7 @@
 "zenoh:*:bd4b4d4f declaration-watch" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
+"zenoh:*:bd4b4d4f storage-placement" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
 
 # The span witness on the tokio engine with `tracing-instrument` on, where its test and the

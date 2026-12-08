@@ -53,6 +53,7 @@ use std::time::Duration;
 
 use wz_integration_tests::common::{
     read_captured, spawn_listen_acceptor, wait_for_substring, wz_ap_demo_binary, ChildGuard,
+    TOKIO_RUN,
 };
 
 /// How long to wait for a marker before calling the run failed.
@@ -80,6 +81,7 @@ fn tempfile() -> std::fs::File {
 fn run_default_demo_with(extra_args: &[&str]) -> String {
     let demo = wz_ap_demo_binary();
     let (_acceptor, mut acc_out) = spawn_listen_acceptor(
+        &TOKIO_RUN,
         &demo,
         "127.0.0.1:0",
         "demo/inert/peer",
@@ -170,7 +172,9 @@ fn assert_inert(captured: &str, flag: &str, feature: &str, activation_marker: &s
          {flag} was not inert at all\n--- captured ---\n{captured}"
     );
 }
-
+// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
+// run refuses --group-join, by the row of its refusals that begins `--group-join` (section 3.11,
+// demo-run-group); the leg gains its form when that row is done.
 #[test]
 #[ignore = "binary-dep e2e (DEFAULT wz-ap-demo build); run-ci Layer E4i"]
 fn advanced_subscribe_is_inert_without_the_advanced_feature() {

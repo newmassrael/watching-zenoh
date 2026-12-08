@@ -392,6 +392,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::query::QueryResponder;
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::wire_id::peer_key;
+use wz_session_core::wire_id::EntityId;
 #[cfg(test)]
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 use wz_session_core::wireexpr_resolve::{
@@ -1383,6 +1384,105 @@ enum DeclKind {
     Token,
 }
 
+impl DeclKind {
+    /// The bound `limits` state for the plane's rows.
+    fn limit_in(
+        self,
+        limits: &wz_session_core::limits::SessionLimits,
+    ) -> wz_session_core::limit_binding::Quota {
+        match self {
+            DeclKind::Subscriber => limits.router_max_subscribers(),
+            DeclKind::Queryable => limits.router_max_queryables(),
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => limits.router_max_tokens(),
+        }
+    }
+
+    /// Every plane whose declarations the tables of this build keep.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    const ALL: [DeclKind; 2 + cfg!(feature = "routing-token-tables") as usize] = [
+        DeclKind::Subscriber,
+        DeclKind::Queryable,
+        #[cfg(feature = "routing-token-tables")]
+        DeclKind::Token,
+    ];
+
+    /// The plane as the admin space names it (`zext/limits/<plane>`).
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn admin_plane(self) -> wz_admin::adminspace::AdminTablePlane {
+        use wz_admin::adminspace::AdminTablePlane;
+        match self {
+            DeclKind::Subscriber => AdminTablePlane::Subscriber,
+            DeclKind::Queryable => AdminTablePlane::Queryable,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => AdminTablePlane::Token,
+        }
+    }
+
+    /// The limit of the node's session limits that bounds the plane's rows.
+    fn limit_id(self) -> &'static str {
+        match self {
+            DeclKind::Subscriber => "ROUTER_MAX_SUBSCRIBERS",
+            DeclKind::Queryable => "ROUTER_MAX_QUERYABLES",
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => "ROUTER_MAX_TOKENS",
+        }
+    }
+}
+
+/// The declarations a node that routes refused because their plane held as many rows as its
+/// limits state, by plane ([`FaceRouter::refused_declarations`]).
+#[derive(Default)]
+struct DeclarationsRefused {
+    subscribers: Counter,
+    queryables: Counter,
+    tokens: Counter,
+}
+
+impl DeclarationsRefused {
+    fn of(&self, plane: DeclKind) -> &Counter {
+        match plane {
+            DeclKind::Subscriber => &self.subscribers,
+            DeclKind::Queryable => &self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => &self.tokens,
+        }
+    }
+}
+
+/// What a node that routes refused because a table held as many rows as its limits state: the
+/// declarations by plane and the future interests not kept. Shared, so that a view the admin
+/// host holds reads the counts the router writes.
+#[derive(Default)]
+struct TableRefusals {
+    declarations: DeclarationsRefused,
+    interests: Counter,
+}
+
+/// The future interest stores an interest would be kept in, by the kind of declaration it asks
+/// for: one row in each ([`OnTables::admits_future_interest`]).
+#[derive(Clone, Copy)]
+struct FutureInterestRows {
+    subscribers: bool,
+    queryables: bool,
+    #[cfg(feature = "routing-token-tables")]
+    tokens: bool,
+}
+
+/// How many declarations of each plane a node that routes has refused since it was made, because
+/// the plane held as many rows as the node's limits state (`ROUTER_MAX_SUBSCRIBERS`,
+/// `ROUTER_MAX_QUERYABLES`, `ROUTER_MAX_TOKENS`): what tells an operator a limit was reached.
+/// Each only rises; a build without the token tables refuses no token.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefusedDeclarations {
+    /// The subscribers refused.
+    pub subscribers: usize,
+    /// The queryables refused.
+    pub queryables: usize,
+    /// The liveliness tokens refused.
+    pub tokens: usize,
+}
+
 /// The key of each declaration a face of a mesh region made, by the id the face numbered it:
 /// what a retraction that names only the id (a session's own, as the pin's clients and peers send
 /// it, `zenoh/src/net/routing/hat/peer/pubsub.rs` @ `ext_wire_expr: WireExprType::null(),`) is
@@ -1398,8 +1498,40 @@ struct MeshDeclaredIds {
     queryables: DeclaredIdsOf,
     #[cfg(feature = "routing-token-tables")]
     tokens: DeclaredIdsOf,
+    /// How many ids of each plane the faces hold, together: what the plane's limit bounds the
+    /// index by ([`OnTables::admits_declaration`]).
+    held: DeclaredIdCounts,
     /// The router's keys, which every face's map of ids hashes under.
     keys: RemoteKeyHasher,
+}
+
+/// The ids [`MeshDeclaredIds`] holds of each plane, over every face.
+#[derive(Clone, Copy, Default)]
+struct DeclaredIdCounts {
+    subscribers: usize,
+    queryables: usize,
+    #[cfg(feature = "routing-token-tables")]
+    tokens: usize,
+}
+
+impl DeclaredIdCounts {
+    fn of_mut(&mut self, plane: DeclKind) -> &mut usize {
+        match plane {
+            DeclKind::Subscriber => &mut self.subscribers,
+            DeclKind::Queryable => &mut self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => &mut self.tokens,
+        }
+    }
+
+    fn of(self, plane: DeclKind) -> usize {
+        match plane {
+            DeclKind::Subscriber => self.subscribers,
+            DeclKind::Queryable => self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => self.tokens,
+        }
+    }
 }
 
 /// One plane's declarations of [`MeshDeclaredIds`]: per face, the key of each id. The ids are the
@@ -1413,8 +1545,22 @@ impl MeshDeclaredIds {
             queryables: DeclaredIdsOf::default(),
             #[cfg(feature = "routing-token-tables")]
             tokens: DeclaredIdsOf::default(),
+            held: DeclaredIdCounts::default(),
             keys,
         }
+    }
+
+    /// How many ids of `plane` the faces hold.
+    fn held(&self, plane: DeclKind) -> usize {
+        self.held.of(plane)
+    }
+
+    /// Whether `face` holds `id` of `plane`: a declaration under it again moves its key and adds
+    /// no id.
+    fn holds(&self, plane: DeclKind, face: FaceId, id: u64) -> bool {
+        self.of(plane)
+            .get(&face)
+            .is_some_and(|ids| ids.contains_key(&id))
     }
 
     fn of(&self, plane: DeclKind) -> &DeclaredIdsOf {
@@ -1437,9 +1583,13 @@ impl MeshDeclaredIds {
 
     fn remember(&mut self, plane: DeclKind, face: FaceId, id: u64, keyexpr: &str) {
         let keys = self.keys;
-        self.of_mut(plane)
+        let replaced = self
+            .of_mut(plane)
             .get_mut_or_insert_with(face, || PersistentMap::with_hasher(keys))
             .insert(id, keyexpr.to_owned());
+        if replaced.is_none() {
+            *self.held.of_mut(plane) += 1;
+        }
     }
 
     fn recall(&self, plane: DeclKind, face: FaceId, id: u64) -> Option<String> {
@@ -1457,6 +1607,7 @@ impl MeshDeclaredIds {
         if ids.is_empty() {
             by_face.remove(&face);
         }
+        *self.held.of_mut(plane) -= 1;
     }
 
     fn forget_face(&mut self, face: FaceId) {
@@ -1467,7 +1618,9 @@ impl MeshDeclaredIds {
             DeclKind::Token,
         ] {
             if self.of(plane).contains_key(&face) {
-                self.of_mut(plane).remove(&face);
+                if let Some(ids) = self.of_mut(plane).remove(&face) {
+                    *self.held.of_mut(plane) -= ids.len();
+                }
             }
         }
     }
@@ -3400,6 +3553,10 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// [`future_pushes`](Self#structfield.future_pushes)). Rises once per CLIENT
     /// face told a newly-learned OR completeness-flipped queryable.
     future_qabl_pushes: Counter,
+    /// The declarations refused because their plane was full ([`Self::refused_declarations`]),
+    /// and the future interests not kept because the node held as many as its limits state
+    /// ([`Self::refused_interests`]).
+    refusals: Arc<TableRefusals>,
     /// R2388 (open-debt item 671) — running total of declarations replayed to a
     /// face that has just come up, by
     /// [`replay_declarations_to_new_face`](Self::replay_declarations_to_new_face).
@@ -3595,8 +3752,14 @@ struct LocalNamespace<L: RouterLocks> {
 
 /// The handler of a queryable a host registered on the router: the shape the session's own
 /// `declare_queryable` takes (`Send`, so that a router shared between threads can run it from any
-/// of them).
-pub(crate) type HostedQueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
+/// of them), handed with each query the id the queryable is hosted under, as upstream's dispatch
+/// hands each queryable its own (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
+pub(crate) type HostedQueryHandler =
+    Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut, EntityId) + Send>;
+
+/// A queryable the node hosts that a query reached: whether it is complete, the id its host gave
+/// it, which its handler is handed, and the handler.
+type MatchedQueryable<L> = (bool, EntityId, Arc<Hosted<HostedQueryHandler, L>>);
 
 /// The handler of a subscriber a host registered on the router (see [`HostedQueryHandler`]).
 pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&SampleRef<'_>) + Send>;
@@ -3648,6 +3811,8 @@ pub struct HeldRecord {
 /// the tables the route held are let go.
 struct QueryJob<L: RouterLocks> {
     handler: Arc<Hosted<HostedQueryHandler, L>>,
+    /// The id the queryable is hosted under, which its handler is handed with the query.
+    queryable: EntityId,
     /// What the queryable is shown of the query, read while it was routed: a value that went
     /// through shared memory is read from the chunk the route held, which is let go before the
     /// job runs.
@@ -3866,7 +4031,7 @@ impl<H, L: RouterLocks> Hosted<H, L> {
 /// A clone shares the handler: the tables are versioned, the callback is not.
 #[derive(Clone)]
 struct HostedQueryable<L: RouterLocks> {
-    id: u64,
+    id: EntityId,
     keyexpr: String,
     complete: bool,
     /// Whether the queryable is the node's own session's, whose keys are relative to the
@@ -3884,7 +4049,7 @@ struct HostedQueryable<L: RouterLocks> {
 /// declaration holds in the `Local` hat (see [`HostedQueryable`]).
 #[derive(Clone)]
 struct HostedSubscriber<L: RouterLocks> {
-    id: u64,
+    id: EntityId,
     keyexpr: String,
     /// Whether the subscriber is the node's own session's (see [`HostedQueryable::namespaced`]):
     /// the samples it is handed carry the key without the namespace.
@@ -4093,6 +4258,40 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
     /// declaration" is a fold over these.
     fn broker_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.broker_regions().map(|(_, hat)| hat)
+    }
+
+    /// The rows of `plane` the node holds for every face: each id a face of a broker hat declared
+    /// under, what the node hosts among them, and each source a mesh hat holds under a key.
+    fn declarations_held(&self, plane: DeclKind) -> usize {
+        let by_face: usize = self
+            .broker_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.declarations(),
+                DeclKind::Queryable => hat.qabls.declarations(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.declarations(),
+            })
+            .sum();
+        let by_source: usize = self
+            .mesh_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.count(),
+                DeclKind::Queryable => hat.qabls.count(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.count(),
+            })
+            .sum();
+        by_face + by_source
+    }
+
+    /// The rows the future interest stores hold together: one for each kind of declaration a
+    /// face's interest asks for from now on.
+    fn future_interests_held(&self) -> usize {
+        #[cfg(feature = "routing-token-tables")]
+        let tokens = self.future_tokens.interests();
+        #[cfg(not(feature = "routing-token-tables"))]
+        let tokens = 0;
+        self.future_subs.interests() + self.future_qabls.interests() + tokens
     }
 
     /// The hats of [`client_regions`](Self::client_regions).
@@ -4372,6 +4571,55 @@ where
     /// `(region, graph)` for each region, as the tables stand now.
     pub fn regions_text(&self) -> Vec<(String, String)> {
         linkstate_regions_of(&self.tables.read())
+    }
+}
+
+/// A read-only handle over the router's tables that reports, when it is asked, each plane's limit,
+/// the rows it holds and the rows it refused (`zext/limits/<plane>`). Held by an admin GET handler
+/// the forwarder stores, which cannot borrow the forwarder; it reads the limits the router was
+/// built with.
+#[cfg(feature = "adminspace-router-linkstate")]
+#[derive(Clone)]
+pub struct RouterTableLimitsView<F: FaceIo, L: RouterEngine> {
+    tables: Arc<TablesCell<F, L>>,
+    refusals: Arc<TableRefusals>,
+    /// Each declaration plane with the bound the node's limits state for its rows: all the view
+    /// reads of the limits, which are fixed once the router is built, so a handler that holds the
+    /// view does not carry the whole snapshot of them.
+    declarations: [(DeclKind, wz_session_core::limit_binding::Quota); DeclKind::ALL.len()],
+    /// The bound the node's limits state for its future interests.
+    interests: wz_session_core::limit_binding::Quota,
+}
+
+#[cfg(feature = "adminspace-router-linkstate")]
+impl<F: FaceIo, L: RouterEngine> RouterTableLimitsView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
+    /// Each plane as the tables stand now: the subscribers, the queryables, the liveliness tokens
+    /// where the build keeps their tables, then the future interests.
+    pub fn planes(&self) -> Vec<wz_admin::adminspace::AdminTableLimit> {
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
+        let tables = self.tables.read();
+        let mut planes: Vec<AdminTableLimit> = self
+            .declarations
+            .iter()
+            .map(|&(plane, limit)| AdminTableLimit {
+                plane: plane.admin_plane(),
+                limit: limit.most(),
+                rows: tables.declarations_held(plane),
+                ids: Some(tables.mesh_ids.held(plane)),
+                refused: self.refusals.declarations.of(plane).get(),
+            })
+            .collect();
+        planes.push(AdminTableLimit {
+            plane: AdminTablePlane::Interest,
+            limit: self.interests.most(),
+            rows: tables.future_interests_held(),
+            ids: None,
+            refused: self.refusals.interests.get(),
+        });
+        planes
     }
 }
 
@@ -4776,34 +5024,48 @@ router_entry_points! { on_tables_mut:
     fn set_gossip_multihop(&self, enabled: bool);
     fn set_peer_region_full_linkstate(&self, enabled: bool);
     fn update_router_link_weights(&self, link_weights: LinkWeights) -> bool;
-    fn register_local_queryable(&self, keyexpr: &str, complete: bool, handler: HostedQueryHandler);
-    fn register_local_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler);
-    fn host_subscriber(&self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64;
+    fn register_local_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        complete: bool,
+        handler: HostedQueryHandler,
+    );
+    fn register_local_subscriber(&self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler);
+    fn host_subscriber(&self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler);
     fn host_subscriber_from(
         &self,
+        id: EntityId,
         keyexpr: &str,
         origin: wz_session_core::locality::Locality,
         handler: HostedSubscriberHandler,
-    ) -> u64;
-    fn host_queryable(&self, keyexpr: &str, complete: bool, handler: HostedQueryHandler) -> u64;
+    );
+    fn host_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        complete: bool,
+        handler: HostedQueryHandler,
+    );
     fn host_queryable_from(
         &self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         origin: wz_session_core::locality::Locality,
         handler: HostedQueryHandler,
-    ) -> u64;
-    fn unhost_subscriber(&self, id: u64) -> bool;
-    fn unhost_queryable(&self, id: u64) -> bool;
+    );
+    fn unhost_subscriber(&self, id: EntityId) -> bool;
+    fn unhost_queryable(&self, id: EntityId) -> bool;
     fn attach_local_face(&self, sink: LocalFaceSink);
     #[cfg(feature = "routing-token-tables")]
     fn ask_local_tokens(&self, interest_id: u64, keyexpr: &str, current: bool, history: bool);
     #[cfg(feature = "routing-token-tables")]
     fn forget_local_tokens(&self, interest_id: u64) -> bool;
     #[cfg(feature = "routing-token-tables")]
-    fn host_token(&self, keyexpr: &str) -> u64;
+    fn host_token(&self, id: EntityId, keyexpr: &str);
     #[cfg(feature = "routing-token-tables")]
-    fn unhost_token(&self, id: u64) -> bool;
+    fn unhost_token(&self, id: EntityId) -> bool;
     fn unregister_local_queryable(&self, keyexpr: &str) -> bool;
     fn unregister_local_subscriber(&self, keyexpr: &str) -> bool;
     fn set_self_locators(&self, locators: Vec<String>);
@@ -4912,6 +5174,8 @@ router_entry_points! { cell on_tables:
     fn declarations_view(&self) -> RouterDeclarationsView<F, L>;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_view(&self) -> LinkstateRegionsView<F, L>;
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn table_limits_view(&self) -> RouterTableLimitsView<F, L>;
     #[cfg(feature = "adminspace-core")]
     fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession>;
     #[cfg(feature = "adminspace-introspection-handlers")]
@@ -4995,6 +5259,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn run_query_job(&self, job: QueryJob<L>) {
         let QueryJob {
             handler,
+            queryable,
             query: full,
             keyexpr,
             record,
@@ -5051,7 +5316,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             let previous = HOSTED_QUERY.with(|current| current.replace(Some(record.clone())));
             // A handler that is already running on this thread (it asks a query its own
             // pattern answers) is not called again: it would wait for itself.
-            let _ = handler.call(|h| h(&view, &mut responder));
+            let _ = handler.call(|h| h(&view, &mut responder, queryable));
             HOSTED_QUERY.with(|current| *current.borrow_mut() = previous);
         }
         // The handler has returned: its hold is let go, and the branch ends with the last.
@@ -5395,6 +5660,24 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         self
     }
 
+    /// How many declarations of each plane this node has refused because the plane held as many
+    /// rows as its limits ([`Self::with_limits`]) state. A node whose limits state no number for a
+    /// plane, the build's default where its tables grow, refuses none of it, as zenoh's router.
+    pub fn refused_declarations(&self) -> RefusedDeclarations {
+        RefusedDeclarations {
+            subscribers: self.refusals.declarations.subscribers.get(),
+            queryables: self.refusals.declarations.queryables.get(),
+            tokens: self.refusals.declarations.tokens.get(),
+        }
+    }
+
+    /// How many future interests this node has answered and not kept because it held as many as
+    /// its limits ([`Self::with_limits`]) state under `ROUTER_MAX_INTERESTS`. Each such interest
+    /// got its current answer and its final; nothing declared later is pushed for it. Only rises.
+    pub fn refused_interests(&self) -> usize {
+        self.refusals.interests.get()
+    }
+
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
     fn reply_bounds(&self) -> wz_session_core::reply_stage::ReplyBounds {
         wz_session_core::reply_stage::ReplyBounds::of(&self.limits)
@@ -5730,7 +6013,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     joined_links: Arc::new(HashMap::new()),
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
-                    next_hosted_id: 1,
                     #[cfg(feature = "routing-token-tables")]
                     advertised_tokens: PersistentMap::with_hasher(keys),
                     future_subs: Arc::new(FutureSubStore::new(keys)),
@@ -5815,6 +6097,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             future_pushes: Counter::new(),
             face_up_replays: Counter::new(),
             future_qabl_pushes: Counter::new(),
+            refusals: Arc::default(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
             ingress_interceptors: L::rw_lock(InterceptorChain::new()),
@@ -6563,6 +6846,143 @@ impl<
     /// readiness barrier for a CLIENT's queryable must not count.
     pub fn client_queryables_seen(&self) -> usize {
         self.client_hats().map(|h| h.qabls.declarations()).sum()
+    }
+
+    /// Whether the node keeps the future interest `interest_id` of `inbound` on `target` in the
+    /// stores `kept` names: refused when it would add a row to the node's future interests past
+    /// what its limits state, and then counted ([`FaceRouter::refused_interests`]). A refused
+    /// interest is still answered with what the node holds now and its final; an interest with no
+    /// target (match-all) is kept in no store, and an id the face holds already adds no row.
+    fn admits_future_interest(
+        &self,
+        inbound: FaceId,
+        interest_id: u64,
+        target: Option<&str>,
+        kept: FutureInterestRows,
+    ) -> bool {
+        let limit = self.limits.router_max_interests();
+        let Some(most) = limit.most() else {
+            return true;
+        };
+        let Some(target) = target else {
+            return true;
+        };
+        let tables = &self.tables;
+        let adds = usize::from(
+            kept.subscribers && !tables.future_subs.holds_interest(inbound, interest_id),
+        ) + usize::from(
+            kept.queryables && !tables.future_qabls.holds_interest(inbound, interest_id),
+        );
+        #[cfg(feature = "routing-token-tables")]
+        let adds = adds
+            + usize::from(
+                kept.tokens && !tables.future_tokens.holds_interest(inbound, interest_id),
+            );
+        if adds == 0 {
+            return true;
+        }
+        if limit.admits(tables.future_interests_held().saturating_add(adds)) {
+            return true;
+        }
+        self.refusals.interests.bump();
+        let so_far = self.refusals.interests.get();
+        // As a refused declaration's: the first line and one at each doubling.
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "router: node={} did not keep the interest {interest_id} of face {inbound:?} in \
+                 {target}: the node holds {most} under ROUTER_MAX_INTERESTS, its limit; it is \
+                 answered with what is held now; {so_far} not kept so far",
+                self.own_zid
+            );
+        }
+        false
+    }
+
+    /// The bound the node's limits state for the rows of `plane`.
+    fn declaration_limit(&self, plane: DeclKind) -> wz_session_core::limit_binding::Quota {
+        plane.limit_in(&self.limits)
+    }
+
+    /// Whether `declared`, which `inbound` declared under `decl_id`, would add a row of `plane`:
+    /// an id the face holds already (a queryable whose completeness changed, a token moved to
+    /// another key) and a source a mesh hat holds under the key already are updates of the row.
+    fn adds_a_declaration(
+        &self,
+        plane: DeclKind,
+        inbound: FaceId,
+        region: Region,
+        decl_id: u64,
+        declared: &Declared,
+    ) -> bool {
+        match declared {
+            Declared::Face(_) => {
+                let hat = self.tables.owner_broker(region);
+                let held = match plane {
+                    DeclKind::Subscriber => hat.subs.get(&inbound),
+                    DeclKind::Queryable => hat.qabls.get(&inbound),
+                    #[cfg(feature = "routing-token-tables")]
+                    DeclKind::Token => hat.tokens.get(&inbound),
+                };
+                !held.is_some_and(|ids| ids.contains_key(&decl_id))
+            }
+            Declared::Sourced(sourced) => {
+                let hat = self.tables.mesh(region);
+                let (keyexpr, source) = (&sourced.keyexpr, &sourced.source_zid);
+                !match plane {
+                    DeclKind::Subscriber => hat.subs.holds(keyexpr, source),
+                    DeclKind::Queryable => hat.qabls.holds(keyexpr, source),
+                    #[cfg(feature = "routing-token-tables")]
+                    DeclKind::Token => hat.tokens.holds(keyexpr, source),
+                }
+            }
+        }
+    }
+
+    /// Whether the node takes `declared` on `plane` from `inbound`: refused when it would add a
+    /// row to a plane that holds as many as the node's limits state, and then counted
+    /// ([`FaceRouter::refused_declarations`]) and neither held nor passed on, so its withdrawal
+    /// finds nothing; and so when a face that numbers its declarations would add an id past as
+    /// many to the index of its ids ([`MeshDeclaredIds`]). What the node hosts is written to the
+    /// tables without passing here, and is counted among the rows held.
+    fn admits_declaration(
+        &self,
+        plane: DeclKind,
+        inbound: FaceId,
+        region: Region,
+        decl_id: u64,
+        declared: &Declared,
+    ) -> bool {
+        let limit = self.declaration_limit(plane);
+        let Some(most) = limit.most() else {
+            return true;
+        };
+        let adds_row = self.adds_a_declaration(plane, inbound, region, decl_id, declared);
+        // A face that numbers its declarations is kept the key of each id too, an index the same
+        // limit bounds: one key declared under ever new ids adds no row and an id each time.
+        let adds_id = matches!(declared, Declared::Sourced(_))
+            && self.numbers_declarations(region)
+            && !self.tables.mesh_ids.holds(plane, inbound, decl_id);
+        let row_fits =
+            !adds_row || limit.admits(self.tables.declarations_held(plane).saturating_add(1));
+        let id_fits = !adds_id || limit.admits(self.tables.mesh_ids.held(plane).saturating_add(1));
+        if row_fits && id_fits {
+            return true;
+        }
+        let refused = self.refusals.declarations.of(plane);
+        refused.bump();
+        let so_far = refused.get();
+        // Each refusal is counted; the line is written at the first and at each doubling, so a
+        // face that keeps declaring past the limit does not flood the log.
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "router: node={} refused a declaration of {} by face {inbound:?}: the node holds \
+                 {most} under {}, its limit; {so_far} refused so far",
+                self.own_zid,
+                declared.keyexpr(),
+                plane.limit_id()
+            );
+        }
+        false
     }
 
     /// The nodes of the NORTH region interested in `keyexpr`: the peers on a peer node, the
@@ -8117,6 +8537,13 @@ impl<
         }
     }
 
+    /// Whether the faces of `region` number their declarations, so that the node keeps the key of
+    /// each id ([`MeshDeclaredIds`]): the faces of a mesh region the peer hat or the client hat
+    /// serves.
+    fn numbers_declarations(&self, region: Region) -> bool {
+        is_peer_hat(region, self.tables.node_mode) || is_client_hat(region, self.tables.node_mode)
+    }
+
     /// Keep the key a face of the peer region declared under `decl_id`, for the retraction that
     /// names only the id ([`resolve_withdrawn`](Self::resolve_withdrawn)). Only the peer hat's
     /// faces number their declarations, as the pin's face-based hat takes them
@@ -8136,9 +8563,7 @@ impl<
         // to declares to it by an id of its own and withdraws by that id with no key
         // (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `.remote_subs.remove(&id)`).
         if let Declared::Sourced(sourced) = declared {
-            if is_peer_hat(region, self.tables.node_mode)
-                || is_client_hat(region, self.tables.node_mode)
-            {
+            if self.numbers_declarations(region) {
                 self.tables
                     .mesh_ids_mut()
                     .remember(kind, inbound, decl_id, &sourced.keyexpr);
@@ -8378,6 +8803,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Subscriber, inbound, region, decl_id, &declared) {
+            return;
+        }
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         let registered = self.register_subscriber(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Subscriber, inbound, region, decl_id, &declared);
@@ -8552,6 +8980,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Queryable, inbound, region, decl_id, &declared) {
+            return;
+        }
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         let registered =
             self.register_queryable(inbound, region, reliable, &declared, decl_id, info);
@@ -8718,6 +9149,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Token, inbound, region, decl_id, &declared) {
+            return;
+        }
         let displaced = match &declared {
             Declared::Face(keyexpr) => self
                 .tables
@@ -8780,6 +9214,9 @@ impl<
         }) else {
             return;
         };
+        if !self.admits_declaration(DeclKind::Token, inbound, region, decl_id, &declared) {
+            return;
+        }
         self.register_token(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Token, inbound, region, decl_id, &declared);
     }
@@ -9038,6 +9475,23 @@ impl<
             .get(&inbound)
             .is_some_and(|s| peer_whatami_routing(&s.runtime.actions) == WhatAmI::Peer);
         let aggregate = body.ag() && !body.to() && !from_peer;
+        let client = self.is_client_face(inbound);
+        let peer_hat_face = self.asks_for_declarations(inbound);
+        // The stores a future interest of this face is kept in: a client's and a south peer-hat
+        // face's for the declarations they ask for, a mesh face's for the admin legs only.
+        let kept_by_role = client || peer_hat_face;
+        let kept = FutureInterestRows {
+            subscribers: body.su()
+                && (kept_by_role || cfg!(feature = "adminspace-introspection-handlers")),
+            queryables: body.qu()
+                && (kept_by_role || cfg!(feature = "adminspace-introspection-handlers")),
+            #[cfg(feature = "routing-token-tables")]
+            tokens: body.to() && kept_by_role,
+        };
+        // An interest the node's limit leaves no row for is answered as one that asks for nothing
+        // later: its current half below, and nothing kept.
+        let future = interest.f()
+            && self.admits_future_interest(inbound, interest_id, target.as_deref(), kept);
         // FUTURE (`f()`) half: STORE the subscriber interest so a matching sub
         // learned LATER is pushed to this face (the pub-before-sub close). CLIENT
         // faces only — zenoh pushes future subs to `whatami==Client` faces
@@ -9046,7 +9500,7 @@ impl<
         // None) is not stored (current-dump parity). The QABL future-push is the
         // parallel `store_future_qabl` block below (R311y150); match-all stays a
         // separate deferred unit.
-        let store_future = interest.f() && body.su() && self.is_client_face(inbound);
+        let store_future = future && body.su() && client;
         if store_future {
             if let Some(t) = target.as_deref() {
                 self.tables.future_subs_mut().store_interest(
@@ -9060,8 +9514,7 @@ impl<
         // A face of a south region the peer hat serves is told a declaration of another region
         // only when it holds an interest that matches it, so its interest is kept as a client's is
         // ([`asks_for_declarations`](Self::asks_for_declarations)).
-        let peer_hat_face = self.asks_for_declarations(inbound);
-        if interest.f() && body.su() && peer_hat_face {
+        if future && body.su() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_subs_mut().store_peer_hat_interest(
                     inbound,
@@ -9075,7 +9528,7 @@ impl<
         // queryable learned LATER is pushed to this querier (the querier-before-
         // queryable close), and a completeness flip re-pushes (value-aware). Same
         // CLIENT-only + literal-target gate as the sub plane.
-        let store_future_qabl = interest.f() && body.qu() && self.is_client_face(inbound);
+        let store_future_qabl = future && body.qu() && client;
         if store_future_qabl {
             if let Some(t) = target.as_deref() {
                 self.tables.future_qabls_mut().store_interest(
@@ -9086,7 +9539,7 @@ impl<
                 );
             }
         }
-        if interest.f() && body.qu() && peer_hat_face {
+        if future && body.qu() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_qabls_mut().store_peer_hat_interest(
                     inbound,
@@ -9104,7 +9557,7 @@ impl<
         // (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`). The peer
         // node's admission is the same, as it runs this forwarder.
         #[cfg(feature = "adminspace-introspection-handlers")]
-        if interest.f() && !self.is_client_face(inbound) && !peer_hat_face {
+        if future && !client && !peer_hat_face {
             if let Some(t) = target.as_deref() {
                 if body.su() {
                     self.tables.future_subs_mut().store_reporting_only_interest(
@@ -9131,7 +9584,7 @@ impl<
         // the sub/qabl future store). CLIENT-only + literal-target, same gate — the
         // full-net token replay is client-directed (zenoh declare_token_interest:1001).
         #[cfg(feature = "routing-token-tables")]
-        let store_future_token = interest.f() && body.to() && self.is_client_face(inbound);
+        let store_future_token = future && body.to() && client;
         #[cfg(feature = "routing-token-tables")]
         if store_future_token {
             if let Some(t) = target.as_deref() {
@@ -9148,7 +9601,7 @@ impl<
         // `if dst_face.region.bound().is_north()`), so its interest is kept as its subscriber and
         // queryable interests are.
         #[cfg(feature = "routing-token-tables")]
-        if interest.f() && body.to() && peer_hat_face {
+        if future && body.to() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_tokens_mut().store_peer_hat_interest(
                     inbound,
@@ -9179,7 +9632,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future || (interest.f() && peer_hat_face),
+                    store_future || (future && peer_hat_face),
                 );
             }
             if body.qu() {
@@ -9189,7 +9642,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future_qabl || (interest.f() && peer_hat_face),
+                    store_future_qabl || (future && peer_hat_face),
                 );
             }
             // §5.21 routing-token-tables: the CURRENT liveliness-token dump, for the faces
@@ -9203,7 +9656,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future_token || (interest.f() && peer_hat_face),
+                    store_future_token || (future && peer_hat_face),
                 );
             }
             // R311y512 (`routing-interest-pending-gc`) — the peer hat's BROKER leg. zenoh does
@@ -9221,7 +9674,7 @@ impl<
                 interest_id,
                 body,
                 aggregate,
-                interest.f(),
+                future,
                 target.as_deref(),
             ) > 0
             {
@@ -9231,7 +9684,7 @@ impl<
                 inbound,
                 NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
             );
-        } else if interest.f() {
+        } else if future {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
             // its own mode as the pin's peer hat routes it ([`Self::broker_future_interest`]).
             #[cfg(feature = "routing-interest-pending-gc")]
@@ -12103,6 +12556,7 @@ impl<
     /// `@/<zid>/router/**` subtree).
     pub fn register_local_queryable(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
@@ -12110,6 +12564,7 @@ impl<
         T: std::ops::DerefMut,
     {
         self.host_queryable_in(
+            id,
             keyexpr,
             complete,
             handler,
@@ -12119,19 +12574,20 @@ impl<
     }
 
     /// [`register_local_queryable`](Self::register_local_queryable) for the node's own session,
-    /// answering the id the queryable holds in the `Local` hat, which
-    /// [`unhost_queryable`](Self::unhost_queryable) takes back. `keyexpr` is the session's: under
-    /// its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
+    /// held in the `Local` hat under `id`, which [`unhost_queryable`](Self::unhost_queryable)
+    /// takes back. `keyexpr` is the session's: under its namespace, if it has one
+    /// ([`FaceRouter::with_local_namespace`]).
     pub fn host_queryable(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         self.host_queryable_from(
+            id,
             keyexpr,
             complete,
             wz_session_core::locality::Locality::Any,
@@ -12143,38 +12599,47 @@ impl<
     /// node's own session, those of the other faces, or both.
     pub fn host_queryable_from(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         origin: wz_session_core::locality::Locality,
         handler: HostedQueryHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let keyexpr = self.fwd.wire_key(keyexpr);
-        self.host_queryable_in(&keyexpr, complete, handler, true, origin)
+        self.host_queryable_in(id, &keyexpr, complete, handler, true, origin);
     }
 
+    /// Hold a queryable of the node in the `Local` hat under `id`, the host's number for it: the
+    /// router numbers no entity of its own, as upstream's routing core holds each declaration of
+    /// the session's face under the id the session's runtime gave it
+    /// (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`), so the id a program
+    /// names the queryable by, the one its declaration holds and the one each query hands it are
+    /// one. A host hands each entity it hosts an id no other of them holds.
     fn host_queryable_in(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         handler: HostedQueryHandler,
         namespaced: bool,
         origin: wz_session_core::locality::Locality,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<QablPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         // The declaration is the node's own face's, in the `Local` hat, as a client's is in its
         // region's (item 751, step 6e); the callback is the session's.
         self.tables
             .owner_broker_mut(Region::Local)
             .qabls_mut()
-            .insert(LOCAL_FACE, id, keyexpr, QueryableInfo::local(complete));
+            .insert(
+                LOCAL_FACE,
+                u64::from(id),
+                keyexpr,
+                QueryableInfo::local(complete),
+            );
         self.tables.local_queryables_mut().push(HostedQueryable {
             id,
             keyexpr: keyexpr.to_string(),
@@ -12187,7 +12652,6 @@ impl<
         // The faces that asked to be told of queryables like this one are told, as for a
         // queryable a client declared.
         self.push_future_queryable(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// R2393 (§5.21) — register a subscriber HOSTED BY THIS ROUTER: the Push-plane
@@ -12210,11 +12674,16 @@ impl<
     /// Unlike the peer twin this returns no reach count: the router floods into two
     /// meshes rather than one tree, so a single number would have to fold two
     /// answers into one and could not say which mesh a zero came from.
-    pub fn register_local_subscriber(&mut self, keyexpr: &str, handler: HostedSubscriberHandler)
-    where
+    pub fn register_local_subscriber(
+        &mut self,
+        id: EntityId,
+        keyexpr: &str,
+        handler: HostedSubscriberHandler,
+    ) where
         T: std::ops::DerefMut,
     {
         self.host_subscriber_in(
+            id,
             keyexpr,
             handler,
             false,
@@ -12223,15 +12692,20 @@ impl<
     }
 
     /// [`register_local_subscriber`](Self::register_local_subscriber) for the node's own session,
-    /// answering the id the subscriber holds in the `Local` hat, which
-    /// [`unhost_subscriber`](Self::unhost_subscriber) takes back: a program that declares several
-    /// subscribers on one key and undeclares one of them cannot name it by its key. `keyexpr` is
-    /// the session's: under its namespace, if it has one ([`FaceRouter::with_local_namespace`]).
-    pub fn host_subscriber(&mut self, keyexpr: &str, handler: HostedSubscriberHandler) -> u64
+    /// held in the `Local` hat under `id`, which [`unhost_subscriber`](Self::unhost_subscriber)
+    /// takes back: a program that declares several subscribers on one key and undeclares one of
+    /// them cannot name it by its key. `keyexpr` is the session's: under its namespace, if it has
+    /// one ([`FaceRouter::with_local_namespace`]).
+    pub fn host_subscriber(&mut self, id: EntityId, keyexpr: &str, handler: HostedSubscriberHandler)
     where
         T: std::ops::DerefMut,
     {
-        self.host_subscriber_from(keyexpr, wz_session_core::locality::Locality::Any, handler)
+        self.host_subscriber_from(
+            id,
+            keyexpr,
+            wz_session_core::locality::Locality::Any,
+            handler,
+        );
     }
 
     /// Record that the node's own session publishes on `keyexpr` (`queryables` false) or asks
@@ -12355,34 +12829,34 @@ impl<
     /// the node's own session, those of the other faces, or both.
     pub fn host_subscriber_from(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         origin: wz_session_core::locality::Locality,
         handler: HostedSubscriberHandler,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let keyexpr = self.fwd.wire_key(keyexpr);
-        self.host_subscriber_in(&keyexpr, handler, true, origin)
+        self.host_subscriber_in(id, &keyexpr, handler, true, origin);
     }
 
+    /// Hold a subscriber of the node in the `Local` hat under `id`, the host's number for it, as
+    /// [`Self::host_queryable_in`] holds a queryable.
     fn host_subscriber_in(
         &mut self,
+        id: EntityId,
         keyexpr: &str,
         handler: HostedSubscriberHandler,
         namespaced: bool,
         origin: wz_session_core::locality::Locality,
-    ) -> u64
-    where
+    ) where
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<SubPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         self.tables
             .owner_broker_mut(Region::Local)
             .subs_mut()
-            .insert(LOCAL_FACE, id, keyexpr, ());
+            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
         self.tables.local_subscribers_mut().push(HostedSubscriber {
             id,
             keyexpr: keyexpr.to_string(),
@@ -12394,12 +12868,11 @@ impl<
         // The faces that asked to be told of subscribers like this one are told, as for a
         // subscriber a client declared.
         self.push_future_subscription(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// Withdraw the one hosted subscriber `id`, and no other on its key. `false` for an id the
     /// router does not hold.
-    pub fn unhost_subscriber(&mut self, id: u64) -> bool
+    pub fn unhost_subscriber(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -12418,7 +12891,7 @@ impl<
         self.tables
             .owner_broker_mut(Region::Local)
             .subs_mut()
-            .remove_id(LOCAL_FACE, id);
+            .remove_id(LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_subs(&keyexpr);
@@ -12427,7 +12900,7 @@ impl<
 
     /// Withdraw the one hosted queryable `id`, and no other on its key. `false` for an id the
     /// router does not hold.
-    pub fn unhost_queryable(&mut self, id: u64) -> bool
+    pub fn unhost_queryable(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
@@ -12445,7 +12918,7 @@ impl<
         self.tables
             .owner_broker_mut(Region::Local)
             .qabls_mut()
-            .remove_id(LOCAL_FACE, id);
+            .remove_id(LOCAL_FACE, u64::from(id));
         self.repropagate(snapshot);
         // And the faces that were told of it are told it is gone, unless another holds the key.
         self.undeclare_push_qabls(&keyexpr);
@@ -12462,7 +12935,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<SubPlane>(keyexpr);
-        let mut withdrawn: Vec<u64> = Vec::new();
+        let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_subscribers_mut().retain(|sub| {
             if sub.keyexpr != keyexpr {
                 return true;
@@ -12473,7 +12946,7 @@ impl<
         });
         let hat = self.tables.owner_broker_mut(Region::Local);
         for id in &withdrawn {
-            hat.subs_mut().remove_id(LOCAL_FACE, *id);
+            hat.subs_mut().remove_id(LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_subs(keyexpr);
@@ -12490,7 +12963,7 @@ impl<
         T: std::ops::DerefMut,
     {
         let snapshot = self.snapshot::<QablPlane>(keyexpr);
-        let mut withdrawn: Vec<u64> = Vec::new();
+        let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_queryables_mut().retain(|qabl| {
             if qabl.keyexpr != keyexpr {
                 return true;
@@ -12500,7 +12973,7 @@ impl<
         });
         let store = self.tables.owner_broker_mut(Region::Local).qabls_mut();
         for id in &withdrawn {
-            store.remove_id(LOCAL_FACE, *id);
+            store.remove_id(LOCAL_FACE, u64::from(*id));
         }
         self.repropagate(snapshot);
         self.undeclare_push_qabls(keyexpr);
@@ -12585,34 +13058,32 @@ impl<
             .remove_interest(LOCAL_FACE, interest_id)
     }
 
-    /// Declare a liveliness token of the router itself, as its `Local` face does: the router
-    /// holds it as a client's, and tells the nodes that asked. The id answered takes it back
-    /// ([`unhost_token`](Self::unhost_token)).
+    /// Declare a liveliness token of the router itself under `id`, the host's number for it, as
+    /// its `Local` face does: the router holds it as a client's, and tells the nodes that asked.
+    /// The same id takes it back ([`unhost_token`](Self::unhost_token)).
     #[cfg(feature = "routing-token-tables")]
-    pub fn host_token(&mut self, keyexpr: &str) -> u64
+    pub fn host_token(&mut self, id: EntityId, keyexpr: &str)
     where
         T: std::ops::DerefMut,
     {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
         let snapshot = self.snapshot::<TokenPlane>(keyexpr);
-        let id = self.tables.next_hosted_id;
-        self.tables.next_hosted_id += 1;
         self.tables
             .owner_broker_mut(Region::Local)
             .tokens_mut()
-            .insert(LOCAL_FACE, id, keyexpr, ());
+            .insert(LOCAL_FACE, u64::from(id), keyexpr, ());
         self.repropagate(snapshot);
         self.push_future_token(keyexpr, LOCAL_FACE);
-        id
     }
 
     /// Retract the token `id` the router declared. `false` for an id it does not hold.
     #[cfg(feature = "routing-token-tables")]
-    pub fn unhost_token(&mut self, id: u64) -> bool
+    pub fn unhost_token(&mut self, id: EntityId) -> bool
     where
         T: std::ops::DerefMut,
     {
+        let id = u64::from(id);
         let Some(keyexpr) = self
             .tables
             .owner_broker(Region::Local)
@@ -13425,7 +13896,7 @@ impl<
         // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
         // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
         let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
-        let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler, L>>)> = {
+        let matched: Vec<MatchedQueryable<L>> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
@@ -13439,7 +13910,7 @@ impl<
                         lq.origin.allows_remote()
                     }
                 })
-                .map(|lq| (lq.namespaced, Arc::clone(&lq.handler)))
+                .map(|lq| (lq.namespaced, lq.id, Arc::clone(&lq.handler)))
                 .collect()
         };
         // The session of the node is a face the query is handed to like any other: the routing
@@ -13520,7 +13991,7 @@ impl<
             .faces
             .get(&inbound)
             .and_then(|face| face.runtime.actions.verified_peer_zid());
-        for (namespaced, handler) in &matched {
+        for (namespaced, queryable, handler) in &matched {
             let view = if *namespaced {
                 match &relative_view {
                     Some(relative) => relative,
@@ -13548,6 +14019,7 @@ impl<
             // so the final of the query is sent by the last branch to end.
             calls.owe_query(Box::new(QueryJob {
                 handler: Arc::clone(handler),
+                queryable: *queryable,
                 query: whole.clone(),
                 keyexpr: keyexpr.to_owned(),
                 record,
@@ -15462,6 +15934,19 @@ where
         }
     }
 
+    /// A read-only handle that reports each plane's limit, rows and refusals when it is asked:
+    /// the admin host's `zext/limits/<plane>` render seam, held by the GET handler the forwarder
+    /// itself stores, for the reason [`sessions_view`](Self::sessions_view) gives.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn table_limits_view(&self) -> RouterTableLimitsView<F, L> {
+        RouterTableLimitsView {
+            tables: Arc::clone(&self.fwd.tables),
+            refusals: Arc::clone(&self.fwd.refusals),
+            declarations: DeclKind::ALL.map(|plane| (plane, plane.limit_in(&self.fwd.limits))),
+            interests: self.fwd.limits.router_max_interests(),
+        }
+    }
+
     /// R2636 (open-debt item 748) — the router's admin `sessions[]` transport
     /// table, for a caller that holds the forwarder itself (tests, and a host
     /// that renders once rather than per GET).
@@ -17040,6 +17525,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> crate::router_inbo
     fn south_partition(&self) -> SouthPartition {
         self.on_tables().south_partition()
     }
+}
+
+/// A fresh id for an entity a test hosts on a router: one no other entity of the process's tests
+/// holds, as a host hands each entity it hosts an id of its own.
+#[cfg(test)]
+pub(crate) fn test_entity_id() -> EntityId {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Route `messages` as one frame face `face` received on the `reliable` channel and `priority`
@@ -19448,7 +19941,12 @@ mod tests {
         // The router's OWN hosted queryable is the declaration of its own face, a
         // client of the `Local` region: it is named among the clients under the
         // router's zid, and, as a south region sourced it, among the routers too.
-        fwd.register_local_queryable("wz/self/hosted", true, Box::new(|_, _| {}));
+        fwd.register_local_queryable(
+            test_entity_id(),
+            "wz/self/hosted",
+            true,
+            Box::new(|_, _, _| {}),
+        );
         assert!(
             flatten(fwd.admin_queryables()).contains(&(
                 String::from("wz/self/hosted"),
@@ -19939,6 +20437,7 @@ mod tests {
             let hits = Arc::clone(&hits);
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
+                test_entity_id(),
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
@@ -20020,6 +20519,7 @@ mod tests {
         {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
+                test_entity_id(),
                 "demo/host/**",
                 Box::new(move |s: &SampleRef<'_>| {
                     seen.lock().unwrap().push((s.kind, s.payload.to_vec()));
@@ -20085,7 +20585,7 @@ mod tests {
             );
         }
 
-        fwd.register_local_subscriber(ke, Box::new(move |_s: &SampleRef<'_>| {}));
+        fwd.register_local_subscriber(test_entity_id(), ke, Box::new(move |_s: &SampleRef<'_>| {}));
 
         // The set now carries it, in BOTH meshes — this is what a late joiner reads.
         for tier in [NORTH_REGION, PEERS_REGION] {
@@ -24805,6 +25305,7 @@ mod tests {
         let heard = Arc::new(std::sync::Mutex::new(0usize));
         let counted = heard.clone();
         fwd.host_subscriber_from(
+            test_entity_id(),
             "demo/pub",
             wz_session_core::locality::Locality::Any,
             Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
@@ -24856,6 +25357,7 @@ mod tests {
             let heard = Arc::new(std::sync::Mutex::new(0usize));
             let counted = heard.clone();
             fwd.host_subscriber_from(
+                test_entity_id(),
                 "demo/pub",
                 origin,
                 Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
@@ -25011,6 +25513,7 @@ mod tests {
         let heard: Arc<std::sync::Mutex<Vec<Heard>>> = Arc::default();
         let kept = heard.clone();
         fwd.host_subscriber_from(
+            test_entity_id(),
             "demo/pub",
             wz_session_core::locality::Locality::Any,
             Box::new(move |sample: &SampleRef<'_>| {
@@ -25091,6 +25594,7 @@ mod tests {
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = heard.clone();
         fwd.host_subscriber(
+            test_entity_id(),
             "zenoh/**",
             Box::new(move |view: &SampleRef<'_>| {
                 kept.lock().unwrap().push(view.keyexpr.to_owned());
@@ -25118,12 +25622,15 @@ mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         fwd.host_queryable(
+            test_entity_id(),
             "zenoh/q",
             true,
-            Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr.to_owned());
-                let _ = out.send(AnswerParts::put(b"answer"));
-            }),
+            Box::new(
+                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
+                    let _ = out.send(AnswerParts::put(b"answer"));
+                },
+            ),
         );
         sink.reset();
         forward_one(&fwd, FaceId(0), request_best(5, "ext/ns/zenoh/q"));
@@ -25173,11 +25680,14 @@ mod tests {
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = asked.clone();
         fwd.register_local_queryable(
+            test_entity_id(),
             "ext/ns/admin/**",
             true,
-            Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr.to_owned());
-            }),
+            Box::new(
+                move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
+                },
+            ),
         );
         forward_one(&fwd, FaceId(0), request_best(8, "ext/ns/admin/x"));
         assert_eq!(*asked.lock().unwrap(), ["ext/ns/admin/x"]);
@@ -25433,7 +25943,7 @@ mod tests {
                 )),
             );
         }
-        fwd.host_token("demo/t/own");
+        fwd.host_token(test_entity_id(), "demo/t/own");
         assert_eq!(fwd.local_tokens_alive("demo/t/*"), ["demo/t/a", "demo/t/b"]);
     }
 
@@ -26241,7 +26751,11 @@ mod tests {
         fwd.register(FaceId(1), &p);
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
-        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &SampleRef<'_>| {}));
+        fwd.register_local_subscriber(
+            test_entity_id(),
+            "demo/host/**",
+            Box::new(|_s: &SampleRef<'_>| {}),
+        );
         forward_one(&fwd, FaceId(0), declare_sub("demo/host/k"));
         sink_p.reset();
         forward_one(&fwd, FaceId(0), undeclare_sub("demo/host/k"));
@@ -26278,7 +26792,11 @@ mod tests {
             fwd.tick();
             sink_p.reset();
             let host = |fwd: &RouterForwarder| {
-                fwd.register_local_subscriber("demo/k", Box::new(|_s: &SampleRef<'_>| {}));
+                fwd.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/k",
+                    Box::new(|_s: &SampleRef<'_>| {}),
+                );
             };
             if host_first {
                 host(&fwd);
@@ -28198,9 +28716,14 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
+            test_entity_id(),
             "demo/outer/**",
             Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
+                inner.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/inner/**",
+                    Box::new(|_: &SampleRef<'_>| {}),
+                );
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -28225,12 +28748,19 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/q",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
-                let _ = done.lock().unwrap().send(());
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    inner.register_local_subscriber(
+                        test_entity_id(),
+                        "demo/inner/**",
+                        Box::new(|_: &SampleRef<'_>| {}),
+                    );
+                    let _ = done.lock().unwrap().send(());
+                },
+            ),
         );
         let asking = Arc::clone(&fwd);
         let asked = std::thread::spawn(move || {
@@ -28266,34 +28796,42 @@ mod tests {
         let (inner_called, inner_heard) = std::sync::mpsc::channel::<()>();
         let inner_called = std::sync::Mutex::new(inner_called);
         let declaring = Arc::clone(&fwd);
-        let inner = fwd.host_queryable(
+        let inner = test_entity_id();
+        fwd.host_queryable(
+            inner,
             "demo/inner",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                declaring.register_local_subscriber(
-                    "demo/declared/**",
-                    Box::new(|_: &SampleRef<'_>| {}),
-                );
-                let _ = inner_called.lock().unwrap().send(());
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    declaring.register_local_subscriber(
+                        test_entity_id(),
+                        "demo/declared/**",
+                        Box::new(|_: &SampleRef<'_>| {}),
+                    );
+                    let _ = inner_called.lock().unwrap().send(());
+                },
+            ),
         );
         let (outer_done, outer_finished) = std::sync::mpsc::channel::<bool>();
         let outer_done = std::sync::Mutex::new(outer_done);
         let asking = Arc::clone(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/outer",
             false,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let request = wz_session_core::request_build::build_request_query(
-                    2,
-                    wz_session_core::wire_key::WireKey::literal("demo/inner")
-                        .expect("a literal key"),
-                )
-                .expect("build request");
-                asking.local_get(&request);
-                let undeclared = asking.unhost_queryable(inner);
-                let _ = outer_done.lock().unwrap().send(undeclared);
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let request = wz_session_core::request_build::build_request_query(
+                        2,
+                        wz_session_core::wire_key::WireKey::literal("demo/inner")
+                            .expect("a literal key"),
+                    )
+                    .expect("build request");
+                    asking.local_get(&request);
+                    let undeclared = asking.unhost_queryable(inner);
+                    let _ = outer_done.lock().unwrap().send(undeclared);
+                },
+            ),
         );
         let queryables = fwd.on_tables().tables.local_queryables.len();
         let subscribers = fwd.on_tables().tables.local_subscribers.len();
@@ -28345,15 +28883,19 @@ mod tests {
             let done = std::sync::Mutex::new(done.clone());
             let inner = Arc::clone(&fwd);
             fwd.host_queryable(
+                test_entity_id(),
                 key,
                 false,
-                Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                    inner.register_local_subscriber(
-                        "demo/declared/**",
-                        Box::new(|_: &SampleRef<'_>| {}),
-                    );
-                    let _ = done.lock().unwrap().send(());
-                }),
+                Box::new(
+                    move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        inner.register_local_subscriber(
+                            test_entity_id(),
+                            "demo/declared/**",
+                            Box::new(|_: &SampleRef<'_>| {}),
+                        );
+                        let _ = done.lock().unwrap().send(());
+                    },
+                ),
             );
         }
         let askers: Vec<_> = [(1u32, "demo/a"), (2, "demo/b")]
@@ -28394,9 +28936,14 @@ mod tests {
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
+            test_entity_id(),
             "demo/outer/**",
             Box::new(move |_sample: &SampleRef<'_>| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
+                inner.register_local_subscriber(
+                    test_entity_id(),
+                    "demo/inner/**",
+                    Box::new(|_: &SampleRef<'_>| {}),
+                );
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -31617,13 +32164,16 @@ mod tests {
         ] {
             let kept = asked.clone();
             fwd.host_queryable_from(
+                test_entity_id(),
                 keyexpr,
                 true,
                 origin,
-                Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                    kept.lock().unwrap().push(view.keyexpr.to_owned());
-                    let _ = out.send(AnswerParts::put(b"answer"));
-                }),
+                Box::new(
+                    move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        kept.lock().unwrap().push(view.keyexpr.to_owned());
+                        let _ = out.send(AnswerParts::put(b"answer"));
+                    },
+                ),
             );
         }
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -32623,11 +33173,14 @@ mod tests {
         fwd.register(FaceId(0), &querier);
         fwd.tick();
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let _ = out.send(AnswerParts::put(b"now"));
-            }),
+            Box::new(
+                |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let _ = out.send(AnswerParts::put(b"now"));
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(41, "demo/h"));
@@ -32648,12 +33201,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(42, "demo/h"));
@@ -32681,6 +33237,68 @@ mod tests {
         );
     }
 
+    /// The router numbers nothing it hosts: each entity is held under the id its host gave, the
+    /// query handed to a queryable names that id, and that id alone retracts the entity, once.
+    #[test]
+    fn a_hosted_entity_is_held_handed_and_retracted_under_the_id_its_host_gave() {
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
+        let (querier, sink_querier) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.tick();
+        let (queryable, subscriber): (EntityId, EntityId) = (70_001, 70_002);
+        let handed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = handed.clone();
+        fwd.host_queryable(
+            queryable,
+            "demo/id",
+            true,
+            Box::new(
+                move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, id: EntityId| {
+                    seen.lock().unwrap().push(id);
+                    let _ = out.send(AnswerParts::put(b"x"));
+                },
+            ),
+        );
+        fwd.host_subscriber(subscriber, "demo/id", Box::new(|_: &SampleRef<'_>| {}));
+        sink_querier.reset();
+        forward_one(&fwd, FaceId(0), request_best(43, "demo/id"));
+        assert_eq!(responses_sent(&sink_querier), ["Reply 43", "Final 43"]);
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [queryable],
+            "the query names the queryable by the id its host declared it under"
+        );
+
+        assert!(
+            !fwd.unhost_queryable(subscriber),
+            "the subscriber's id names no queryable"
+        );
+        assert!(fwd.unhost_queryable(queryable), "retracted by its own id");
+        assert!(!fwd.unhost_queryable(queryable), "and only once");
+        assert!(fwd.unhost_subscriber(subscriber), "retracted by its own id");
+        assert!(!fwd.unhost_subscriber(subscriber), "and only once");
+        sink_querier.reset();
+        forward_one(&fwd, FaceId(0), request_best(44, "demo/id"));
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [queryable],
+            "nothing hosts the key now"
+        );
+    }
+
+    /// A token the router hosts is held under the id its host gave, and that id alone retracts
+    /// it, once.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_hosted_token_is_retracted_under_the_id_its_host_gave() {
+        let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
+        let (token, other): (EntityId, EntityId) = (70_003, 70_004);
+        fwd.host_token(token, "demo/id");
+        assert!(!fwd.unhost_token(other), "another id names no token");
+        assert!(fwd.unhost_token(token), "retracted by its own id");
+        assert!(!fwd.unhost_token(token), "and only once");
+    }
+
     /// A query of the node's own session that a queryable the node hosts keeps past the query's
     /// deadline is told the timeout and then its end when the sweep reaps the branch, as any
     /// querier is: the branch is the session's own face's, and the node names it.
@@ -32695,12 +33313,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
         let told = heard.clone();
@@ -32762,13 +33383,16 @@ mod tests {
         fwd.register(FaceId(0), &querier);
         fwd.tick();
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                for _ in 0..10 {
-                    let _ = out.send(AnswerParts::put(b"now"));
-                }
-            }),
+            Box::new(
+                |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    for _ in 0..10 {
+                        let _ = out.send(AnswerParts::put(b"now"));
+                    }
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(43, "demo/h"));
@@ -32777,6 +33401,686 @@ mod tests {
             ten_replies_then_the_final(43)
         );
         assert_eq!(TestLocks::guard(&fwd.pending).len(), 0, "no branch is held");
+    }
+
+    /// Session limits stating `n` for the subscribers, the queryables and the tokens a node that
+    /// routes holds, where the build lets a statement choose them, and the build's value otherwise.
+    fn declarations_limited_to(n: usize) -> wz_session_core::limits::SessionLimits {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{
+            RouterMaxQueryables, RouterMaxSubscribers, RouterMaxTokens, SessionLimits,
+        };
+        let mut limits = SessionLimits::defaults();
+        if !RouterMaxSubscribers::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_subscribers(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        if !RouterMaxQueryables::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_queryables(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        if !RouterMaxTokens::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_tokens(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        limits
+    }
+
+    /// A client's `DeclareSubscriber` for `keyexpr` under its id `id`.
+    fn declare_sub_id(id: u64, keyexpr: &str) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some(keyexpr),
+            )
+            .expect("build declare"),
+        ))
+    }
+
+    /// A client's withdrawal of its subscriber `id`, which names only the id.
+    fn undeclare_sub_id(id: u64) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::declare_build::build_undeclare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+            ),
+        ))
+    }
+
+    /// A client's `DeclareQueryable` for `keyexpr` under its id `id`.
+    fn declare_qabl_id(id: u64, keyexpr: &str, complete: bool) -> NetworkMessage {
+        NetworkMessage::Declare(Box::new(
+            wz_session_core::declare_build::build_declare_queryable_with_id_info(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                id,
+                keyexpr,
+                QueryableInfo {
+                    complete,
+                    distance: 0,
+                },
+            )
+            .expect("build queryable"),
+        ))
+    }
+
+    /// The number of rows `limits` state for the subscribers.
+    fn subscribers_stated(limits: &wz_session_core::limits::SessionLimits) -> usize {
+        limits
+            .router_max_subscribers()
+            .most()
+            .expect("the limits state a number")
+    }
+
+    /// A router stating its subscribers takes as many from its client, passing each on to its
+    /// peer, and refuses the next: it is counted, not held, and not passed on.
+    #[test]
+    fn a_router_refuses_and_counts_the_subscriber_past_its_limit() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        let (peer, sink_p) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &client);
+        fwd.register(FaceId(1), &peer);
+        advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
+        fwd.tick();
+        sink_p.reset();
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        assert_eq!(fwd.client_subs_seen(), most);
+        assert_eq!(sink_p.frame_count(), most, "each taken one is passed on");
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+        sink_p.reset();
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_sub_id(most as u64 + 1, "demo/past"),
+        );
+        assert_eq!(
+            fwd.client_subs_seen(),
+            most,
+            "the one past the limit is not held"
+        );
+        assert_eq!(sink_p.frame_count(), 0, "and not passed on");
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations {
+                subscribers: 1,
+                ..RefusedDeclarations::default()
+            }
+        );
+    }
+
+    /// A full router takes what changes no row: a subscriber id its face holds declared again,
+    /// and a queryable id whose completeness changed.
+    #[test]
+    fn a_full_router_takes_a_declaration_of_an_id_its_face_holds() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let qabls = limits
+            .router_max_queryables()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        for n in 1..=qabls {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_qabl_id(n as u64, &format!("demo/q{n}"), false),
+            );
+        }
+        forward_one(&fwd, FaceId(0), declare_sub_id(1, "demo/1"));
+        forward_one(&fwd, FaceId(0), declare_qabl_id(1, "demo/q1", true));
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+        assert_eq!(fwd.client_subs_seen(), most);
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+    }
+
+    /// The withdrawal of a refused id finds nothing and moves no count; the withdrawal of a taken
+    /// one makes room, and the next declaration is taken.
+    #[test]
+    fn a_refused_id_withdraws_nothing_and_a_withdrawal_makes_room() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        let past = most as u64 + 1;
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/past"));
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(past));
+        assert_eq!(
+            fwd.client_subs_seen(),
+            most,
+            "the refused id withdrew nothing"
+        );
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(1));
+        assert_eq!(fwd.client_subs_seen(), most - 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/past"));
+        assert_eq!(fwd.client_subs_seen(), most, "the room made is taken");
+        assert_eq!(
+            fwd.refused_declarations().subscribers,
+            1,
+            "and nothing refused"
+        );
+    }
+
+    /// The limit is the node's, not a face's: what a router neighbour sourced and what each
+    /// client declared fill one plane, and a source the mesh holds under a key already is no new
+    /// row.
+    #[test]
+    fn the_subscriber_limit_counts_every_face_and_every_mesh_source() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (router, _sr) = face(zid(0xCC), WIRE_ROUTER);
+        let (first, _sf) = face(zid(0xAA), WIRE_CLIENT);
+        let (second, _ss) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &router);
+        fwd.register(FaceId(1), &first);
+        fwd.register(FaceId(2), &second);
+        for n in 1..most {
+            forward_one(&fwd, FaceId(0), declare_sub(&format!("mesh/{n}")));
+        }
+        forward_one(&fwd, FaceId(1), declare_sub_id(1, "demo/first"));
+        assert_eq!(fwd.on_tables().mesh(NORTH_REGION).subs.count(), most - 1);
+        assert_eq!(fwd.client_subs_seen(), 1);
+        assert_eq!(fwd.refused_declarations().subscribers, 0);
+        forward_one(&fwd, FaceId(2), declare_sub_id(1, "demo/second"));
+        forward_one(&fwd, FaceId(0), declare_sub("mesh/past"));
+        assert_eq!(fwd.refused_declarations().subscribers, 2);
+        assert_eq!(fwd.client_subs_seen(), 1);
+        assert_eq!(fwd.on_tables().mesh(NORTH_REGION).subs.count(), most - 1);
+        if most > 1 {
+            forward_one(&fwd, FaceId(0), declare_sub("mesh/1"));
+            assert_eq!(
+                fwd.refused_declarations().subscribers,
+                2,
+                "a source held under its key"
+            );
+        }
+    }
+
+    /// Each plane is bounded and counted on its own: a router full of subscribers takes a
+    /// queryable, and refuses the queryable past its own limit.
+    #[test]
+    fn the_planes_are_limited_and_counted_apart() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let qabls = limits
+            .router_max_queryables()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        for n in 1..=qabls {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_qabl_id(n as u64, &format!("demo/q{n}"), true),
+            );
+        }
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_qabl_id(qabls as u64 + 1, "demo/q-past", true),
+        );
+        assert_eq!(fwd.client_queryables_seen(), qabls);
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations {
+                queryables: 1,
+                ..RefusedDeclarations::default()
+            }
+        );
+    }
+
+    /// The token plane: the token past the limit is refused and counted, and a held id moved to
+    /// another key is an update of its row, taken.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_router_refuses_and_counts_the_token_past_its_limit() {
+        let limits = declarations_limited_to(2);
+        let most = limits
+            .router_max_tokens()
+            .most()
+            .expect("the limits state a number");
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_client_token_msg(n as u64, &format!("live/{n}")),
+            );
+        }
+        forward_one(
+            &fwd,
+            FaceId(0),
+            declare_client_token_msg(most as u64 + 1, "live/past"),
+        );
+        let held = |key: &str| {
+            fwd.on_tables()
+                .token_contributions(Holder::Hat(CLIENTS_REGION), key)
+        };
+        assert_eq!(held("live/past"), 0, "the token past the limit is not held");
+        assert_eq!(fwd.refused_declarations().tokens, 1);
+        forward_one(&fwd, FaceId(0), declare_client_token_msg(1, "live/moved"));
+        assert!(
+            held("live/moved") > 0,
+            "a held id moved to another key is taken"
+        );
+        assert_eq!(fwd.refused_declarations().tokens, 1);
+    }
+
+    /// A router whose limits state no number for a plane, the default where its tables grow,
+    /// refuses nothing, as zenoh's router; a build whose tables are fixed states their capacity.
+    #[test]
+    fn a_router_of_the_default_limits_refuses_no_declaration() {
+        use wz_session_core::limits::SessionLimits;
+        let stated = SessionLimits::BUILD.router_max_subscribers().most();
+        assert_eq!(
+            SessionLimits::defaults().router_max_subscribers().most(),
+            stated
+        );
+        if stated.is_some() {
+            assert_eq!(stated, Some(wz_session_core::caps::ROUTER_MAX_SUBSCRIBERS));
+            return;
+        }
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &client);
+        for n in 1..=100u64 {
+            forward_one(&fwd, FaceId(0), declare_sub_id(n, &format!("demo/{n}")));
+        }
+        assert_eq!(fwd.client_subs_seen(), 100);
+        assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+    }
+
+    /// Session limits stating `n` for the future interests a node that routes holds, where the
+    /// build lets a statement choose it, and the build's value otherwise; and the number stated.
+    fn interests_limited_to(n: usize) -> (wz_session_core::limits::SessionLimits, usize) {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{RouterMaxInterests, SessionLimits};
+        let mut limits = SessionLimits::defaults();
+        if !RouterMaxInterests::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_interests(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        let most = limits
+            .router_max_interests()
+            .most()
+            .expect("the limits state a number");
+        (limits, most)
+    }
+
+    /// What each frame `sink` was given declares: a subscriber, a final or something else.
+    fn declared_kinds(sink: &RecordingLinkDriver) -> Vec<&'static str> {
+        (0..sink.frame_count())
+            .map(|i| match forwarded_declare(&sink.frame_bytes(i)).body {
+                DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => "subscriber",
+                DeclareOwnedVariant::CodecZenohDeclFinal(_) => "final",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    /// Whether the client on face 0 holds its future subscriber interest `id` in the node.
+    fn keeps_sub_interest(fwd: &RouterForwarder, id: u64) -> bool {
+        fwd.on_tables()
+            .tables
+            .future_subs
+            .holds_interest(FaceId(0), id)
+    }
+
+    /// A router holding as many future interests as its limits state answers the next one with
+    /// what it holds now and its final, keeps nothing of it, and counts it.
+    #[test]
+    fn an_interest_past_the_limit_is_answered_now_and_not_kept() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, sink_a) = face(zid(0xAA), WIRE_CLIENT);
+        let (holder, _sh) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        fwd.register(FaceId(1), &holder);
+        forward_one(&fwd, FaceId(1), declare_sub_id(1, "demo/now"));
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}/**"), true, true, true, false, false),
+            );
+            assert!(keeps_sub_interest(&fwd, id), "interest {id} is kept");
+        }
+        assert_eq!(fwd.refused_interests(), 0);
+        sink_a.reset();
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/**", true, true, true, false, false),
+        );
+        assert_eq!(
+            declared_kinds(&sink_a),
+            ["subscriber", "final"],
+            "answered with what the node holds now, then its final"
+        );
+        assert!(!keeps_sub_interest(&fwd, past), "and not kept");
+        assert_eq!(fwd.refused_interests(), 1);
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations::default(),
+            "no declaration was refused"
+        );
+    }
+
+    /// A future-only interest past the limit has nothing to be answered with now: the face is
+    /// sent nothing, and the interest is counted and not kept.
+    #[test]
+    fn a_future_only_interest_past_the_limit_is_sent_nothing_and_counted() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, sink_a) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        sink_a.reset();
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert_eq!(sink_a.frame_count(), 0);
+        assert!(!keeps_sub_interest(&fwd, past));
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// A full router keeps an interest of an id the face holds again, which adds no row, and the
+    /// end of a kept interest makes room for the next.
+    #[test]
+    fn a_held_interest_id_is_kept_and_an_ended_interest_makes_room() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(1, "demo/again", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, 1));
+        assert_eq!(fwd.refused_interests(), 0, "an id held is no new row");
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert_eq!(fwd.refused_interests(), 1);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(1, "demo/again", false, false, true, false, false),
+        );
+        assert!(!keeps_sub_interest(&fwd, 1), "the final ended interest 1");
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, past), "the room made is taken");
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// An interest takes a row for each kind of declaration it asks for: with one row left, an
+    /// interest in subscribers and queryables is not kept, and one in subscribers is.
+    #[test]
+    fn an_interest_takes_a_row_per_kind_it_asks_for() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        let both = most as u64;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(both, "demo/both", false, true, true, true, false),
+        );
+        assert!(!keeps_sub_interest(&fwd, both), "two rows, one left");
+        assert_eq!(fwd.refused_interests(), 1);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(both + 1, "demo/one", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, both + 1), "one row, one left");
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// A router of the default limits keeps every future interest where its stores grow, as
+    /// zenoh's router; a build whose stores are fixed states their capacity.
+    #[test]
+    fn a_router_of_the_default_limits_keeps_every_interest() {
+        use wz_session_core::limits::SessionLimits;
+        let stated = SessionLimits::BUILD.router_max_interests().most();
+        if stated.is_some() {
+            assert_eq!(stated, Some(wz_session_core::caps::ROUTER_MAX_INTERESTS));
+            return;
+        }
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=100u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        assert!((1..=100u64).all(|id| keeps_sub_interest(&fwd, id)));
+        assert_eq!(fwd.refused_interests(), 0);
+    }
+
+    /// A peer of a router that declares one key under ever new ids adds no row of the table and an
+    /// id each time: the index of its ids is held to the same limit, the id past it refused and
+    /// counted, an id held taken again, a retraction by id makes room, and the face going down
+    /// gives back every id it held.
+    #[test]
+    fn a_peers_ids_are_held_to_the_subscriber_limit() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (peer, _sink) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &peer);
+        fwd.tick();
+        let ids =
+            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.held(DeclKind::Subscriber);
+        for id in 1..=most as u64 {
+            forward_one(&fwd, FaceId(0), declare_sub_id(id, "demo/k"));
+        }
+        assert_eq!(ids(&fwd), most);
+        assert_eq!(fwd.refused_declarations().subscribers, 0);
+        let past = most as u64 + 1;
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/k"));
+        assert_eq!(ids(&fwd), most, "the id past the limit is not kept");
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(1, "demo/k"));
+        assert_eq!(
+            fwd.refused_declarations().subscribers,
+            1,
+            "an id held is taken"
+        );
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(1));
+        assert_eq!(ids(&fwd), most - 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/k"));
+        assert_eq!(ids(&fwd), most, "the room made is taken");
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        fwd.deregister(FaceId(0));
+        assert_eq!(ids(&fwd), 0, "a face gone holds no id");
+    }
+
+    /// The view the admin host holds reports each plane as the tables stand when it is asked, not
+    /// when it was taken: the limit, the rows of every face and source, the ids a numbering face
+    /// is kept, and the refusals.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_view_reports_each_plane_as_it_stands() {
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let view = fwd.table_limits_view();
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        let (peer, _sp) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &client);
+        fwd.register(FaceId(1), &peer);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub_id(7, "demo/peer"));
+        // The peer's row and `most - 1` of the client's fill the plane; the last is refused.
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        let planes = view.planes();
+        let kinds: Vec<AdminTablePlane> = planes.iter().map(|plane| plane.plane).collect();
+        #[cfg(feature = "routing-token-tables")]
+        assert_eq!(
+            kinds,
+            [
+                AdminTablePlane::Subscriber,
+                AdminTablePlane::Queryable,
+                AdminTablePlane::Token,
+                AdminTablePlane::Interest
+            ]
+        );
+        #[cfg(not(feature = "routing-token-tables"))]
+        assert_eq!(
+            kinds,
+            [
+                AdminTablePlane::Subscriber,
+                AdminTablePlane::Queryable,
+                AdminTablePlane::Interest
+            ]
+        );
+        assert_eq!(
+            planes[0],
+            AdminTableLimit {
+                plane: AdminTablePlane::Subscriber,
+                limit: Some(most),
+                rows: most,
+                ids: Some(1),
+                refused: 1,
+            }
+        );
+        assert_eq!(
+            planes[1],
+            AdminTableLimit {
+                plane: AdminTablePlane::Queryable,
+                limit: limits.router_max_queryables().most(),
+                rows: 0,
+                ids: Some(0),
+                refused: 0,
+            }
+        );
+        assert_eq!(
+            planes.last(),
+            Some(&AdminTableLimit {
+                plane: AdminTablePlane::Interest,
+                limit: limits.router_max_interests().most(),
+                rows: 0,
+                ids: None,
+                refused: 0,
+            })
+        );
+    }
+
+    /// The interests plane of the view counts a row for each future interest kept and the one
+    /// past the limit as refused.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_view_reports_the_future_interests() {
+        use wz_admin::adminspace::{AdminTableLimit, AdminTablePlane};
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 + 1 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}/**"), true, true, true, false, false),
+            );
+        }
+        assert_eq!(
+            fwd.table_limits_view().planes().last(),
+            Some(&AdminTableLimit {
+                plane: AdminTablePlane::Interest,
+                limit: Some(most),
+                rows: most,
+                ids: None,
+                refused: 1,
+            })
+        );
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the
@@ -32791,12 +34095,15 @@ mod tests {
         let keeper = kept.clone();
         let router = Arc::downgrade(&fwd);
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
-                *keeper.lock().unwrap() = held;
-            }),
+            Box::new(
+                move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                    let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
+                    *keeper.lock().unwrap() = held;
+                },
+            ),
         );
         sink_querier.reset();
         forward_one(&fwd, FaceId(0), request_best(44, "demo/h"));
@@ -32876,9 +34183,10 @@ mod tests {
         );
 
         fwd.host_queryable(
+            test_entity_id(),
             "demo/h",
             true,
-            Box::new(|_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {}),
+            Box::new(|_view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {}),
         );
         assert!(fwd.matching(queryables, "demo/h", Locality::SessionLocal));
         assert!(!fwd.matching(queryables, "demo/h", Locality::Remote));
@@ -34294,8 +35602,9 @@ mod tests {
                 .derived_cross_tier_qabl_info(tier, key)
                 .is_none());
         }
-        let handler: HostedQueryHandler = Box::new(|_v: &QueryRef<'_>, _o: &mut dyn ReplyOut| {});
-        fwd.register_local_queryable(key, true, handler);
+        let handler: HostedQueryHandler =
+            Box::new(|_v: &QueryRef<'_>, _o: &mut dyn ReplyOut, _queryable: EntityId| {});
+        fwd.register_local_queryable(test_entity_id(), key, true, handler);
         // After: BOTH meshes carry it in the re-advertise SSOT + the merged info
         // (the fold; without it a startup-registered admin qabl is unreachable by a
         // late joiner).
@@ -36115,12 +37424,15 @@ mod tests {
             let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
             let handler_seen = Arc::clone(&seen);
             fwd.host_queryable(
+                test_entity_id(),
                 "demo/q",
                 false,
-                Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                    let stack = view.ts_stack.expect("a stack");
-                    handler_seen.lock().unwrap().push(points(stack));
-                }),
+                Box::new(
+                    move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut, _queryable: EntityId| {
+                        let stack = view.ts_stack.expect("a stack");
+                        handler_seen.lock().unwrap().push(points(stack));
+                    },
+                ),
             );
             let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
             fwd.register(FaceId(0), &client);

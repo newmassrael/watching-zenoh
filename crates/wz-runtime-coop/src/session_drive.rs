@@ -82,6 +82,19 @@ use crate::{yield_now, ClockSource, CoopRuntime, CoopTime};
 #[cfg(any(feature = "reassembly", feature = "session-slot"))]
 use crate::{CoopLocalJoinHandle, CoopLocalSet};
 
+/// Where a link's close stands after one of its turns ([`SessionDatagramLink::close_turn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseTurn {
+    /// The link wrote all it held, or gave up on its stack: its stream's sending half has ended.
+    Ended,
+    /// The link still owes its stack bytes, and gives up on it at `due_us`, on the clock of whoever
+    /// closes it, unless the stack takes some of them before then.
+    Owes {
+        /// When the link's close gives up, unless its stack takes bytes first.
+        due_us: u64,
+    },
+}
+
 /// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
 /// write or waits for a receive buffer. A face keeps its link behind this table alone
 /// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
@@ -103,6 +116,9 @@ pub trait LinkReadiness {
 
     /// [`SessionDatagramLink::write_owed_now`].
     fn fact_write_owed_now(&self);
+
+    /// [`SessionDatagramLink::close_turn`].
+    fn fact_close_turn(&self, now_us: u64) -> CloseTurn;
 
     /// [`SessionDatagramLink::step_due_ms`].
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
@@ -129,6 +145,10 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
+    }
+
+    fn fact_close_turn(&self, now_us: u64) -> CloseTurn {
+        self.close_turn(now_us)
     }
 
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
@@ -271,6 +291,18 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
     fn write_owed_now(&self) {}
+
+    /// One turn of the link's close, at `now_us` on the clock of whoever closes it, once its
+    /// session staged its Close: the link writes what it owes as far as its stack takes it now,
+    /// and ends its stream's sending half once nothing is left or its stack has taken none of it
+    /// for its close's wait ([`wz_session_core::link::TxPipeline::close_wait_us`]). The turns of
+    /// several links are taken side by side, so a close of many waits for the slowest alone. The
+    /// provided form has nothing to write and ends nothing: a link that writes each frame whole,
+    /// whose stack its session's end lets go of.
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        let _ = now_us;
+        CloseTurn::Ended
+    }
 
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
     /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
@@ -441,7 +473,9 @@ impl SessionWake for StackWake {
 /// ([`SessionDatagramLink::owes_write`]) is waited on for both, so the rest is written as soon as
 /// the stack takes it; one that owes nothing for its input alone, so a link with room does not
 /// wake its owner; one whose read stopped until it has room for what its reader owes is waited on
-/// for its room alone, as the input its read leaves where it lies would end every wait at once.
+/// for its room alone, as the input its read leaves where it lies would end every wait at once; one
+/// whose close drains it for its room alone ([`SessionDatagramLink::close_turn`]), so input its
+/// peer still sends, which nothing reads any more, does not wake its closer.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkWait {
@@ -473,7 +507,8 @@ impl LinkWait {
         }
     }
 
-    /// A wait for room on `on` alone.
+    /// A wait for room on `on` alone. A stack that cannot tell its input from its room ends the
+    /// wait on either, which its waiter reads as a wait that ended early.
     pub const fn room(on: WaitOn) -> Self {
         Self {
             on,
@@ -711,6 +746,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
@@ -800,6 +839,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).write_owed_now()
     }
 
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
+    }
+
     fn keeps_input(&self) -> bool {
         (**self).keeps_input()
     }
@@ -887,6 +930,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn write_owed_now(&self) {
         (**self).write_owed_now()
+    }
+
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        (**self).close_turn(now_us)
     }
 
     fn keeps_input(&self) -> bool {
@@ -4185,6 +4232,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn write_owed_now(&self) {
         self.0.write_owed_now()
+    }
+
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.close_turn(now_us)
     }
 
     fn keeps_input(&self) -> bool {

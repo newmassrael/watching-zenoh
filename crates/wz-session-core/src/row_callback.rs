@@ -493,6 +493,11 @@ pub trait RowCallback {
     fn running(&self) -> bool {
         false
     }
+
+    /// Told, once and before the row is written, the id the tables number its entity by: kept by a
+    /// callback that names its entity in what it does (a queryable's replies name it), so the one
+    /// numbering of the entity is the one its calls read. Nothing, for the rest.
+    fn numbered(&mut self, _id: crate::wire_id::EntityId) {}
 }
 
 /// What a C closure's `drop` is.
@@ -820,6 +825,18 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Matching(callback) => callback.running(),
             #[cfg(feature = "declaration-aggregation")]
             Self::Aggregate => false,
+        }
+    }
+
+    fn numbered(&mut self, id: crate::wire_id::EntityId) {
+        match self {
+            Self::Samples(callback) => callback.numbered(id),
+            Self::Tokens(callback) => callback.numbered(id),
+            Self::Token(callback) => callback.numbered(id),
+            Self::Queries(callback) => callback.numbered(id),
+            Self::Matching(callback) => callback.numbered(id),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => {}
         }
     }
 }

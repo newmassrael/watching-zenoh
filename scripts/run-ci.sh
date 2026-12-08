@@ -4151,6 +4151,11 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
+    # documents, the register and the examples: every public declaration commented, every name
+    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
+    _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -5410,6 +5415,53 @@ layer_c0det_python_selftest_determinism() {
     _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
     _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
     _runci_legs_close
+}
+
+# ─── Layer FM — every model of docs/formal, judged by SCE's judge ──────────
+#
+# The models of docs/formal are wz's promises (docs/formal/README.md). Each manifest
+# (docs/formal/models.json and docs/formal/*/models.json) is judged by the judge of the SCE revision
+# wz pins, `sce-codegen formal models --manifest` (SCE ADR 0146), the binary reached as every other
+# consumer reaches it (`sce_codegen_ensure`): every module and configuration declared, each run
+# answering as declared and a holding run exploring the states it records, each part taken out by a
+# run that fails without it. Exit 1 is a verdict; 15 is "a pinned tool is missing" (`sce-codegen
+# formal install` fetches them), a FAIL where WZ_SCE_ORACLE_REQUIRE=1 and a SKIP elsewhere.
+#
+# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 has the judge
+# fetch TLC and Apalache, each with the Java it runs on, before it judges. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
+# (0 <= K < N) judges the part K+1 of N of each manifest's runs (`--shard`), as each job of the
+# matrix does; every part checks each declaration whole.
+layer_fm_formal_models() {
+    sce_codegen_ensure "Layer FM"
+    case $? in
+        0) ;;
+        2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+        *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
+    esac
+    local bin manifest rc failed=0 shard=()
+    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        "$bin" formal install --tool tlc || return 1
+        "$bin" formal install --tool apalache || return 1
+    fi
+    if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
+        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    for manifest in docs/formal/models.json docs/formal/*/models.json; do
+        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        rc=$?
+        case $rc in
+            0) ;;
+            15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
+                fi ;;
+            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+        esac
+    done
+    return "$failed"
 }
 
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
@@ -21094,7 +21146,10 @@ layer_e_ap_demo_round_trip() {
         # hosted lane that can SKIP green on a missing wz binary would make the number lie.
         # The workflow still builds the demo explicitly before this lane; that step is now a
         # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+        # With `engine-coop`, which keeps the tokio run the demo's default and adds
+        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
+        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
+        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -21336,17 +21391,29 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
-        # `coop_engine`, the token every leg that runs the demo on the cooperative engine carries in
-        # its fn name: it needs the demo built with `engine-coop`, which Layer E4c builds and this
-        # sweep's default build is not, so the leg's harness refuses the binary here.
-        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+        # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
+        # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
+        # the tokio run is deleted, and the two forms read one verdict, the same demo against the
+        # same peers. Those forms are counted: the number the sweep selects is derived by the one
+        # reader of the `--skip` list below (`layer_e_oracle_scope_gate.py --selected`), which
+        # refuses a family it selects none of, and the sweep must pass exactly that many, so a
+        # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
+        # libtest names each test it runs only when it is not quiet, so the sweep is not.
+        local coop_legs out coop_ran
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
+        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
-            --skip coop_engine) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            | tee /dev/stderr )" || return 1
+        coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
+        if [[ "$coop_ran" != "$coop_legs" ]]; then
+            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            return 1
+        fi
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
@@ -23055,7 +23122,7 @@ layer_s_pico_stability() {
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 9 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1
@@ -26703,25 +26770,6 @@ layer_e4i_demo_inert_flags() {
         || return 1
 }
 
-# ─── Layer E4c — the demo's legs on the cooperative engine ─────────────
-#
-# The demo's single-session run and its sessions mode stand twice until the legs
-# that run them against a peer give the same verdict with `--coop-engine` as
-# without it (docs/design/tokio-engine-exit.md, T9, demo-legs-coop). This lane
-# builds the demo with `engine-coop`, which keeps the tokio run as the default and
-# adds the flag, and runs every leg whose fn name carries the `coop_engine` token:
-# each spawns its demos with `--coop-engine` through
-# `wz_ap_demo_coop_engine_binary`, which refuses a binary built without the
-# feature by its own banner. Layer E's sweep skips the token. Self-contained
-# wz<->wz, no external runner. The count is the number of such legs; a leg added
-# moves it with the leg.
-layer_e4c_demo_coop_engine() {
-    (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
-    _runci_guarded_test E4c 1 cargo test -p wz-integration-tests --test it \
-        -- --ignored --quiet --test-threads=1 coop_engine \
-        || return 1
-}
-
 # ─── Layer E5 — router data-plane FORWARDING e2e (R311qc) ───────────
 #
 # The data-plane counterpart to Layer E3's accept-and-hold: a `wz-ap-demo
@@ -30016,6 +30064,38 @@ layer_e13_apfull_storage_plane_pico() {
     done
 }
 
+# ─── Layer E13c — the storage plane on the cooperative engine against a real zenoh-pico ───
+#
+# Layer E13's legs 1 to 4 on the storage host of the zenoh API over the cooperative engine
+# (`--coop-engine --storage-host`), the storage manager a plugin of its node. Its own binary,
+# because the AP-full one cannot run it: `preset-ap-full` turns on `wz/api-compat-rust`, which
+# asks the zenoh crate for the tokio engine, and a build with both runs that one and refuses
+# `--coop-engine`. So the demo is built here with `engine-coop` and the filesystem volume legs 2
+# and 3 discriminate on, over the same shared demo path, and each leg asserts that build first.
+# Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
+# collection from its document and refuses the flags by name.
+layer_e13c_storage_plane_coop_pico() {
+    (cd crates && cargo build -p wz-ap-demo \
+        --features engine-coop,storage-backend-filesystem --quiet) || return 1
+    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
+        _pico_cli_unavailable "Layer E13c" || return 1
+        return 0
+    fi
+    # Named `--exact` one per invocation, like E13: a rename or a silently dropped
+    # test then fails the lane instead of shrinking it quietly.
+    for leg in \
+        coop_storage_plane_serves_a_pico_write_to_a_later_pico_read \
+        coop_storage_plane_survives_a_host_restart_on_a_durable_volume \
+        coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
+        coop_storage_del_stops_serving_a_real_pico_get; do
+        wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
+        _runci_guarded_test "E13c storage plane $leg" 1 \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}$leg" || return 1
+    done
+}
+
 # ─── Layer E15 — §5.21 router-connect-reconcile federation to a real zenoh-pico ───
 #
 # The reconcile's SIX existing proofs (wz_router_hat_connect_reconcile.rs) are all
@@ -31510,6 +31590,7 @@ run_layer A5 layer_a5_apfull_membership || overall=1
 run_layer B layer_b_verify_codegen || overall=1
 run_layer B2 layer_b2_regen_diff || overall=1
 run_layer Bc layer_bc_c11_freestanding || overall=1
+run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0mut layer_c0mut_verdict_legs || overall=1
@@ -31650,7 +31731,6 @@ run_layer E2 layer_e2_facade_subset_e2e || overall=1
 run_layer E3 layer_e3_router_multi_peer || overall=1
 run_layer E4 layer_e4_router_reject || overall=1
 run_layer E4i layer_e4i_demo_inert_flags || overall=1
-run_layer E4c layer_e4c_demo_coop_engine || overall=1
 run_layer E5 layer_e5_router_forward || overall=1
 run_layer E5u layer_e5u_router_unixpipe_forward || overall=1
 run_layer E6u layer_e6u_peer_unixpipe_forward || overall=1
@@ -31679,6 +31759,7 @@ run_layer E10 layer_e10_close_frame_on_teardown || overall=1
 run_layer E11 layer_e11_apfull_advanced_pubsub_pico || overall=1
 run_layer E12 layer_e12_apfull_adminspace_pico || overall=1
 run_layer E13 layer_e13_apfull_storage_plane_pico || overall=1
+run_layer E13c layer_e13c_storage_plane_coop_pico || overall=1
 run_layer E14 layer_e14_apfull_dynamic_volume_pico || overall=1
 run_layer E15 layer_e15_apfull_reconcile_federation_pico || overall=1
 run_layer E16 layer_e16_fs_backend_shares_a_directory_with_upstream || overall=1

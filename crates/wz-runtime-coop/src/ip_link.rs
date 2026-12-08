@@ -28,7 +28,8 @@ pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump, WaitOn,
+    CloseTurn, HeldLink, HoldsLink, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
+    WaitOn,
 };
 use crate::stream_link::StreamFlow;
 #[cfg(any(
@@ -547,6 +548,10 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
 
     fn write_owed_now(&self) {
         self.0.write_owed_now();
+    }
+
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        self.0.close_turn(now_us)
     }
 
     fn keeps_input(&self) -> bool {

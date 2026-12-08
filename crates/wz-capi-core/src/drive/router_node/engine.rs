@@ -91,9 +91,9 @@ impl Drop for PeriodicJob {
 /// What a subscription the engine holds is, in the one id space the port gives subscribers and
 /// liveliness subscribers together.
 enum Held {
-    /// A subscriber hosted on the node's data plane, by its id there, with what tells when its
+    /// A subscriber hosted on the node's data plane under its own id, with what tells when its
     /// callback has been let go of.
-    Plain(u64, SinkRelease),
+    Plain(SinkRelease),
     /// A liveliness subscriber of the node's own face, by its id there, with what tells when its
     /// callback has been let go of.
     Liveliness(u64, SinkRelease),
@@ -112,11 +112,11 @@ struct Subscribed {
     loan: Box<wz_capi_port::IdentifiedLoan>,
 }
 
-/// A queryable of the program's: the id the node's data plane holds it under, and the key it was
-/// declared on, which the program is lent back ([`wz_capi_port::SessionApi::declare_entity_on_wire`]). The key is
-/// a buffer of its own, so it stays where it is when the map moves the entry.
+/// A queryable of the program's, which the node's data plane holds under its own id: the key it
+/// was declared on, which the program is lent back
+/// ([`wz_capi_port::SessionApi::declare_entity_on_wire`]). The key is a buffer of its own, so it
+/// stays where it is when the map moves the entry.
 struct Hosted {
-    host: u64,
     key: Box<str>,
     /// See [`Subscribed::loan`].
     loan: Box<wz_capi_port::IdentifiedLoan>,
@@ -127,7 +127,10 @@ struct Hosted {
 pub(super) struct EngineState {
     epoch: Instant,
     /// The entity ids the program's declarations take, from 1: `u32`, upstream's `EntityId`, and
-    /// refused once spent rather than wrapped ([`Self::entity_id`]).
+    /// refused once spent rather than wrapped ([`Self::entity_id`]). The one count of the node's
+    /// entities: the data plane holds what it hosts for the program under the same id, as
+    /// upstream's runtime numbers every entity from one counter
+    /// (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`).
     next_entity_id: AtomicU64,
     /// The ids of what the node holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
@@ -139,13 +142,12 @@ pub(super) struct EngineState {
     /// The node's record of each write filter of the program's ([`FilterRecord`]), which a
     /// publisher or a querier is lent its key from ([`wz_capi_port::SessionApi::declare_write_filter`]).
     filters: Mutex<HashMap<FilterId, FilterRecord>>,
-    /// The program's queryables, each with the id the node's data plane holds it under. That id is
-    /// the data plane's key for its own face's declaration, which no peer reads; the program is
-    /// given an entity id, as every other declaration of its session.
+    /// The program's queryables, by the entity id each was declared under, which the node's data
+    /// plane holds it under too and hands it with each query.
     queryables: Mutex<HashMap<QblId, Hosted>>,
-    /// The program's liveliness tokens, each by the id the node's data plane holds it under, as
-    /// `queryables` names its queryables.
-    tokens: Mutex<HashMap<TokenId, u64>>,
+    /// The program's liveliness tokens, by the entity id each was declared under, which the node's
+    /// data plane holds it under too.
+    tokens: Mutex<std::collections::HashSet<TokenId>>,
     /// The program's periodic jobs, each a thread of its own and the hold it runs the job through,
     /// which a stop waits on ([`wz_session_core::held_tick::HeldTick`]).
     jobs: Mutex<HashMap<u64, (PeriodicJob, Arc<crate::held_job::HeldJob>)>>,
@@ -189,7 +191,7 @@ impl EngineState {
             subscriptions: Mutex::new(HashMap::new()),
             filters: Mutex::new(HashMap::new()),
             queryables: Mutex::new(HashMap::new()),
-            tokens: Mutex::new(HashMap::new()),
+            tokens: Mutex::new(std::collections::HashSet::new()),
             jobs: Mutex::new(HashMap::new()),
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             kept: Arc::new(HeldSlab::new()),
@@ -927,7 +929,7 @@ impl wz_capi_port::SessionApi for RouterState {
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(&id)
                         .is_some_and(|subscribed| match &subscribed.held {
-                            Held::Plain(_, release) => release.keep_until_let_go(held),
+                            Held::Plain(release) => release.keep_until_let_go(held),
                             Held::Liveliness(..) => false,
                         })
                 },
@@ -1067,6 +1069,7 @@ type QueryHandler = Box<
     dyn FnMut(
             &wz_session_core::query_sink::QueryRef<'_>,
             &mut dyn wz_session_core::query_sink::ReplyOut,
+            EntityId,
         ) + Send,
 >;
 
@@ -1079,7 +1082,8 @@ impl RouterState {
     }
 
     /// The handler the forwarder calls for each query of a queryable whose callback is `sink`:
-    /// the query is handed to it with the row of the call, and its replies by that row go into the
+    /// the query is handed to it with the row of the call and the id the forwarder hosts the
+    /// queryable under, the one the program names it by, and its replies by that row go into the
     /// responder the forwarder lends the handler; a keep by it is held in the node's slab, through
     /// the node held weakly, as the node holds the handler.
     fn answering_handler(
@@ -1088,15 +1092,17 @@ impl RouterState {
     ) -> impl FnMut(
         &wz_session_core::query_sink::QueryRef<'_>,
         &mut dyn wz_session_core::query_sink::ReplyOut,
+        EntityId,
     ) + Send
            + 'static {
         let holder = self.node_query_holder();
         let engine = self.answering_id();
         move |query: &wz_session_core::query_sink::QueryRef<'_>,
-              out: &mut dyn wz_session_core::query_sink::ReplyOut| {
+              out: &mut dyn wz_session_core::query_sink::ReplyOut,
+              queryable: EntityId| {
             let keep = |view: &wz_session_core::query_sink::QueryRef<'_>| holder.keep_query(view);
             wz_capi_port::answering::answering(engine, query, out, &keep, |row| {
-                sink.call(query, row);
+                sink.call(query, row, queryable);
             });
         }
     }
@@ -1114,8 +1120,9 @@ impl RouterState {
         let deliveries = self.engine.deliveries;
         Box::new(
             move |query: &wz_session_core::query_sink::QueryRef<'_>,
-                  out: &mut dyn wz_session_core::query_sink::ReplyOut| {
-                deliveries.within(|| handler(query, out));
+                  out: &mut dyn wz_session_core::query_sink::ReplyOut,
+                  queryable: EntityId| {
+                deliveries.within(|| handler(query, out, queryable));
             },
         )
     }
@@ -1253,7 +1260,8 @@ impl RouterState {
         let sink = self.router().subscriber_sink(sink);
         let (sink, release) = Released::new(sink, deliveries);
         // One callback for the node's one data plane, where a registry mints one for each face.
-        let host = self.forwarder.host_subscriber_from(
+        self.forwarder.host_subscriber_from(
+            id,
             keyexpr,
             allowed_origin,
             Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
@@ -1271,7 +1279,7 @@ impl RouterState {
             .insert(
                 id,
                 Subscribed {
-                    held: Held::Plain(host, release),
+                    held: Held::Plain(release),
                     key,
                     loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
@@ -1289,7 +1297,8 @@ impl RouterState {
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
         // The id first, so a session with none left hosts nothing.
         let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        let host = self.forwarder.host_queryable_from(
+        self.forwarder.host_queryable_from(
+            id,
             keyexpr,
             complete,
             allowed_origin,
@@ -1306,7 +1315,6 @@ impl RouterState {
             .insert(
                 id,
                 Hosted {
-                    host,
                     key,
                     loan: Box::new(wz_capi_port::IdentifiedLoan::new(id)),
                 },
@@ -1322,12 +1330,12 @@ impl RouterState {
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
         // The id first, so a session with none left declares nothing.
         let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        let host = self.declare_token(keyexpr);
+        self.declare_token(id, keyexpr);
         self.engine
             .tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id, host);
+            .insert(id);
         Ok(wz_capi_port::Declared {
             id: EntityRow::by_id(id),
             key: wz_capi_port::KeyView::ABSENT,
@@ -1348,8 +1356,8 @@ impl RouterState {
             .remove(&id);
         if let Some(Subscribed { held, key, .. }) = gone {
             let release = match held {
-                Held::Plain(host, release) => {
-                    self.forwarder.unhost_subscriber(host);
+                Held::Plain(release) => {
+                    self.forwarder.unhost_subscriber(id);
                     release
                 }
                 Held::Liveliness(face, release) => {
@@ -1365,20 +1373,22 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(Hosted { host, key, .. }) = hosted {
-            self.forwarder.unhost_queryable(host);
+        if let Some(Hosted { key, .. }) = hosted {
+            self.forwarder.unhost_queryable(id);
             // The key the program was lent goes once the queryable is let go of.
             drop(key);
             return Some(None);
         }
-        let token = self
+        let held = self
             .engine
             .tokens
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        let host = token?;
-        self.undeclare_token(host);
+        if !held {
+            return None;
+        }
+        self.undeclare_token(id);
         Some(None)
     }
 

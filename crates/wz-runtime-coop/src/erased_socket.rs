@@ -746,7 +746,7 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { connected(self.place_mut()) }
     }
 
-    /// End the connection in both directions (`StreamSocket::shutdown`).
+    /// End the stream's sending direction (`StreamSocket::shutdown`).
     pub fn shutdown(&self) {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.shutdown)(self.place()) }

@@ -76,17 +76,33 @@ pub(super) mod answering;
 /// ended once the query was handed to the callback, or dropped unhanded, with no lock held; an
 /// undeclared row is let go of by whoever ends its last call.
 pub(crate) type QueryableRow<Abi> =
-    super::LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable>;
+    super::LatchedRow<<Abi as wz_session_core::callbacks::AbiCallbacks>::Queryable, QueryableShown>;
 
-impl<Q: QueryableCallback> super::LatchedRow<Q> {
-    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, unless
-    /// the queryable was undeclared since the call was begun: the one place a query is handed to a
-    /// queryable's callback.
+/// What a queryable's callback is shown beside each query: the id the session's tables numbered
+/// the queryable by, told to the row before it is written (`RowCallback::numbered`), which the
+/// queryable's replies name. The one id of the entity, as upstream's queryable keeps the one
+/// `runtime.next_id()` it was declared under (`zenoh/src/api/session.rs` @
+/// `let qable_state = Arc::new(QueryableState {`).
+#[derive(Default)]
+pub(crate) struct QueryableShown(wz_session_core::wire_id::EntityId);
+
+impl super::PlainShown for QueryableShown {}
+
+impl super::RowShown for QueryableShown {
+    fn numbered(&mut self, id: wz_session_core::wire_id::EntityId) {
+        self.0 = id;
+    }
+}
+
+impl<Q: QueryableCallback> super::LatchedRow<Q, QueryableShown> {
+    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, and the
+    /// queryable's id, unless the queryable was undeclared since the call was begun: the one place
+    /// a query is handed to a queryable's callback.
     fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
         if self.latch.retired() {
             return;
         }
-        self.sink.ask(query, row);
+        self.sink.ask(query, row, self.shown.0);
     }
 }
 
@@ -96,7 +112,7 @@ impl<Q: QueryableCallback> super::LatchedRow<Q> {
 /// for good.
 #[must_use = "a call is ended, or its row is never let go of"]
 pub(crate) struct QueryableCall<Q> {
-    call: super::RowCall<Q>,
+    call: super::RowCall<Q, QueryableShown>,
 }
 
 // SAFETY: a call reaches its row through a shared borrow alone, and of the row it reads only what
@@ -109,24 +125,24 @@ unsafe impl<Q: QueryableCallback> Send for QueryableCall<Q> {}
 impl<Q: QueryableCallback> QueryableCall<Q> {
     /// A call begun on `row`'s latch, under the session's lock as a query arrives: `None` past the
     /// most calls the latch counts, which hands the row nothing.
-    pub(super) fn begin(row: &super::LatchedRow<Q>) -> Option<Self> {
+    pub(super) fn begin(row: &super::LatchedRow<Q, QueryableShown>) -> Option<Self> {
         RowCallback::begin(row).map(|call| Self { call })
     }
 
     /// The call a pin of the one table of entities began on a queryable's row, as the pin holds
     /// it beside the calls of the other kinds (`ListenerCall::Queries`).
-    pub(super) fn of(call: super::RowCall<Q>) -> Self {
+    pub(super) fn of(call: super::RowCall<Q, QueryableShown>) -> Self {
         Self { call }
     }
 
     /// The call as a pin of the one table of entities holds it, beside the calls of the other
     /// kinds: [`Self::of`] takes it back.
-    pub(super) fn into_row_call(self) -> super::RowCall<Q> {
+    pub(super) fn into_row_call(self) -> super::RowCall<Q, QueryableShown> {
         self.call
     }
 
     /// The row, where it lies.
-    fn row(&self) -> &super::LatchedRow<Q> {
+    fn row(&self) -> &super::LatchedRow<Q, QueryableShown> {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not.
         unsafe { self.call.0.as_ref() }

@@ -1161,12 +1161,81 @@ fn a_probe_reads_the_lane_the_established_queue_took() {
         "no lane is bounded before the transport is established"
     );
     actions.enter_established();
-    let shape = actions.params.tx_queue.shape(
-        actions.negotiated_qos(),
-        actions.negotiated_batch_mtu(),
-        actions.params.effective_batch_size() as usize,
-    );
+    let shape = actions.tx_queue_shape();
     assert_eq!(actions.tx.lane_bytes(priority), shape.lane_bytes(priority));
+}
+
+/// The close of an established link waits for its stack as long as the session's keep-alive
+/// interval, as upstream bounds each batch of its drain by it, and not as long as a blocking put
+/// waits. Turned red by a shape whose close waits anything but the interval
+/// (`SessionLinkActions::tx_queue_shape`).
+#[test]
+fn an_established_links_close_waits_the_keep_alive_interval() {
+    let (actions, _link) = bundle();
+    actions.enter_established();
+    let interval_us = actions.keepalive_interval_ms() * 1_000;
+    assert!(interval_us > 0, "CONTROL: the session keeps its link alive");
+    assert_eq!(actions.tx_queue_shape().pipeline.close_wait_us, interval_us);
+    assert_ne!(
+        interval_us, actions.params.tx_queue.wait_before_close_us,
+        "CONTROL: the two waits differ, so the shape read the interval"
+    );
+}
+
+/// The Close frames `link` was handed.
+#[cfg(feature = "codec-close")]
+fn closes_written(link: &CountingLink) -> usize {
+    link.frames
+        .lock()
+        .expect("no write panicked")
+        .iter()
+        .filter(|frame| {
+            frame
+                .first()
+                .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::T_MID_CLOSE)
+        })
+        .count()
+}
+
+/// A link is told it ends once, and only while it takes sends: the first tell hands it its Close
+/// and closes its send gate, waiting for nothing; a second tell, and the end that drains it after,
+/// hand it no Close again; a link whose gate never opened is told nothing. Turned red by a tell
+/// that hands a Close past a closed gate (`SessionLinkActions::tell_link_end`), which writes the
+/// Close twice on a link the end drains after its drain was begun.
+#[cfg(feature = "codec-close")]
+#[test]
+fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
+    let (actions, link) = bundle();
+    actions.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(
+        closes_written(&link),
+        0,
+        "a link not established is told nothing"
+    );
+    actions.enter_established();
+    actions.tell_link_end(crate::close_reason::CloseReason::Generic);
+    assert_eq!(closes_written(&link), 1, "told once");
+    assert!(
+        !actions.link.tx.transport_available.is_open(),
+        "no data frame opens on a told link"
+    );
+    assert_eq!(
+        link.closed.load(Ordering::SeqCst),
+        0,
+        "a tell waits for nothing"
+    );
+    actions.tell_link_end(crate::close_reason::CloseReason::Generic);
+    actions.end_link(crate::close_reason::CloseReason::Generic);
+    assert_eq!(
+        closes_written(&link),
+        1,
+        "a told link is told nothing again"
+    );
+    assert_eq!(
+        link.closed.load(Ordering::SeqCst),
+        1,
+        "the end drains the link"
+    );
 }
 
 /// A link compresses its batches from its establishment, and only when the session negotiated

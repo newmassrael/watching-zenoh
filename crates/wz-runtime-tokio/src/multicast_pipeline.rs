@@ -1035,11 +1035,15 @@ impl MulticastTxPlane {
         let params = framed.as_ref().unwrap_or(params);
         let (lanes, mut queued) = pipeline_lanes();
         // A multicast group sends the configured batch, so the batch the link
-        // sends and the batch a lane is counted in are the same number.
+        // sends and the batch a lane is counted in are the same number. A group
+        // bounds a batch's send by its join interval, as upstream's does
+        // (`io/zenoh-transport/src/multicast/link.rs` @
+        // `tokio::time::timeout(config.join_interval, link.send_batch(&mut b))`).
         lanes.reshape(params.tx_queue.shape(
             params.is_qos,
             usize::from(params.batch_size),
             usize::from(params.batch_size),
+            params.join_interval_ms.saturating_mul(1_000),
         ));
         let sender = match driver.datagram_sender() {
             Ok(sender) => Some(sender),
@@ -1208,6 +1212,7 @@ impl MulticastTxTap {
             params.is_qos,
             usize::from(params.batch_size),
             usize::from(params.batch_size),
+            params.join_interval_ms.saturating_mul(1_000),
         ));
         let link = Arc::new(Link::over(
             lanes,
@@ -1830,6 +1835,7 @@ mod tests {
             group.is_qos,
             usize::from(group.batch_size),
             usize::from(group.batch_size),
+            group.join_interval_ms.saturating_mul(1_000),
         ));
         producer.attach(Arc::new(Link::over(
             lanes,

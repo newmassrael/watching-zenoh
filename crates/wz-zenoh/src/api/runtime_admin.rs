@@ -247,6 +247,11 @@ fn write_storage_intent(
         "plugins/{}",
         wz_storage::storage_plugin_config::STORAGE_MANAGER_PLUGIN
     );
+    // Where the node places a storage the intent adds without a volume.
+    #[cfg(feature = "storage-placement")]
+    let unnamed = session.unnamed_storage_volume();
+    #[cfg(not(feature = "storage-placement"))]
+    let unnamed = wz_admin::adminspace::UnnamedStorageVolume::Memory;
     let written = {
         let mut held = config.lock();
         let current = match held.get_json(&key) {
@@ -257,7 +262,7 @@ fn write_storage_intent(
         current
             .and_then(|current| {
                 intent
-                    .storage_manager_document(current)
+                    .storage_manager_document(current, &unnamed)
                     .expect("a storage intent leaves a document or a refusal")
                     .map_err(|refusal| refusal.to_string())
             })
@@ -362,17 +367,24 @@ fn host_admin_space(session: &WeakSession, whatami: WhatAmI) {
                 wz_runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
             );
         }
-        if !is_router {
-            return;
-        }
-        if let Some(node) = views.node() {
-            let successors = node.routers.route_successors_hex();
+        // A router's node and a peer's hold router tables, and answer their planes; only a
+        // router's hats hold successor routes (`zenoh/src/net/runtime/adminspace.rs` @
+        // `fn route_successor(prefix: &keyexpr, context: &AdminContext, query: Query) {`). A
+        // denial is the root's to report: the same permission refuses both.
+        if let Some(node) = views.node().filter(|_| whatami != "client") {
+            let successors = if is_router {
+                node.routers.route_successors_hex()
+            } else {
+                Vec::new()
+            };
+            let limits = node.limits.planes();
             let routes = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami,
                 // The regions' graphs are the `linkstate` queryable's, by region.
                 linkstate: &[],
                 successors: &successors,
+                limits: &limits,
                 read,
             };
             let _ = answer_router_admin_query(view, out, &routes);

@@ -23,5 +23,12 @@ pub use engine_face::TokioFace;
 pub use forwarder::RouterDeclarations;
 #[cfg(feature = "adminspace-core")]
 pub use forwarder::RouterSessions;
+#[cfg(feature = "adminspace-router-linkstate")]
+pub use forwarder::RouterTableLimits;
 pub use forwarder::{HeldQuery, RouterBuild, RouterForwarder, TokioRouter, WeakRouterForwarder};
 pub use router_engine::router_clock;
+/// The ids a host of the router numbers what it hosts on it by: the router holds each entity under
+/// the id its host gives and numbers none itself, as upstream's routing core takes the id its
+/// runtime numbered (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`).
+pub use wz_session_core::entity_ids::NodeIds;
+pub use wz_session_core::wire_id::EntityId;

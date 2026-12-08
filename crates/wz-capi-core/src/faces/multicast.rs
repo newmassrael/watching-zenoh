@@ -375,7 +375,7 @@ fn answer_on(
     let queryable = match session.declare_queryable(
         entry.keyexpr.clone(),
         queryable_options(entry.complete, entry.allowed_origin),
-        (entry.sink)(&TokioQueryHolder::Group(session.clone())),
+        (entry.sink)(&TokioQueryHolder::Group(session.clone()), entry.id),
     ) {
         Ok(queryable) => queryable,
         Err(refusal) => {

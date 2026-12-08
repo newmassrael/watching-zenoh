@@ -104,6 +104,16 @@ reason = "it compiles with the Arm GNU Toolchain release SCE pins and runs vecto
 decl = ["sources/*/*.scxml", "deploy/codec_node.yaml", "deploy/c11/*.tsv"]
 
 [[lane]]
+id = "FM"
+fn = "layer_fm_formal_models"
+class = "E"
+tier = "postsubmit"
+cadence = "nightly"
+reason = "its hosted job (formal-models) builds the pinned sce-codegen and installs the TLA+ tools its judge runs, which the key does not hold"
+# The judge reads the manifests and every module and configuration beside them.
+decl = ["docs/formal/**"]
+
+[[lane]]
 id = "C0"
 fn = "layer_c0_test_discipline"
 class = "E"
@@ -1200,14 +1210,6 @@ cadence = "nightly"
 reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
 
 [[lane]]
-id = "E4c"
-fn = "layer_e4c_demo_coop_engine"
-class = "E"
-tier = "postsubmit"
-cadence = "nightly"
-reason = "its hosted job (e2e-demo) provisions what it runs against on the machine, which the key does not hold"
-
-[[lane]]
 id = "E5"
 fn = "layer_e5_router_forward"
 class = "E"
@@ -1426,6 +1428,18 @@ id = "E13"
 fn = "layer_e13_apfull_storage_plane_pico"
 class = "E"
 tier = "presubmit"
+cadence = "nightly"
+reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
+
+# E13's legs on the storage host of the cooperative engine, on a demo of its own
+# (`--features engine-coop,storage-backend-filesystem`): the
+# AP-full one turns on `wz/api-compat-rust`, which runs the zenoh crate on the tokio
+# engine, so its `--coop-engine` is refused. Postsubmit until a run of it is measured.
+[[lane]]
+id = "E13c"
+fn = "layer_e13c_storage_plane_coop_pico"
+class = "E"
+tier = "postsubmit"
 cadence = "nightly"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
 

@@ -313,6 +313,35 @@ impl PluginsStatus {
     }
 }
 
+/// Where the storage a node hosts is placed when its add named no volume (wz's
+/// `storage-placement` door), which every session of the node shares.
+#[cfg(feature = "storage-placement")]
+pub use wz_admin::adminspace::UnnamedStorageVolume;
+
+/// The node's placement of a storage added without a volume, shared by its sessions as the
+/// started plugins are.
+#[cfg(feature = "storage-placement")]
+#[derive(Clone, Default)]
+pub(crate) struct UnnamedStorages(Arc<Mutex<UnnamedStorageVolume>>);
+
+#[cfg(feature = "storage-placement")]
+impl UnnamedStorages {
+    pub(crate) fn set(&self, placement: UnnamedStorageVolume) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = placement;
+    }
+
+    #[cfg(wz_engine)]
+    pub(crate) fn get(&self) -> UnnamedStorageVolume {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 impl Started {
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Shared>> {
         self.0
@@ -605,19 +634,21 @@ mod tests {
         let declared = serde_json::json!({
             "storages": { "s1": { "key_expr": "demo/**", "volume": "memory" } }
         });
-        let asked = asked.lock().unwrap();
-        assert_eq!(
-            asked[0],
-            (String::new(), serde_json::json!({}), declared.clone())
-        );
-        assert_eq!(
-            asked[1],
-            (
-                String::new(),
-                declared,
-                serde_json::json!({ "storages": {} })
-            )
-        );
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(
+                asked[0],
+                (String::new(), serde_json::json!({}), declared.clone())
+            );
+            assert_eq!(
+                asked[1],
+                (
+                    String::new(),
+                    declared,
+                    serde_json::json!({ "storages": {} })
+                )
+            );
+        }
         assert_eq!(
             session
                 .config()
@@ -625,7 +656,56 @@ mod tests {
                 .expect("the document is held"),
             r#"{"storages":{}}"#
         );
-        drop(asked);
+        session.close().await.expect("closes");
+    }
+
+    /// A storage intent that names no volume is written where the node places such storages: on
+    /// its filesystem volume, in the directory of the storage's name in upstream's object form,
+    /// and a name that cannot be a directory writes nothing. Turned red by an admin space that
+    /// does not read the node's placement (`Session::place_unnamed_storages`).
+    #[cfg(all(feature = "storage-placement", wz_engine))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_storage_intent_naming_no_volume_is_written_where_the_node_places_it() {
+        use std::time::{Duration, Instant};
+
+        use zenoh_core::Wait;
+
+        use super::UnnamedStorageVolume;
+
+        let config = crate::config::Config::from_json5(
+            r#"{ mode: "peer",
+                 scouting: { multicast: { enabled: false } },
+                 adminspace: { enabled: true, permissions: { read: true, write: true } } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let session = crate::open(config).await.expect("opens");
+        session.place_unnamed_storages(UnnamedStorageVolume::Filesystem("fs".to_owned()));
+        let zid = session.zid();
+        let act = |payload: &str| {
+            session
+                .put(
+                    format!("@/{zid}/peer/config/storage-add"),
+                    payload.to_owned(),
+                )
+                .wait()
+                .expect("puts");
+        };
+        let document = || session.config().get("plugins/storage_manager").ok();
+
+        act("a/b:refused/**");
+        act("s1:demo/**");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while document().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let written: serde_json::Value =
+            serde_json::from_str(&document().expect("the document is held")).expect("JSON");
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "storages": { "s1": { "key_expr": "demo/**", "volume": { "id": "fs", "dir": "s1" } } }
+            })
+        );
         session.close().await.expect("closes");
     }
 

@@ -257,12 +257,13 @@ impl LocalFace {
 /// What the router hosts an entity of the session as, by the id it hosts it under.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hosted {
-    Subscriber(u64),
+    Subscriber(EntityId),
     #[cfg(feature = "queryable")]
-    Queryable(u64),
-    /// A token of the session, by the id the router holds it under.
+    Queryable(EntityId),
+    /// A token of the session, by the entity id it was declared under, which the router holds it
+    /// under too.
     #[cfg(feature = "liveliness")]
-    Token(u64),
+    Token(EntityId),
     /// A liveliness subscriber of the session, by the interest it asked the router under.
     #[cfg(feature = "liveliness")]
     Liveliness(u64),
@@ -1195,7 +1196,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the router host each subscriber the session holds as the router is made
     /// (`Self::host_in_router`): read under one hold of the session's lock, hosted after it.
     fn host_session_entities(&self) {
-        let rows: Vec<(DeclaredRow, String, Locality, HostAs)> = match self.live() {
+        let rows: Vec<(DeclaredRow, EntityId, String, Locality, HostAs)> = match self.live() {
             Some(held) => tables(&held.0.session.app)
                 .entity_rows()
                 .filter_map(|(handle, row)| {
@@ -1247,18 +1248,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         HostAs::Token | HostAs::Liveliness { .. } => Locality::Any,
                         _ => row.origin(),
                     };
-                    Some((declared, row.key().as_str().to_owned(), origin, kind))
+                    Some((
+                        declared,
+                        row.id(),
+                        row.key().as_str().to_owned(),
+                        origin,
+                        kind,
+                    ))
                 })
                 .collect(),
             None => return,
         };
-        for (row, keyexpr, origin, kind) in rows {
-            self.host_in_router(row, &keyexpr, origin, kind);
+        for (row, id, keyexpr, origin, kind) in rows {
+            self.host_in_router(row, id, &keyexpr, origin, kind);
         }
     }
 
-    /// Have the router host the session's subscriber `row` on `keyexpr`, which takes what
-    /// `origin` admits: one subscriber of the router's local face for each of the session's that
+    /// Have the router host the session's subscriber `row`, declared under `id`, on `keyexpr`,
+    /// which takes what `origin` admits: under the same id, as upstream's router holds a session's
+    /// declaration under the id its runtime numbered it by
+    /// (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`). One subscriber of
+    /// the router's local face for each of the session's that
     /// hears other nodes, taking what the faces send alone, as the session's own put reaches its
     /// subscribers without the router. What the router hands it is kept, and the session's reader
     /// woken to hand it out (`Self::hand_routed`). Nothing while no router is made, for a
@@ -1266,6 +1276,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn host_in_router(
         &self,
         row: DeclaredRow,
+        id: EntityId,
         keyexpr: &str,
         origin: Locality,
         kind: HostAs,
@@ -1289,42 +1300,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     local.owed().push_back((row, Sample::from_record(sample)));
                     owed.rouse();
                 });
-                Hosted::Subscriber(role.router.host_subscriber_from(
-                    keyexpr,
-                    Locality::Remote,
-                    handler,
-                ))
+                role.router
+                    .host_subscriber_from(id, keyexpr, Locality::Remote, handler);
+                Hosted::Subscriber(id)
             }
             #[cfg(feature = "queryable")]
             HostAs::Queryable { complete } => {
                 // Weak: the router keeps the handler, which would otherwise keep the router.
                 let router = Arc::downgrade(&role.router);
-                let handler = Box::new(move |query: &QueryRef<'_>, _: &mut dyn ReplyOut| {
-                    let Some(held) = router
-                        .upgrade()
-                        .and_then(|router| router.hold_current_query())
-                    else {
-                        return;
-                    };
-                    let rid = local.next_rid.fetch_add(1, Ordering::Relaxed);
-                    let reply: RoutedReply =
-                        Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
-                            held.reply(answer);
-                        });
-                    local
-                        .queries()
-                        .push_back(RoutedQuery::of(row, rid, query, reply));
-                    owed.rouse();
-                });
-                Hosted::Queryable(role.router.host_queryable_from(
-                    keyexpr,
-                    complete,
-                    Locality::Remote,
-                    handler,
-                ))
+                let handler = Box::new(
+                    move |query: &QueryRef<'_>, _: &mut dyn ReplyOut, _: EntityId| {
+                        let Some(held) = router
+                            .upgrade()
+                            .and_then(|router| router.hold_current_query())
+                        else {
+                            return;
+                        };
+                        let rid = local.next_rid.fetch_add(1, Ordering::Relaxed);
+                        let reply: RoutedReply =
+                            Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
+                                held.reply(answer);
+                            });
+                        local
+                            .queries()
+                            .push_back(RoutedQuery::of(row, rid, query, reply));
+                        owed.rouse();
+                    },
+                );
+                role.router
+                    .host_queryable_from(id, keyexpr, complete, Locality::Remote, handler);
+                Hosted::Queryable(id)
             }
             #[cfg(feature = "liveliness")]
-            HostAs::Token => Hosted::Token(role.router.host_token(keyexpr)),
+            HostAs::Token => {
+                role.router.host_token(id, keyexpr);
+                Hosted::Token(id)
+            }
             // Counted before the router is asked, so no answer finds the subscriber missing. The
             // router is asked for the tokens alive now whatever `history` says, so the subscriber
             // knows which keys were alive when it asked: a token declared on one of them later is

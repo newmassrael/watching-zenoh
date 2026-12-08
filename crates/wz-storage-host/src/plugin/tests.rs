@@ -198,6 +198,55 @@ fn a_storage_intent_a_peer_writes_is_hosted_and_answers_it() {
     assert_eq!(stored(&node, "demo/**"), Vec::new());
 }
 
+/// A storage a peer adds without naming a volume is placed where the node places such storages:
+/// on its filesystem volume, in the directory of the storage's name, recorded in the document in
+/// upstream's form, and what is put under its key is answered from there. Turned red by a write
+/// of the intent that does not read the node's placement, or a placement without `dir`.
+#[cfg(all(feature = "storage-placement", feature = "storage-backend-filesystem"))]
+#[test]
+fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() {
+    use zenoh::internal::plugins::UnnamedStorageVolume;
+
+    let root = tempfile::tempdir().expect("a directory");
+    let root_text = serde_json::to_string(&root.path().to_string_lossy()).expect("a path as JSON");
+    let port = free_port();
+    let node = admin_peer(port, None);
+    let failed = StorageManagerPlugin::start(&node, HostedStorageManager::new, |volume| {
+        crate::volumes::volume_build::build_declared_volume(volume).map_err(|e| e.to_string())
+    })
+    .expect("the manager starts");
+    assert_eq!(failed, Vec::new());
+    node.config()
+        .insert_json5(
+            "plugins/storage_manager/volumes/fs",
+            &format!("{{ root: {root_text} }}"),
+        )
+        .expect("the manager hosts the filesystem volume");
+    node.place_unnamed_storages(UnnamedStorageVolume::Filesystem("fs".to_owned()));
+    let peer = dialler(port);
+
+    // The first writes may go before the peers have met.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while member(&node, "storages/s1").is_none() {
+        assert!(Instant::now() < deadline, "storage-add was never applied");
+        peer.put(
+            format!("@/{}/peer/config/storage-add", node.zid()),
+            "s1:demo/**",
+        )
+        .wait()
+        .expect("puts");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        member(&node, "storages/s1"),
+        Some(serde_json::json!({ "key_expr": "demo/**", "volume": { "id": "fs", "dir": "s1" } }))
+    );
+    peer.put("demo/a", "one").wait().expect("puts");
+    let got = answers_once(&peer, "demo/**", |got| !got.is_empty());
+    assert_eq!(got[0].payload, b"one");
+    assert!(root.path().join("s1").is_dir(), "the storage's directory");
+}
+
 /// A stopped manager has let go of its storages when the stop returns. Turned red by a stop that
 /// leaves the manager's thread, and its storages, running.
 #[test]

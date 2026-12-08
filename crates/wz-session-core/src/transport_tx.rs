@@ -4366,6 +4366,60 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
+    /// How many fragments left of the chain a conduit's place keeps for `sender`
+    /// (`SendPlace::kept_chain_sent`), the most of any conduit's, `None` where none keeps one. A
+    /// conduit another holds now answers for no chain, as for [`Self::keeps_chain_for`].
+    #[cfg(all(
+        feature = "alloc",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
+        ))]
+        {
+            self.conduits
+                .iter()
+                .filter_map(|conduit| {
+                    R::try_with_own_lock(conduit, |batch| batch.place.kept_chain_sent(sender))
+                        .flatten()
+                })
+                .max()
+        }
+        #[cfg(not(all(
+            feature = "transport-fragmentation",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
+        )))]
+        {
+            let _ = sender;
+            None
+        }
+    }
+
     /// Run `f` on the conduit `priority` rides, under its lock, waiting for a holder: one of the
     /// two takes of a conduit, so whatever a conduit's lock becomes (a lock, or the send place of
     /// the face that holds the session, `docs/design/u1-one-session-core.md` TL4) is chosen here

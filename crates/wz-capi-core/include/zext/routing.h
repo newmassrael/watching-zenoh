@@ -305,6 +305,7 @@ typedef struct zext_subscriber_options_t {
   zext_link_set_t links;
 } zext_subscriber_options_t;
 
+/* A queryable's: the set of links it is declared on. */
 typedef struct zext_queryable_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -313,6 +314,7 @@ typedef struct zext_queryable_options_t {
   zext_link_set_t links;
 } zext_queryable_options_t;
 
+/* A querier's: the set of links its gets are asked on. */
 typedef struct zext_querier_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -321,6 +323,7 @@ typedef struct zext_querier_options_t {
   zext_link_set_t links;
 } zext_querier_options_t;
 
+/* A liveliness token's: the set of links it is declared on. */
 typedef struct zext_liveliness_token_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -329,6 +332,7 @@ typedef struct zext_liveliness_token_options_t {
   zext_link_set_t links;
 } zext_liveliness_token_options_t;
 
+/* A liveliness subscriber's: the set of links it is declared on. */
 typedef struct zext_liveliness_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -451,6 +455,7 @@ typedef struct zext_key_set_entity_t {
   uint16_t key;     /* the key's place in the sorted key table */
 } zext_key_set_entity_t;
 
+/* The closed key set, as stated above, handed to zext_config_set_key_set. */
 typedef struct zext_key_set_t {
   size_t struct_size;
   const char *text;

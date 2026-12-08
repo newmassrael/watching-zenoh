@@ -220,6 +220,15 @@ impl Conn {
         }
     }
 
+    /// Finish every stream this end writes, the bidirectional one and one per priority: what it
+    /// holds is sent, then the stream's end, and nothing more is taken on it. A stream finished or
+    /// reset already is passed over.
+    fn finish_sending(&mut self) {
+        for stream in self.bi.into_iter().chain(self.uni.iter().copied()) {
+            let _ = self.conn.send_stream(stream).finish();
+        }
+    }
+
     /// The streams the peer opened since the last look.
     fn accept_streams(&mut self) {
         if self.bi.is_none() {
@@ -895,14 +904,15 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         }
     }
 
-    // As upstream closes a link's connection (`io/zenoh-link-commons/src/quic/unicast.rs` @
-    // `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`).
+    // The sending half alone, as the stream socket's end is: each of this end's streams is
+    // finished, so the peer reads every byte written on it and then the stream's end, and the
+    // connection is closed when it is let go of (its drop). Upstream closes the connection at once
+    // (`io/zenoh-link-commons/src/quic/unicast.rs` @
+    // `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`), which drops what the peer has not
+    // acknowledged; docs/upstream-parity.md section 7 holds the difference. A connection of
+    // datagrams alone has no stream to finish, and ends at its drop.
     fn shutdown(&self) {
-        let now = Instant::now();
-        self.with(|conn| {
-            conn.conn
-                .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]))
-        });
+        self.with(Conn::finish_sending);
     }
 }
 

@@ -14198,6 +14198,105 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4979": {
+      "decision_summary": "The pico C library's package ships its manual as one HTML file that\nopens with no network: guide pages, a reference built from the header\ncomments and the capability and revision pages built from the ABI\nregister, in English with a Korean switch. Every public declaration of\nthe headers carries a comment, and the check refuses an undocumented\nname, a name no header or example declares and a broken link, so the\nmanual moves with the interface. A Korean hand page names the hash of\nits English source; a missing or stale reference translation shows the\nEnglish with a waiting mark. The register gains an appended correction\nrow, so the summaries of revisions 2, 16, 30 and 34 lose the core's name\nwithout a filed revision changing, and its check refuses a core name in\na shipped family's summary by the package's own judge. Decided by the\ncoordinator under owner delegation 2026-12-05; pre-push is unchanged.",
+      "changes_bullets": [
+        "crates/wz-capi-core/include: a comment on every public declaration.",
+        "abi_register.py: appended correction rows; check 8 refuses core names.",
+        "docs/abi/pending: corrections of revisions 2, 16, 30 and 34.",
+        "capi_manual.py: the manual from its pages, headers and register.",
+        "package/manual: 12 English and 12 Korean pages, theme and script.",
+        "pico_windows_package.py: manual.html in each package, in its names.",
+        "package/README.md: points to manual.html, keeps arm and licence text.",
+        "wz-capi-pico result.rs: the manual's result codes are all defined.",
+        "run-ci.sh Layer C0: capi_manual --selftest and --check."
+      ],
+      "verification_bullets": [
+        "capi_manual --selftest 57/57; --check: 34 pages, 1400 names.",
+        "abi_register --selftest 161/161; --check PASS capi-pico rev 37.",
+        "pico_windows_package --selftest OK; --check OK, staged 4 ways.",
+        "wz-capi-pico the_codes_the_documentation_names_are_defined: ran=1 ok.",
+        "clippy -p wz-capi-pico --all-targets -D warnings: rc 0.",
+        "--build of both arms: rc 0, 2.5 MB each; read in headless chrome.",
+        "--check-translations: rc 1, 655 findings, all ko/reference.",
+        "the 12 Korean hand pages judged current.",
+        "merged onto 663de46851: capi_manual, abi_register, package --check pass."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Korean translations of the reference pages are a lane of their own.",
+        "The four correction rows abi-file files here are read by its next check."
+      ]
+    },
+    "Round 4980": {
+      "decision_summary": "wz's API promise past the zenoh-pico preset is written as WzApiService\nand WzApi, and a run of wz's C library is read against it by\napi_trace_check.py, its TLA+ tools taken from formal_tools.py. Layer FM\njudges every manifest of docs/formal with the judge of the SCE revision\nwz pins, sce-codegen formal models, and wz's own runner of TLC goes.\nEvery check a model makes has a run that fails it: a part taken out, or\na mutant put in place of one step by the configuration. Where a check\nis kept twice, its run takes out both layers and says why. A promise\nTLC finds kept without a part is declared kept, with why. The two\nrefinements between promises stay declared as SCE accepted them (its\nADR 0211, D14), refused until the pin moves. Decided by the coordinator\nunder owner delegation 2026-12-05; pre-push is unchanged.",
+      "changes_bullets": [
+        "WzApiService.tla and WzApi.tla: wz's promise past the pico preset.",
+        "api_trace_check.py: reads a trace of the C library against WzApi.",
+        "formal_tools.py: finds the TLA+ tools the judge pins, for the traces.",
+        "run-ci.sh Layer FM: the pinned judge on every manifest, sharded.",
+        "nightly.yml formal-models: builds the pinned judge and its tools.",
+        "formal_models_gate.py: removed; the judge is SCE's alone.",
+        "app-transport: mutants break TypeOK, TypeEC and CloseOnce by config.",
+        "WzApi: mutants break RefinesPico, RefinesData and RefinesLife.",
+        "models.json: the judge's state counts of eleven holding runs.",
+        "models.json: promises TLC finds kept without a part declared kept."
+      ],
+      "verification_bullets": [
+        "Local TLC, two workers: every new run breaks as declared, exit 12/13.",
+        "CloseOnce and NothingAfterGone hold with one layer out, exit 0.",
+        "Judge on app-transport at 4e3215f789: every model is as declared.",
+        "Judge on models.json: every run as declared but the two refinements.",
+        "api_trace_check --selftest: 23 of 23 traces, also under python3 -I.",
+        "Static gates: all pass but tokio_exit_ratchet, which lacks kconfiglib.",
+        "merge_keeps_parents_gate --range origin/main..HEAD: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"
+      ],
+      "carry_forward_bullets": [
+        "conn-events is not judged yet: its run was killed for memory on pc5.",
+        "transport/ fails the judge until its modules are made at the pin.",
+        "D4 decides whether DeclarationReplicaService should state the order.",
+        "The two refinement refusals go when the pin moves past ADR 0211 D14."
+      ]
+    },
+    "Round 4981": {
+      "decision_summary": "The three release-blocking C library shipping debts are paid.\nA pinning repository builds the library from wz definitions by path.\nThe Windows package takes the library and header names as inputs.\nNo shipped DLL, import library or header holds a build path.\nEach paid condition was read on hosted runs, not on a local build.\nNo selftest or hosted run yet judges a renamed package by size.\nThe remainder is filed as debt-capi-named-package-size-ceiling-unjudged.",
+      "changes_bullets": [
+        "docs/design/capi-library-shipping.md states the design is built.",
+        "Its section 6 step 6 names the runs and jobs of each paid condition.",
+        "Store: debt-capi-library-build-not-reusable-by-pinning-repo is PAID.",
+        "Store: debt-capi-package-library-name-fixed is PAID.",
+        "Store: debt-capi-shipped-library-carries-source-paths is PAID.",
+        "Store: debt-capi-named-package-size-ceiling-unjudged is filed OPEN."
+      ],
+      "verification_bullets": [
+        "Nightly 47775651872 C1pl job 146482178273 read PASS for both pins.",
+        "Platform 47994178989 pinned-library job 147233381297 read success.",
+        "That job read imports, exports, names, layouts and examples PASS.",
+        "Platform 47994178989 x64 single job 147233381186 step 4 read success.",
+        "Its five shipped-names lines read PASS for bin, lib and include.",
+        "Platform 47740171324 x64 and x86 single read the same five PASS.",
+        "Static gates on the tip: 15 of 16 exit 0.",
+        "tokio_exit_ratchet could not resolve profiles without kconfiglib.",
+        "validate-workspace before the store change: T1 orphans 14, new +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"
+      ],
+      "carry_forward_bullets": [
+        "Grade the pinned-library package by --size-plan and --size-judge.",
+        "Add a selftest case that reads a renamed package through --size-plan.",
+        "The release DLL ceiling of run 47994178989 is red in steps 9 and 10.",
+        "That red belongs to the size lane and debt-pico-host-size-ceiling."
+      ]
     }
   },
   "inventory_entries": {
@@ -14567,14 +14666,19 @@
       "reason": "OPEN: z_undeclare_keyexpr answers Z_OK where upstream refuses. Upstream: undeclaring a key that holds no declaration is an error (`zenoh/src/api/key_expr.rs` @ `make sure you use the result of`), and so is a key another session declared (`zenoh/src/api/key_expr.rs` @ `as it was declared by another Session`). zenoh-c 1.10.2's z_undeclare_keyexpr answers Z_EINVAL for a gravestone and Z_EGENERIC for either error. wz: `crates/wz-capi-c/src/keyexpr.rs` @ `pub unsafe extern \"C\" fn z_undeclare_keyexpr(` answers Z_OK for a gravestone and for an undeclared key on both engines. The tokio engine also does not check which session made the declaration and retracts its id on the session it is handed; the cooperative engine answers Z_EGENERIC there. Closes when both engines answer Z_EINVAL for a gravestone, Z_EGENERIC for an undeclared key and for another session's key, and a test on each engine reads the three codes."
     },
     "debt-capi-library-build-not-reusable-by-pinning-repo": {
+      "status": "deprecated",
+      "source": "open-debt register",
+      "reason": "PAID 2026-12-08 (read on hosted runs at main e9e0533bc8 and 88c2ab6ef5): a repository that pins wz builds wz's pico C library under its own name from wz's definitions, named by path or called, never copied: the capi-nostd profile and flags (crates/.cargo/capi-nostd.toml), the ship rule's remap configuration, wz_cdylib_build::emit_pico_library as its build.rs, a root of three items over c_library_runtime!, and the cargo command scripts/lib/capi_library_build.py prints from the presets (docs/design/capi-library-shipping.md section 5). Proof: the fixture examples/pinned-library, Layer C1pl green on nightly run 47775651872 (e9e0533bc8, job 146482178273), libpinned_pico.so against libwz_capi_pico.so PASS (same exports, imports and needed libraries, texts equal up to the names) from a path pin and from a git source; its Windows package green on Platform run 47994178989 (88c2ab6ef5, job 147233381297). Outside the paid condition: a git dependency on a published wz commit fetches every submodule, SCE's own included (section 5.6)."
+    },
+    "debt-capi-named-package-size-ceiling-unjudged": {
       "status": "active",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): a product repository that pins wz and builds its own thin cdylib over wz-capi-pico (to give the library its own file name) cannot reuse what builds the shipped C library: the capi-nostd profile is defined in the wz workspace root (a dependency workspace profile does not apply), the linker and flag tables are in crates/.cargo/capi-nostd.toml, the system import libraries are written by crates/wz-capi-pico-lib/build.rs through wz-cdylib-build, the link scripts are named by a path relative to that crate, and the preset build inputs (features, WZ_LIMIT_*, WZ_POLICY_*) come from scripts/lib/wz_config.py. Copying them makes a second definition that drifts. Paid when a pinning repository builds a byte-equivalent library (same exports, imports and size check) from documented, reusable entry points (a profile and config it includes, a build helper its build.rs calls, a command that prints the resolved build), proved by a test repository or fixture that pins wz."
+      "reason": "OPEN, RELEASE-BLOCKING (2026-12-08, the part of debt-capi-package-library-name-fixed's paid condition, owner 2026-12-01, that no run has shown): the size ceiling of a Windows package is read by scripts/lib/pico_windows_package.py --size-plan and --size-judge, which take the library from the manifest (read_package, manifest_libraries), but no selftest case reads a package of a non-default library name through them and no hosted run grades one: package-windows-pinned-library builds and tests the package of pinned_pico and runs no size step. Paid when the selftest reads a package of another name through --size-plan, and a hosted run grades the pinned-library package's release DLL by the same step and ceiling row as wz's own (deploy/pico_host_ceiling.json). The grade itself follows debt-pico-host-size-ceiling, whose release row reads red on Platform run 47994178989."
     },
     "debt-capi-package-library-name-fixed": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the Windows package (scripts/lib/pico_windows_package.py) names the library wz_capi_pico in 15 places, and the package carries the header wz_capi_pico.h and a README in wz terms, so a product cannot ship the same checked package under its own library and header names. Renaming the built file afterwards is not a fix: the import library records the DLL name the loader looks for. Paid when the package build and its checks (imports, exports, layout, size ceilings, examples) take the library name and the header set as inputs, a non-default name builds and passes them, and the default stays wz_capi_pico."
+      "reason": "PAID 2026-12-08 (read on hosted runs): pico_windows_package.py takes --library, --crate, --manifest-path, --ext-header, --ext-library and the licence as inputs; the DLL, import library, symbols, package name, README, examples and manifest follow them, every reader takes the names from the manifest, and the default stays wz_capi_pico (docs/design/capi-library-shipping.md section 4). Proof: package-windows-pinned-library (library pinned_pico, built from the fixture's crate) green on Platform runs 47725216179, 47735287512, 47740171324 and 47994178989 (88c2ab6ef5, job 147233381297): manifest, imports and exports, the DLL name both import libraries record, layout pins, every example, the no-heap ratchet and the shipped-names check, each under the fixture's names. Outside the paid condition, filed as debt-capi-named-package-size-ceiling-unjudged: no selftest case or hosted run reads a package of another name through --size-plan and --size-judge."
     },
     "debt-capi-pico-liveliness-token-clone-missing": {
       "status": "deprecated",
@@ -14592,9 +14696,9 @@
       "reason": "OPEN: a publisher declared over a declared key takes no hold of that declaration. Upstream: a publisher keeps its key (`zenoh/src/api/publisher.rs` @ `pub(crate) key_expr: KeyExpr<'static>,`), so its clone of the declaration keeps the declaration while the publisher lives (`zenoh/src/api/key_expr.rs` @ `Arc::get_mut(&mut d).map(|d| d.undeclare()).unwrap_or(Ok(()))`). wz: the publisher copies only the id of a declared key (`crates/wz-capi-c/src/publisher.rs` @ `let declared = unsafe { crate::keyexpr::keyexpr_mapping(key_expr) };`) and takes its own hold only for an undeclared key (`crates/wz-capi-c/src/publisher.rs` @ `engine.acquire_keyexpr(&keyexpr).ok()`). After the program undeclares the key, the publisher keeps sending by an id its peers were told to retract. Closes when a publisher over a declared key shares that declaration and gives it back when it drops, and a test shows that a publisher outliving its key's undeclaration is still delivered by its peers."
     },
     "debt-capi-shipped-library-carries-source-paths": {
-      "status": "active",
+      "status": "deprecated",
       "source": "open-debt register",
-      "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): nothing keeps source paths and internal crate names out of a shipped library: no --remap-path-prefix is configured for the C library builds and no package check scans the shipped files for them, while panic locations and similar strings embed source file paths (crates/wz-*/src/...) and, in a pinned build, the cargo git checkout path. Whether the current release DLL carries such strings is not measured. Paid when the library build maps every source prefix (in tree and under a cargo git checkout of a pinned wz) to a neutral one from a list wz generates, the package check fails on any source path or configured internal name in the DLL, import library and headers, and the release DLL is shown to pass it."
+      "reason": "PAID 2026-12-08 (read on hosted runs): every build of a shipped C library takes the ship rule's remap (build_normalization.ship_remap: each source file of the graph to a neutral name, broad prefixes to role tokens, in tree and under a cargo git checkout), the PDBs and Linux debug files leave the package, and shipped_names.py refuses a build path or an internal name in each DLL, import library and header (docs/design/capi-library-shipping.md section 3). Proof: release/bin, release/lib, debug/bin, debug/lib and include each hold no path of a build and no internal name, PASS on Platform run 47740171324 (bcdccde0ca, x64 job 146418678746, x86 job 146418678830) and run 47994178989 (88c2ab6ef5, x64 job 147233381186, pinned-library job 147233381297); the git-source leg of Layer C1pl (nightly run 47775651872) holds a build from a cargo git checkout to the same check."
     },
     "debt-capi-surface-not-frozen": {
       "status": "deprecated",

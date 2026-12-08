@@ -59,7 +59,7 @@ pub trait FamilySocket: Sized {
         (true, 0)
     }
 
-    /// End the connection both ways ([`StreamSocket::shutdown`]).
+    /// End the stream's sending direction ([`StreamSocket::shutdown`]).
     fn shutdown(&self);
 
     /// What a thread other than the link's waits on for the socket's input; `None` when the

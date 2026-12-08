@@ -304,13 +304,21 @@ impl core::ops::DerefMut for AppHalf {
 /// the reverse).
 pub struct ObserverApp<'a> {
     /// The local subscriptions.
-    pub subscribers: &'a mut crate::pubsub::SubscriberTable<crate::sink::BoxedSink>,
+    pub subscribers: &'a mut crate::pubsub::SubscriberTable<
+        crate::sink::BoxedSink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The statechart switchboard.
     #[cfg(feature = "switchboard")]
     pub switchboard: &'a mut SwitchboardRegistry,
     /// The local queryables.
     #[cfg(feature = "query-queryable")]
-    pub queryables: &'a mut QueryableRegistry<crate::query_sink::BoxedQuerySink>,
+    pub queryables: &'a mut QueryableRegistry<
+        crate::query_sink::BoxedQuerySink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The listeners on the subscribers a peer declares, and the matching watches.
     #[cfg(feature = "declare-subscriber")]
     pub remote_subscribers: &'a mut crate::declare::subscriber::RemoteSubscriberTable<
@@ -384,13 +392,21 @@ impl ObserverApp<'_> {
 /// The application half of an [`ApplicationLayerObserver`], to read ([`ObserverApp`]).
 pub struct ObserverAppRef<'a> {
     /// The local subscriptions.
-    pub subscribers: &'a crate::pubsub::SubscriberTable<crate::sink::BoxedSink>,
+    pub subscribers: &'a crate::pubsub::SubscriberTable<
+        crate::sink::BoxedSink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The statechart switchboard.
     #[cfg(feature = "switchboard")]
     pub switchboard: &'a SwitchboardRegistry,
     /// The local queryables.
     #[cfg(feature = "query-queryable")]
-    pub queryables: &'a QueryableRegistry<crate::query_sink::BoxedQuerySink>,
+    pub queryables: &'a QueryableRegistry<
+        crate::query_sink::BoxedQuerySink,
+        crate::bounded::Profile,
+        crate::slot_observer::SessionEntityIds,
+    >,
     /// The listeners on the subscribers a peer declares, and the matching watches.
     #[cfg(feature = "declare-subscriber")]
     pub remote_subscribers: &'a crate::declare::subscriber::RemoteSubscriberTable<

@@ -156,7 +156,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                         history: false,
                         complete: false,
                         allowed_origin: Locality::Remote,
-                        sink: QueryableSink::shared(move |query, row| {
+                        sink: QueryableSink::shared(move |query, row, _queryable| {
                             let engine = session.upgrade();
                             let free = engine
                                 .as_ref()
@@ -466,7 +466,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _row| {
+                    sink: QueryableSink::shared(move |_query, _row, _queryable| {
                         asked.fetch_add(1, Ordering::Relaxed);
                     }),
                 },
@@ -601,7 +601,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |_query, _row| {
+                    sink: QueryableSink::shared(move |_query, _row, _queryable| {
                         let free = session
                             .upgrade()
                             .is_some_and(|engine| engine.session_is_free());

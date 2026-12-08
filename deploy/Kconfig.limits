@@ -846,6 +846,46 @@ config WZ_LIMIT_MAX_ACCEPT_PENDING
 	  link past MAX_FACES can be taken off its port and closed, and a session may
 	  lower this and never raise it.
 
+config WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS
+	int "ROUTER_MAX_SUBSCRIBERS"
+	default 64
+	help
+	  The subscribers a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_QUERYABLES
+	int "ROUTER_MAX_QUERYABLES"
+	default 64
+	help
+	  The queryables a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_TOKENS
+	int "ROUTER_MAX_TOKENS"
+	default 64
+	help
+	  The liveliness tokens a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_INTERESTS
+	int "ROUTER_MAX_INTERESTS"
+	default 64
+	help
+	  The future interests a node that routes holds for all its faces at once, one
+	  row for each kind of declaration an interest asks for. An interest that would
+	  add a row past it is answered with what the node holds now and its final, and
+	  is not kept: nothing declared later is pushed for it, and the refusal is
+	  counted. An interest of an id the face holds already changes no count.
+
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
 	range 1 4294967295
@@ -1082,6 +1122,18 @@ config WZ_LIMIT_APP_LINK_QUEUE_BYTES
 	  At least the widest of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES
 	  plus 2: the resolver raises a value nothing states to it and refuses a value
 	  stated under it.
+
+config WZ_LIMIT_SERIALIZE_QUOTA_BYTES
+	int "SERIALIZE_QUOTA_BYTES"
+	range 0 4294967295
+	default 0
+	help
+	  The most bytes the storage of one message's serialized values takes under the
+	  build's quota (`Quota::of_build`): a value written there by `serialize_into` whose
+	  encoding would pass what is left is refused whole, before a byte of it is
+	  written, and counted. 0 states no quota, so every write fits, as in upstream's
+	  codec, whose `z_serialize` fails on no value; every preset states none. A build
+	  that serializes values a peer or the program does not bound states one.
 
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"

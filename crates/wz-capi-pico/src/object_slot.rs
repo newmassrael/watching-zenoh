@@ -408,6 +408,12 @@ pub(crate) const fn held_places(handle: core::alloc::Layout) -> wz_capi_coop::ar
     {
         held = crate::session_ext::held_hub(held);
     }
+    // A session whose config names no locator looks its node up in its walk, over sockets held in
+    // a place of its arena.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    {
+        held = held.with_lookup(crate::scout::LOOKUP_PLACE);
+    }
     held
 }
 

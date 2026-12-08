@@ -13,8 +13,10 @@
 //
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
-// src/serialization.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). The LEB128 lengths
-// are written and read by this file's own two functions in place of the `leb128` crate, a
+// src/serialization.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). A number's bytes, a
+// LEB128 length and a bool are written and read by the session core's rules of the format
+// (`wz_session_core::serde_format`) in place of `to_le_bytes` and the `leb128` crate, a run of
+// numbers is written and read in blocks by those rules in place of transmuting the slice, a
 // sequence whose length is more than the bytes left is read without reserving that length first,
 // a dropped `ZReadIter` stops at an element that fails at the end of the payload, and upstream's
 // tests are replaced by `serialization/tests.rs`.
@@ -24,12 +26,64 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
     hash::Hash,
-    io::{Read, Write},
+    io::{Read, Seek, SeekFrom, Write},
     marker::PhantomData,
     mem::MaybeUninit,
 };
 
+use wz_session_core::serde_format::{
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Sink,
+    Source,
+};
 use zenoh::bytes::{ZBytes, ZBytesReader, ZBytesWriter};
+
+// The serializer's storage as a sink of the format's rules. A private adapter, not an impl on
+// `ZSerializer` or `ZBytesWriter`, so the public surface stays upstream's. Its refusal is what
+// `ZBytesWriter` declares as a `std::io::Write`, which this file unwraps where upstream's does.
+struct Writer<'w>(&'w mut ZBytesWriter);
+
+impl Sink for Writer<'_> {
+    type Refusal = std::io::Error;
+
+    #[inline]
+    fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.write_all(bytes)
+    }
+}
+
+// The deserializer's reader as a source of the format's rules: a peek reads and seeks back.
+struct Reader<'r, 'a>(&'r mut ZBytesReader<'a>);
+
+impl Source for Reader<'_, '_> {
+    fn remaining(&self) -> usize {
+        self.0.remaining()
+    }
+
+    fn peek(&mut self, buf: &mut [u8]) -> usize {
+        let n = buf.len().min(self.0.remaining());
+        if self.0.read_exact(&mut buf[..n]).is_err() {
+            return 0;
+        }
+        let back = self.0.seek(SeekFrom::Current(-(n as i64)));
+        debug_assert!(
+            back.is_ok(),
+            "a reader seeks back over the bytes it has just read"
+        );
+        n
+    }
+
+    fn advance(&mut self, n: usize) {
+        let moved = self.0.seek(SeekFrom::Current(n as i64));
+        debug_assert!(
+            moved.is_ok(),
+            "a reader moves past the bytes a peek has shown"
+        );
+    }
+
+    fn take(&mut self, buf: &mut [u8]) -> bool {
+        buf.len() <= self.0.remaining() && self.0.read_exact(buf).is_ok()
+    }
+}
 
 /// Error occurring in deserialization.
 #[derive(Debug)]
@@ -342,45 +396,28 @@ macro_rules! impl_num {
     ($($ty:ty),* $(,)?) => {$(
         impl Serialize for $ty {
             fn serialize(&self, serializer: &mut ZSerializer) {
-                serializer.0.write_all(&(*self).to_le_bytes()).unwrap();
+                put_fixed(*self, &mut Writer(&mut serializer.0)).unwrap();
             }
+            // The run's bytes by the format's rules, gathered in blocks: what upstream writes by
+            // transmuting the slice on a little-endian target, on any target.
             fn serialize_n(slice: &[Self], serializer: &mut ZSerializer) where Self: Sized {
-                if cfg!(target_endian = "little") || std::mem::size_of::<Self>() == 1 {
-                    // SAFETY: transmuting numeric types to their little endian bytes is safe
-                    serializer.0.write_all(unsafe { slice.align_to().1 }).unwrap();
-                } else {
-                    default_serialize_n(slice, serializer)
-                }
+                put_run(slice, &mut Writer(&mut serializer.0)).unwrap();
             }
         }
         impl Deserialize for $ty {
             fn deserialize(deserializer: &mut ZDeserializer) -> Result<Self, ZDeserializeError> {
-                let mut buf = [0; { std::mem::size_of::<Self>() }];
-                deserializer.0.read_exact(&mut buf).or(Err(ZDeserializeError))?;
-                Ok(<$ty>::from_le_bytes(buf))
+                take_fixed(&mut Reader(&mut deserializer.0)).ok_or(ZDeserializeError)
             }
             fn deserialize_n(in_place: &mut [Self], deserializer: &mut ZDeserializer) -> Result<(), ZDeserializeError> {
-                let size = std::mem::size_of::<Self>();
-                if cfg!(target_endian = "little") || size == 1 {
-                    // SAFETY: transmuting numeric types to their little endian bytes is safe
-                    let buf = unsafe {in_place.align_to_mut().1};
-                    deserializer.0.read_exact(buf).or(Err(ZDeserializeError))?;
-                    Ok(())
-                } else {
-                    default_deserialize_n(in_place, deserializer)
-                }
+                take_run(&mut Reader(&mut deserializer.0), in_place).ok_or(ZDeserializeError)
             }
             fn deserialize_n_uninit<'a>(in_place: &'a mut [MaybeUninit<Self>], deserializer: &mut ZDeserializer) -> Result<&'a mut [Self], ZDeserializeError> {
-                if cfg!(target_endian = "little") ||  std::mem::size_of::<Self>() == 1 {
-                    // need to initialize the slice because of std::io::Read interface
-                    in_place.fill(MaybeUninit::new(Self::default()));
-                    // SAFETY: all members of the slices have been initialized
-                    let initialized = unsafe { &mut *(in_place as *mut [MaybeUninit<Self>] as *mut [Self]) };
-                    Self::deserialize_n(initialized, deserializer)?;
-                    Ok(initialized)
-                } else {
-                    default_deserialize_n_uninit(in_place, deserializer)
-                }
+                // A run is read into initialized memory, so the slice is filled first.
+                in_place.fill(MaybeUninit::new(Self::default()));
+                // SAFETY: all members of the slices have been initialized
+                let initialized = unsafe { &mut *(in_place as *mut [MaybeUninit<Self>] as *mut [Self]) };
+                Self::deserialize_n(initialized, deserializer)?;
+                Ok(initialized)
             }
         }
     )*};
@@ -389,16 +426,12 @@ impl_num!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f32, f64);
 
 impl Serialize for bool {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        (*self as u8).serialize(serializer);
+        bool_byte(*self).serialize(serializer);
     }
 }
 impl Deserialize for bool {
     fn deserialize(deserializer: &mut ZDeserializer) -> Result<Self, ZDeserializeError> {
-        match u8::deserialize(deserializer)? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(ZDeserializeError),
-        }
+        bool_of(u8::deserialize(deserializer)?).ok_or(ZDeserializeError)
     }
 }
 
@@ -601,48 +634,13 @@ impl_tuple!(
 pub struct VarInt<T>(pub T);
 impl Serialize for VarInt<usize> {
     fn serialize(&self, serializer: &mut ZSerializer) {
-        write_leb128(&mut serializer.0, self.0 as u64);
+        put_varint(&mut Writer(&mut serializer.0), self.0 as u64).unwrap();
     }
 }
 impl Deserialize for VarInt<usize> {
     fn deserialize(deserializer: &mut ZDeserializer) -> Result<Self, ZDeserializeError> {
-        let n = read_leb128(&mut deserializer.0)?;
+        let n = take_varint(&mut Reader(&mut deserializer.0)).ok_or(ZDeserializeError)?;
         Ok(VarInt(<usize>::try_from(n).or(Err(ZDeserializeError))?))
-    }
-}
-
-// Upstream writes and reads a length through the `leb128` crate, which this workspace does not
-// take for two loops: unsigned, seven bits a byte, low group first, the high bit set on every byte
-// but the last.
-fn write_leb128(writer: &mut ZBytesWriter, mut value: u64) {
-    loop {
-        let low = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            writer.write_all(&[low]).unwrap();
-            return;
-        }
-        writer.write_all(&[low | 0x80]).unwrap();
-    }
-}
-
-// Past bit 63 only the lowest bit of the tenth byte fits a `u64`; any other tenth byte is what
-// `leb128::read::unsigned` refuses as an overflow, and one that fits, 0 or 1, ends the number.
-fn read_leb128(reader: &mut ZBytesReader<'_>) -> Result<u64, ZDeserializeError> {
-    let mut value = 0u64;
-    let mut shift = 0u32;
-    loop {
-        let mut byte = [0u8];
-        reader.read_exact(&mut byte).or(Err(ZDeserializeError))?;
-        let [byte] = byte;
-        if shift == 63 && byte > 0x01 {
-            return Err(ZDeserializeError);
-        }
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Ok(value);
-        }
-        shift += 7;
     }
 }
 

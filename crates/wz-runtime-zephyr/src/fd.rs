@@ -82,7 +82,8 @@ fn poll_on(
             (Some(fd), Some(entry)) => {
                 *entry = PollFd {
                     fd,
-                    events: (if wait.input { POLLIN } else { 0 }) | (if wait.room { POLLOUT } else { 0 }),
+                    events: (if wait.input { POLLIN } else { 0 })
+                        | (if wait.room { POLLOUT } else { 0 }),
                     revents: 0,
                 };
                 count += 1;

@@ -145,6 +145,13 @@ pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STA
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
 pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
 pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);
+pub(super) const ROUTER_MAX_SUBSCRIBERS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS"), 64);
+pub(super) const ROUTER_MAX_QUERYABLES: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_QUERYABLES"), 64);
+pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_MAX_TOKENS"), 64);
+pub(super) const ROUTER_MAX_INTERESTS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
 pub(super) const RX_POOL_BUFFERS: usize = limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), 4);
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
@@ -199,6 +206,8 @@ const _: () = assert!(
     APP_LINK_QUEUE_BYTES >= PICO_MULTICAST_BATCH_BYTES.saturating_add(2),
     "APP_LINK_QUEUE_BYTES is stated under PICO_MULTICAST_BATCH_BYTES plus 2, the least it holds"
 );
+pub(super) const SERIALIZE_QUOTA_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
