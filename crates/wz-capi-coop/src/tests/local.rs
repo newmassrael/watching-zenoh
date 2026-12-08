@@ -309,35 +309,37 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
     );
 }
 
-/// A matching listener and a subscriber are numbered in spaces of their own, so the two may hold
-/// the same number: retracting the listener that holds the subscriber's number leaves the
-/// subscriber's callback where it was.
+/// A matching listener is named by the word of its own row, and a subscriber stands in a row of
+/// the same table of entities, so a word may name the subscriber's row: retracting a listener by
+/// that word leaves the subscriber's callback where it was, and the subscriber's id, numbered apart
+/// from the rows, names no listener either. Turned red by a retraction that reads a word as a row of
+/// any kind.
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
     let (subscriber, count) = subscribe(&engine, "demo/l/same", Locality::SessionLocal);
-    let number = u64::from(
+    let id = u64::from(
         engine
             .entity_id_of(subscriber)
             .expect("the subscriber stands"),
     );
-    let same = loop {
-        let listener = engine
-            .declare_matching_listener(
-                FilterPlane::Subscribers,
-                "demo/l/other",
-                wz_capi_port::MatchingSink::shared(|_: bool| {}),
-                false,
-            )
-            .expect("a session with rows left declares");
-        assert!(listener <= number, "the listeners count up from 1");
-        if listener == number {
-            break listener;
-        }
-    };
-    engine.undeclare_matching_listener(same);
+    let row = wz_session_core::session_tables::DeclaredRow::from_bits(subscriber.bits())
+        .expect("the subscriber's word names its row");
+    let row_word = u64::from(row.row.get());
+    let listener = engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/l/other",
+            wz_capi_port::MatchingSink::shared(|_: bool| {}),
+            false,
+        )
+        .expect("a session with rows left declares");
+    assert_ne!(listener, row_word, "the listener holds a row of its own");
+    engine.undeclare_matching_listener(row_word);
+    engine.undeclare_matching_listener(id);
+    engine.undeclare_matching_listener(listener);
 
     put(&engine, "demo/l/same", Locality::SessionLocal);
     assert_eq!(
