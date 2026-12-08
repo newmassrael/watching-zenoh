@@ -2047,16 +2047,18 @@ mod tests {
 
     /// A slot whose socket went with its receive still standing, as a socket whose cancel did not
     /// complete in time goes, is given to no other socket while the receive's packet is owed, and
-    /// to the next socket, under another generation, once a dequeue took it: no packet of a socket
-    /// that went is read against the one after it. CONTROL: the receive stands, owed. Turned red by
-    /// a slot given back as its socket goes whatever it owes (the second socket takes it at once),
-    /// or one never given back once its packets are paid.
+    /// to the next socket, under another generation, once the handle's close completed the receive
+    /// and a dequeue took its packet: no packet of a socket that went is read against the one
+    /// after it. The run the port keeps may be one a session before left, of any count of slots,
+    /// so every other slot of it is taken first. CONTROL: the receive stands, owed. Turned red by a
+    /// slot given back as its socket goes whatever it owes (a socket held after takes it), or one
+    /// never given back once its packets are paid.
     #[test]
     fn a_slot_is_given_to_no_other_socket_while_a_packet_of_its_socket_is_owed() {
         let port = port_keeping(1);
         let (socket, _) = bound_datagram_socket();
         let posted = Posted::datagram(socket);
-        assert!(port.hold(socket), "CONTROL: the one slot");
+        assert!(port.hold(socket), "CONTROL: a kept slot");
         let slot = posted.slot().expect("held");
         let first_key = slot.key.load(Ordering::Relaxed);
         let mut buf = [0u8; 16];
@@ -2073,30 +2075,48 @@ mod tests {
         // SAFETY: the count the association took.
         unsafe { Arc::decrement_strong_count(Arc::as_ptr(&port)) };
         assert_eq!(slot.life.load(Ordering::SeqCst), OWING);
-        let (other, _) = bound_datagram_socket();
-        let other_posted = Posted::datagram(other);
-        assert!(
-            !port.hold(other),
-            "the slot is given to no socket while its packet is owed"
-        );
-        slot.cancel();
+        let mut others = Vec::new();
+        loop {
+            let (other, _) = bound_datagram_socket();
+            let other_posted = Posted::datagram(other);
+            if !port.hold(other) {
+                close(other);
+                break;
+            }
+            assert!(
+                !ptr::eq(other_posted.slot().expect("held"), slot),
+                "the slot is given to no socket while its packet is owed"
+            );
+            others.push((other, other_posted));
+            assert!(
+                others.len() <= 4096,
+                "the run refuses a socket past its slots"
+            );
+        }
+        // The handle's close ends the receive, which completes aborted to the port.
+        close(socket);
         port.wait_for(5_000, |_| slot.life.load(Ordering::SeqCst) == FREE);
         assert_eq!(
             slot.life.load(Ordering::SeqCst),
             FREE,
             "free once its packets were taken"
         );
-        assert!(port.hold(other), "given to the next socket");
-        let again = other_posted.slot().expect("held");
-        assert!(ptr::eq(again, slot), "the same slot");
+        let (next, _) = bound_datagram_socket();
+        let next_posted = Posted::datagram(next);
+        assert!(port.hold(next), "given to the next socket");
+        let again = next_posted.slot().expect("held");
+        assert!(ptr::eq(again, slot), "the one free slot of the run");
         assert_ne!(
             again.key.load(Ordering::Relaxed),
             first_key,
             "under another generation"
         );
-        assert!(other_posted.end());
-        close(other);
-        close(socket);
+        assert!(next_posted.end());
+        close(next);
+        for (other, other_posted) in &others {
+            assert!(other_posted.end());
+            close(*other);
+        }
     }
 
     /// The runs no session holds are taken by the fewest slots that fit what is asked, and none
