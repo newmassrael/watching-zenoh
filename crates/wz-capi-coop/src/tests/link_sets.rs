@@ -627,7 +627,7 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
-/// (`FaceWires::up_wires_on`, `CoopEngine::mark_faces_up`).
+/// (`FaceWires::up_wires_on`, `Session::mark_faces_up`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
@@ -695,7 +695,7 @@ fn a_get_on_a_set_asks_the_dial_roles_face_only_when_its_slot_is_named() {
 /// A session opened with `entity-link-restriction` on carries a set where one with it off refuses
 /// it (`a_limited_subscriber_is_refused_by_name_and_declares_nothing`), and still refuses a retry,
 /// its `publisher-admission-retry` off, and the all-or-none form by name. Turned red by a refusal that reads the build alone and not the
-/// session's policy (`CoopEngine::refuses_links`).
+/// session's policy (`Session::refuses_links`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {

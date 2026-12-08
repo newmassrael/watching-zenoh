@@ -22,14 +22,14 @@ use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, tls_material};
 use crate::tls::HostTls;
-use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold};
+use crate::{ComposedLinks, CoopConfig, EngineHold, Session};
 
 /// The host's links with their `tls/` links over the secure channel of the build.
 type Links = <<wz_runtime_posix::host::Links<crate::LinkCount> as ComposedLinks>::WithTls<
     HostTls<host::TcpDial, host::Clock>,
 > as ComposedLinks>::Closed;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// What a subscriber hears, each sample's key and payload.
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;

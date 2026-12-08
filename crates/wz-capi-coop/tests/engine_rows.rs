@@ -18,7 +18,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
     OpenStorage, PlanFrom, PlanShape,
 };
-use wz_capi_coop::{CoopConfig, CoopEngine, EngineHold, OpenError, OpenKeyIds, RowClaim};
+use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
@@ -32,7 +32,7 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
 type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<HostLinks, host::Clock>;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -202,7 +202,7 @@ fn an_open_past_the_builds_rows_is_refused_only_where_the_storage_policy_is_fixe
 /// On the heap policy a table held to no count takes a row of the heap for an open whose row was
 /// kept, so only a count shows the row kept. Turned red by a claim let go of unfilled that leaves
 /// its row claimed (`let_go_unfilled` in the drop of `RowClaim`), or an engine whose drop leaves
-/// it in its row (`self.reach.clear()` in the drop of `CoopEngine`).
+/// it in its row (`self.reach.clear()` in the drop of `Session`).
 fn a_refused_open_gives_its_row_back_on_either_policy() {
     assert_eq!(RowClaim::hold_to(1), Ok(()), "no row is held or claimed");
     assert!(

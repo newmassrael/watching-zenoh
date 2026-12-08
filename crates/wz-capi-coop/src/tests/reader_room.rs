@@ -335,7 +335,7 @@ fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room()
 /// send stays behind the line until the send ahead of it has gone, and is sent then. The wait is
 /// long and the link has room throughout, so only the line holds the program's send. CONTROL: the
 /// program's send stood back in the generation after the one ahead. Turned red by a reader passed
-/// over for the line (`CoopEngine::passes_over`: the callback's put refused for room on a link
+/// over for the line (`Session::passes_over`: the callback's put refused for room on a link
 /// that has it), or a program's send that leaves the line before the send ahead of it.
 #[cfg(wz_behind_waiters)]
 #[test]

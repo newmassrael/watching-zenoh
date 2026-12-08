@@ -1761,7 +1761,7 @@ pub(crate) unsafe fn get_family(
     let (kind, of) = match asks {
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
-            // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
+            // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
             if engine.write_unlinked() {
                 return crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE;
             }

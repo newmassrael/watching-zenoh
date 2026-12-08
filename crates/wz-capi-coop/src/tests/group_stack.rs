@@ -23,9 +23,9 @@ use wz_session_core::WhatAmI;
 use super::{client_config, config_zid};
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
-use crate::{CoopConfig, CoopEngine, OpenError};
+use crate::{CoopConfig, OpenError, Session};
 
-pub(super) type Engine = CoopEngine<AppLinks, host::Clock>;
+pub(super) type Engine = Session<AppLinks, host::Clock>;
 
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";

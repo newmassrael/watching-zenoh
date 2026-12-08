@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session's declaration aggregation (`CoopEngine::set_declaration_aggregation`): the
+//! A session's declaration aggregation (`Session::set_declaration_aggregation`): the
 //! subscribers an aggregate includes stand on one subscriber declared on the aggregate, and the
 //! publishers one includes share one Interest on it, each declared with the first entity under
 //! it and retracted with the last, as upstream's session declares them

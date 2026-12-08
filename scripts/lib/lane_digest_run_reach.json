@@ -1,0 +1,173 @@
+{
+ "about": "What a python script's runs reach, each read by lane_digest.py (selftest) and by its port tools/wz-verify/wz-plan/src/pyrefs.rs (test pyrefs_run_reach_reads_as_the_python_reader_does): for each case's text, run with the options a call site gives (given; null: the whole script, as an importer's run reads it) or by every call site of the shell text sites running it as scripts/lib/x.py, each site a run of its own, the reader must give the case's options (whether its modes are read) and the paths those runs name.",
+ "cases": [
+  {
+   "case": "a run given an option whose branch surely returns reaches nothing after it",
+   "given": [
+    "selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/self.md"
+   ],
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "a run not given the option reaches what follows its branch",
+   "given": [],
+   "options": true,
+   "reads": [
+    "docs/other.md"
+   ],
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "a module that binds sys again does not end a block at sys.exit",
+   "given": [
+    "selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/never.md",
+    "docs/self.md"
+   ],
+   "text": "import argparse\nimport sys\nimport os as sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "a script that tests its whole command line runs the branch of the words it is given",
+   "given": [
+    "--selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/self.md",
+    "docs/usage.md"
+   ],
+   "text": "import sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef workspace(root):\n    return root / \"crates\"\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        sys.exit(selftest())\n    if sys.argv[1:] == [\"--other\"]:\n        sys.exit(other())\n    print(\"docs/usage.md\")\n    sys.exit(2)\n"
+  },
+  {
+   "case": "a script that tests its whole command line, given none of its words, runs neither branch",
+   "given": [],
+   "options": true,
+   "reads": [
+    "docs/usage.md"
+   ],
+   "text": "import sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef workspace(root):\n    return root / \"crates\"\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        sys.exit(selftest())\n    if sys.argv[1:] == [\"--other\"]:\n        sys.exit(other())\n    print(\"docs/usage.md\")\n    sys.exit(2)\n"
+  },
+  {
+   "case": "a script that reads sys.argv another way is read in every mode",
+   "given": [
+    "--selftest"
+   ],
+   "options": false,
+   "reads": [
+    "crates",
+    "docs/other.md",
+    "docs/self.md",
+    "docs/usage.md"
+   ],
+   "text": "import sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef workspace(root):\n    return root / \"crates\"\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        sys.exit(selftest())\n    if sys.argv[1:] == [\"--other\"]:\n        sys.exit(other())\n    print(\"docs/usage.md\", sys.argv[0])\n    sys.exit(2)\n"
+  },
+  {
+   "case": "a script that imports argv of sys is read in every mode",
+   "given": [
+    "--selftest"
+   ],
+   "options": false,
+   "reads": [
+    "crates",
+    "docs/other.md",
+    "docs/self.md",
+    "docs/usage.md"
+   ],
+   "text": "import sys\nfrom sys import argv\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef workspace(root):\n    return root / \"crates\"\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        sys.exit(selftest())\n    if sys.argv[1:] == [\"--other\"]:\n        sys.exit(other())\n    print(\"docs/usage.md\")\n    sys.exit(2)\n"
+  },
+  {
+   "case": "a name that ends in a word of the unread modes is not that word",
+   "given": [
+    "selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/self.md"
+   ],
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef warn_reexec():\n    pass\n\n\ndef other():\n    warn_reexec()\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "a call of exec leaves the modes unread",
+   "given": [
+    "selftest"
+   ],
+   "options": false,
+   "reads": [
+    "docs/never.md",
+    "docs/other.md",
+    "docs/self.md"
+   ],
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef run():\n    exec('pass')\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "a path under a directory the code made for itself names nothing of the tree",
+   "given": null,
+   "options": false,
+   "reads": [
+    "../xtask",
+    "deploy",
+    "oracles",
+    "scripts"
+   ],
+   "text": "import pathlib\nimport tempfile\n\n\ndef selftest():\n    with tempfile.TemporaryDirectory() as tmp:\n        tree = pathlib.Path(tmp)\n        (tree / \"crates\" / \"c\").mkdir()\n        (tree / \"docs/notes/a.md\").write_text(\"\")\n        made = tempfile.mkdtemp()\n        (pathlib.Path(made) / \"tool\").mkdir()\n\n\ndef check(root):\n    return root / \"deploy\"\n\n\ndef placed():\n    with tempfile.TemporaryDirectory(dir=\".\") as d:\n        return pathlib.Path(d) / \"scripts\"\n\n\ndef rebound():\n    with tempfile.TemporaryDirectory() as t:\n        t = \".\"\n        return pathlib.Path(t) / \"oracles\"\n\n\ndef climbs():\n    with tempfile.TemporaryDirectory() as u:\n        return pathlib.Path(u) / \"..\" / \"xtask\"\n"
+  },
+  {
+   "case": "a run reads no function it never names, but one a decorator may keep, and a class's own statements",
+   "given": [
+    "--selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/class.md",
+    "docs/hook.md",
+    "docs/used.md"
+   ],
+   "text": "import functools\nimport sys\n\nHOOKS = []\n\n\ndef register(fn):\n    HOOKS.append(fn)\n    return fn\n\n\n@register\ndef hook():\n    print(\"docs/hook.md\")\n\n\n@functools.lru_cache(maxsize=None)\ndef cached():\n    print(\"docs/cached.md\")\n\n\nclass Table:\n    PATH = \"docs/class.md\"\n\n    def method(self):\n        print(\"docs/method.md\")\n\n\ndef used():\n    print(\"docs/used.md\")\n\n\ndef unused():\n    print(\"docs/unused.md\")\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        used()\n"
+  },
+  {
+   "case": "a run that can name a definition by a computed name reads the whole text",
+   "given": [
+    "--selftest"
+   ],
+   "options": true,
+   "reads": [
+    "docs/cached.md",
+    "docs/class.md",
+    "docs/hook.md",
+    "docs/method.md",
+    "docs/unused.md",
+    "docs/used.md"
+   ],
+   "text": "import functools\nimport sys\n\nHOOKS = []\n\n\ndef register(fn):\n    HOOKS.append(fn)\n    return fn\n\n\n@register\ndef hook():\n    print(\"docs/hook.md\")\n\n\n@functools.lru_cache(maxsize=None)\ndef cached():\n    print(\"docs/cached.md\")\n\n\nclass Table:\n    PATH = \"docs/class.md\"\n\n    def method(self):\n        print(\"docs/method.md\")\n\n\ndef used():\n    print(\"docs/used.md\")\n\n\ndef unused():\n    print(\"docs/unused.md\")\n\n\nif __name__ == \"__main__\":\n    if sys.argv[1:] == [\"--selftest\"]:\n        used()\n        getattr(__import__(__name__), 'unused')()\n"
+  },
+  {
+   "case": "a script run with an option and without it reads the branch each run takes",
+   "given": null,
+   "options": true,
+   "reads": [
+    "docs/other.md",
+    "docs/self.md"
+   ],
+   "sites": "python3 scripts/lib/x.py\npython3 scripts/lib/x.py --selftest\n",
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef other():\n    print(\"docs/other.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    return other()\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n    print(\"docs/never.md\")\n"
+  },
+  {
+   "case": "two runs that each pass one option read each option's branch, and not past both",
+   "given": null,
+   "options": true,
+   "reads": [
+    "docs/check.md",
+    "docs/self.md"
+   ],
+   "sites": "python3 scripts/lib/x.py --check\npython3 scripts/lib/x.py --selftest\n",
+   "text": "import argparse\nimport sys\n\n\ndef selftest():\n    print(\"docs/self.md\")\n    return 0\n\n\ndef check():\n    print(\"docs/check.md\")\n    return 0\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    ap.add_argument(\"--check\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.selftest:\n        return selftest()\n    if args.check:\n        return check()\n    print(\"docs/usage.md\")\n    return 2\n\n\nif __name__ == \"__main__\":\n    sys.exit(main())\n"
+  }
+ ]
+}

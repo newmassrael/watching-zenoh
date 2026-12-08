@@ -455,11 +455,17 @@ impl<E> ReachEngine<E> {
         })
     }
 
-    const fn named(at: EngineAt) -> Self {
+    pub(super) const fn named(at: EngineAt) -> Self {
         Self {
             at,
             engine: PhantomData,
         }
+    }
+
+    /// The row the reach names and the generation it names it at.
+    #[cfg(feature = "link-accessors")]
+    pub(super) const fn at(&self) -> EngineAt {
+        self.at
     }
 
     /// The row the reach names; `None` for a vacant reach.

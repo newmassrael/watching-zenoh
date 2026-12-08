@@ -45,7 +45,7 @@ use wz_session_core::{
 use super::registry::PeerRoom;
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// Hand the Push `record` of face `face`, lent where its frame lies, under `held`, the hold
     /// the read's dispatch took for it or a group's step is made under, to each subscriber its key
@@ -173,7 +173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(face) = apart.face else {
             return false;
         };
-        // A closed session hands the record nothing, as `CoopEngine::live` refuses it.
+        // A closed session hands the record nothing, as `Session::live` refuses it.
         if self.closed.load(Ordering::Acquire) {
             return true;
         }
@@ -343,7 +343,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the tokens the session already knows to the liveliness subscriber `handle` names, the
-    /// history its declaration is owed (`CoopEngine::hand_history`), one at a time by the one
+    /// history its declaration is owed (`Session::hand_history`), one at a time by the one
     /// hand-out every sample and token takes ([`Self::call_pinned`]): under the session's lock the
     /// next token's key is copied into a buffer of this frame and a call is begun on the row, the
     /// lock is let go of and the call made, and the next token is looked for from where the last
@@ -647,9 +647,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// What the read of one link keeps for the Pushes it hands with nothing of the session held
-/// ([`CoopEngine::hand_push_apart`]): its peer's naming and the facts of its face a Push's walk
+/// ([`Session::hand_push_apart`]): its peer's naming and the facts of its face a Push's walk
 /// reads, each written by a Push the read handed with the session held
-/// ([`CoopEngine::hand_lent_push_held`]) and forgotten at every record or event of the link that
+/// ([`Session::hand_lent_push_held`]) and forgotten at every record or event of the link that
 /// is no Push ([`Self::forget`]). Only the link's own records write its peer's naming, and the read
 /// that keeps this reads them in their order: a face that holds a link of another row beside its
 /// own, whose peer may name over either, keeps none (`DirectSink::one_link`).
@@ -691,7 +691,7 @@ impl PushApart {
 }
 
 /// One pinned walk of the one table of entities: what it hands each call it makes, and what it
-/// pins the rows after a full room by (`CoopEngine::pin_walk`). The record and the walk are
+/// pins the rows after a full room by (`Session::pin_walk`). The record and the walk are
 /// the caller's, borrowed for as long as the hand-out runs.
 pub(super) enum Walk<'w, 'r> {
     /// A sample, for the subscribers `fan` reaches.

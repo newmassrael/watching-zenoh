@@ -109,6 +109,18 @@ pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         direct: &direct::DirectRows<L, C, Abi>,
     ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
 
+    /// What the link whose row names `said` said of the NICs it sits on as it came up, lent to
+    /// `read` (`None` where its stack could not say): read from the record of the face at the place
+    /// `said` names while that face stands on the link the row was made for. `None`, `read` not
+    /// called, once that link went, or another link came up at the place, which names a later
+    /// count of the faces' changes (`FaceLinks::bring_up_with`), and for a row that names no link.
+    #[cfg(feature = "link-accessors")]
+    fn said_interfaces<X>(
+        &self,
+        said: wz_session_core::face::SaidAt,
+        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+    ) -> Option<X>;
+
     /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
     /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
     /// record, its row of the session's table and its facts, or `member_says` of a member's row.
@@ -299,6 +311,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
             wz_capi_port::LinkFacts::unstated,
         )
+    }
+
+    #[cfg(feature = "link-accessors")]
+    fn said_interfaces<X>(
+        &self,
+        said: wz_session_core::face::SaidAt,
+        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+    ) -> Option<X> {
+        if said.generation == 0 {
+            return None;
+        }
+        let (_, place) = self
+            .faces
+            .placed()
+            .find(|(index, _)| *index == said.place)?;
+        let facts = place.face.facts(place.row)?;
+        (facts.row.as_ref()?.said == said).then(|| read(facts.interfaces.as_ref()))
     }
 
     fn face_link_saying<T>(

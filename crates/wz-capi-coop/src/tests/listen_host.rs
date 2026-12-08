@@ -324,7 +324,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
-/// does not rest (`CoopEngine::face_pass`), or a wait that leaves a face's link out
+/// does not rest (`Session::face_pass`), or a wait that leaves a face's link out
 /// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
@@ -377,7 +377,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
 /// A listener's read task reads its one quiet client face alone to the look's deadline: a run of
 /// puts, each its own batch, each read in a take of its own, costs the face a few turns, not one
 /// a batch. The CONTROL is the takes, one a put at least. Turned red by a read that never steps a
-/// quiet face with no look (`CoopEngine::row_turn`), or a look that never marks its face quiet.
+/// quiet face with no look (`Session::row_turn`), or a look that never marks its face quiet.
 #[test]
 fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     const PUTS: usize = 40;
@@ -430,8 +430,8 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// each its own batch, costs the face a few turns, not one a batch. The chain's deadline is the
 /// face's pump's due, served by the step that comes then, not a look at every pass. CONTROL: a
 /// chain is open in the face's Router before each put, and the takes are one a put at least.
-/// Turned red by a staged chain that arms the face's life (`CoopEngine::arm_life`) rather than
-/// its pump's due, or keeps the face from being stepped with no look (`CoopEngine::step_owed`).
+/// Turned red by a staged chain that arms the face's life (`Session::arm_life`) rather than
+/// its pump's due, or keeps the face from being stepped with no look (`Session::step_owed`).
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
@@ -519,7 +519,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// step that comes when the face's pump is due ends the chains past theirs, the
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
-/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life. Where
+/// pump's due (`Session::walk`), whose chain would then stand for the face's life. Where
 /// chains grow (`grow-with-peers`) no chain has a deadline, as upstream's has none
 /// (`tests::a_growing_sessions_step_leaves_a_best_effort_chain_open`).
 #[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
@@ -592,7 +592,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
 /// A listener's read task waits for its one quiet face's batches on the set it kept, gathering
 /// nothing under the session's lock for each: a run of puts, each its own batch, is waited for on
 /// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a
-/// read task that gathers its wait under the lock at every pass (`CoopEngine::pass_on_kept`
+/// read task that gathers its wait under the lock at every pass (`Session::pass_on_kept`
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -680,7 +680,7 @@ fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
 /// with no walk of the rows to turn it: a run of puts to a quiet face is read by passes that
 /// reach no row through `face_pass`. CONTROL: the run went on the kept set, one kept pass for
 /// every two puts at least, and each put was taken. Turned red by a kept pass that turns the rows
-/// as a gathered pass does (`CoopEngine::turn_rows` reached with a kept pass), one row walked a
+/// as a gathered pass does (`Session::turn_rows` reached with a kept pass), one row walked a
 /// put.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -743,7 +743,7 @@ fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
 /// lock: the passes of a run of puts waited for on the kept set read none, whose wait the faces'
 /// quiet deadlines bound. CONTROL: the run went on the kept set, one wait there for every two
 /// puts at least. Turned red by a pump that reads the faces' dues at each pass's end, whether the
-/// next pass gathers its wait or not (`CoopEngine::pump`), which a received message paid in a
+/// next pass gathers its wait or not (`Session::pump`), which a received message paid in a
 /// walk of the face table.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -836,7 +836,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
 /// (`DatagramFlow::waits_for_buffer`), a port that names its socket meanwhile
 /// (`DatagramPort::input_wait`), or a pass on the kept set that does not give way for it
-/// (`CoopEngine::pass_on_kept`): the port is then asked only once the bound is spent.
+/// (`Session::pass_on_kept`): the port is then asked only once the bound is spent.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -938,7 +938,7 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
-/// by a deadline without that bound (`CoopEngine::pass_on_kept`), whose wait would be asked the
+/// by a deadline without that bound (`Session::pass_on_kept`), whose wait would be asked the
 /// time to the pump's keep-alive.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -1025,7 +1025,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 /// whose lease is short and whose wait bound is long keeps its one client's link up across eight
 /// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
 /// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
-/// leaves out the pump's due (`CoopEngine::timers_due_us`, or the run's own after each step),
+/// leaves out the pump's due (`Session::timers_due_us`, or the run's own after each step),
 /// which would wait past the lease the client holds the listener to, and so lose the link before
 /// the KeepAlives are sent.
 // The seat's quiet read of an established face, which no read makes where the team's threads
@@ -1292,7 +1292,7 @@ struct Work {
     /// Faces turned whole, a look at the link's life and a step (`Takes::face_turns`).
     turns: usize,
     /// Readings of the session's own due, which a hold that changed none of what it is read off
-    /// does not make (`CoopEngine::due_readings`).
+    /// does not make (`Session::due_readings`).
     dues: usize,
 }
 
@@ -1401,8 +1401,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
-/// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
-/// (a pass that takes the lock for the session's entry where none came, `CoopEngine::end_pass`,
+/// costs (`Session::pass_on_kept` answering `Gather`), a lock take more or less on either side
+/// (a pass that takes the lock for the session's entry where none came, `Session::end_pass`,
 /// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
 /// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
 /// call, or a hold that reads the session's due whatever it changed (`Timing::left_due_ms`).
@@ -1554,7 +1554,7 @@ fn each_hold_leaves_the_sessions_next_due_for_the_read_task() {
 
 /// A link whose peer closes it while its face is quiet is looked at in the turn whose step read
 /// the close, not left to the next read. CONTROL: the face was quiet before the close. Turned red
-/// by a step that ends the link and leaves its look to the next read (`CoopEngine::row_turn`
+/// by a step that ends the link and leaves its look to the next read (`Session::row_turn`
 /// answering the face as stepped with no look, or its whole turn without the look its step
 /// owes), which no look after a step counts (`walk_looks`).
 #[test]
@@ -1591,7 +1591,7 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// follower and leads at the task's next stand-up, which any end of the task's pass makes, so it
 /// may be the one that reads the put. CONTROL: the program's read leads, the one reader inside a
 /// pass, while the callback holds the task. Turned red by a give-back that rings no wake
-/// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
+/// (`Session::give_back`), which leaves the program's read asleep for its bound, or by a wait
 /// on the lent face, whose input ends it at once and again. The session's `concurrent-reads`
 /// policy is on, under which a program's read beside the task leads and follows.
 // The seat's quiet read of an established face, which no read makes where the team's threads
@@ -1894,7 +1894,7 @@ fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>,
 /// callback waits for the other's to begin; the second put is sent once the first callback runs.
 /// Two program threads read in a loop, with no read task, under the session's `concurrent-reads`
 /// policy. CONTROL: both puts heard. Turned red by
-/// a read that steps the faces it claimed while it sits in the seat (`CoopEngine::lead`), whose
+/// a read that steps the faces it claimed while it sits in the seat (`Session::lead`), whose
 /// callbacks then run one after the other, each waiting out its bound, or by a face stepped by two
 /// reads at once (`Takes::rows_stepped_twice`).
 #[cfg(wz_leaders)]
@@ -2025,7 +2025,7 @@ fn in_pool(session: &Engine, pool: &'static crate::engine::owners::OwnerPool) {
 /// each its own owners, as many as its CPUs. CONTROL: every client's put heard, on more faces than
 /// the pool is wide, the owners holding them. Turned red by owners made for each session or for
 /// each face past the width (`OwnerPool::choose`), or a read task that makes threads of its own
-/// beside its seat (`CoopEngine::start_reader`).
+/// beside its seat (`Session::start_reader`).
 #[cfg(wz_owners)]
 #[test]
 fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
@@ -2404,26 +2404,26 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
 /// time and the takes of the session's lock by each site that takes it on the read's side.
 struct Flood {
     took: Duration,
-    /// The reader's seat (`CoopEngine::seat_holds`).
+    /// The reader's seat (`Session::seat_holds`).
     seat: usize,
     /// The session's own turn at the end of a read's pass (`Takes::session_turns`).
     turns: usize,
     /// The waits gathered on the input of the session's links (`Takes::polls`).
     polls: usize,
-    /// Every take through `CoopEngine::live` (`Takes::core`), the session's turns among them.
+    /// Every take through `Session::live` (`Takes::core`), the session's turns among them.
     core: usize,
     /// The Pushes a record's dispatch handed to their subscribers, each under a take through
-    /// `CoopEngine::live` of its own (`Takes::pushes_handed`).
+    /// `Session::live` of its own (`Takes::pushes_handed`).
     pushes: usize,
     /// The Pushes the read handed, under a take of the session's lock or apart from it
     /// (`Takes::record_hands`).
     handed: usize,
     /// The faces turned whole (`Takes::face_turns`).
     face_turns: usize,
-    /// The takes through `CoopEngine::live` by the file and line of the call (`Takes::live_sites`).
+    /// The takes through `Session::live` by the file and line of the call (`Takes::live_sites`).
     live: Vec<((&'static str, u32), usize)>,
     /// The sites the session's lock was taken from, the most taken first
-    /// (`CoopEngine::lock_sites`).
+    /// (`Session::lock_sites`).
     lock: Vec<(&'static str, u32, usize)>,
     /// The takes of the first four sites above from the listener's open to the first put.
     #[cfg(wz_owners)]
@@ -2577,7 +2577,7 @@ fn two_peers_puts_heard_a_second() {
 /// every put heard once and each handed once, under a take of its own or apart, and the seat's takes and
 /// the takes through `live` counted as the listener took its two faces before the flood. Turned
 /// red by an owner's pass that tells the seat what it read or serves the session's own entry once
-/// a put (`CoopEngine::own_pass`), or by a face the pool never takes, so the seat's reads step it.
+/// a put (`Session::own_pass`), or by a face the pool never takes, so the seat's reads step it.
 #[cfg(wz_owners)]
 #[test]
 fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
@@ -2758,9 +2758,9 @@ fn a_claim_lies_in_its_rows_place_and_holds_the_slot_until_let_go() {
 /// made them, while the faces of three peers are stepped by the team's threads, each face given
 /// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
 /// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
-/// at once, or a face given whose input its owner does not wait on (`CoopEngine::give_owner`,
+/// at once, or a face given whose input its owner does not wait on (`Session::give_owner`,
 /// the set's hold), which stalls or drops the puts behind it, and, with owners, by a seat that
-/// leaves a face to a thread that never comes to it (`CoopEngine::team_follows`).
+/// leaves a face to a thread that never comes to it (`Session::team_follows`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
@@ -2852,7 +2852,7 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
 /// the session's waits are bounded: the thread in the seat by the stop's wake, and each thread
 /// that sits after it by the run it reads over. CONTROL: the faces were up and the task running.
 /// Turned red by a thread of the team that sits after the stop and waits on the links
-/// (`CoopEngine::run_over`), which holds the stop for the whole wait bound.
+/// (`Session::run_over`), which holds the stop for the whole wait bound.
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_teams_stop_ends_every_thread_at_once() {
@@ -3063,7 +3063,7 @@ struct OwnedWork {
     /// Readings of the faces' dues for a wait gathered whole (`Takes::pass_wait_dues`): none, as
     /// an owner bounds its wait by its own faces' dues.
     face_dues: usize,
-    /// Readings of the session's own due (`CoopEngine::due_readings`): none, as no hold of the
+    /// Readings of the session's own due (`Session::due_readings`): none, as no hold of the
     /// trip changes what it is read off.
     dues: usize,
 }
@@ -3117,10 +3117,10 @@ impl OwnedWork {
 /// [`PONG`] from its callback; a client asks and hears the answer; each trip is read from every
 /// owner of both sides waiting to every owner waiting again. CONTROL: both faces owned, and every
 /// answer taken by the listener's session. Turned red by a message the seat waits for or passes
-/// over (a face left with the seat, `CoopEngine::give_owner`), a second wait of the owner (a wait
-/// bounded at nothing, `CoopEngine::owned_wait_ms`), a turn whole or a walk of the rows a message
-/// costs (`CoopEngine::step_lent` reached as a gathered pass), a lock take more or less on either
-/// side (`CoopEngine::serve_stepped` taking the lock where the session's entry did not come), or a
+/// over (a face left with the seat, `Session::give_owner`), a second wait of the owner (a wait
+/// bounded at nothing, `Session::owned_wait_ms`), a turn whole or a walk of the rows a message
+/// costs (`Session::step_lent` reached as a gathered pass), a lock take more or less on either
+/// side (`Session::serve_stepped` taking the lock where the session's entry did not come), or a
 /// run's end that takes the lock after the callback (`DirectSink::drain_pushes`).
 #[cfg(wz_owners)]
 #[test]
@@ -3269,7 +3269,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 /// waits on it: a listener whose lease is short and whose wait bound is long keeps its client's
 /// link up across eight KeepAlives with the face owned throughout. CONTROL: a thread owns the
 /// face, and none was given back since. Turned red by an owner's wait bounded past its faces'
-/// dues (`CoopEngine::owned_wait_ms` leaving `CoopEngine::row_due_us` out), whose KeepAlive is
+/// dues (`Session::owned_wait_ms` leaving `Session::row_due_us` out), whose KeepAlive is
 /// then late past the lease the client holds the listener to.
 #[cfg(wz_owners)]
 #[test]
@@ -3305,7 +3305,7 @@ fn an_owned_faces_keep_alives_are_sent_at_their_due() {
 /// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
 /// stack makes sets and the pool has owners, yet no face goes to an owner, each put read in the
 /// seat. CONTROL: every put heard. Turned red by a give that does not ask whether the session has
-/// one reader (`CoopEngine::give_owner`), which hands the face to an owner reading beside the seat.
+/// one reader (`Session::give_owner`), which hands the face to an owner reading beside the seat.
 #[cfg(wz_owners)]
 #[test]
 fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
@@ -3340,8 +3340,8 @@ fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
 /// The stop of the read task ends every owner's wait at once and gives its faces back to the
 /// seat: the stop returns long before the wait bound, no face is owned once it returned, and the
 /// team started again hears the face's next put. CONTROL: a thread owned the face as the stop
-/// began. Turned red by a stop that wakes no owner's set (`CoopEngine::stop_reader`), which holds
-/// it for the wait bound, or a face left owned by a thread that ended (`CoopEngine::back_unowned`),
+/// began. Turned red by a stop that wakes no owner's set (`Session::stop_reader`), which holds
+/// it for the wait bound, or a face left owned by a thread that ended (`Session::back_unowned`),
 /// whose input no read of the team started again waits on.
 #[cfg(wz_owners)]
 #[test]
@@ -3377,7 +3377,7 @@ fn the_read_tasks_stop_gives_every_owned_face_back() {
 /// The close of a session one of whose faces a thread of the read team owns ends that owner's
 /// wait at once: the close stops the read task, whose stop wakes the owner's set, and the owner
 /// reads its run over. CONTROL: a thread owned the face as the close began. Turned red by an
-/// owner woken by neither the stop nor the close (`CoopEngine::wake_owners`), which holds the
+/// owner woken by neither the stop nor the close (`Session::wake_owners`), which holds the
 /// close, joining the team, for the wait bound.
 #[cfg(wz_owners)]
 #[test]
@@ -3406,7 +3406,7 @@ fn a_close_ends_an_owners_wait_at_once() {
 /// upstream's acceptor runtime brings a link up beside the workers its receive tasks run on.
 /// CONTROL: the two peers' faces are owned, one each, and both owners are inside the subscriber's
 /// callback when the third peer dials. Turned red by a seat that steps a face whose link is up
-/// (`CoopEngine::ownable`), or a stack that makes no readiness set (`LinkWaits::ready_set`), where
+/// (`Session::ownable`), or a stack that makes no readiness set (`LinkWaits::ready_set`), where
 /// the team's reads lead and follow on the seat and a pass whose callback blocks holds the faces
 /// it claimed, the third one's handshake among them.
 #[cfg(wz_owners)]
@@ -3551,9 +3551,9 @@ fn a_link_comes_up_while_its_job_blocks(listener: &Engine, endpoint: &str) {
 
 /// A periodic job whose run blocks holds up no connection: where the faces go to the pool's owners
 /// the seat makes no program call, and an owner runs the jobs that come due
-/// (`CoopEngine::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
+/// (`Session::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
 /// acceptor. CONTROL: the job is inside its run when the client dials. Turned red by a seat that
-/// runs the due jobs itself (`CoopEngine::make_seat_calls`), whose accept then waits for the run.
+/// runs the due jobs itself (`Session::make_seat_calls`), whose accept then waits for the run.
 #[cfg(all(wz_owners, feature = "ticker"))]
 #[test]
 fn a_link_comes_up_while_a_due_job_blocks() {
@@ -3565,10 +3565,10 @@ fn a_link_comes_up_while_a_due_job_blocks() {
 
 /// Where the read team's reads lead and follow each other (a stack that makes no readiness set;
 /// here the test has the listener's make none), a periodic job whose run blocks holds up no
-/// connection: the read that led the pass runs it once it stood up (`CoopEngine::lead_read`),
+/// connection: the read that led the pass runs it once it stood up (`Session::lead_read`),
 /// and the team's other thread leads the next pass and takes the connection. CONTROL: the job is
 /// inside its run when the client dials, and the team owned no face. Turned red by a read that
-/// runs the due jobs in the seat (`CoopEngine::session_turn`), where the other thread waits for
+/// runs the due jobs in the seat (`Session::session_turn`), where the other thread waits for
 /// the seat.
 #[cfg(all(wz_owners, feature = "ticker"))]
 #[test]
@@ -3593,7 +3593,7 @@ fn a_link_comes_up_while_the_leader_runs_a_due_job() {
 /// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
 /// come due while it waits on its port alone are run by an owner, none on the read task's thread
 /// (`Deliveries::seat_calls`). CONTROL: the job ran three times. Turned red by a seat that runs
-/// the due jobs itself (`CoopEngine::make_seat_calls`).
+/// the due jobs itself (`Session::make_seat_calls`).
 #[cfg(all(wz_owners, feature = "ticker"))]
 #[test]
 fn the_seat_makes_no_program_call() {
@@ -3627,7 +3627,7 @@ fn the_seat_makes_no_program_call() {
 /// the handshake is handed out by an owner, none on the read task's thread
 /// (`Deliveries::seat_calls`). CONTROL: the first listener's put heard, the link lost and the
 /// client's face owned before and after. Turned red by a turn of the seat that hands out what its
-/// handshake's last read held (`CoopEngine::lead`, a face's step before its give).
+/// handshake's last read held (`Session::lead`, a face's step before its give).
 #[cfg(all(
     wz_owners,
     feature = "ticker",
@@ -3741,8 +3741,8 @@ fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
 /// A face whose link its peer closes while a thread of the team owns it goes down at once, not at
 /// the seat's wait bound, and its owner gives it back to the seat: the owner's wait on its set
 /// ends at the close, its turn of the face reads the link's end, and a face whose end is over is
-/// no longer the owner's (`CoopEngine::keeps_owned`), so the seat, woken by the give-back
-/// (`CoopEngine::back_owned`), turns what is left of it. CONTROL: the face owned before its peer
+/// no longer the owner's (`Session::keeps_owned`), so the seat, woken by the give-back
+/// (`Session::back_owned`), turns what is left of it. CONTROL: the face owned before its peer
 /// closed. Turned red by an owner that keeps a face whose end is over, or a close no wait of the
 /// team reads before the seat's bound.
 #[cfg(wz_owners)]
@@ -3840,7 +3840,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     assert!(SessionDrive::read_task_is_running(&*listener));
 }
 
-/// A callback that marks its wait (`CoopEngine::blocking_in_callback`) leaves the other face its
+/// A callback that marks its wait (`Session::blocking_in_callback`) leaves the other face its
 /// owner holds to another thread at once, in a pool one owner wide: the first peer's callback
 /// waits for the second's, which runs on an owner the pool made past its width for the blocked
 /// one. CONTROL: both puts heard, and the mark holds nothing on the test's thread and an owner on
@@ -4038,7 +4038,7 @@ fn holding_place_beside<'s>(
 /// face's own place, so the free face's peer is told while the held face's sender holds on, and
 /// the operation returns once the held face's leg is written after its place comes free. The
 /// CONTROL is that no peer knew a subscriber before. Turned red by an operation that holds every
-/// face's place across its decision (`CoopEngine::live_on_link`), which tells neither peer while
+/// face's place across its decision (`Session::live_on_link`), which tells neither peer while
 /// one place is held.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
@@ -4514,7 +4514,7 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
 /// steps waited on the kept set, one wait there for every two puts at least. Turned red by a read
 /// that hands its steady set back as it ends (`turn_rows` keeping the set for the read task's next
 /// pass alone), or, where reads lead and follow each other, by a give-back that tells the set
-/// nothing of its turns (`CoopEngine::tell_kept`), whose next read gathers its wait whole, one
+/// nothing of its turns (`Session::tell_kept`), whose next read gathers its wait whole, one
 /// gather a put at least.
 #[test]
 fn the_programs_steps_keep_the_wait_set_across_reads() {
@@ -4592,7 +4592,7 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
 /// across the step of the face, not across its wait, so
 /// the reach returns long before the task's bound, and the put after it is heard. CONTROL: the
 /// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
-/// on (`CoopEngine::pump`'s held slot in a session that listens), which keeps the reach for the
+/// on (`Session::pump`'s held slot in a session that listens), which keeps the reach for the
 /// task's bound, or by a pass that does not give the slot back, which hears no put.
 #[cfg(any(feature = "time-base", feature = "query"))]
 #[test]
@@ -4647,7 +4647,7 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
 /// An open reads the process's runtime variable before it reserves anything, so past one the
 /// process's pool holds what it read and reads it no more; a pool no open read reads it at once.
 /// CONTROL: that fresh pool. Turned red by an open that does not read the variable
-/// (`CoopEngine::assemble`).
+/// (`Session::assemble`).
 #[cfg(wz_owners)]
 #[test]
 fn an_open_reads_the_processs_runtime_variable_before_it_goes_on() {

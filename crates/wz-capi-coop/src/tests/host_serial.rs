@@ -28,7 +28,7 @@ use wz_session_core::WhatAmI;
 
 use super::{client_config, config_zid, host_links, HostLinks, LOOPBACK};
 use crate::host_serial::{with_serial, SerialPlace, WithSerial};
-use crate::{ComposedLinks, CoopConfig, CoopEngine, EngineHold, OpenError};
+use crate::{ComposedLinks, CoopConfig, EngineHold, OpenError, Session};
 
 /// The place of the host's sockets with a serial line beside them.
 type Place = SerialPlace<<HostLinks as ComposedLinks>::Place>;
@@ -36,7 +36,7 @@ type Place = SerialPlace<<HostLinks as ComposedLinks>::Place>;
 /// The host's links placed in [`Place`], with `serial/` links beside them.
 type Links = WithSerial<<HostLinks as ComposedLinks>::PlacedIn<Place>>;
 
-type Engine = CoopEngine<Links, host::Clock>;
+type Engine = Session<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.

@@ -53,7 +53,7 @@ use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
-use crate::{CoopConfig, CoopEngine};
+use crate::{CoopConfig, Session};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
@@ -157,7 +157,7 @@ const ADVANCED_PUBLISHER_EID: u32 = 7;
 ))]
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
-type Engine = CoopEngine<HostLinks, host::Clock>;
+type Engine = Session<HostLinks, host::Clock>;
 
 /// A queryable's callback that answers each query it is handed with what `answer` writes into a
 /// responder of it, through the engine `engine` holds, reached without holding it, by the query's
@@ -2625,9 +2625,9 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// atomic word, which its wait reads with nothing held. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
 /// wakes the reader for a scouting group the session does not answer on
-/// (`CoopEngine::begin_answering`), whose wake the read serves the session's entry for, or a
+/// (`Session::begin_answering`), whose wake the read serves the session's entry for, or a
 /// read that takes the session for the groups of a session that joined none (a pass over them
-/// beside the walk of `CoopEngine::pump`, whose groups' rows move their groups in their own
+/// beside the walk of `Session::pump`, whose groups' rows move their groups in their own
 /// turns).
 #[test]
 fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
@@ -4324,7 +4324,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     > as crate::ComposedLinks>::Closed;
 
     let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::<WatchedLinks, _>::open(
+    let engine = Session::<WatchedLinks, _>::open(
         IpLinks::<WatchedUdp, host::TcpDial>::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
@@ -6125,6 +6125,12 @@ mod shared_memory;
 // Two ends over a stream of the simulated world, each handed to it.
 #[cfg(all(feature = "link-facts", feature = "listen"))]
 mod link_facts;
+// What a link's row names of its face's record, read back while the link stands.
+#[cfg(feature = "link-accessors")]
+mod link_accessors;
+// The same over loopback, the NICs the host's stack names, each session stepped by its read task.
+#[cfg(all(feature = "link-accessors", feature = "listen", feature = "threads"))]
+mod link_accessors_host;
 // Two ends over loopback, each stepped by its read task.
 #[cfg(all(feature = "link-facts", feature = "listen", feature = "threads"))]
 mod link_facts_host;
@@ -6235,7 +6241,7 @@ mod in_place;
     any(feature = "query", all(feature = "advanced", feature = "ticker"))
 ))]
 mod joins_host;
-// The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
+// The closed key set a session asks its declarations of (`Session::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;
 // A peer's Interest on a face the listener took off its port, asked as zenoh-pico's client asks it.

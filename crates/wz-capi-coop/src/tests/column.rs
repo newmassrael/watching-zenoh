@@ -593,7 +593,7 @@ unsafe fn walk_seen(at: *mut core::ffi::c_void, _entry: Entry<'_>, _now_ms: u64)
 /// whichever thread walked it: a walk made on the test's thread, which delivers for neither, runs
 /// inside its own session's delivery alone, and the other session's column walked from inside it
 /// runs inside both. Each session stands on a router of its own. Both end with the walk. Turned
-/// red by a walk made outside the session's deliveries (`CoopEngine::walk_turn`), whose miss
+/// red by a walk made outside the session's deliveries (`Session::walk_turn`), whose miss
 /// callbacks an undeclaration of that session would then wait for from inside one of them.
 #[test]
 fn a_columns_walk_is_a_delivery_of_its_session_alone() {
