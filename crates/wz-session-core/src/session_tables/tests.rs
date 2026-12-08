@@ -1318,7 +1318,7 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// places between rows), or a read that does not compare the row's generation (`word_of`).
 #[test]
 fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
-    use crate::filter_verdicts::FilterVerdicts;
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
     let mut tables = Tables::new();
     let verdicts = FilterVerdicts::new();
     let declare = |tables: &mut Tables, key: &str| {
@@ -1330,11 +1330,14 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filter_rows(), |row| row.key() == "held");
+    verdicts.publish(tables.kept_write_filter_rows(), |row| RowVerdict {
+        holds_back: row.key() == "held",
+        ..RowVerdict::default()
+    });
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_write_filter_quietly(held).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -1346,7 +1349,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -1407,7 +1410,7 @@ fn the_tables_one_call_walks_visit_what_their_lends_visit() {
 /// the row's generation.
 #[test]
 fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
-    use crate::filter_verdicts::FilterVerdicts;
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     let mut tables = Tables::new();
     tables.limit_to(&TableRows {
@@ -1425,7 +1428,10 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         .declare_write_filter(Plane::Subscribers, "held", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_| true);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        holds_back: true,
+        ..RowVerdict::default()
+    });
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
@@ -1463,7 +1469,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+            verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
         }
         done.store(true, Ordering::Release);
         let (own, none) = reader
@@ -1476,6 +1482,138 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         assert!(none > 0, "CONTROL: the reader read the row gone at last");
     });
     assert_eq!(verdicts.holds_back(first), None);
+}
+
+/// A put through a write filter reads its whole way in the row's word: held back whatever it
+/// brings where the filter holds back; a bare put of a row that keeps no way, and a plain put a
+/// subscriber of the session wants by a destination that admits the session, not plain; a plain
+/// put that keeps to the peers, and a put by options, as they came; a row let go of answers
+/// nothing. Turned red by a bit read for another (`FilterVerdicts::way`), a way's destination not
+/// read (`way_bits`), or a put by options answered by the row's way.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_puts_way_is_read_off_its_filters_word() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+    use crate::publish_options::PlainPutParams;
+    let mut tables = Tables::new();
+    let verdicts = FilterVerdicts::new();
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let bare = declare(&mut tables, "bare");
+    let to_peers = declare(&mut tables, "peers");
+    let to_all = declare(&mut tables, "all");
+    let way = |destination| PlainPutParams {
+        destination,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    tables.keep_write_filter_plain(
+        to_peers,
+        Some((way(Locality::Remote), KeyexprRef::by_id(0))),
+    );
+    tables.keep_write_filter_plain(to_all, Some((way(Locality::Any), KeyexprRef::by_id(0))));
+    let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
+        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+            holds_back,
+            wanted_here,
+        });
+    };
+    publish(&tables, false, false);
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Nothing),
+        Some(PutWay::NotPlain),
+        "a bare put of a row that keeps no way"
+    );
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Facts(Locality::Any)),
+        Some(PutWay::Goes),
+        "CONTROL: a plain put that brings its facts"
+    );
+    assert_eq!(verdicts.way(bare, PutBrings::Options), Some(PutWay::Goes));
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Nothing),
+        Some(PutWay::Goes),
+        "CONTROL: no subscriber of the session wants it"
+    );
+    publish(&tables, false, true);
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Nothing),
+        Some(PutWay::NotPlain),
+        "a way that admits the session, wanted there"
+    );
+    assert_eq!(
+        verdicts.way(to_peers, PutBrings::Nothing),
+        Some(PutWay::Goes),
+        "a way that keeps to the peers"
+    );
+    assert_eq!(
+        verdicts.way(to_peers, PutBrings::Facts(Locality::SessionLocal)),
+        Some(PutWay::NotPlain),
+        "facts that admit the session"
+    );
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Options),
+        Some(PutWay::Goes),
+        "a put by options is the general publish's already"
+    );
+    publish(&tables, true, false);
+    for brings in [
+        PutBrings::Options,
+        PutBrings::Facts(Locality::Remote),
+        PutBrings::Nothing,
+    ] {
+        assert_eq!(
+            verdicts.way(to_all, brings),
+            Some(PutWay::HeldBack),
+            "{brings:?}"
+        );
+    }
+    assert!(tables.undeclare_write_filter_quietly(bare).is_some());
+    publish(&tables, false, false);
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Options),
+        None,
+        "a row let go of"
+    );
+}
+
+/// A plain put of a write filter addressed to one node is not plain, whatever it brings, as the
+/// plain way writes to every face; a put by options goes. Turned red by a word that does not keep
+/// the row's node (`FilterVerdicts::publish`).
+#[cfg(all(feature = "alloc", feature = "publish-statements"))]
+#[test]
+fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+    let mut tables = Tables::new();
+    let verdicts = FilterVerdicts::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/one", false)
+        .unwrap()
+        .handle;
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
+        Some(PutWay::Goes),
+        "CONTROL: every node"
+    );
+    let node = SessionZid::new(&[0xc7]).expect("a zid");
+    assert!(tables.address_write_filter(filter, node));
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
+        Some(PutWay::NotPlain)
+    );
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Nothing),
+        Some(PutWay::NotPlain)
+    );
+    assert_eq!(verdicts.way(filter, PutBrings::Options), Some(PutWay::Goes));
 }
 
 /// Every row of any kind of the one table of entities and every write filter, declared or
@@ -7856,16 +7994,16 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
     }
 }
 
-/// A plain way is planned at an epoch only for its key named by its head's declaration alone, and
-/// its put is read back at that epoch alone and for that key alone, its bytes wherever they lie,
-/// named by that declaration and written from the way's head. A put on another key leaves the plan
-/// standing. A way stated again is planned again. Turned red by a plan kept for a key the head does
-/// not name (the literal, or a key past the declaration), by a plan read at another epoch or for
-/// another key, by a key told apart by its place, by a put on another key that drops the plan, or
-/// by a way stated again that keeps its plan.
+/// A plain way is planned only for its key named by its head's declaration alone, and its put is
+/// read back for that key alone, its bytes wherever they lie, named by that declaration and written
+/// from the way's head, until the plan is forgotten. A put on another key leaves the plan standing.
+/// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
+/// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
+/// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
+/// drops the plan, or by a way stated again that keeps its plan.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
-fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
+fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
     use crate::wire_key::{MappedId, WireKey};
@@ -7885,49 +8023,51 @@ fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
-    assert!(row.planned_put(7, "demo/x").is_none(), "no plan yet");
+    assert!(row.planned_put("demo/x").is_none(), "no plan yet");
     assert!(
-        !row.keep_plan(7, NamedKey::literal("demo/x").unwrap()),
+        !row.keep_plan(NamedKey::literal("demo/x").unwrap()),
         "the literal is not the key the head names"
     );
-    assert!(row.planned_put(7, "demo/x").is_none());
+    assert!(row.planned_put("demo/x").is_none());
     let past = tables.named_at("demo/x/y", at).expect("a key");
     assert!(
-        !row.keep_plan(7, past),
+        !row.keep_plan(past),
         "a key past the declaration is not the filter's key"
     );
     let named = tables.named_at("demo/x", at).expect("a key");
-    assert!(row.keep_plan(7, named));
-    let planned = row.planned_put(7, row.key()).expect("planned at 7");
+    assert!(row.keep_plan(named));
+    let planned = row.planned_put(row.key()).expect("planned");
     assert_eq!(planned.key().text(), "demo/x");
     assert_eq!(
         planned.key().wire(),
         WireKey::Id(MappedId::new(declared.id).unwrap())
     );
     assert_eq!(Some(planned.head()), row.plain().and_then(|way| way.head));
-    assert!(row.planned_put(8, "demo/x").is_none(), "another epoch");
-    assert!(row.planned_put(7, "demo/x/y").is_none(), "another key");
+    assert!(row.planned_put("demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
     let lent = row
-        .planned_put(7, elsewhere)
+        .planned_put(elsewhere)
         .expect("the key's bytes, wherever they lie");
     assert!(
         core::ptr::eq(lent.key().text(), elsewhere),
         "the plan's key is named on the text the sender gave, not the row's"
     );
+    assert!(!row.keep_plan(past), "a put on another key plans nothing");
     assert!(
-        !row.keep_plan(7, past),
-        "a put on another key plans nothing"
-    );
-    assert!(
-        row.planned_put(7, "demo/x").is_some(),
+        row.planned_put("demo/x").is_some(),
         "and leaves the plan standing"
     );
+    row.forget_plan();
+    assert!(
+        row.planned_put("demo/x").is_none(),
+        "a forgotten plan is not taken"
+    );
+    assert!(row.keep_plan(named), "planned again");
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
-        row.planned_put(7, "demo/x").is_none(),
+        row.planned_put("demo/x").is_none(),
         "a way stated again is planned again"
     );
 }
