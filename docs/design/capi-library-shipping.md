@@ -1,7 +1,9 @@
 # The shipped C library: no source paths, its own name, a build a pinning repository reuses
 
-Status: design, 2026-12-01; the measurement of 3.1 is read (3.1.1) and the owner ruled the questions
-of section 7 the same day. Nothing below is built yet.
+Status: built. The design is of 2026-12-01: the measurement of 3.1 is read (3.1.1) and the owner
+ruled the questions of section 7 the same day. Sections 3 to 5 are built; the hosted runs on which
+each debt's paid condition was read are listed under step 6 of section 6. Closing the three debts
+in the store is the ledger round's, not this note's.
 
 ## 1. What is asked
 
@@ -550,7 +552,22 @@ Each commit names the debt it works toward; the repaying round closes the three 
 3. debt-capi-shipped-library-carries-source-paths: 3.2 to 3.6.
 4. debt-capi-package-library-name-fixed: section 4.
 5. debt-capi-library-build-not-reusable-by-pinning-repo, the rest: 5.5, 5.6 and its lanes.
-6. A hosted run's release DLL shown to pass 3.4, then the ledger round.
+6. A hosted run's release DLL shown to pass 3.4, then the ledger round. Read on 2026-12-08:
+   - **source paths.** Platform run 47740171324 (main bcdccde0ca), `package-windows` x64 single
+     (job 146418678746) and x86 single (job 146418678830): `release/bin`, `release/lib`,
+     `debug/bin`, `debug/lib` and `include` each "holds no path of a build and no internal name:
+     PASS". Platform run 47994178989 (main 88c2ab6ef5) builds and tests the x64 single package
+     green again (job 147233381186, step 4).
+   - **library name.** `package-windows-pinned-library` (the package of `pinned_pico`, built from
+     the fixture's crate) green on Platform runs 47725216179, 47735287512 and 47740171324: the
+     manifest, imports and exports, the DLL name both import libraries record, the layout pins,
+     every example and the no-heap ratchet, each under the fixture's names. Its two later reds were
+     not of the name: run 47779114505 failed the no-heap ratchet (`nostd-mt-subscriber`, an
+     allocation after open), run 47816658022 refused a core name in `examples/config_file.json5`,
+     which the package of wz's own name refused alike.
+   - **pinning repository.** Layer C1pl green on nightly run 47775651872 (main e9e0533bc8, job
+     146482178273): the fixture against wz's own library, PASS from the path pin and from the git
+     source.
 
 ## 7. The owner's rulings, 2026-12-01
 
