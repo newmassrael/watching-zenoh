@@ -17366,8 +17366,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        // Stored through the buffer type every other send stores a reply through, so the store is
+        // one body in the image rather than a second for this buffer.
+        let stored: &mut dyn crate::tx_buf::TxBuf<Error = sce_forge_runtime::codec::CodecError> =
+            &mut buf;
         if writer
-            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .encode_tx(&mut crate::tx_buf::TxSink::over(stored))
             .is_err()
         {
             return Ok(None);
