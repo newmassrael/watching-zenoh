@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+"""R<landing> (no register item) -- a module of scripts/lib that imports another module of
+scripts/lib puts its own directory on sys.path first, so it runs the same under `python3 -I`.
+
+## The defect
+
+`python3 script.py` puts the script's directory at sys.path[0]; `python3 -I script.py` does not
+(isolated mode). A module of scripts/lib that imports a sibling (`import lane_decl`) without
+putting its directory on sys.path first works when it is called the one way and dies with
+ModuleNotFoundError when it is called the other, and both spellings are in the tree: the hooks call
+their gates with `-I`, the lanes mostly without. So a gate's verdict depended on how it was
+called, and a caller that switched to `-I` met the failure first.
+
+## What is checked
+
+The POPULATION is every tracked `scripts/lib/*.py`, read by `ast`; a SIBLING is a module of that
+population. The LINE is the one statement
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+with `Path` spelt `Path` or `pathlib.Path`, as the module imports it. A line COVERS an import
+when it comes before the import in a block that holds the import, directly or through the blocks
+nested in it (a function, a class, an `if`, a `try`, a loop): it runs before the import on every
+path that reaches the import. A finding is
+
+- an import of a sibling (`import m`, `from m import x`) no line covers, named by file and line;
+  when another statement that puts a path on sys.path covers it, the finding names that line, to be
+  written as the one form;
+- a module that does not parse;
+- a population of no file: the gate lost its subject.
+
+A module whose gate tools/wz-verify/PORTING.md marks `wired` is not read: the port is the gate,
+and the script stays only for the modules that import it, which put the directory on sys.path
+before they do.
+
+## What this does not claim
+
+- An import by a name held in a string (`importlib.import_module(name)`).
+- That the module runs: only that its own directory is on sys.path before it imports from it.
+
+    python3 scripts/lib/sibling_import_path_gate.py --check       the checkout's tracked modules
+    python3 scripts/lib/sibling_import_path_gate.py --check :     the index (the pre-commit hook)
+    python3 scripts/lib/sibling_import_path_gate.py --selftest
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIB = "scripts/lib/"
+PORTING = "tools/wz-verify/PORTING.md"
+LINE = "sys.path.insert(0, str(Path(__file__).resolve().parent))"
+
+#: A row of the PORTING.md work list: the module in the first cell, its status in the last.
+_ROW = re.compile(r"^\| `([A-Za-z0-9_]+)` \|(?:.*\|)?\s*([a-z]+)\s*\|\s*$", re.M)
+
+
+def in_population(path: str) -> bool:
+    return path.startswith(LIB) and path.endswith(".py") and "/" not in path[len(LIB):]
+
+
+def wired(porting: str | None) -> set[str]:
+    """The modules whose gate PORTING.md marks wired."""
+    if porting is None:
+        return set()
+    return {m.group(1) for m in _ROW.finditer(porting) if m.group(2) == "wired"}
+
+
+def _is_sys_path(node: ast.expr) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "path"
+            and isinstance(node.value, ast.Name) and node.value.id == "sys")
+
+
+def is_line(stmt: ast.stmt) -> bool:
+    """True for the one statement that puts the module's own directory on sys.path."""
+    if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)):
+        return False
+    call = stmt.value
+    if not (isinstance(call.func, ast.Attribute) and call.func.attr == "insert" and _is_sys_path(call.func.value)):
+        return False
+    if call.keywords or len(call.args) != 2:
+        return False
+    first, second = call.args
+    if not (isinstance(first, ast.Constant) and type(first.value) is int and first.value == 0):
+        return False
+    if not (isinstance(second, ast.Call) and isinstance(second.func, ast.Name) and second.func.id == "str"
+            and len(second.args) == 1 and not second.keywords):
+        return False
+    parent = second.args[0]
+    if not (isinstance(parent, ast.Attribute) and parent.attr == "parent" and isinstance(parent.value, ast.Call)):
+        return False
+    resolve = parent.value
+    if resolve.args or resolve.keywords or not (
+            isinstance(resolve.func, ast.Attribute) and resolve.func.attr == "resolve"
+            and isinstance(resolve.func.value, ast.Call)):
+        return False
+    path = resolve.func.value
+    if len(path.args) != 1 or path.keywords or not (
+            isinstance(path.args[0], ast.Name) and path.args[0].id == "__file__"):
+        return False
+    func = path.func
+    return ((isinstance(func, ast.Name) and func.id == "Path")
+            or (isinstance(func, ast.Attribute) and func.attr == "Path"
+                and isinstance(func.value, ast.Name) and func.value.id == "pathlib"))
+
+
+def is_other_path_statement(stmt: ast.stmt) -> bool:
+    """A statement that puts some path on sys.path, in a form that is not the line."""
+    return (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+            and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr in ("insert", "append")
+            and _is_sys_path(stmt.value.func.value) and not is_line(stmt))
+
+
+def _blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
+    """The statement lists nested directly in a compound statement."""
+    out: list[list[ast.stmt]] = []
+    for _name, value in ast.iter_fields(stmt):
+        if not isinstance(value, list):
+            continue
+        for item in value:
+            if isinstance(item, ast.stmt):
+                out.append(value)
+                break
+            if isinstance(item, (ast.excepthandler, ast.match_case)):
+                out.extend(child.body for child in value)
+                break
+    return out
+
+
+def _imported(stmt: ast.stmt, siblings: set[str]) -> list[str]:
+    """The siblings an import statement names, in its order."""
+    if isinstance(stmt, ast.Import):
+        tops = [alias.name.split(".")[0] for alias in stmt.names]
+    elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+        tops = [stmt.module.split(".")[0]]
+    else:
+        return []
+    return [t for t in dict.fromkeys(tops) if t in siblings]
+
+
+def file_findings(path: str, text: str, siblings: set[str]) -> list[str]:
+    """The findings for one module; `siblings` excludes the module itself."""
+    try:
+        tree = ast.parse(text, filename=path)
+    except SyntaxError as error:
+        return [f"{path}:{error.lineno}: does not parse ({error.msg}); its imports cannot be read"]
+    out: list[str] = []
+
+    def walk(body: list[ast.stmt], covered: bool, other: int | None) -> None:
+        for stmt in body:
+            if is_line(stmt):
+                covered = True
+                continue
+            if is_other_path_statement(stmt) and other is None:
+                other = stmt.lineno
+            names = _imported(stmt, siblings)
+            if names and not covered:
+                said = ", ".join(names)
+                finding = (f"{path}:{stmt.lineno}: imports {said} from its own directory with no "
+                           f"`{LINE}` before it, so the import fails under `python3 -I`, which "
+                           f"leaves the script's directory off sys.path")
+                if other is not None:
+                    finding += f"; line {other} puts a path there in another form: write it as the line"
+                out.append(finding)
+            for block in _blocks(stmt):
+                walk(block, covered, other)
+
+    walk(tree.body, False, None)
+    return out
+
+
+def grade(files: dict[str, str], porting: str | None) -> list[str]:
+    """The findings for the tracked files `files` (path to text) and the PORTING.md text."""
+    population = {p: t for p, t in files.items() if in_population(p)}
+    if not population:
+        return ["the population is empty: no tracked scripts/lib/*.py the gate reads"]
+    modules = {Path(p).stem for p in population}
+    skip = wired(porting)
+    out: list[str] = []
+    for path, text in sorted(population.items()):
+        stem = Path(path).stem
+        if stem in skip:
+            continue
+        out.extend(file_findings(path, text, modules - {stem}))
+    return out
+
+
+def _git(*args: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(["git", "-C", str(ROOT), *args], input=data, check=True, capture_output=True).stdout
+
+
+def _checkout() -> tuple[dict[str, str], str | None]:
+    files: dict[str, str] = {}
+    for raw in _git("ls-files", "-z", "--", LIB).split(b"\0"):
+        path = raw.decode()
+        if not in_population(path):
+            continue
+        try:
+            files[path] = (ROOT / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+    porting = ROOT / PORTING
+    return files, porting.read_text(encoding="utf-8") if porting.is_file() else None
+
+
+def _index() -> tuple[dict[str, str], str | None]:
+    """The staged blobs of the population and of PORTING.md, read through one cat-file."""
+    wanted: list[tuple[str, str]] = []
+    for raw in _git("ls-files", "-s", "-z", "--", LIB, PORTING).split(b"\0"):
+        if not raw:
+            continue
+        meta, path = raw.decode().split("\t", 1)
+        if in_population(path) or path == PORTING:
+            wanted.append((path, meta.split()[1]))
+    blob = _git("cat-file", "--batch", data="".join(f"{sha}\n" for _, sha in wanted).encode())
+    texts: dict[str, str] = {}
+    at = 0
+    for path, _sha in wanted:
+        head_end = blob.index(b"\n", at)
+        size = int(blob[at:head_end].split()[2])
+        texts[path] = blob[head_end + 1:head_end + 1 + size].decode("utf-8")
+        at = head_end + 1 + size + 1
+    porting = texts.pop(PORTING, None)
+    return texts, porting
+
+
+def check(spec: str | None) -> int:
+    files, porting = _index() if spec == ":" else _checkout()
+    findings = grade(files, porting)
+    if findings:
+        for f in findings:
+            print(f"  sibling-import-path: {f}", file=sys.stderr)
+        print(f"  sibling-import-path FAIL: {len(findings)} finding(s)", file=sys.stderr)
+        return 1
+    where = "the index" if spec == ":" else "the checkout"
+    print(f"  sibling-import-path OK: {len(files)} module(s) of {where} read; each import of a sibling "
+          f"comes after the line that puts its directory on sys.path")
+    return 0
+
+
+def selftest() -> int:
+    head = "import sys\nfrom pathlib import Path\n\n"
+    line = "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
+    porting = ("| Script | Status |\n|---|---|\n| `wired_gate` | wired |\n"
+               "| `runci_plan` |  | not |\n")
+    base = {"scripts/lib/armed_oracle_census.py": "X = 1\n", "scripts/lib/lane_decl.py": "Y = 2\n",
+            "scripts/lib/wired_gate.py": head + "import lane_decl\n"}
+    plan = "scripts/lib/runci_plan.py"
+    rows = [
+        ("runci_plan's shape: siblings imported with no line", {plan: (
+            "from __future__ import annotations\n\nimport argparse\nimport sys\nfrom pathlib import Path\n\n"
+            "import armed_oracle_census as census\nimport lane_decl\n")},
+         [f"{plan}:7: imports armed_oracle_census", f"{plan}:8: imports lane_decl"]),
+        ("the line, then the siblings", {plan: head + line + "import armed_oracle_census  # noqa: E402\n"}, []),
+        ("the line through pathlib", {plan: "import pathlib\nimport sys\n\n"
+                                      "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))\n"
+                                      "from lane_decl import Y  # noqa: E402\n"}, []),
+        ("the line after the import", {plan: head + "import lane_decl\n" + line}, [f"{plan}:4: imports lane_decl"]),
+        ("another form", {plan: head + "HERE = Path(__file__).resolve().parent\nsys.path.insert(0, str(HERE))\n"
+                          "import lane_decl\n"}, [f"{plan}:6: imports lane_decl", "line 5 puts a path there"]),
+        ("the parent of the root's scripts/lib", {plan: head + 'ROOT = Path(__file__).resolve().parents[2]\n'
+                                                  'sys.path.insert(0, str(ROOT / "scripts" / "lib"))\n'
+                                                  "from armed_oracle_census import X\n"},
+         [f"{plan}:6: imports armed_oracle_census"]),
+        ("the line at the head of the function that imports", {plan: head + "def f():\n    " + line
+                                                                + "    import lane_decl\n"}, []),
+        ("the line in another function", {plan: head + "def g():\n    " + line + "\n\ndef f():\n"
+                                          "    import lane_decl\n"}, [f"{plan}:9: imports lane_decl"]),
+        ("a function above the line", {plan: head + "def f():\n    import lane_decl\n\n\n" + line},
+         [f"{plan}:5: imports lane_decl"]),
+        ("the line in a try, the import in it", {plan: head + "try:\n    " + line + "    import lane_decl\n"
+                                                 "except ImportError:\n    pass\n"}, []),
+        ("the line in a try, the import in its handler", {plan: head + "try:\n    " + line + "except OSError:\n"
+                                                         "    import lane_decl\n"},
+         [f"{plan}:7: imports lane_decl"]),
+        ("the line in a module-level if covers its own block only", {plan: head + "if True:\n    " + line
+                                                                     + "import lane_decl\n"},
+         [f"{plan}:6: imports lane_decl"]),
+        ("a standard module needs no line", {plan: head + "import json\nfrom collections import Counter\n"}, []),
+        ("an import named in a string or a comment", {plan: head + "# import lane_decl\nX = 'import lane_decl'\n"}, []),
+        ("a module of the same name below scripts/lib is no sibling",
+         {plan: head + "import lane_decl\n", "scripts/lib/lane_decl.py": None, "scripts/lib/sub/lane_decl.py": "Z = 3\n"},
+         []),
+        ("sys.path.append is another form", {plan: head + "sys.path.append(str(Path(__file__).resolve().parent))\n"
+                                             "import lane_decl\n"}, [f"{plan}:5: imports lane_decl", "line 4"]),
+        ("a wired gate is not read", {}, []),
+        ("a wired gate is read when PORTING.md is gone", {"porting": None}, ["scripts/lib/wired_gate.py:4: imports lane_decl"]),
+        ("a module that does not parse", {plan: "def (:\n"}, [f"{plan}:1: does not parse"]),
+    ]
+    bad = 0
+    for name, extra, needles in rows:
+        files = dict(base)
+        text = porting
+        for key, value in extra.items():
+            if key == "porting":
+                text = value
+            elif value is None:
+                files.pop(key, None)
+            else:
+                files[key] = value
+        findings = grade(files, text)
+        ok = (not findings) if not needles else (
+            len(findings) == len([n for n in needles if ":" in n]) and all(any(n in f for f in findings) for n in needles))
+        print(f"  selftest {'ok  ' if ok else 'BAD '} {name}")
+        if not ok:
+            bad += 1
+            for f in findings:
+                print(f"      {f}", file=sys.stderr)
+    findings = grade({"docs/a.md": "x\n", "scripts/lib/sub/a.py": "import b\n"}, porting)
+    ok = findings == ["the population is empty: no tracked scripts/lib/*.py the gate reads"]
+    print(f"  selftest {'ok  ' if ok else 'BAD '} an empty population")
+    bad += 0 if ok else 1
+    if bad:
+        print(f"  sibling-import-path selftest FAIL: {bad} row(s)", file=sys.stderr)
+        return 1
+    print("  sibling-import-path selftest: every row held")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if argv[1:] == ["--selftest"]:
+        return selftest()
+    if argv[1:2] == ["--check"] and (len(argv) == 2 or argv[2:] == [":"]):
+        return check(argv[2] if len(argv) == 3 else None)
+    print("usage: sibling_import_path_gate.py --check [:] | --selftest (a mode is required; there is no default)",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

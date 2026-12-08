@@ -110,6 +110,13 @@ and reach code that carries the token (`lane_digest.function_closure`), and a
 check moved off the pre-commit hook must be gone from it. So no check that left
 the local hooks is left unrun.
 
+## 2026-12-08: a removed module's callers
+
+Gate 1e refuses a push whose tip still calls a python module the push removes
+(`removed_module_callers_gate.py --range`). pre-commit Check 9 judges each commit made, and a
+landing's merge, where a module one branch removed meets a caller another branch added, runs no
+commit hook.
+
 ## What this does NOT claim
 
 That the listed checks are sufficient. They are the ones with a measured cost
@@ -130,8 +137,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-import lane_digest
-from runci_plan import HOSTED_WORKFLOWS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_digest  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK_REL = ".githooks/pre-push"
@@ -225,6 +233,16 @@ REQUIRED: tuple[Required, ...] = (
         "a gate written before its landing cites R<landing>, since the round's number is the "
         "store's on the candidate, and the landing's filing writes the number there; this "
         "refuses a commit for main that still holds one, a gate whose landing filed no round",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/removed_module_callers_gate.py --range",),
+        "not timed; one diff and one log of the range and one ls-tree of the tip, and a git "
+        "grep and its files' reads only when the range removes a module",
+        "a branch removed two gates while three others still imported them, and each lane that "
+        "loaded one died on its import; pre-commit refuses such a commit, and a landing's merge, "
+        "where a removal meets a caller another branch added, runs no commit hook; this refuses "
+        "a push whose tip calls a python module the push removes",
         judges=True,
     ),
     Required(

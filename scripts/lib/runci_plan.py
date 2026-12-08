@@ -219,8 +219,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import armed_oracle_census as census
-import lane_decl
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import armed_oracle_census as census  # noqa: E402
+import lane_decl  # noqa: E402
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
