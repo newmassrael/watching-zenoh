@@ -2784,6 +2784,17 @@ def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, 
     return resolve_preset(decl, name, with_features)
 
 
+def build_digest(build: dict, stdlib: str = "nostd") -> str:
+    """The digest of what a build compiles: its resolved features, the environment of its limits and
+    policies, and its standard library, and nothing of the route that named it, so a build made with
+    flags beside these (an instrumented one) is the release library's own exactly when its digest is
+    that of the profile's `resolve_profile`. A build of the features alone (no limit or policy set)
+    is another digest."""
+    body = {"features": sorted(set(build["features"])), "env": dict(sorted(build["env"].items())),
+            "stdlib": stdlib}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def arm_header(decl: dict, features: list[str], env: dict[str, str], platform: str) -> str:
     """zenoh-pico's config.h of the build of exactly `features`, with the limits `env` states,
     rendered for `platform` (a declared platform's id; `wz_config.pico_config_header`): a header
@@ -4772,6 +4783,12 @@ def selftest() -> int:
             expect(f"a statement whose multi-thread row is not one true or false is refused ({word})", False)
         except Refusal as err:
             expect(f"the refusal of a statement's multi-thread row says so ({word}: {err})", word in str(err))
+    digest_of = {"features": ["b", "a"], "env": {"WZ_LIMIT_A": "3"}}
+    expect("a build's digest is of its features as a set, its environment and its standard library",
+           build_digest(digest_of) == build_digest({"features": ["a", "b", "a"], "env": {"WZ_LIMIT_A": "3"}})
+           and build_digest(digest_of) != build_digest({**digest_of, "features": ["a", "b", "c"]})
+           and build_digest(digest_of) != build_digest({**digest_of, "env": {}})
+           and build_digest(digest_of) != build_digest(digest_of, "std"))
     expect("env lines read as a mapping", parse_env_lines(["WZ_LIMIT_A=3", "WZ_POLICY_B=x=y"])
            == {"WZ_LIMIT_A": "3", "WZ_POLICY_B": "x=y"})
     expect("a git reading turns long paths on, before the repository it reads",
