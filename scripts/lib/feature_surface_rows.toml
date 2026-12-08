@@ -24,6 +24,10 @@
 "axis_reachable wz runtime-tokio" = ""
 "axis_reachable wz session-lwip-shell" = ""
 
+# `storage-backend-filesystem` joins with its OFF_AXIS row: its one site is the crate-root
+# `pub use wz_storage_filesystem as storage_filesystem` under a simple cfg.
+"axis_reachable wz storage-backend-filesystem" = ""
+
 # `transport-unicast` joins with its OFF_AXIS row: its one site, `ext::redeclare`,
 # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
 # compound, which the second clause reads off the site.
@@ -300,6 +304,10 @@
 "off_axis wz runtime-coop-fixed" = ""
 "off_axis wz runtime-tokio" = ""
 "off_axis wz session-lwip-shell" = ""
+
+# `storage-backend-filesystem` re-exports the `wz-storage-filesystem` crate whole: the subtree is
+# that crate's, which gates nothing of its own.
+"off_axis wz storage-backend-filesystem" = ""
 
 # `transport-unicast` gates `ext::redeclare`, the door that tells a session's
 # peers its declarations again; it is a forward of the tokio runtime's unicast
@@ -1292,6 +1300,9 @@
 "off_axis wz-storage-host storage-aligner" = ""
 "off_axis wz-storage-host storage-mgr-garbage-collection" = ""
 "off_axis wz-storage-host storage-replication" = ""
+"off_axis wz-storage-volumes" = "the volume a host of the storage manager resolves a name to, a crate no facade re-exports: the engines' storage managers and the Rust API's host name it. `adminspace-config-hotreload` gates the builder of a declared volume (`build_declared_volume`, `DeclaredVolumeError`, `declared_parameters`) and `storage-mgr-dynamic-volume-loading` the loaded volume (`dynamic_volume`), which this crate's own tests run on legs of the non-default tests gate"
+"off_axis wz-storage-volumes adminspace-config-hotreload" = ""
+"off_axis wz-storage-volumes storage-mgr-dynamic-volume-loading" = ""
 "off_axis wz-tls-mbedtls" = "the secure channel over Mbed TLS that the cooperative engine's `tls/` link runs (its consumers are `wz-capi-coop`, whose `tls-mbedtls` turns both features on, and the deploy images); it is not a surface the analyzer's diagnostic axis probes. The one public item the two gate together is `channel::HOST_KEY_SLOTS`, the number of keys the host build's key store holds (`host-lock` selects the host configuration, `vendored` builds it), which this crate's own tests hold to the library's store (`tests.rs` and `tests/key_store_exhaustion.rs`). `CountedTlsListener` and `TlsDial::listen_counted`, the heap form's accept counting that the cooperative engine's listener calls, are compiled where that engine declares its heap link seams (`with_heap_link_seams!`), by no feature of this crate, and run by its `stream` tests. `es256` gates `es256::PsaEs256` and `random_echo`, the ES256 verifier and the echo of a sealed lifecycle command over PSA (decision D17), which a fixed node's verbs verify with and the crate's `es256` tests hold to a signature `ring` made. `quic` gates `quic::PsaQuic` and its keys, QUIC's packet protection over PSA (`wz_quic::crypto::Crypto` for a connection of fixed memory, docs/design/slot-quic.md), which the crate's `quic` tests hold to RFC 9001 appendix A through `wz-quic`'s `conformance`"
 "off_axis wz-tls-mbedtls es256" = ""
 "off_axis wz-tls-mbedtls host-lock" = ""

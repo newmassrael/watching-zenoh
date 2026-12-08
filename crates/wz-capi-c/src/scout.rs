@@ -134,23 +134,13 @@ mod tokio_window {
 /// scout on the host's sockets and clock, whose config names no time base.
 #[cfg(feature = "os-host")]
 mod coop_window {
-    use wz_capi_coop::scout::AskSockets;
+    use wz_capi_coop::scout::lookup::sockets_of;
     use wz_capi_port::ScoutAsk;
     use wz_open_plan::scouting_plan::ScoutingPlan;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
     use crate::config::ConfigState;
-
-    /// What `plan`'s ask sockets are opened with: its interfaces and hop limit, and the loopback
-    /// `policy` states.
-    pub(crate) fn sockets_of<'a>(plan: &'a ScoutingPlan, policy: &SessionPolicy) -> AskSockets<'a> {
-        AskSockets {
-            interface: plan.interface.as_deref(),
-            ttl: plan.ttl,
-            loopback: policy.multicast_loopback(),
-        }
-    }
 
     pub(super) fn scout(
         _cfg: &ConfigState,
@@ -176,10 +166,6 @@ mod coop_window {
 use coop_window as window;
 #[cfg(feature = "engine-tokio")]
 use tokio_window as window;
-
-/// What a client's lookup scouts with, as `z_scout` does.
-#[cfg(feature = "os-host")]
-pub(crate) use coop_window::sockets_of;
 
 /// `Z_WHATAMI_ROUTER` = 1.
 pub const Z_WHATAMI_ROUTER: c_int = 1;

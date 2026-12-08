@@ -52,9 +52,10 @@ import pathlib
 import re
 import sys
 
-import crossimpl_corpus as corpus
-import retarget_test_refs
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import crossimpl_corpus as corpus  # noqa: E402
+import retarget_test_refs  # noqa: E402
+import test_sources  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TEST_DIR = pathlib.Path("crates/wz-integration-tests/tests")

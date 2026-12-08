@@ -970,6 +970,81 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     );
 }
 
+/// A session closed while its own get, made on another thread, runs a call of its queryable
+/// returns only once that call returned and the queryable's callback was let go of, as an
+/// undeclaration of the queryable waits for it: the close waits for every kind's calls, not a
+/// subscriber's alone. CONTROL: the call is under way when the close begins. Turned red by a close
+/// that names each row it lets go of by the subscribers' table, whose lookup of a queryable's row
+/// finds none and so joins none of its calls.
+#[cfg(feature = "threads")]
+#[test]
+fn a_close_waits_for_a_queryables_call_its_own_get_makes_on_another_thread() {
+    use std::sync::atomic::AtomicBool;
+
+    /// Sets its flag when dropped: what the queryable's callback holds.
+    struct Dropped(Arc<AtomicBool>);
+
+    impl Drop for Dropped {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    settle(&router, &engine, Command::Silence);
+    let started = Arc::new(AtomicUsize::new(0));
+    let finished = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicBool::new(false));
+    {
+        let (started, finished) = (started.clone(), finished.clone());
+        let guard = Dropped(dropped.clone());
+        declare(
+            &engine,
+            "demo/closing/qbl",
+            Locality::Any,
+            move |_, _, _| {
+                let _held = &guard;
+                started.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(300));
+                finished.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+    }
+    let asking = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            let (issued, _leg) = ask(
+                &engine,
+                "demo/closing/qbl",
+                &get_for(Locality::SessionLocal),
+                None,
+            );
+            issued
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while started.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        started.load(Ordering::SeqCst),
+        1,
+        "CONTROL: the get's call of the queryable is under way"
+    );
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        finished.load(Ordering::SeqCst),
+        1,
+        "the close returned under the queryable's call"
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "the close returned with the queryable's callback let go of"
+    );
+    let _issued = asking.join().expect("the get returns");
+}
+
 /// A token cancelled while its get is issued (here by the session's own queryable, as the get's
 /// query is handed to it inside the call, with no wait, as a cancel from inside a call of the get
 /// must) ends the get at once, through the engine its link names from the get's first hold: the

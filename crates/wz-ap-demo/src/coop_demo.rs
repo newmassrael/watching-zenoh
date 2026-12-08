@@ -11,7 +11,8 @@
 //! shutdown signal or, for a run that does not reconnect, until the session has lost the node it
 //! reached. A run that reconnects keeps its session open across the loss: the engine dials its
 //! endpoints again, as upstream's client does when its session closes
-//! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`).
+//! (`zenoh/src/net/runtime/orchestrator.rs` @ `fn closed_session`), and a client that looked its
+//! node up looks again ([`Lookup`]).
 //!
 //! What the arguments ask that this run does not carry is refused by its flag before the session
 //! opens ([`CoopRun::refused`]); each refusal is a debt of docs/design/tokio-engine-exit.md, T9.
@@ -31,7 +32,7 @@ use crate::args::AdvancedPublishSpec;
 use crate::args::{
     DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
     QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
-    Role, TransportTuning,
+    Role, ScoutSocketArgs, SessionAdminSpec, TransportTuning,
 };
 
 /// The Puts or Deletes a one-shot publisher sends, as the tokio run's burst does.
@@ -84,8 +85,27 @@ pub(crate) struct CoopRun {
     pub(crate) tuning: TransportTuning,
     pub(crate) timestamping: NodeTimestamping,
     pub(crate) connect: ConnectPhase,
-    pub(crate) scout_listen: bool,
-    pub(crate) admin_host: bool,
+    /// The socket a client that answers Scouts (`--scout-listen`) answers on; `None` for one
+    /// that answers none.
+    pub(crate) scout_listen: Option<ScoutSocketArgs>,
+    /// The node a client looks up (`--scout`); `None` for a run that states its endpoints.
+    pub(crate) lookup: Option<Lookup>,
+    pub(crate) admin: Option<SessionAdminSpec>,
+}
+
+/// A client's lookup (`--scout`): its session states no endpoint and scouts for its node, as
+/// upstream's client does when it states none (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lookup {
+    /// The group, the interface and the hop limit its Scouts leave by (`--scout-addr`,
+    /// `--scout-iface`, `--scout-ttl`).
+    pub(crate) socket: ScoutSocketArgs,
+    /// How long the open looks before it fails (`--scout-timeout-ms`), `scouting/timeout`.
+    pub(crate) timeout_ms: u64,
+    /// Whether the session looks again once it lost its node (`--reconnect`): wz's
+    /// `lookup-after-loss` policy, where upstream's client does not.
+    pub(crate) again: bool,
 }
 
 impl CoopRun {
@@ -112,8 +132,6 @@ impl CoopRun {
             !tuning_is_carried(&self.tuning),
             "--link-config, --stats-filters, and wz's policies and runtime limits",
         );
-        refuse(self.scout_listen, "--scout-listen");
-        refuse(self.admin_host, "--config-queryable");
         refused
     }
 }
@@ -131,8 +149,8 @@ fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
     refused
 }
 
-/// The flags of `role` the run does not carry, in the order the run reads them: shared memory
-/// and the discovery of the tokio run.
+/// The flags of `role` the run does not carry, in the order the run reads them: the region
+/// partition of the tokio run.
 fn role_refused(role: &Role) -> Vec<&'static str> {
     let mut refused = Vec::new();
     let mut refuse = |asked: bool, flag: &'static str| {
@@ -140,23 +158,14 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
             refused.push(flag);
         }
     };
-    match role {
-        Role::Acceptor { shm, .. } => {
-            refuse(*shm, "--shm");
-        }
-        Role::Initiator {
-            shm,
-            rescout,
-            south_partition,
-            ..
-        } => {
-            refuse(*shm, "--shm");
-            refuse(rescout.is_some(), "--scout with --reconnect");
-            refuse(
-                *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
-                "--gateway-south",
-            );
-        }
+    if let Role::Initiator {
+        south_partition, ..
+    } = role
+    {
+        refuse(
+            *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
+            "--gateway-south",
+        );
     }
     refused
 }
@@ -533,14 +542,115 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// What a run's role asks of its session beside its endpoints: what a dialler asks of its
+/// transport, the certificate material named, whether the session offers shared memory, and the
+/// socket it answers Scouts on and the node it looks up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RoleAsks<'a> {
+    dial: Option<DialTransport<'a>>,
+    material: LinkMaterial<'a>,
+    shared_memory: bool,
+    answers: Option<&'a ScoutSocketArgs>,
+    lookup: Option<&'a Lookup>,
+}
+
+impl<'a> RoleAsks<'a> {
+    /// What `role` asks, answering Scouts on `answers` and looking its node up as `lookup`
+    /// says; refused where its certificate material is ([`LinkMaterial::of`]).
+    fn of(
+        role: &'a Role,
+        answers: Option<&'a ScoutSocketArgs>,
+        lookup: Option<&'a Lookup>,
+    ) -> io::Result<Self> {
+        let (Role::Acceptor { shm, .. } | Role::Initiator { shm, .. }) = role;
+        Ok(RoleAsks {
+            dial: DialTransport::of(role),
+            material: LinkMaterial::of(role)?,
+            shared_memory: *shm,
+            answers,
+            lookup,
+        })
+    }
+
+    /// The members of the configuration that state it. Shared memory is stated either way, for
+    /// a listener as for a dialler: upstream's default offers and answers it, where the tokio run
+    /// does so on `--shm` alone, and the flag is to mean one thing on both engines.
+    fn members(&self) -> Vec<(&'static str, String)> {
+        let mut members = self.dial.map(|dial| dial.members()).unwrap_or_default();
+        members.extend(self.material.members());
+        members.push((
+            "transport/shared_memory/enabled",
+            self.shared_memory.to_string(),
+        ));
+        members.extend(scouting_members(self.answers, self.lookup));
+        members
+    }
+}
+
+/// The scouting a session of the run states. It looks for nobody but where `lookup` says, being
+/// told where to dial or listen, and answers no Scout but where `answers` names the socket it
+/// answers on: a client's `--scout-listen`, which upstream's client answers on as its
+/// `start_client` binds its group (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `if listen || peers.is_empty() {`), on the group, the interface and the hop limit the flags
+/// name and upstream's defaults where they name none. The flags name one socket for both.
+fn scouting_members(
+    answers: Option<&ScoutSocketArgs>,
+    lookup: Option<&Lookup>,
+) -> Vec<(&'static str, String)> {
+    let Some(socket) = answers.or(lookup.map(|lookup| &lookup.socket)) else {
+        return vec![("scouting/multicast/enabled", "false".to_owned())];
+    };
+    let mut members = vec![
+        ("scouting/multicast/enabled", "true".to_owned()),
+        ("scouting/multicast/listen", answers.is_some().to_string()),
+    ];
+    if let Some(lookup) = lookup {
+        members.push(("scouting/timeout", lookup.timeout_ms.to_string()));
+        if lookup.again {
+            members.push(("zext/policies/lookup-after-loss", json_text("on")));
+        }
+    }
+    if let Some(address) = socket.address {
+        members.push((
+            "scouting/multicast/address",
+            json_text(&address.to_string()),
+        ));
+    }
+    if let Some(interface) = &socket.interface {
+        members.push(("scouting/multicast/interface", json_text(interface)));
+    }
+    if let Some(ttl) = socket.ttl {
+        members.push(("scouting/multicast/ttl", ttl.to_string()));
+    }
+    members
+}
+
+/// The members of the configuration that state the admin space `admin` hosts: enabled, under the
+/// permits the flags state, serving the metadata, as upstream's `adminspace` block and `metadata`
+/// hold them. A run that hosts none states nothing and keeps upstream's, which enables none.
+fn admin_members(admin: Option<&SessionAdminSpec>) -> Vec<(&'static str, String)> {
+    let Some(admin) = admin else {
+        return Vec::new();
+    };
+    let mut members = vec![
+        ("adminspace/enabled", "true".to_owned()),
+        ("adminspace/permissions/read", admin.read.to_string()),
+        ("adminspace/permissions/write", admin.write.to_string()),
+    ];
+    if let Some(metadata) = &admin.metadata {
+        members.push(("metadata", metadata.to_json5_text()));
+    }
+    members
+}
+
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
-/// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
-/// not the build's, the timestamping the arguments stated, what a dialler asks of its transport
-/// and the certificate material named.
+/// named `zid`, with the lease and the batch size of `tuning` where they are
+/// not the build's, the timestamping the arguments stated, what its role asks (`asks`) and the
+/// admin space it hosts.
 fn config_of(
     endpoints: Endpoints<'_>,
-    dial: Option<DialTransport<'_>>,
-    material: LinkMaterial<'_>,
+    asks: RoleAsks<'_>,
+    admin: Option<&SessionAdminSpec>,
     connect: ConnectPhase,
     zid: &[u8],
     tuning: &TransportTuning,
@@ -567,16 +677,13 @@ fn config_of(
             members.push(("listen/endpoints", json_list(&[])));
         }
     }
-    members.push(("scouting/multicast/enabled", "false".to_owned()));
     members.extend(tuning_members(tuning));
     members.extend(connect.members());
     if let Some(on) = timestamping {
         members.push(("timestamping/enabled", on.to_string()));
     }
-    if let Some(dial) = dial {
-        members.extend(dial.members());
-    }
-    members.extend(material.members());
+    members.extend(asks.members());
+    members.extend(admin_members(admin));
     let mut config = Config::default();
     for (key, value) in members {
         config.insert_json5(key, &value).map_err(|e| {
@@ -654,6 +761,9 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         tuning,
         timestamping,
         connect,
+        admin,
+        scout_listen,
+        lookup,
         ..
     } = run;
     let (endpoints, reconnect) = match &role {
@@ -664,8 +774,8 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        DialTransport::of(&role),
-        LinkMaterial::of(&role)?,
+        RoleAsks::of(&role, scout_listen.as_ref(), lookup.as_ref())?,
+        admin.as_ref(),
         connect,
         &zid,
         &tuning,
@@ -1748,8 +1858,8 @@ mod tests {
         let tuning = TransportTuning::default();
         let listen = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1777,8 +1887,8 @@ mod tests {
         let connect = ["10.0.0.1:7447".to_owned(), "tcp/10.0.0.2:7447".to_owned()];
         let dial = config_of(
             Endpoints::Connect(&connect),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1805,8 +1915,8 @@ mod tests {
         };
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &[0x0a],
             &tuning,
@@ -1847,8 +1957,8 @@ mod tests {
         let tuning = TransportTuning::default();
         let Err(refused) = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &[0u8; 17],
             &tuning,
@@ -1877,19 +1987,231 @@ mod tests {
         }
     }
 
-    /// A dialler's namespace, compression and transport modes are carried, not refused, and
-    /// what the run still does not carry beside them is. Turned red by a refusal of
-    /// `--namespace`, `--qos`, `--lowlatency` or `--compression` left in `role_refused`, or by
-    /// `--shm` dropped from it.
+    /// A dialler's namespace, compression and transport modes are carried, not refused. Turned
+    /// red by a refusal of `--namespace`, `--qos`, `--lowlatency` or `--compression` left in
+    /// `role_refused`.
     #[test]
     fn a_diallers_namespace_modes_and_compression_are_carried() {
         assert!(role_refused(&dialler(Some("ns"), true, false, true)).is_empty());
         assert!(role_refused(&dialler(None, false, true, false)).is_empty());
-        let mut with_shm = dialler(None, false, false, false);
-        if let Role::Initiator { shm, .. } = &mut with_shm {
+    }
+
+    /// A listener that answers what its dialler offers, `shm` its `--shm`.
+    fn listener_with(shm: bool) -> Role {
+        Role::Acceptor {
+            listen: "tcp/127.0.0.1:7447".to_owned(),
+            tls_cert: None,
+            tls_key: None,
+            quic_cert: None,
+            quic_key: None,
+            shm,
+        }
+    }
+
+    /// `--shm` is carried on either role, not refused, and states
+    /// `transport/shared_memory/enabled`; without it the key is stated off, as the tokio run
+    /// neither offers nor answers shared memory then, where upstream's default would. Turned red
+    /// by `--shm` left in `role_refused`, by the flag not read into `RoleAsks`, or by the key
+    /// left to upstream's default when the flag is not given.
+    #[test]
+    fn shared_memory_is_carried_on_either_role_and_stated_either_way() {
+        let mut dialling = dialler(None, false, false, false);
+        if let Role::Initiator { shm, .. } = &mut dialling {
             *shm = true;
         }
-        assert_eq!(role_refused(&with_shm), ["--shm"]);
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        for (role, endpoints) in [
+            (listener_with(true), Endpoints::Listen("tcp/127.0.0.1:7447")),
+            (dialling, Endpoints::Connect(&connect)),
+        ] {
+            assert!(role_refused(&role).is_empty());
+            let asks = RoleAsks::of(&role, None, None).expect("asks");
+            assert!(asks.shared_memory);
+            let config = config_of(
+                endpoints,
+                asks,
+                None,
+                ConnectPhase::default(),
+                &[0x10],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            assert_eq!(read(&config, "transport/shared_memory/enabled"), "true");
+        }
+
+        for role in [listener_with(false), dialler(None, false, false, false)] {
+            let asks = RoleAsks::of(&role, None, None).expect("asks");
+            assert!(!asks.shared_memory);
+            let config = config_of(
+                Endpoints::Connect(&connect),
+                asks,
+                None,
+                ConnectPhase::default(),
+                &[0x11],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            assert_eq!(read(&config, "transport/shared_memory/enabled"), "false");
+        }
+    }
+
+    /// The admin space a run hosts (`--config-queryable`) is enabled in its configuration under
+    /// the permits the flags state, with the metadata it serves; a run that hosts none keeps
+    /// upstream's block. Turned red by a permit written under another key or dropped, by the
+    /// metadata not written, or by an admin space stated for a run that hosts none.
+    #[test]
+    fn the_admin_space_a_run_hosts_is_stated_in_its_configuration() {
+        let metadata = wz::runtime_tokio::json5::parse("{ name: 'node-a' }").expect("JSON5");
+        let spec = SessionAdminSpec {
+            read: false,
+            write: true,
+            metadata: Some(metadata),
+        };
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let hosting = |admin: Option<&SessionAdminSpec>| {
+            config_of(
+                Endpoints::Connect(&connect),
+                RoleAsks::default(),
+                admin,
+                ConnectPhase::default(),
+                &[0x12],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures")
+        };
+        let config = hosting(Some(&spec));
+        assert_eq!(read(&config, "adminspace/enabled"), "true");
+        assert_eq!(read(&config, "adminspace/permissions/read"), "false");
+        assert_eq!(read(&config, "adminspace/permissions/write"), "true");
+        assert_eq!(read(&config, "metadata"), r#"{"name":"node-a"}"#);
+
+        let unhosted = hosting(None);
+        let default = Config::default();
+        for key in [
+            "adminspace/enabled",
+            "adminspace/permissions/read",
+            "adminspace/permissions/write",
+            "metadata",
+        ] {
+            assert_eq!(read(&unhosted, key), read(&default, key), "{key}");
+        }
+    }
+
+    /// A client that answers Scouts states multicast scouting on and answered, on the group, the
+    /// interface and the hop limit its flags name, and none of them where it names none; a run
+    /// that answers none states scouting off. Turned red by `--scout-listen` refused again, by
+    /// the answering socket not read into `RoleAsks`, or by a flag written under another key.
+    #[test]
+    fn a_client_that_answers_scouts_states_the_socket_it_answers_on() {
+        let role = dialler(None, false, false, false);
+        let zid = [0x01, 0x02, 0x03, 0x04];
+        let tuning = TransportTuning::default();
+        let configured = |answers: Option<&ScoutSocketArgs>| {
+            config_of(
+                Endpoints::Connect(&["tcp/127.0.0.1:7447".to_owned()]),
+                RoleAsks::of(&role, answers, None).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &zid,
+                &tuning,
+                None,
+            )
+            .expect("configures")
+        };
+        let named = ScoutSocketArgs {
+            address: Some("239.255.0.7:7999".parse().expect("an address")),
+            interface: Some("lo".to_owned()),
+            ttl: Some(3),
+        };
+        let config = configured(Some(&named));
+        assert_eq!(read(&config, "scouting/multicast/enabled"), "true");
+        assert_eq!(read(&config, "scouting/multicast/listen"), "true");
+        assert_eq!(
+            read(&config, "scouting/multicast/address"),
+            r#""239.255.0.7:7999""#
+        );
+        assert_eq!(read(&config, "scouting/multicast/interface"), r#""lo""#);
+        assert_eq!(read(&config, "scouting/multicast/ttl"), "3");
+
+        let unnamed = configured(Some(&ScoutSocketArgs::default()));
+        assert_eq!(read(&unnamed, "scouting/multicast/enabled"), "true");
+        let default = Config::default();
+        for key in [
+            "scouting/multicast/address",
+            "scouting/multicast/interface",
+            "scouting/multicast/ttl",
+        ] {
+            assert_eq!(read(&unnamed, key), read(&default, key), "{key}");
+        }
+
+        let silent = configured(None);
+        assert_eq!(read(&silent, "scouting/multicast/enabled"), "false");
+    }
+
+    /// A client that looks its node up (`--scout`) states no endpoint and scouting on, without
+    /// answering Scouts, on the socket its flags name, for the time `--scout-timeout-ms` names;
+    /// with `--reconnect` it states wz's `lookup-after-loss` on, and without it states nothing of
+    /// it, keeping upstream's client, which does not look again. Turned red by a lookup's scouting
+    /// left off, its timeout or its socket not written, or the policy stated without
+    /// `--reconnect`.
+    #[test]
+    fn a_client_that_looks_its_node_up_states_its_scouting() {
+        let role = dialler(None, false, false, false);
+        let zid = [0x01, 0x02, 0x03, 0x04];
+        let tuning = TransportTuning::default();
+        let lookup = |again: bool| Lookup {
+            socket: ScoutSocketArgs {
+                address: Some("239.255.0.9:7998".parse().expect("an address")),
+                interface: Some("lo".to_owned()),
+                ttl: None,
+            },
+            timeout_ms: 1_500,
+            again,
+        };
+        let configured = |lookup: &Lookup| {
+            config_of(
+                Endpoints::Connect(&[]),
+                RoleAsks::of(&role, None, Some(lookup)).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &zid,
+                &tuning,
+                None,
+            )
+            .expect("configures")
+        };
+        let once = configured(&lookup(false));
+        assert_eq!(read(&once, "mode"), r#""client""#);
+        assert_eq!(read(&once, "connect/endpoints"), "[]");
+        assert_eq!(read(&once, "scouting/multicast/enabled"), "true");
+        assert_eq!(read(&once, "scouting/multicast/listen"), "false");
+        assert_eq!(
+            read(&once, "scouting/multicast/address"),
+            r#""239.255.0.9:7998""#
+        );
+        assert_eq!(read(&once, "scouting/multicast/interface"), r#""lo""#);
+        assert_eq!(read(&once, "scouting/timeout"), "1500");
+        assert!(
+            once.get_json("zext/policies/lookup-after-loss").is_err(),
+            "upstream's client does not look again"
+        );
+
+        let again = configured(&lookup(true));
+        assert_eq!(read(&again, "zext/policies/lookup-after-loss"), r#""on""#);
+    }
+
+    /// A build with the demo's `session-extshm` carries the zenoh crate's shared memory, so the
+    /// cooperative run's `--shm` offers what it states. Turned red by the key that leaves out the
+    /// facade's `zenoh-shared-memory`.
+    #[test]
+    fn a_shared_memory_build_carries_the_zenoh_crates() {
+        let on = zenoh::FEATURES
+            .split_whitespace()
+            .any(|word| word == "zenoh/shared-memory");
+        assert_eq!(on, cfg!(feature = "session-extshm"), "{}", zenoh::FEATURES);
     }
 
     /// A dialler's configuration states its namespace, its compression and both transport modes,
@@ -1914,8 +2236,11 @@ mod tests {
         );
         let config = config_of(
             Endpoints::Connect(&connect),
-            dial,
-            LinkMaterial::default(),
+            RoleAsks {
+                dial,
+                ..RoleAsks::default()
+            },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1933,8 +2258,11 @@ mod tests {
         let qos = dialler(None, true, false, false);
         let config = config_of(
             Endpoints::Connect(&connect),
-            DialTransport::of(&qos),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&qos),
+                ..RoleAsks::default()
+            },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1963,8 +2291,11 @@ mod tests {
         assert_eq!(DialTransport::of(&listener), None);
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            DialTransport::of(&listener),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&listener),
+                ..RoleAsks::default()
+            },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1990,8 +2321,11 @@ mod tests {
         let connect = ["tcp/127.0.0.1:7447".to_owned()];
         let Err(refused) = config_of(
             Endpoints::Connect(&connect),
-            DialTransport::of(&asked),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&asked),
+                ..RoleAsks::default()
+            },
+            None,
             ConnectPhase::default(),
             &[0x0c],
             &TransportTuning::default(),
@@ -2100,8 +2434,11 @@ mod tests {
         let connect = ["tls/127.0.0.1:7447".to_owned()];
         let config = config_of(
             Endpoints::Connect(&connect),
+            RoleAsks {
+                material,
+                ..RoleAsks::default()
+            },
             None,
-            material,
             ConnectPhase::default(),
             &[0x0d],
             &TransportTuning::default(),
@@ -2171,8 +2508,8 @@ mod tests {
 
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &[0x0e],
             &tuning,
@@ -2250,8 +2587,8 @@ mod tests {
         let endpoints = ["tcp/127.0.0.1:7447".to_owned()];
         let config = config_of(
             Endpoints::Connect(&endpoints),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             connect,
             &[0x0f],
             &TransportTuning::default(),
@@ -2277,8 +2614,8 @@ mod tests {
 
         let unstated = config_of(
             Endpoints::Connect(&endpoints),
+            RoleAsks::default(),
             None,
-            LinkMaterial::default(),
             ConnectPhase::default(),
             &[0x0f],
             &TransportTuning::default(),
@@ -2380,8 +2717,8 @@ mod tests {
         let listener = zenoh::open(
             config_of(
                 Endpoints::Listen("tcp/127.0.0.1:0"),
+                RoleAsks::default(),
                 None,
-                LinkMaterial::default(),
                 ConnectPhase::default(),
                 &[0x31],
                 &TransportTuning::default(),
@@ -2403,8 +2740,8 @@ mod tests {
         let dialler = zenoh::open(
             config_of(
                 Endpoints::Connect(&connect),
+                RoleAsks::default(),
                 None,
-                LinkMaterial::default(),
                 ConnectPhase::default(),
                 &[0x32],
                 &TransportTuning::default(),

@@ -4616,6 +4616,14 @@
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273" = "wz-runtime-tokio|hook|zenoh_config_runtime_tests::|"
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 zenoh-config" = ""
 
+# A group member's session with no unicast session: its link halves keep no batch their link
+# refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
+# session's. The filter is EMPTY: the leg is the build of that form, every test it compiles.
+"wz-session-core:*:4ed7e32d" = "wz-session-core|hook||"
+"wz-session-core:*:4ed7e32d codec-response-final" = ""
+"wz-session-core:*:4ed7e32d declare-subscriber" = ""
+"wz-session-core:*:4ed7e32d session-multicast" = ""
+
 # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
 # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
 # other tests build, so the filter is EMPTY. `declare-subscriber` is what the pooled interest and
@@ -6486,7 +6494,17 @@
 "wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
 "wz-storage-host:*:8338adeb plugins" = ""
 "wz-storage-host:*:8338adeb storage-aligner" = ""
+"wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+
+# The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
+# of a named backend and of a declared volume, and the volume loaded from a library at run time
+# (whose tests skip, as this table does not build the example library; Layer C1bv builds it and
+# requires it). No filter, as the host's leg above.
+"wz-storage-volumes:*:844559f9" = "wz-storage-volumes|hook||"
+"wz-storage-volumes:*:844559f9 adminspace-config-hotreload" = ""
+"wz-storage-volumes:*:844559f9 storage-backend-filesystem" = ""
+"wz-storage-volumes:*:844559f9 storage-mgr-dynamic-volume-loading" = ""
 
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,
@@ -6561,6 +6579,16 @@
 # without touching this row.
 "zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
 "zenoh-ext:*:3f76efba unstable" = ""
+
+# zenoh-ext's group on the cooperative engine (`zenoh_ext::group`, the group the C ABIs join over
+# the session's engine): two peers that join one group see each other, a member that leaves runs
+# out of its lease, and wild ids are refused. The leg above runs the same tests on the tokio
+# engine.
+"zenoh-ext:member:2aa40a21" = "zenoh-ext|hook|member|"
+"zenoh-ext:member:2aa40a21 -default" = ""
+"zenoh-ext:member:2aa40a21 unstable" = ""
+"zenoh-ext:member:2aa40a21 zenoh/engine-coop" = ""
+"zenoh-ext:member:2aa40a21 zenoh/transport_tcp" = ""
 
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #

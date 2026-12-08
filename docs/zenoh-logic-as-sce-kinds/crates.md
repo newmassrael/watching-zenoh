@@ -105,7 +105,9 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
+| `wz-storage-filesystem` | S5 | |
 | `wz-storage-host` | S6 | |
+| `wz-storage-volumes` | S5 | |
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |

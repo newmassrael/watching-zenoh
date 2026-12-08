@@ -91,6 +91,10 @@ wz-workload = { path = "../wz-workload" }
 # a preset failed with several hundred unresolved paths instead of compiling.
 # Every footprint list already names it, so no measured build changes.
 wz = { path = "../wz", default-features = false, features = ["runtime-tokio"] }
+# The volume the storage host resolves a backend's name to (the filesystem volume, a volume loaded
+# at run time). It names no engine, so the host reaches it directly rather than through an
+# engine's crate. Optional, pulled by the features that host a volume.
+wz-storage-volumes = { path = "../wz-storage-volumes", optional = true }
 # gc-3 carry #2 — the LIVE application machine (sensor_monitor statechart +
 # temp/reset switchboard + generated value injector). Optional + pulled only by
 # the `switchboard` feature so the footprint measurement
@@ -764,8 +768,9 @@ session-extcompression = ["wz/session-extcompression"]
 # binary ever set it, so wz's one occupant of zenoh's establishment ext space had
 # never faced a foreign decoder. NOT in `default`; only the Layer Z leg builds it,
 # to dial `--connect <zenohd> --shm` and witness the negotiation resolving to OFF
-# with the session still Established.
-session-extshm = ["wz/session-extshm"]
+# with the session still Established. The zenoh crate's shared memory too, for the run on the
+# cooperative engine (`--coop-engine`), which opens through that crate, as `tls` names its link.
+session-extshm = ["wz/session-extshm", "wz/zenoh-shared-memory"]
 # R311y218 (transport-qos) — opt-in QoS transport on the `--peer` mesh mode: `--qos`
 # offers it, routed through `WzConfig.qos` into `FaceSources.qos` and staged by the
 # `_with_multilink` entrypoints. Pulls `routing-peer` (the run-mode that hosts the
@@ -850,7 +855,12 @@ adminspace-plugins-handlers = ["wz/adminspace-plugins-handlers"]
 # Session for RuntimeStorageManager); the mechanism is proven by the wz-runtime-tokio
 # composed integration test. This forward keeps the facade->demo chain complete.
 # R2822 — a hot reload arrives as a config write, so it needs the write surface.
-adminspace-config-hotreload = ["wz/adminspace-config-hotreload", "adminspace-write"]
+adminspace-config-hotreload = [
+    "wz/adminspace-config-hotreload",
+    "adminspace-write",
+    # The backend a `volume-add` names is resolved by the builder either engine's host uses.
+    "dep:wz-storage-volumes",
+]
 # R311y237 — opt-in: compile the storage_manager subsystem into the demo binary so
 # `compiled_plugins` reports it (state=Loaded) over the plugins admin legs. The wz
 # mirror of zenoh's canonical `zenoh-plugin-storage-manager`; forwards the facade
@@ -883,6 +893,7 @@ plugin-dynamic-loading = ["wz/plugin-dynamic-loading", "adminspace-config-hotrel
 # widening that lands with this key. NOT in `default`.
 storage-mgr-dynamic-volume-loading = [
     "wz/storage-mgr-dynamic-volume-loading",
+    "wz-storage-volumes/storage-mgr-dynamic-volume-loading",
     "adminspace-config-hotreload",
 ]
 # R311y450 (§5.18 time-hlc) — forwards the facade `time-hlc` so the demo binary
@@ -898,7 +909,11 @@ time-hlc = ["wz/time-hlc"]
 # FilesystemVolume and maps hosted storages onto it (durable across a host
 # restart). Composes the storage-host run-mode (`adminspace-config-hotreload`);
 # NOT in `default`. Layer C1bh builds + tests the demo with it.
-storage-backend-filesystem = ["wz/storage-backend-filesystem", "adminspace-config-hotreload"]
+storage-backend-filesystem = [
+    "wz/storage-backend-filesystem",
+    "wz-storage-volumes/storage-backend-filesystem",
+    "adminspace-config-hotreload",
+]
 # P4 §5.21 — the FOUNDATION feature (routing-accept precedent): forwards the facade
 # `routing-router-hat`, which pulls `routing-peer` transitively + compiles the
 # library `RouterForwarder`. It no longer gates a demo run-mode directly (the

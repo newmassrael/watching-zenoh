@@ -15,8 +15,8 @@
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
 // src/lib.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial derivative and
 // a modified one. What is here is the crate's documentation, the serialization, the advanced
-// publisher's and subscriber's items and the entities upstream deprecates for them; upstream's
-// group is not carried yet (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
+// publisher's and subscriber's items, the entities upstream deprecates for them and the group
+// (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
 
 //! [Zenoh](https://zenoh.io) /zeno/ is a stack that unifies data in motion, data at
 //! rest, and computations. It elegantly blends traditional pub/sub with geo-distributed
@@ -48,6 +48,8 @@ mod advanced_cache;
 mod advanced_publisher;
 #[cfg(feature = "unstable")]
 mod advanced_subscriber;
+#[cfg(feature = "unstable")]
+pub mod group;
 #[cfg(feature = "unstable")]
 mod publication_cache;
 #[cfg(feature = "unstable")]

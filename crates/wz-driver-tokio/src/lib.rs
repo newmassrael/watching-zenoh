@@ -53,11 +53,9 @@ pub fn read_turns<S: DrivenSession>(
 
 /// The keep-alives' turns of `session`, each made at the time the one before named, until the
 /// session answers none (one that sends them in its read, or is closed).
-pub fn lease_turns<S: DrivenSession>(session: S) -> impl Future<Output = ()> + Send + 'static {
-    async move {
-        while let Some(next_ms) = session.lease_turn() {
-            tokio::time::sleep(Duration::from_millis(next_ms.max(1))).await;
-        }
+pub async fn lease_turns<S: DrivenSession>(session: S) {
+    while let Some(next_ms) = session.lease_turn() {
+        tokio::time::sleep(Duration::from_millis(next_ms.max(1))).await;
     }
 }
 
@@ -65,15 +63,13 @@ pub fn lease_turns<S: DrivenSession>(session: S) -> impl Future<Output = ()> + S
 /// ended: each turn, then a wait on what it named for at most its bound, as upstream's receive task
 /// of a link awaits its link on a worker of the receive runtime. The owner is dropped when the
 /// future completes or is dropped, which gives back whatever faces it still holds.
-pub fn owner_turns(mut owner: Box<dyn DrivenOwner>) -> impl Future<Output = ()> + Send + 'static {
-    async move {
-        let mut waits = Vec::new();
-        while let DrivenTurn::Wait { ms } = owner.turn(&mut waits) {
-            if ms == 0 {
-                tokio::task::yield_now().await;
-            } else {
-                wait_any(&waits, ms).await;
-            }
+pub async fn owner_turns(mut owner: Box<dyn DrivenOwner>) {
+    let mut waits = Vec::new();
+    while let DrivenTurn::Wait { ms } = owner.turn(&mut waits) {
+        if ms == 0 {
+            tokio::task::yield_now().await;
+        } else {
+            wait_any(&waits, ms).await;
         }
     }
 }

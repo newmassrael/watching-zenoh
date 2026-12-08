@@ -30,6 +30,13 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z
 
 /// pico `Z_CONFIG_MODE_KEY` (config.h.in:84).
 pub const Z_CONFIG_MODE_KEY: u8 = 0x40;
+/// pico `Z_CONFIG_MODE_CLIENT`, the value of [`Z_CONFIG_MODE_KEY`] for a client
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_CONFIG_MODE_CLIENT "client"`).
+pub const Z_CONFIG_MODE_CLIENT: &str = "client";
+/// pico `Z_CONFIG_MODE_DEFAULT`, the mode of a config that states none
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @
+/// `#define Z_CONFIG_MODE_DEFAULT Z_CONFIG_MODE_CLIENT`).
+pub const Z_CONFIG_MODE_DEFAULT: &str = Z_CONFIG_MODE_CLIENT;
 /// pico `Z_CONFIG_CONNECT_KEY` (config.h.in:95).
 pub const Z_CONFIG_CONNECT_KEY: u8 = 0x41;
 /// pico `Z_CONFIG_LISTEN_KEY` (config.h.in:103).

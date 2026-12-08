@@ -773,6 +773,17 @@ _runci_unreached_report() {
 #     cmd`, and a compound leg is a function. A redirection written after the
 #     command applies to the whole call; the ledger's own lines go to stderr so a
 #     `>/dev/null` leg still names its failure.
+#   * `_runci_legs_at_once <n> || return 1`, between the open and the first
+#     leg, has the ledger run up to <n> legs side by side. A leg is then held
+#     when it is declared and run by the close, in a subshell of its own, once
+#     the legs it leans on have passed; the verdict is the one the order written
+#     gives, the same legs skipped and the same legs named. What a leg prints is
+#     kept and shown whole in the order declared, each once every leg before it
+#     has ended, so two legs' lines never mix; a redirection written on a leg's
+#     call still holds. It is for a lane whose legs are programs that read the
+#     tree and write nothing another leg reads: a leg that is a function sees
+#     the lane's variables as the close finds them, and what it assigns stays in
+#     its subshell.
 #
 # `run_layer` reads the ledger after the lane returns: a lane that returned with
 # its ledger open, closed it with failures and still returned 0, or ran a leg
@@ -792,6 +803,20 @@ _RUNCI_LEGS_PASSED=0
 _RUNCI_LEGS_STRAY=()
 _RUNCI_LEGS_VERDICT=""
 _RUNCI_LEGS_CLOSED=""
+# A ledger at a width: the directory of its legs' output and exit codes, the
+# ledger's own stdout and stderr, and the legs held for the close. Each held leg
+# is its name, its `--after` as written, its command quoted for `eval`, and the
+# descriptor its own call had sent its stdout and its stderr to, when that was
+# not the ledger's.
+_RUNCI_LEGS_WIDTH=1
+_RUNCI_LEGS_DIR=""
+_RUNCI_LEGS_OUT=""
+_RUNCI_LEGS_ERR=""
+_RUNCI_LEGS_HELD=()
+_RUNCI_LEGS_HELD_AFTER=()
+_RUNCI_LEGS_HELD_CMD=()
+_RUNCI_LEGS_HELD_OUT=()
+_RUNCI_LEGS_HELD_ERR=()
 
 _runci_legs_member() {
     local _rl_needle="$1" _rl_x
@@ -834,6 +859,49 @@ _runci_legs_open() {
     _RUNCI_LEGS_PASSED=0
     _RUNCI_LEGS_VERDICT=""
     _RUNCI_LEGS_CLOSED=""
+    _runci_legs_unhold
+    return 0
+}
+
+# Forget a width and what it held. It removes nothing: a ledger opened inside a
+# leg of a ledger at a width inherits that ledger's directory, which is not its
+# own to remove.
+_runci_legs_unhold() {
+    _RUNCI_LEGS_WIDTH=1
+    _RUNCI_LEGS_DIR=""
+    _RUNCI_LEGS_OUT=""
+    _RUNCI_LEGS_ERR=""
+    _RUNCI_LEGS_HELD=()
+    _RUNCI_LEGS_HELD_AFTER=()
+    _RUNCI_LEGS_HELD_CMD=()
+    _RUNCI_LEGS_HELD_OUT=()
+    _RUNCI_LEGS_HELD_ERR=()
+}
+
+_runci_legs_at_once() {
+    local _rl_width="${1:-}"
+    if [[ -z "$_RUNCI_LEGS_LANE" ]]; then
+        echo "  FAIL: _runci_legs_at_once with no leg ledger open" >&2
+        _RUNCI_LEGS_STRAY+=("a width given to no ledger")
+        return 1
+    fi
+    if [[ ! "$_rl_width" =~ ^[1-9][0-9]*$ ]] || (( ${#_RUNCI_LEGS_DECLARED[@]} > 0 )); then
+        echo "  ${_RUNCI_LEGS_LANE} FAIL: _runci_legs_at_once '${_rl_width}' is not a count of legs" \
+             "given before the first leg" >&2
+        _RUNCI_LEGS_STRAY+=("${_RUNCI_LEGS_LANE}: a width that is no count, or given after a leg")
+        return 1
+    fi
+    if (( _rl_width == 1 )); then
+        return 0
+    fi
+    if ! _RUNCI_LEGS_DIR="$(mktemp -d)"; then
+        echo "  ${_RUNCI_LEGS_LANE} FAIL: no directory for its legs' output (mktemp -d)" >&2
+        _RUNCI_LEGS_STRAY+=("${_RUNCI_LEGS_LANE}: no directory for a width")
+        _RUNCI_LEGS_DIR=""
+        return 1
+    fi
+    exec {_RUNCI_LEGS_OUT}>&1 {_RUNCI_LEGS_ERR}>&2
+    _RUNCI_LEGS_WIDTH="$_rl_width"
     return 0
 }
 
@@ -895,6 +963,23 @@ _runci_leg() {
         fi
     done
     shift
+    if (( _RUNCI_LEGS_WIDTH > 1 )); then
+        # A redirection written on this call ends with the call, so the descriptor
+        # it set is kept open for the leg's run at the close.
+        local _rl_out="" _rl_err=""
+        if [[ ! /dev/fd/1 -ef "/dev/fd/${_RUNCI_LEGS_OUT}" ]]; then
+            exec {_rl_out}>&1
+        fi
+        if [[ ! /dev/fd/2 -ef "/dev/fd/${_RUNCI_LEGS_ERR}" ]]; then
+            exec {_rl_err}>&2
+        fi
+        _RUNCI_LEGS_HELD+=("$_rl_leg")
+        _RUNCI_LEGS_HELD_AFTER+=("$_rl_after")
+        _RUNCI_LEGS_HELD_CMD+=("$(printf '%q ' "$@")")
+        _RUNCI_LEGS_HELD_OUT+=("$_rl_out")
+        _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
+        return 0
+    fi
     "$@"
     _rl_rc=$?
     if (( _rl_rc == 0 )); then
@@ -907,12 +992,163 @@ _runci_leg() {
     return 0
 }
 
+# The close of a ledger at a width: run the held legs, as many at once as the
+# width, and settle each as the order written would have. A leg's state is
+# `held`, `running`, its exit code, `after:<leg>` when a leg it leans on did not
+# pass, or `lost` when its subshell ended without writing its exit code.
+_runci_legs_run_held() {
+    local _rl_lane="$_RUNCI_LEGS_LANE" _rl_dir="$_RUNCI_LEGS_DIR"
+    local _rl_total=${#_RUNCI_LEGS_HELD[@]}
+    local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
+    local -A _rl_index=() _rl_of=()
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved
+    local _rl_settled=0 _rl_shown=0
+    for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
+        _rl_state[_rl_i]=held
+        _rl_index["${_RUNCI_LEGS_HELD[_rl_i]}"]=$_rl_i
+    done
+    while (( _rl_settled < _rl_total )); do
+        _rl_moved=0
+        for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
+            [[ "${_rl_state[_rl_i]}" == held ]] || continue
+            _rl_ready=1
+            _rl_word=""
+            _rl_deps=()
+            if [[ -n "${_RUNCI_LEGS_HELD_AFTER[_rl_i]}" ]]; then
+                IFS=',' read -r -a _rl_deps <<< "${_RUNCI_LEGS_HELD_AFTER[_rl_i]}"
+            fi
+            # In the order written, and no further than a leg still to end: the
+            # skip names the first leg that did not pass, as the order written does.
+            for _rl_dep in ${_rl_deps[@]+"${_rl_deps[@]}"}; do
+                # A leg that is not held was settled when this one was declared.
+                [[ -n "${_rl_index[$_rl_dep]+held}" ]] || continue
+                case "${_rl_state[${_rl_index[$_rl_dep]}]}" in
+                    0) ;;
+                    held|running) _rl_ready=0; break ;;
+                    *) _rl_word="after:${_rl_dep}"; break ;;
+                esac
+            done
+            if [[ -n "$_rl_word" ]]; then
+                _rl_state[_rl_i]="$_rl_word"
+                _rl_settled=$((_rl_settled + 1))
+                _rl_moved=1
+                continue
+            fi
+            if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )); then
+                continue
+            fi
+            (
+                if [[ -n "${_RUNCI_LEGS_HELD_OUT[_rl_i]}" ]]; then
+                    exec 1>&"${_RUNCI_LEGS_HELD_OUT[_rl_i]}"
+                else
+                    exec 1>>"$_rl_dir/$_rl_i.out"
+                fi
+                if [[ -n "${_RUNCI_LEGS_HELD_ERR[_rl_i]}" ]]; then
+                    exec 2>&"${_RUNCI_LEGS_HELD_ERR[_rl_i]}"
+                else
+                    exec 2>>"$_rl_dir/$_rl_i.out"
+                fi
+                eval "${_RUNCI_LEGS_HELD_CMD[_rl_i]}"
+                echo "$?" >"$_rl_dir/$_rl_i.rc"
+            ) &
+            _rl_p=$!
+            _rl_active+=("$_rl_p")
+            _rl_of[$_rl_p]=$_rl_i
+            _rl_state[_rl_i]=running
+            _rl_moved=1
+        done
+        if (( ${#_rl_active[@]} > 0 )); then
+            # By id, never a bare `wait -n`: that would also answer for a child the
+            # ledger did not start, the run's own log tee among them.
+            _rl_done=""
+            wait -n -p _rl_done "${_rl_active[@]}"
+            if [[ -n "$_rl_done" ]]; then
+                _rl_ended=("$_rl_done")
+            else
+                # No id came back (a signal, or a bash older than 5.1 without
+                # `-p`): wait for every running leg, which always ends.
+                wait "${_rl_active[@]}"
+                _rl_ended=("${_rl_active[@]}")
+            fi
+            _rl_kept=()
+            for _rl_p in "${_rl_active[@]}"; do
+                if ! _runci_legs_member "$_rl_p" "${_rl_ended[@]}"; then
+                    _rl_kept+=("$_rl_p")
+                    continue
+                fi
+                _rl_i="${_rl_of[$_rl_p]}"
+                _rl_word=""
+                if [[ -r "$_rl_dir/$_rl_i.rc" ]]; then
+                    _rl_word="$(<"$_rl_dir/$_rl_i.rc")"
+                fi
+                [[ "$_rl_word" =~ ^[0-9]+$ ]] || _rl_word=lost
+                _rl_state[_rl_i]="$_rl_word"
+                _rl_settled=$((_rl_settled + 1))
+            done
+            _rl_active=(${_rl_kept[@]+"${_rl_kept[@]}"})
+        elif (( ! _rl_moved )); then
+            # Nothing runs and nothing became ready. A leg leans only on earlier
+            # legs, so this is not reached; were it, the legs left are red and the
+            # close ends, where a loop that turned forever would judge nothing.
+            for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
+                if [[ "${_rl_state[_rl_i]}" == held ]]; then
+                    _rl_state[_rl_i]=lost
+                    _rl_settled=$((_rl_settled + 1))
+                fi
+            done
+        fi
+        while (( _rl_shown < _rl_total )); do
+            _rl_word="${_rl_state[_rl_shown]}"
+            if [[ "$_rl_word" == held || "$_rl_word" == running ]]; then
+                break
+            fi
+            _rl_leg="${_RUNCI_LEGS_HELD[_rl_shown]}"
+            if [[ -s "$_rl_dir/$_rl_shown.out" ]]; then
+                cat "$_rl_dir/$_rl_shown.out" >&"$_RUNCI_LEGS_OUT"
+            fi
+            case "$_rl_word" in
+                0)
+                    _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
+                    ;;
+                after:*)
+                    echo "  ${_rl_lane} leg ${_rl_leg} skipped: depends on ${_rl_word#after:}" >&2
+                    _RUNCI_LEGS_SKIPPED+=("${_rl_leg} (depends on ${_rl_word#after:})")
+                    _RUNCI_LEGS_UNMET+=("$_rl_leg")
+                    ;;
+                lost)
+                    echo "  ${_rl_lane} FAIL: leg ${_rl_leg} ended with no exit code" >&2
+                    _RUNCI_LEGS_FAILED+=("$_rl_leg")
+                    _RUNCI_LEGS_UNMET+=("$_rl_leg")
+                    ;;
+                *)
+                    echo "  ${_rl_lane} FAIL: leg ${_rl_leg} exited ${_rl_word}" >&2
+                    _RUNCI_LEGS_FAILED+=("$_rl_leg")
+                    _RUNCI_LEGS_UNMET+=("$_rl_leg")
+                    ;;
+            esac
+            _rl_shown=$((_rl_shown + 1))
+        done
+    done
+    for _rl_p in ${_RUNCI_LEGS_HELD_OUT[@]+"${_RUNCI_LEGS_HELD_OUT[@]}"} \
+                 ${_RUNCI_LEGS_HELD_ERR[@]+"${_RUNCI_LEGS_HELD_ERR[@]}"} \
+                 "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR"; do
+        if [[ -n "$_rl_p" ]]; then
+            exec {_rl_p}>&-
+        fi
+    done
+    rm -rf "$_rl_dir"
+    _runci_legs_unhold
+}
+
 _runci_legs_close() {
     local _rl_lane="$_RUNCI_LEGS_LANE"
     if [[ -z "$_rl_lane" ]]; then
         echo "  FAIL: _runci_legs_close with no leg ledger open" >&2
         _RUNCI_LEGS_STRAY+=("a ledger closed that was never opened")
         return 1
+    fi
+    if (( _RUNCI_LEGS_WIDTH > 1 )); then
+        _runci_legs_run_held
     fi
     _RUNCI_LEGS_LANE=""
     _RUNCI_LEGS_CLOSED="$_rl_lane"
@@ -957,6 +1193,7 @@ _runci_legs_reset() {
     _RUNCI_LEGS_STRAY=()
     _RUNCI_LEGS_VERDICT=""
     _RUNCI_LEGS_CLOSED=""
+    _runci_legs_unhold
 }
 
 # Called by `run_layer` after a lane returns with its rc. Returns 1 when the
@@ -1096,6 +1333,91 @@ _runci_legs_selftest() {
         _rl_fixture_lane
     } 2>&1 )"
     _rl_expect "a leg assigns the lane's variable" "seen=lane" "$_rl_out"
+
+    # At a width the ledger reads as the order written does: what each leg
+    # printed in the order declared, the red leg named, its dependents skipped
+    # in a chain, a leg's own redirection held, and the same count at the close.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 3 || exit 9
+        _runci_leg slow -- bash -c 'sleep 0.3; echo first'
+        _runci_leg quick -- echo second
+        _runci_leg red -- false
+        _runci_leg after-red --after red -- echo never
+        _runci_leg after-skip --after after-red -- echo never
+        _runci_leg after-slow --after slow -- echo third
+        _runci_leg quiet -- echo hidden >/dev/null
+        _runci_legs_close
+        echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+    } 2>&1 )"
+    _rl_expect "legs at a width are shown in the order declared, a slow one first" \
+        $'first\nsecond\n  FX FAIL: leg red exited 1\n  FX leg after-red skipped: depends on red\n  FX leg after-skip skipped: depends on after-red\nthird\n' \
+        "$_rl_out"
+    _rl_refuse "a skipped leg did not run" "never" "$_rl_out"
+    _rl_refuse "a leg's own redirection holds at the close" "hidden" "$_rl_out"
+    _rl_expect "the close at a width names the red and counts the skips" \
+        "close=1 verdict=failed legs red; 2 skipped" "$_rl_out"
+    _rl_expect "and the legs that passed" "4 of 7 leg(s) passed" "$_rl_out"
+
+    # Two legs that each wait for the other's mark pass only when they run at
+    # the same time: the width is a fact of the run and not only of its output.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _rl_marks="$(mktemp -d)" || exit 9
+        _rl_meet() {
+            local turns=0
+            : >"$_rl_marks/$1"
+            until [[ -e "$_rl_marks/$2" ]]; do
+                turns=$((turns + 1))
+                if (( turns > 200 )); then
+                    return 1
+                fi
+                sleep 0.05
+            done
+        }
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        _runci_leg left -- _rl_meet left right
+        _runci_leg right -- _rl_meet right left
+        _runci_legs_close
+        echo "close=$? verdict=${_RUNCI_LEGS_VERDICT}"
+        rm -rf "$_rl_marks"
+    } 2>&1 )"
+    _rl_expect "two legs at a width run at the same time" "close=0 verdict=" "$_rl_out"
+    _rl_expect "and close with their evidence" "FX: OK (2 ledger leg(s)" "$_rl_out"
+
+    # A width of one is the order written, and a width that is no count, or one
+    # given after a leg, fails the lane rather than run its legs some other way.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _rl_fixture_lane() {
+            local seen="" out="lane"
+            _rl_fixture_set() { seen="$out"; }
+            _runci_legs_open FX || return 9
+            _runci_legs_at_once 1 || return 9
+            _runci_leg set -- _rl_fixture_set
+            _runci_legs_close >/dev/null 2>&1
+            echo "seen=${seen}"
+        }
+        _rl_fixture_lane
+    } 2>&1 )"
+    _rl_expect "at a width of one a leg still assigns the lane's variable" "seen=lane" "$_rl_out"
+    _rl_out="$( {
+        _runci_legs_reset
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once none
+        echo "width=$?"
+        _runci_leg one -- true
+        _runci_legs_at_once 2
+        echo "late=$?"
+        _runci_legs_close >/dev/null 2>&1
+        _runci_legs_settle FX 0
+        echo "settle=$?"
+    } 2>&1 )"
+    _rl_expect "a width that is no count is refused" "width=1" "$_rl_out"
+    _rl_expect "a width given after a leg is refused" "late=1" "$_rl_out"
+    _rl_expect "and the lane with them" "settle=1" "$_rl_out"
 
     if (( _rl_bad )); then
         return 1
@@ -2396,6 +2718,14 @@ layer_c0_test_discipline() {
     # lane is a leg ledger. The one dependency is a gate's grade on its own
     # selftest, because a gate that fails its own fixtures grades nothing.
     _runci_legs_open C0 "${WZ_C0_PART:-}" "${WZ_C0_PART_LEGS:-}" || return 1
+    # Side by side, as many as the run has cores (`BX_GRANT_CORES`, the cores bx
+    # granted the run, else `nproc`): one after another the legs outlast the hosted
+    # job. Run 47750295603 was cancelled at its 30 minutes 1,234 s into this lane,
+    # at the 238th of 410 legs, and the 172 after it judged nothing.
+    local c0_width="${BX_GRANT_CORES:-}"
+    [[ "$c0_width" =~ ^[1-9][0-9]*$ ]] || c0_width="$(nproc 2>/dev/null)"
+    [[ "$c0_width" =~ ^[1-9][0-9]*$ ]] || c0_width=1
+    _runci_legs_at_once "$c0_width" || return 1
     # R2279 (open-debt item 618) — the obligation is PER TEST, not per file.
     #
     # This read the FILE list and held every `#[test]` in a spawn-class file to
@@ -2467,6 +2797,11 @@ layer_c0_test_discipline() {
     # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
     # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
     _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # A module of scripts/lib that imports a sibling puts its own directory on sys.path
+    # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
+    # a module that leaned on it ran when called one way and failed the other. An ast read.
+    _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
+    _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -3136,6 +3471,11 @@ layer_c0_test_discipline() {
     # follows: six cases, four of them RED and each pinning WHICH red.
     _runci_leg hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --selftest
     _runci_leg hook_script_reference_gate --after hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --check
+    # The pre-commit hook's Check 9 refuses a commit that removes a python module some file it
+    # carries still imports or names by path. Its own judgement runs only in the hook, on the
+    # index; the selftest holds it to the case it was written against, two gates deleted while
+    # three others still imported them, and to the shapes a call takes in each file kind.
+    _runci_leg removed_module_callers_gate.selftest -- python3 scripts/lib/removed_module_callers_gate.py --selftest
     # R2274 (debt-carry-N57, N42) — THE DECLINE READING'S OWN VOCABULARY, pinned
     # both ways against this file. `run_layer` now reads each lane's own output
     # on the PASS path and refuses to let `all required layers pass` stand for a
@@ -4278,6 +4618,9 @@ layer_c0_test_discipline() {
     # synthetic input: its matcher, its budget arithmetic and the control that every plane it
     # forbids somewhere it requires somewhere else.
     _runci_leg capability_cost_gate.selftest -- python3 scripts/lib/capability_cost_gate.py --selftest
+    # The rule of a row of the pico ceiling that the gate above and the Windows package job share:
+    # a lock is held by the compiler that judges it.
+    _runci_leg pico_host_ceiling.selftest -- python3 scripts/lib/pico_host_ceiling.py --selftest
     # The size ledger (docs/c-abi-architecture.md P9), which reads one case of the gate above by
     # area: its symbol readers, its classification rules and its ratchet on synthetic input, and the
     # committed ledger held to its own rules.
@@ -5303,21 +5646,34 @@ layer_c0i_impact_ref_gate() {
         return 1
     fi
 
+    # Each negative arm holds the refusal it exists for by its own sentence: the script also
+    # runs a build (`scripts/wz-verify.sh`), and a build that fails is a refusal too, so an
+    # arm that read only the exit status would pass on a broken build and show nothing of it.
+    local c0i_neg
+    c0i_neg="$(mktemp)"
+
     # NEGATIVE — Round 1811's actual mistake must still be caught.
-    if bash scripts/append-round.sh --check-only --impact "5.4-session" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: '5.4-session' was ACCEPTED — that is the exact id" \
-            "Round 1811 cited, and accepting it re-opens a class that has leaked" \
-            "six times (193, y327, y503 x2, y579, 1811)" >&2
+    if bash scripts/append-round.sh --check-only --impact "5.4-session" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "impact ref names no section: '5.4-session'" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: '5.4-session' was not refused as an id that names no" \
+            "section — that is the exact id Round 1811 cited, and accepting it re-opens" \
+            "a class that has leaked six times (193, y327, y503 x2, y579, 1811)" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
 
     # NEGATIVE — an absent --impact is its own refusal (workflow rule: empty
     # impact_refs signal incomplete planning), and it is a SEPARATE arm because
     # a matcher bug and an argument-parsing bug are different defects.
-    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: an append with NO --impact was accepted" >&2
+    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "FAIL no --impact given" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: an append with NO --impact was not refused for it" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
 
     # THE TWO PROSE PRECONDITIONS WERE CALLED (open-debt item 797). Both can
     # skip by design on a runner (`$HOME` is a shared CI home; no pinned
@@ -5364,10 +5720,12 @@ layer_c0i_impact_ref_gate() {
     if [[ "$c0i_home_state" -eq 0 ]]; then
         printf 'A Layer C0i fixture naming %s/somewhere.\n' "$HOME" >"$c0i_prose"
         if bash scripts/append-round.sh --check-only --impact "$real" \
-            --decision-file "$c0i_prose" >/dev/null 2>&1; then
+            --decision-file "$c0i_prose" >"$c0i_out" 2>&1 \
+            || ! grep -Fq "names this machine's home directory" "$c0i_out"; then
             echo "  Layer C0i FAIL: prose naming this machine's home directory was" \
-                "accepted, and a frozen entry naming it costs a push that can" \
-                "never pass (pre-push gate 0b)" >&2
+                "not refused for it, and a frozen entry naming it costs a push that" \
+                "can never pass (pre-push gate 0b)" >&2
+            wz_build_evidence "$c0i_out" 20 >&2
             rm -f "$c0i_prose" "$c0i_out"
             return 1
         fi
@@ -5419,10 +5777,16 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
-    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
+    c0i_neg="$(mktemp)"
+    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "no-such-round.toml is not a file" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a descriptor that is" \
+            "not a file for being none" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -14236,9 +14600,11 @@ layer_c1nh_no_heap_after_open() {
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
+    wz_test_args wz-capi-pico no_heap_after_open \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
-        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+        -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
         env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
@@ -19315,9 +19681,9 @@ layer_c1bnl_all_nondefault_test_legs() {
 # ─── Layer C1bg — storage-backend-filesystem: durable fs Volume/Storage ─
 #
 # R311y279: `storage-backend-filesystem` (OFF in the default set) is a durable,
-# filesystem-backed Volume/StorageBackend (the `filesystem_storage` module in
-# wz-runtime-tokio), forwarding ONLY the no_std storage seam (the wz-storage
-# crate since the server-layer split), NOT the runtime storage driver. C1bf's
+# filesystem-backed Volume/StorageBackend (the `wz-storage-filesystem` crate,
+# which names no engine; wz-runtime-tokio's feature of that name takes it for
+# the `fs` backend its storage manager builds), over ONLY the no_std storage seam. C1bf's
 # `--all-features` clippy already COMPILES the module; what no lane does is
 # EXECUTE the durability tests (the atom's whole claim). This lane runs them:
 #   1. cargo TEST the module's unit tests under the feature (put/get/delete, the
@@ -19358,9 +19724,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # and one retired with the name-based rooting it tested.
     # R2804: 35 -> 36, the volume's own status (`{"root", "version"}`).
     # PRINTED by `guarded_count_gate.py --range 69a8d5da..715e936a`.
+    # The crate's own tests, by module: the store at its root, and the two modules
+    # below it, which the root's run skips.
     _runci_guarded_test "C1bg filesystem_storage" 36 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_storage --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib --quiet -- --skip datainfo:: --skip keypath:: || return 1
     # R2801 — the two modules the store now stands on, which no named lane ran:
     # the `.zenoh_datainfo` sidecar (upstream's row, byte for byte, and the
     # lock that refuses a second store) and the key <-> path rules (R2573's six
@@ -19368,11 +19736,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # datainfo 9 -> 10, the ExprId, RequestId and schema bytes carried through (d34329edfc),
     # printed by hosted run 43914611055 and pc5.
     _runci_guarded_test "C1bg filesystem_datainfo" 10 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_datainfo --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib datainfo:: --quiet || return 1
     _runci_guarded_test "C1bg filesystem_keypath" 9 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_keypath --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib keypath:: --quiet || return 1
     # R311y280 — the live-driver composition + durability proof (+ its discriminator).
     _runci_guarded_test "C1bg manager_restart" 2 \
         cargo test -p wz-runtime-tokio \
@@ -19381,8 +19749,7 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features storage-backend-filesystem --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features \
-            --features storage-backend-filesystem --quiet -- -D warnings)
+        && cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings)
 }
 # ─── Layer C1bh — wz-ap-demo storage-host durable backing (--storage-host-dir) ─
 #
@@ -29576,13 +29943,15 @@ layer_c1bv_dynamic_volume_loading() {
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
     _runci_guarded_test "C1bv host" + \
-        cargo test -p wz-runtime-tokio --no-default-features \
+        cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume:: || return 1
     # The WIRE half: the storage-add payload's volume selection, which is what
     # makes a loaded volume reachable from a foreign client at all.
     _runci_guarded_test "C1bv wire" + \
         cargo test -p wz-admin --features adminspace-config-hotreload \
         --lib --quiet adminspace::tests::config_hotreload:: || return 1
+    (cd crates && cargo clippy -p wz-storage-volumes \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \

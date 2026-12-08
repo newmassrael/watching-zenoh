@@ -427,16 +427,9 @@ pub mod uring_reactor;
 mod test_fixtures;
 
 // Open-debt item 776 — the door for a unit test whose fixture is ANOTHER workspace
-// member's cdylib (the example plugin and volume). Its absence is a skip unless the
+// member's cdylib (the example plugin). Its absence is a skip unless the
 // lane that builds it declares the fixture required; see the module docs.
-#[cfg(all(
-    test,
-    unix,
-    any(
-        feature = "plugin-dynamic-loading",
-        feature = "storage-mgr-dynamic-volume-loading"
-    )
-))]
+#[cfg(all(test, unix, feature = "plugin-dynamic-loading"))]
 mod built_fixture;
 
 // R311il — the `script_bind` module (the generic Lua `bind_unit` /
@@ -2328,41 +2321,6 @@ pub use wz_node_time::time_base;
 // profile without storage never compiles the driver.
 #[cfg(feature = "storage-backend")]
 pub mod storage_service;
-
-// R311y279 — the `storage-backend-filesystem` atom (§5.24 storage): a durable,
-// filesystem-backed `filesystem_storage::FilesystemVolume` /
-// `filesystem_storage::FilesystemStorage` — the wz counterpart of zenoh's
-// `zenoh-backend-filesystem`. It implements the no_std storage seam
-// (`wz_storage::storage_backend` / `wz_storage::storage_volume`)
-// over a directory tree that mirrors the key space (R2801): each value a raw
-// file at its key's path, read from the directory on every get, written
-// durably (fsync'd) so the store survives a restart and a power loss. std-only;
-// lives here (not the no_std kernel) because it uses `std::fs`. Opt-in —
-// never in `default`.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_storage;
-
-// R2573 — the key <-> relative-path translation the §5.11 fs storage places
-// every value by, per the owner's decision that wz's fs backend should MIRROR a
-// user's directory tree. Pure translation, no IO; pinned by test before R2801
-// rewired [`filesystem_storage`] onto it, so the rewire moved onto a fixed
-// contract instead of acquiring one as it went.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_keypath;
-
-// R2801 — the `.zenoh_datainfo` sidecar of the §5.24 fs storage: the RocksDB
-// database, byte-compatible with zenoh's filesystem backend, that holds each
-// value's encoding and timestamp beside the raw file.
-#[cfg(feature = "storage-backend-filesystem")]
-pub mod filesystem_datainfo;
-
-// R311y497 — the `storage-mgr-dynamic-volume-loading` atom (§5.24): a `dlopen`ed
-// storage `Volume` (`wz_storage::storage_volume::Volume`), the storage-side
-// twin of `plugin`. R311y256 deprecated this atom on an explicit CONDITION —
-// "if `plugin-dynamic-loading` is ever built, this returns with it" — which
-// R311y492 fired; see the module doc. AP/std/unix-only and opt-in.
-#[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
-pub mod dynamic_volume;
 
 // R311y69 — `ext-pubsub-advanced-cache` (§5.25): the publisher-side
 // sample ring + the `@adv` queryable answering `_sn` / `_max` recovery

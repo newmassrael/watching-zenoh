@@ -67,7 +67,6 @@
 //! given: the same values a program would hand those pieces by hand, read from the catalog.
 
 use alloc::string::String;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_app_schema::catalog_plan::{read_catalog, CatalogJudge, CatalogPlan, ProtectionRefusal};
@@ -177,8 +176,8 @@ fn keying(message: &Message) -> Keying {
 }
 
 /// The rules of a catalog that depend on what a profile says, which the catalog's reader asks:
-/// each profile read by its reader, and a protected message's sender made for every node that
-/// publishes it and its receiver for every node that subscribes to it.
+/// each profile read by its reader, and a protected message's sender judged as it would be made
+/// for every node that publishes it and its receiver for every node that subscribes to it.
 struct Judge;
 
 /// The header values refused for `node`.
@@ -209,14 +208,14 @@ impl CatalogJudge for Judge {
         let Some(protection) = &message.protection else {
             return Ok(());
         };
-        // One profile shared by every sender and receiver judged here.
-        let profile = Arc::new(
-            Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(sentence![e]))?,
-        );
+        // Each sender and receiver is judged as its maker would refuse it, and none is made: the
+        // catalog's reader links no header writer, CRC or judge of its own.
+        let profile =
+            Profile::from_tree(profile).map_err(|e| ProtectionRefusal::Profile(sentence![e]))?;
         for &node in &message.publishers {
             let node = &nodes[node];
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            StreamSender::new(Arc::clone(&profile), values, SenderOptions::default())
+            StreamSender::check(&profile, values, &SenderOptions::default())
                 .map_err(|e| refused_for(node, &e))?;
         }
         // A message no node subscribes to is still judged as a receiver would judge it: one with
@@ -229,13 +228,7 @@ impl CatalogJudge for Judge {
         let unsubscribed = message.subscribers.is_empty().then_some(&no_address);
         for node in subscribers.chain(unsubscribed) {
             let values = values_for(&protection.values, node).map_err(|e| refused_for(node, &e))?;
-            match Receiver::new(
-                Arc::clone(&profile),
-                &values,
-                keying(message),
-                None,
-                sender_slots,
-            ) {
+            match Receiver::check(&profile, &values, keying(message), None, sender_slots) {
                 Ok(_) => {}
                 Err(NewError::NoSenderInCell | NewError::BadBoundList) => {
                     return Err(ProtectionRefusal::SendersUnsupported);

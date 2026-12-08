@@ -79,6 +79,11 @@ pub use wz_runtime_tokio as runtime_tokio;
 #[cfg(feature = "rest-http-bridge")]
 pub use wz_rest as rest;
 
+// §5.24 storage-backend-filesystem — the durable storage volume over a directory tree, re-exported
+// as `wz::storage_filesystem`. It names no engine: a storage host on either engine registers it.
+#[cfg(feature = "storage-backend-filesystem")]
+pub use wz_storage_filesystem as storage_filesystem;
+
 // §5.27 api-compat-pico — the zenoh-pico-compatible C ABI, re-exported as
 // `wz::capi_pico`. The cfg gate here is the atom's composition toggle (the
 // audit-catalog-status.sh A3 active-site); the whole wz-capi-pico crate is

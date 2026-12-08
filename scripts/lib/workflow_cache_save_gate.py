@@ -109,7 +109,8 @@ from pathlib import Path
 
 import yaml
 
-from runci_plan import LANE, PREP
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from runci_plan import LANE, PREP  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

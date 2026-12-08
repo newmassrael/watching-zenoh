@@ -2020,8 +2020,11 @@ impl Engine {
                         Ok(shared.liveliness_get_on_links(
                             key,
                             wire,
-                            timeout_ms,
-                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                            wz_capi_core::runtime::session::LivelinessGetOptions::default()
+                                .with_timeout_ms(timeout_ms)
+                                .with_deadline_told(
+                                    wz_session_core::reply_sink::DeadlineTold::Reply,
+                                ),
                             links,
                             fan,
                             &mut leg,
@@ -6854,7 +6857,8 @@ mod tests {
     fn every_key_of_the_default_configuration_has_a_state() {
         #[cfg(feature = "engine-tokio")]
         every_key_has_a_state::<wz_capi_core::open_plan::TokioEngine>(tokio_engine::SESSION_REACH);
-        #[cfg(feature = "engine-coop")]
+        // The coop session module exists only where coop is the build's one engine (build.rs).
+        #[cfg(wz_engine_coop)]
         every_key_has_a_state::<wz_capi_coop::open_plan::CoopBuild>(coop_engine::SESSION_REACH);
     }
 

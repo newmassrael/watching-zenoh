@@ -503,7 +503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .whatami
                     .and_then(wz_session_core::WhatAmI::from_wire)?;
                 let remote_bound = facts.remote_bound;
-                let peer = &(**place.row).peer;
+                let peer = &place.row.peer;
                 let mut declared = Declared::default();
                 declared.subscribers.extend(
                     peer.remote_subscribers()

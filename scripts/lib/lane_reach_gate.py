@@ -91,9 +91,10 @@ import re
 import sys
 import tempfile
 
-import layer_e_oracle_scope_gate
-import retarget_test_refs
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import layer_e_oracle_scope_gate  # noqa: E402
+import retarget_test_refs  # noqa: E402
+import test_sources  # noqa: E402
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 

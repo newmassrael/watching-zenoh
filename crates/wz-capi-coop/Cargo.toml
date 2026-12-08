@@ -1275,6 +1275,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
 wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
+# A test binary is one process whose tests open their sessions beside each other, each with its
+# read team and its owners, as a zenoh preset's process opens as many as it needs: the host's pool
+# of threads takes that preset's size (`limits-zenoh`), where the declared default of one word ran
+# out under sixteen tests at once and refused the threads their owners asked for.
+wz-host-sync = { path = "../wz-host-sync", features = ["limits-zenoh"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }
