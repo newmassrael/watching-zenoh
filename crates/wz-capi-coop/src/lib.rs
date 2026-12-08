@@ -404,7 +404,6 @@ pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
-/// A time base the program supplies as a session's clock and the word its reads wait on.
 #[cfg(feature = "time-base")]
 pub mod time_base;
 /// The process's owners of faces turned by a driver of the program's executor.
