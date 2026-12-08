@@ -157,6 +157,10 @@ static LEADING_REF: LazyLock<Re> = LazyLock::new(|| re(r"^&+\s*(?:mut\s+)?"));
 static CONVERSION: LazyLock<Re> =
     LazyLock::new(|| re(r"\.(?:to_string|to_owned|as_str|as_ref|into|clone)\(\)$"));
 static IDENT_ONLY: LazyLock<Re> = LazyLock::new(|| re(r"[A-Za-z_][A-Za-z0-9_]*"));
+/// A needle read off a field of a value (`engine.run.dialled`): the last name is the field.
+static FIELD_READ: LazyLock<Re> = LazyLock::new(|| {
+    re(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\.([A-Za-z_][A-Za-z0-9_]*)")
+});
 static STRING_LIT: LazyLock<Re> = LazyLock::new(|| re(r#""(?:[^"\\]|\\.)*""#));
 static CALLED: LazyLock<Re> = LazyLock::new(|| re(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\("));
 static MUT_PREFIX: LazyLock<Re> = LazyLock::new(|| re(r"^mut\s+"));
@@ -1329,6 +1333,28 @@ impl<'s> Tree<'s> {
             }
             return Some(if any_ok { Got::Texts(out) } else { Got::Echo });
         }
+        if let Some(m) = FIELD_READ.fullmatch(&e) {
+            // A field is read for every value a struct literal of the tree gives it, as a run
+            // the test stands on is one of the consts that name its lines.
+            let given = built(format!(
+                r#"\b{}\s*:\s*("(?:[^"\\]|\\.)*")"#,
+                pyre::escape(m.g(1))
+            ));
+            let values: Vec<String> = self
+                .srcs
+                .iter()
+                .flat_map(|s| {
+                    given
+                        .finditer(s.lit())
+                        .iter()
+                        .flat_map(|g| pieces(g.g(1)))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if !values.is_empty() {
+                return Some(Got::Texts(values));
+            }
+        }
         let mut found = pieces(&e);
         let bare = STRING_LIT.sub_str(&e, "\"\"");
         for m in CALLED.finditer(&bare) {
@@ -2361,6 +2387,21 @@ fn reader_rows(rows: &mut Rows) {
     rows.expect(
         "the forwarding call is skipped and nothing is unreadable",
         forwarded == 1 && unresolved.is_empty(),
+    );
+    let fielded = Src::new(
+        "crates/c/tests/f.rs",
+        &format!(
+            "{WAIT_DEF}{}",
+            concat!(
+                "const RUN: Run = Run { dialled: \"opened at\" };\n",
+                "fn a_test() {\n    wait_for_substring(&mut f, engine.run.dialled, 5);\n}\n",
+            )
+        ),
+    );
+    let (fsites, funres, _ff, _fe) = Tree::new(std::slice::from_ref(&fielded)).needle_sites();
+    rows.expect(
+        "a needle read off a field is every value a struct literal gives that field",
+        texts_of(&fsites) == ["opened at"] && funres.is_empty(),
     );
     let src2 = Src::new(
         "crates/c/tests/u.rs",
