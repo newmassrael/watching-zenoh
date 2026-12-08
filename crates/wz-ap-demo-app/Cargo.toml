@@ -82,6 +82,8 @@ wz-session-core = { path = "../wz-session-core", features = [
 wz-codecs = { path = "../wz-codecs" }
 # The session tests open their sessions on the cooperative engine, the one T9 moves the demo to.
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop"] }
+# The port picker every test of the workspace takes its loopback numbers from.
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 [[test]]
 name = "switchboard_on_session"

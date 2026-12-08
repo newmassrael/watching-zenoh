@@ -342,15 +342,21 @@ enum Pick {
     Free,
 }
 
-/// Whether anything at all uses `port` as its local port. On Linux this is the kernel's
-/// own socket table, read without creating a socket; elsewhere it is a bind that is
-/// dropped at once, which is the best a host without such a table can do.
+/// Whether anything at all uses `port` as its local port, over TCP or UDP: a number is
+/// handed to links of both kinds, and a UDP or QUIC endpoint binds it as UDP. On Linux this
+/// is the kernel's own socket tables, read without creating a socket; elsewhere it is a bind
+/// of each kind that is dropped at once, which is the best a host without such a table can do.
 fn port_in_use(port: u16) -> bool {
     #[cfg(target_os = "linux")]
     {
         let wanted = format!(":{port:04X}");
         let mut read_any = false;
-        for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for table in [
+            "/proc/net/tcp",
+            "/proc/net/tcp6",
+            "/proc/net/udp",
+            "/proc/net/udp6",
+        ] {
             let Ok(text) = std::fs::read_to_string(table) else {
                 continue;
             };
@@ -369,6 +375,7 @@ fn port_in_use(port: u16) -> bool {
         }
     }
     std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+        || std::net::UdpSocket::bind(("127.0.0.1", port)).is_err()
 }
 
 /// Look at `port` for a pick that must leave NO SOCKET behind: claim it, then ask the
@@ -1218,6 +1225,18 @@ mod port_tests {
             "{used} was refused as in use, so the look at it must not leave it claimed"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A number a UDP socket holds is in use: a pick for a UDP or QUIC endpoint must not get it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_number_a_udp_socket_holds_is_in_use() {
+        let holder = std::net::UdpSocket::bind("127.0.0.1:0").expect("a UDP number in use");
+        let used = holder.local_addr().expect("local_addr").port();
+        assert!(
+            super::port_in_use(used),
+            "{used} is bound by a UDP socket and must read as in use"
+        );
     }
 
     /// A number another picker has claimed is not picked, whatever the table says.

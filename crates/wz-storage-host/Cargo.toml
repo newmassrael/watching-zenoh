@@ -106,6 +106,8 @@ wz-codegen-build = { path = "../wz-codegen-build" }
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
 # The directory a filesystem volume's test roots it in.
 tempfile = "3"
+# The port picker every test of the workspace takes its loopback numbers from.
+wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]
 workspace = true

@@ -31,5 +31,9 @@ sce-rust-mesh = { path = "../../vendor/sce/backends/rust/mesh" }
 # the client its link to the router closed.
 zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "unstable"] }
 
+[dev-dependencies]
+# The port picker every test of the workspace takes its loopback numbers from.
+wz-host-test-support = { path = "../wz-host-test-support" }
+
 [lints]
 workspace = true
