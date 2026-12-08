@@ -8612,8 +8612,8 @@ pub mod common {
 
     /// Run `function` of `scripts/lib/netns-topology.sh` (`netns_topology_up` or
     /// `netns_topology_reattach`) on `tag`, the two addresses and the words of the host end's
-    /// qdisc (none for an unshaped link), and return the pair's interface stem. Panics on both of the script's non-zero codes, with its reason; the
-    /// policy is [`NetnsPair`]'s.
+    /// qdisc (none for an unshaped link), and return the pair's interface stem. Panics on both
+    /// of the script's non-zero codes, with its reason; the policy is [`NetnsPair`]'s.
     fn topology_call(
         function: &str,
         tag: &str,
