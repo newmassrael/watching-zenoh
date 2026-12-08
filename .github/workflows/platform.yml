@@ -504,6 +504,7 @@ jobs:
           bin="$PWD/target/zenohd-host/bin/zenohd$exe"
           if command -v cygpath > /dev/null 2>&1; then bin="$(cygpath -m "$bin")"; fi
           python scripts/lib/platform_surface_matrix.py --promoted "$host" > promoted.tsv
+          source scripts/lib/guarded-test.sh
           count=0
           while IFS=$'\t' read -r target test; do
             # Python writes a Windows line ending on a Windows runner; a name with a
@@ -517,13 +518,14 @@ jobs:
               exit 1
             fi
             log="$RUNNER_TEMP/promoted-$count.log"
-            (cd crates && WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests --test "$target" \
-              -- --ignored --exact "$test" --nocapture) > "$log" 2>&1 || { cat "$log"; exit 1; }
-            cat "$log"
-            if ! grep -q '^test result: ok\. 1 passed' "$log"; then
-              echo "::error::the promoted test $test did not run exactly one passing test"
+            if ! WZ_PYTHON=python _runci_guarded_test "interop $test on $RUNNER_OS" \
+              env WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests --test "$target" \
+              -- --ignored --exact "$test" --nocapture > "$log" 2>&1; then
+              cat "$log"
+              echo "::error::the promoted test $test did not run as its listing names it, or failed"
               exit 1
             fi
+            cat "$log"
           done < promoted.tsv
           echo "interop-gate on ${RUNNER_OS}: ${count} promoted test(s) passed"
 
@@ -989,7 +991,7 @@ jobs:
           # threads and clocks (`wz-host-sync`: pthreads, or Win32 on Windows), and its global
           # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
           # Windows), beside the report its panic handler writes. A run of no test is not a pass,
-          # so the count is read from the harness's line.
+          # so the leg is judged by the tests its listing names (scripts/lib/guarded-test.sh).
           # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
           # its own bytes, the in-place one on macOS), whose tests count what a first take
           # allocates and read a panicked holder's lock as poisoned.
@@ -1000,8 +1002,9 @@ jobs:
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
           heap_log="$(mktemp)"
-          if (cd crates && cargo test -p wz-cdylib-runtime --lib) > "$heap_log" 2>&1 \
-              && grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$heap_log"; then
+          source scripts/lib/guarded-test.sh
+          if WZ_PYTHON=python _runci_guarded_test "capi-coop wz-cdylib-runtime on $RUNNER_OS" \
+              cargo test -p wz-cdylib-runtime --lib > "$heap_log" 2>&1; then
             heap=PASS
           fi
           cat "$heap_log"
@@ -1019,7 +1022,8 @@ jobs:
       # host `wz-runtime-posix` opens them on: a pseudo-terminal and a pair of named FIFOs on Linux
       # and macOS, and on Windows a COM port the runner does not have, which the build refuses as a
       # line that did not open and not as a scheme its links do not carry. A filter that runs no
-      # test is not a pass, so each host's count of tests is read from the harness's line.
+      # test is not a pass, so each filter is a leg of its own, judged by the tests its listing
+      # names (scripts/lib/guarded-test.sh).
       - name: the C library's serial and unixpipe links on the cooperative engine (observed)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 30
@@ -1028,21 +1032,20 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             features=os-host,peer,transport_serial
-            expected=1
             set -- a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line
           else
             features=os-host,peer,transport_serial,transport_unixpipe
-            expected=2
             set -- a_serial_listener_opens_on_a_tty_and_refuses_what_is_none \
               a_client_reaches_a_peer_over_unixpipe
           fi
-          links=FAIL
+          source scripts/lib/guarded-test.sh
+          links=PASS
           links_log="$(mktemp)"
-          if (cd crates && cargo test -p wz-capi-c --no-default-features --features "$features" \
-              --lib -- "$@") > "$links_log" 2>&1 \
-              && grep -Eq "test result: ok\. $expected passed" "$links_log"; then
-            links=PASS
-          fi
+          for filter in "$@"; do
+            WZ_PYTHON=python _runci_guarded_test "capi-coop wz-capi-c $filter on $RUNNER_OS" \
+              cargo test -p wz-capi-c --no-default-features --features "$features" --lib -- "$filter" \
+              >> "$links_log" 2>&1 || links=FAIL
+          done
           cat "$links_log"
           echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links"
           echo "capi-coop on ${RUNNER_OS}: wz-capi-c links ($features): $links" >> "$GITHUB_STEP_SUMMARY"
@@ -1057,14 +1060,16 @@ jobs:
           # Two peers over tcp/ on the loopback exchange round trips, the listening one answering
           # from inside its subscriber's callback; then each teardown call of the dialling one
           # returns in time, with its peer open and with its peer gone
-          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). The summary is read: a
-          # filter that selects nothing passes.
-          rc=0
-          out="$(cd crates && cargo test -p wz-capi-pico --no-default-features \
-            --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown:: 2>&1)" || rc=$?
-          echo "$out"
+          # (crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs). A filter that selects
+          # nothing passes, so the leg is judged by the tests its listing names
+          # (scripts/lib/guarded-test.sh).
+          source scripts/lib/guarded-test.sh
           verdict=FAIL
-          if [ "$rc" = 0 ] && grep -q '^test result: ok\. 2 passed' <<<"$out"; then verdict=PASS; fi
+          if WZ_PYTHON=python _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
+            cargo test -p wz-capi-pico --no-default-features \
+            --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
+            verdict=PASS
+          fi
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict"
           echo "capi-coop on ${RUNNER_OS}: the teardown over tcp: $verdict" >> "$GITHUB_STEP_SUMMARY"
           [ "$verdict" = PASS ]

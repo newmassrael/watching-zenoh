@@ -115,6 +115,10 @@ _HASH = re.compile(r"-[0-9a-f]{16}$")
 # A count before the command of a guarded test: digits, '+', or a plain variable (an array's
 # expansion is a command).
 _COUNT_ARG = re.compile(r"""^["']?(?:\+|[0-9]+|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["']?$""")
+# The shell helper that summed libtest's `passed` counts, retired with the count guards; its name
+# is assembled so this file does not hold it.
+_SUMMARY_READER_NAME = "_runci_" + "passed_count"
+_SUMMARY_READER = re.compile(rf"\b{_SUMMARY_READER_NAME}\b")
 _GUARD_CALL = re.compile(r"""_runci_guarded_test\s+("[^"]*"|'[^']*'|\S+)\s+(\S+)""")
 # A libtest summary matched for a number of passed tests. In python only a regex's escaped dot is
 # a match: an unescaped one is a fixture of libtest's output, which parsers of it test against.
@@ -578,6 +582,9 @@ def guard_findings(path: str, text: str) -> list[str]:
         if passed_count.search(code):
             out.append(f"{path}:{n}: a libtest summary is matched for a number of passed tests; run "
                        "the command through _runci_guarded_test, which judges the names it lists")
+        if _SUMMARY_READER.search(code):
+            out.append(f"{path}:{n}: {_SUMMARY_READER_NAME} read a count out of libtest's summary "
+                       "and is retired; run the command through _runci_guarded_test")
     return out
 
 
@@ -870,10 +877,11 @@ def selftest() -> int:
              f"    {count} C1f env A=1 cargo test -p a\n"
              f"    # the old {count} C1g 3 cargo test, in prose\n"
              "    grep -qE '^test result: ok\\. 2 passed' <<<\"$out\"\n"
-             "    grep -q '^test result: ok. 1 passed' log\n")
+             "    grep -q '^test result: ok. 1 passed' log\n"
+             f"    n=\"$({_SUMMARY_READER_NAME} <<<\"$out\")\"\n")
     found = guard_findings("x.sh", shell)
     expect("a count before the command and a matched number of passed tests are refused",
-           [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10"], found)
+           [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11"], found)
     fixture = ('    OUT = "test result: ok. 2 passed; 0 failed"\n'
                "    PAT = r'^test result: ok\\. 2 passed'\n"
                "    PAT = f'^test result: ok\\\\. {n} passed'\n")
@@ -920,11 +928,7 @@ def main_argv(argv: list[str]) -> int:
     if len(opts) != 1 or opts[0] not in ("list", "run") or not command:
         print("test-sets: argv takes list|run -- ARGV...", file=sys.stderr)
         return 2
-    try:
-        words = leg_argv(command, opts[0] == "list")
-    except ValueError as err:
-        print(f"test-sets: {err}", file=sys.stderr)
-        return 2
+    words = leg_argv(command, opts[0] == "list")
     sys.stdout.write("".join(f"{w}\0" for w in words))
     return 0
 
@@ -938,10 +942,14 @@ def main_verdict(argv: list[str]) -> int:
     p.add_argument("--label", required=True)
     p.add_argument("--layer", required=True)
     p.add_argument("--sets", type=pathlib.Path, required=True)
+    p.add_argument("--ran", type=pathlib.Path,
+                   help="write the number of the tests the leg ran as listed here")
     args = p.parse_args(opts)
     findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
                             args.run.read_text(encoding="utf-8", errors="replace"), args.rc, command)
     write_leg(leg_file(args.sets, args.layer, args.label, command), args.label, names)
+    if args.ran is not None:
+        args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
     for line in findings:
         print(f"  {args.label} FAIL: {line}")
     if not findings:

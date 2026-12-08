@@ -163,14 +163,13 @@ def functions_only_source(text, fns, neutralise):
 # `dirname` and `basename` are programs, absent here, and a function the script sources computes
 # a path with them (`wz_test_args`): they are given as the string operations they are. A library
 # the dispatch script sources (`LIB_FILES`) is sourced after every program is gone, with
-# `repo_root` set to the checkout, so its functions read the tree's files and run nothing.
+# `repo_root` set to the checkout, so its functions read the tree's files and run nothing; the
+# recorders are defined after the libraries, so a library that defines the helper itself
+# (`guarded-test.sh`) does not replace them.
 HARNESS = r"""
 exec 9>"$REC_FILE"
 exec </dev/null
 source "$FUNCS_FILE"
-__rec() { printf '%s\0' "$@" >&9; }
-_runci_guarded_test() { __rec helper "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
-cargo() { __rec cargo "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 command_not_found_handle() { return 0; }
 dirname() { local p="${1%/}"; if [[ "$p" == */* ]]; then printf '%s\n' "${p%/*}"; else printf '.\n'; fi; }
 basename() { local p="${1%/}"; printf '%s\n' "${p##*/}"; }
@@ -182,6 +181,9 @@ exec() { return 0; }
 source() { return 0; }
 PATH=/nonexistent
 for __lib in $LIB_FILES; do builtin source "$__lib"; done
+__rec() { printf '%s\0' "$@" >&9; }
+_runci_guarded_test() { __rec helper "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
+cargo() { __rec cargo "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 "$LANE_FN"
 """
 

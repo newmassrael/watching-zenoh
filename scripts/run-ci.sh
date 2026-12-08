@@ -468,6 +468,8 @@ source scripts/lib/sce-codegen-oracle.sh
 # executable): a command writes `"${WZ_TEST_ARGS[@]}"` where it wrote `--test <file>`.
 # shellcheck source=scripts/lib/test_target.sh
 source scripts/lib/test_target.sh
+# shellcheck source=scripts/lib/guarded-test.sh
+source scripts/lib/guarded-test.sh
 # `wz_build_evidence <log> <lines>` is what a failed build prints: its first error lines, then its
 # tail. `build_evidence_lint` refuses a bare `tail` of a build's log.
 # shellcheck source=scripts/lib/build-evidence.sh
@@ -1501,13 +1503,6 @@ _runci_lane_did() {
     printf '  %s: OK (%s %s)\n' "$1" "$2" "$3"
 }
 
-# The libtest count out of a captured `cargo test` run, summed over every
-# summary line it printed. `0` when there is none, which the callers treat as a
-# failure of the filter rather than as a number — the N42 shape.
-_runci_passed_count() {
-    awk '/^test result: (ok|FAILED)\./ { for (i = 1; i <= NF; i++) if ($(i+1) ~ /^passed/) n += $i } END { print n + 0 }'
-}
-
 # ─── the decline reading (R2274, debt-carry-N57 + N42) ─────────────────────
 #
 # Called on `run_layer`'s PASS path, AFTER the verdict line has been echoed.
@@ -1652,48 +1647,8 @@ run_layer() {
 }
 
 # ─── _runci_guarded_test — a test command judged by the names it lists ─────────
-#
-# `cargo test <filter>` EXITS 0 WHEN THE FILTER MATCHES ZERO TESTS, and a
-# `--test <bin>` whose cases all cfg out prints `0 passed` and exits 0 too. A
-# bare invocation therefore reports success BY SILENCE the moment a cfg gate, a
-# rename or a feature-set edit elides its subject.
-#
-#   _runci_guarded_test <label> <command> <args...>
-#
-# The command (a `cargo test`, or a test binary run by itself) runs in `crates/`
-# twice: once listing its tests and once running them, both as
-# `scripts/lib/test_sets.py argv` writes them. The names the run printed must be
-# the names the listing gave, none failed, at least one listed and one passed
-# (`test_sets.py verdict`); the names are left for the layer's record, which
-# `run_layer` holds them to when the layer ends. The run's output is STREAMED
-# (`tee /dev/stderr`, so a lane killed by the job's `timeout-minutes` still
-# leaves its diagnostics in the log) and the verdict reads the captured copy.
-_runci_guarded_test() {
-    local label="$1"
-    shift
-    local work rc=0
-    local -a list_argv=() run_argv=()
-    work="$(mktemp -d)"
-    if ! mapfile -d '' list_argv < <(python3 -I scripts/lib/test_sets.py argv list -- "$@") \
-        || ! mapfile -d '' run_argv < <(python3 -I scripts/lib/test_sets.py argv run -- "$@") \
-        || (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
-        echo "  ${label} FAIL: \`$*\` gives no command to list and run (test_sets.py argv)"
-        rm -rf "$work"
-        return 1
-    fi
-    if ! (cd crates && "${list_argv[@]}") >"$work/list" 2>&1; then
-        cat "$work/list" >&2
-        echo "  ${label} FAIL: \`$*\` could not list its tests"
-        rm -rf "$work"
-        return 1
-    fi
-    (cd crates && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
-    python3 -I scripts/lib/test_sets.py verdict --list "$work/list" --run "$work/run" --rc "$rc" \
-        --label "$label" --layer "${_RUNCI_TEST_LAYER:-none}" --sets "$_RUNCI_TEST_SETS" -- "$@" \
-        || rc=1
-    rm -rf "$work"
-    return "$rc"
-}
+# Defined in `scripts/lib/guarded-test.sh` (sourced above), which every script
+# that runs a test leg shares.
 
 # Run one QEMU MCU case, CAPTURING qemu stdout+stderr so a FAIL is diagnosable
 # from a SINGLE run (no reproduction needed). On PASS the output is discarded
@@ -7379,16 +7334,8 @@ layer_c1cap_capture_shard() {
             "same features with and without wz-capture"
     }
     _c1cap_tests() {
-        local out n
-        out="$( (cd crates && cargo test -p wz-capture --features "$feats" --quiet) 2>&1 \
-            | tee /dev/stderr )" || {
-            echo "  C1cap FAIL: \`cargo test -p wz-capture --features $feats\` exited non-zero"
-            return 1
-        }
-        n="$(_runci_passed_count <<<"$out")"
-        (( n > 0 )) || {
-            echo "  C1cap FAIL: wz-capture ran no test at --features $feats"; return 1; }
-        echo "  C1cap: $n wz-capture test(s) passed at Layer C1's features"
+        _runci_guarded_test "C1cap wz-capture at Layer C1's features" \
+            cargo test -p wz-capture --features "$feats" --quiet
     }
 
     # The one test behind wz-capture's `message-payload`, which Layer C1's selection does not
@@ -12070,7 +12017,7 @@ rust_host_triple() {
 }
 
 layer_c1bm_cargo_test_pico_failfast() {
-    local link suite out passed total=0 link_features
+    local link suite total=0 link_features
     for link in unixpipe quic; do
         # The default build with the link; quic's connections link `std`, so its build is the
         # host's explicit `host-std` one (`crates/wz-capi-pico/Cargo.toml`).
@@ -12083,20 +12030,9 @@ layer_c1bm_cargo_test_pico_failfast() {
                 link_features="host-std,transport-link-quic" ;;
         esac
         wz_test_args wz-capi-pico "$suite"
-        out="$(cd crates && cargo test -p wz-capi-pico \
-            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || {
-            echo "  C1bm FAIL: $suite did not pass under transport-link-$link" >&2
-            echo "$out" >&2
-            return 1
-        }
-        passed="$(_runci_passed_count <<<"$out")"
-        if (( passed != 1 )); then
-            echo "  C1bm FAIL: $suite reported $passed passing test(s), expected 1 —" \
-                 "a filter that selects nothing still exits 0" >&2
-            echo "$out" >&2
-            return 1
-        fi
-        total=$((total + passed))
+        _runci_guarded_test "C1bm $suite under transport-link-$link" cargo test -p wz-capi-pico \
+            --features "$link_features,object-pool" "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        total=$((total + _RUNCI_GUARDED_RAN))
         (cd crates && cargo clippy -p wz-capi-pico --all-targets \
             --features "$link_features" --quiet -- -D warnings) || return 1
     done
@@ -17056,7 +16992,7 @@ layer_c1bf_cargo_clippy_all_features() {
 source "$(dirname "${BASH_SOURCE[0]}")/lib/uring-memlock.sh"
 
 layer_c1br_uring_fixed_buffers() {
-    local out rc why
+    local rc why
 
     # R2755 — THE SELFTEST RUNS FIRST, and before the SKIP below, because it is
     # the part of this lane that needs no io_uring. `uring_raise_memlock`'s
@@ -17149,14 +17085,10 @@ layer_c1br_uring_fixed_buffers() {
     # The datagram link chooses its read body in `udp_pipeline`, so its
     # witnesses are a fourth module path, `udp_pipeline::ring_selection::`,
     # named here for the reason the third one is.
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
+    _runci_guarded_test "C1br uring" cargo test -p wz-runtime-tokio --features runtime-tokio-uring \
         --lib --quiet -- --include-ignored --test-threads=1 uring:: uring_reactor:: \
-        stream_link::ring_selection:: udp_pipeline::ring_selection:: 2>&1)" \
-        || { echo "$out"; return 1; }
-    local tests
-    tests="$(_runci_passed_count <<<"$out")"
-    (( tests > 0 )) || {
-        echo "  C1br FAIL: the uring filter matched no test"; echo "$out"; return 1; }
+        stream_link::ring_selection:: udp_pipeline::ring_selection:: || return 1
+    local tests="$_RUNCI_GUARDED_RAN"
 
     # The subset that has NO transport. R311y589 found a pre-existing dead-code
     # hole exactly here: `reassembly_config`'s cfg omitted both its callers'
@@ -17168,7 +17100,7 @@ layer_c1br_uring_fixed_buffers() {
     # whose memlock IS provisioned this lane printed nothing at all (SILENT in
     # hosted run 33568402673, jobs 6 and 39). Its DECLINE path already spoke for
     # itself — the `C1br SKIP` line above — which is why only the success path
-    # needed a line. The count is libtest's own.
+    # needed a line. The count is the tests the leg ran as its listing named them.
     _runci_lane_did C1br "$tests" "fixed-buffer test(s), serialized, plus clippy + the transportless build"
 }
 
@@ -17213,15 +17145,12 @@ layer_c1br_uring_fixed_buffers() {
 # member pins those features and C1 keeps passing while the pin silently checks
 # one variant. So this lane names the features itself.
 layer_c1bw_analyze_cli() {
-    local out listing missing name
+    local listing missing name
     (cd crates && cargo clippy -p wz-analyze --all-targets --quiet -- -D warnings) || return 1
     (cd crates && cargo build -p wz-analyze --bins --quiet) || {
         echo "  C1bw FAIL: the wz-analyze binary does not build"; return 1; }
 
-    out="$(cd crates && cargo test -p wz-analyze --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bw FAIL: wz-analyze ran no tests"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bw wz-analyze" cargo test -p wz-analyze --quiet || return 1
 
     listing="$(cd crates && cargo test -p wz-analyze --test binary -- --list 2>/dev/null)" \
         || { echo "  C1bw FAIL: the binary-level tests did not list"; return 1; }
@@ -18299,7 +18228,7 @@ _c1bz_check_subset() {
 # be denied it by seccomp. Same arming-flag contract as C1br — a green SKIP on
 # hosted is the R311y265 masked-skip burn.
 layer_c1bs_live_capture() {
-    local out bin
+    local bin
 
     # Round 1998 (item 470) — the module MOVED to `wz-packet-socket`, and this
     # lane names a crate three times: clippy, the unprivileged filter, and the
@@ -18310,10 +18239,8 @@ layer_c1bs_live_capture() {
     (cd crates && cargo clippy -p wz-packet-socket \
         --features tap --all-targets --quiet -- -D warnings) || return 1
 
-    out="$(cd crates && cargo test -p wz-packet-socket --features tap \
-        --lib live_capture:: --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bs FAIL: the live_capture filter matched no test"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bs live_capture unprivileged" cargo test -p wz-packet-socket --features tap \
+        --lib live_capture:: --quiet || return 1
 
     # The re-export is load-bearing and is CHECKED, not assumed: the old path is
     # public API and a consumer that writes it must still compile.
@@ -18371,12 +18298,11 @@ layer_c1bs_live_capture() {
     # They share the loopback interface -- the flood's 20 000 packets arrive on
     # the other test's tap and push its probe packet past the search budget --
     # so this is resource coupling, not flakiness to retry away.
-    out="$("${runner[@]}" "$bin" live_capture::tests:: \
-        --ignored --nocapture --test-threads=1 2>&1)" || { echo "$out"; return 1; }
     # A filter that matches nothing reports `ok. 0 passed`, which is green and
-    # says nothing -- the exact trap this lane exists to avoid.
-    grep -qE '^test result: ok\. 2 passed' <<<"$out" || {
-        echo "  C1bs FAIL: the privileged tap tests did not both run"; echo "$out"; return 1; }
+    # says nothing -- the exact trap this lane exists to avoid: the leg runs every
+    # ignored test the binary lists under the filter, and only those.
+    _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
+        --ignored --nocapture --test-threads=1 || return 1
     # Round 1999 (item 470) — the COMMAND LINE's live arm, which is the reason
     # the tap stopped being a capability with no caller. Driven here rather than
     # in C1bw because this is the lane that already holds the privilege, and a
@@ -18398,14 +18324,9 @@ layer_c1bs_live_capture() {
         echo "  C1bs FAIL: the live read decoded no zenoh message"; echo "$live"; return 1; }
     grep -oE 'live tap on lo: .*' <<<"$live" || true
 
-    # Surface the measurement in the lane log; a number nobody sees is a number
-    # nobody checks.
-    # NOT anchored: with `--test-threads=1 --nocapture` libtest prints the test
-    # NAME on the same line before the test's own stdout, so `^live tap:` never
-    # matches. Measured on hosted run 31228323741, where the lane passed and
-    # printed nothing -- the number this echo exists to surface was invisible in
-    # exactly the way its own comment warns about.
-    grep -oE 'live tap: .*' <<<"$out" || true
+    # The flood's measurement (`live tap: ...`) is in the lane log already: the
+    # privileged leg's output streams there (`_runci_guarded_test`), and a number
+    # nobody sees is a number nobody checks.
     return 0
 }
 
@@ -18443,19 +18364,15 @@ _c1bs_has_net_raw() {
 layer_c1bq_zero_copy_arena() {
     # R2275 (item 615) — `tests` carries this lane's evidence. Every arm below
     # captures or quiets its output, so the lane exited 0 printing nothing at
-    # all (SILENT in hosted run 33568402673, jobs 6 and 38). The number is
-    # libtest's own, summed over both suites, so it cannot survive a filter that
-    # stops selecting them — which is precisely what the two greps guard.
-    local out tests=0 n
+    # all (SILENT in hosted run 33568402673, jobs 6 and 38). The number is the
+    # tests each leg ran as its listing named them, summed over the suites.
+    local tests=0
     (cd crates && cargo clippy -p wz-runtime-tokio \
         --features runtime-zero-copy --all-targets --quiet -- -D warnings) || return 1
 
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib zero_copy:: --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the zero_copy filter matched no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+    _runci_guarded_test "C1bq zero_copy" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib zero_copy:: --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
 
     # R2742 — the LINK-RX half of the same feature, which this lane's filter did
     # not reach. `--lib zero_copy::` names the reassembly arena's module and
@@ -18466,90 +18383,62 @@ layer_c1bq_zero_copy_arena() {
     #
     # A second `cargo test` invocation rather than a widened filter: libtest
     # takes ONE filter string, and `--lib zero_copy:: link_rx_` would select
-    # neither. The guard below is what makes the addition real, since a filter
-    # that stopped matching would otherwise report `0 passed` and exit 0.
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_rx_ --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the link_rx filter matched no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+    # neither. The guarded run below is what makes the addition real, since a
+    # filter that stopped matching would otherwise report `0 passed` and exit 0.
+    _runci_guarded_test "C1bq link_rx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib link_rx_ --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
 
     # R3239 — the TRANSMIT half of the same feature: the stream link's pool
     # (`link_tx_pool::`, which also holds the pooled queue's lifecycle tests),
     # the write half over it (`stream_link::`, its pooled byte-identity legs),
     # and the counting-allocator proof that a frame costs no allocation. Each a
     # filter of its own for the reason given above, each guarded the same way.
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib link_tx_ --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the link_tx filter matched no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        --lib stream_link:: --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the stream_link filter matched no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+    _runci_guarded_test "C1bq link_tx" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib link_tx_ --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
+    _runci_guarded_test "C1bq stream_link" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        --lib stream_link:: --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
     wz_test_args wz-runtime-tokio stream_tx_pool_allocations
-    out="$(cd crates && cargo test -p wz-runtime-tokio --features runtime-zero-copy \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the transmit allocation suite ran no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+    _runci_guarded_test "C1bq transmit allocation" cargo test -p wz-runtime-tokio --features runtime-zero-copy \
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
     # The serial link's write half over the same pool (its own feature).
     wz_test_args wz-runtime-tokio serial_tx_pool_allocations
-    out="$(cd crates && cargo test -p wz-runtime-tokio \
+    _runci_guarded_test "C1bq serial transmit allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-serial \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the serial transmit allocation suite ran no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
     # The datagram links' write halves over their two-class pools (UDP end to
     # end, the quinn and tungstenite seams, and a multicast group's pipeline
     # with its fragmented residue), each its own feature.
     wz_test_args wz-runtime-tokio datagram_tx_pool_allocations
-    out="$(cd crates && cargo test -p wz-runtime-tokio \
+    _runci_guarded_test "C1bq datagram transmit allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-udp,transport-link-ws,transport-link-quic-datagram,transport-multicast,transport-fragmentation \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the datagram transmit allocation suite ran no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
     # ARCHITECTURE 9.1 and 9.3 -- the fragmented transmit (each fragment
     # encoded into its own lent slot) and the reassembled receive (read in
     # its pool slot), each counted by the allocator and read by address.
-    out="$(cd crates && cargo test -p wz-runtime-tokio \
+    _runci_guarded_test "C1bq fragment and reassembly allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,codec-push,transport-unicast,transport-fragmentation \
-        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the fragment / reassembly allocation suites ran no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+        --test fragment_tx_lend_allocations --test reassembly_lend_allocations --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
     # R3255 -- the datagram RECEIVE over the node's pool (the dial, accept and
     # group reads over real loopback sockets). Its unit tests are in the
     # `link_rx_` filter above; this is the counting-allocator proof.
     wz_test_args wz-runtime-tokio datagram_rx_pool_allocations
-    out="$(cd crates && cargo test -p wz-runtime-tokio \
+    _runci_guarded_test "C1bq datagram receive allocation" cargo test -p wz-runtime-tokio \
         --features runtime-zero-copy,transport-link-udp \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the datagram receive allocation suite ran no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
 
     # The DEFAULT arena, which every other Router in the tree runs. The seam
     # moved `reassembly_dispatch`'s staging out from under all of them.
-    out="$(cd crates && cargo test -p wz-session-core --features reassembly \
-        --lib reassembly_dispatch:: --quiet 2>&1)" || { echo "$out"; return 1; }
-    n="$(_runci_passed_count <<<"$out")"
-    (( n > 0 )) || {
-        echo "  C1bq FAIL: the reassembly_dispatch filter matched no test"; echo "$out"; return 1; }
-    tests=$((tests + n))
+    _runci_guarded_test "C1bq reassembly_dispatch" cargo test -p wz-session-core --features reassembly \
+        --lib reassembly_dispatch:: --quiet || return 1
+    tests=$((tests + _RUNCI_GUARDED_RAN))
 
     # The feature must compose with the transports that actually drive a Router,
     # not only standalone: the unicast and multicast loops each thread the
@@ -18592,10 +18481,7 @@ layer_c1cj_replay_c_abi() {
         (cd crates && cargo clippy -p wz-capi-replay --all-targets --quiet -- -D warnings)
     }
     _c1cj_tests() {
-        local out
-        out="$(cd crates && cargo test -p wz-capi-replay --quiet 2>&1)" || { echo "$out"; return 1; }
-        grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-            echo "  C1cj FAIL: wz-capi-replay ran no tests"; echo "$out"; return 1; }
+        _runci_guarded_test "C1cj wz-capi-replay" cargo test -p wz-capi-replay --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against.
@@ -18699,10 +18585,7 @@ layer_c1bo_dissect_c_abi() {
         (cd crates && cargo clippy -p wz-capi-dissect --all-targets --quiet -- -D warnings)
     }
     _c1bo_tests() {
-        local out
-        out="$(cd crates && cargo test -p wz-capi-dissect --quiet 2>&1)" || { echo "$out"; return 1; }
-        grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-            echo "  C1bo FAIL: wz-capi-dissect ran no tests"; echo "$out"; return 1; }
+        _runci_guarded_test "C1bo wz-capi-dissect" cargo test -p wz-capi-dissect --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against, and a debug-only link would not exercise the
@@ -19144,11 +19027,7 @@ layer_c1bt_capture_no_default_features() {
     (cd crates && cargo clippy -p wz-capture --no-default-features --all-targets \
         --quiet -- -D warnings) || return 1
 
-    out="$(cd crates && cargo test -p wz-capture --no-default-features --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bt FAIL: wz-capture ran no tests at --no-default-features"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bt wz-capture no default features" cargo test -p wz-capture --no-default-features --quiet || return 1
 
     listing="$(cd crates && cargo test -p wz-capture --no-default-features -- --list 2>/dev/null)" \
         || { echo "  C1bt FAIL: --list did not run"; return 1; }
@@ -19378,9 +19257,7 @@ layer_c1bn_passive_dissection_features() {
     # declares the same four for the same reason.
     local out listing name
     (cd crates && cargo clippy -p wz-capture --all-targets --quiet -- -D warnings) || return 1
-    out="$(cd crates && cargo test -p wz-capture --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: wz-capture ran no tests"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bn wz-capture" cargo test -p wz-capture --quiet || return 1
 
     # R2107 (open-debt item 527) — the DECODE-COST instrument, both arms.
     #
@@ -19424,11 +19301,8 @@ layer_c1bn_passive_dissection_features() {
     # lane that owns wz-capture's default-feature tests. It is not `#[ignore]`d,
     # so a developer running the crate's tests gets the skip-or-check for free.
     wz_test_args wz-integration-tests bsd_af_tcpdump_adjudicator
-    out="$(cd crates && WZ_TCPDUMP_REQUIRE=1 cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 1 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the BSD address-family adjudicator did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn BSD address-family adjudicator" env WZ_TCPDUMP_REQUIRE=1 cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
 
     # R2055 (open-debt item 391) — the link-type sweep's CEILING, ARMED.
     #
@@ -19445,11 +19319,8 @@ layer_c1bn_passive_dissection_features() {
     # C1bn for the same reason as the leg above: the SUBJECT is
     # `wz_capture::link` and this lane owns wz-capture's default-feature tests.
     wz_test_args wz-integration-tests pcap_dlt_header_adjudicator
-    out="$(cd crates && WZ_DLT_HEADER_REQUIRE=1 cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 1 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the pcap/dlt.h ceiling adjudicator did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn pcap dlt.h ceiling adjudicator" env WZ_DLT_HEADER_REQUIRE=1 cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
 
     # R2058 (open-debt item 250) — the IP protocol FURNITURE split, ARMED.
     #
@@ -19463,11 +19334,8 @@ layer_c1bn_passive_dissection_features() {
     # already installs for the leg above; `WZ_PROTO_REGISTRY_REQUIRE=1` is what
     # stops a missing source reading as agreement.
     wz_test_args wz-integration-tests ip_protocol_opinion_split
-    out="$(cd crates && WZ_PROTO_REGISTRY_REQUIRE=1 cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 1 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the IP protocol furniture split did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn IP protocol furniture split" env WZ_PROTO_REGISTRY_REQUIRE=1 cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
 
     # The `.proto` door (`wz_dissect_declarations_from_proto`), judged by
     # `protoc`, ARMED.
@@ -19498,11 +19366,8 @@ layer_c1bn_passive_dissection_features() {
     # description door's comments (`wz_dissect_proto_describe`) joined with their
     # adjudicator, which reads `protoc`'s `SourceCodeInfo`, and its control.
     wz_test_args wz-integration-tests proto_door_protoc_oracle
-    out="$(cd crates && WZ_PROTOC_REQUIRE=1 cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 20 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the .proto door oracle did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn .proto door oracle" env WZ_PROTOC_REQUIRE=1 cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" --quiet || return 1
 
     # The nanopb size (`max_encoded_size` of `wz_dissect_proto_describe`), judged by
     # nanopb's OWN generator, ARMED.
@@ -19520,22 +19385,17 @@ layer_c1bn_passive_dissection_features() {
     # reads (and the machine it demands is a row there: python3 with `ensurepip`, and
     # the `descriptor.proto` of libprotobuf-dev; PyPI for the two pinned packages is a
     # fact about the network the census has no kind for).
-    # Nine tests of the module, MEASURED by this command on a build host: the eight
-    # that need no generator and the one that does.
     nanopb_work="$(mktemp -d "${TMPDIR:-/tmp}/wz-nanopb-lane.XXXXXX")"
     bash scripts/nanopb-reference-sizes.sh --generate "$nanopb_work" \
         > "$nanopb_work/generate.log" 2>&1 \
         || { cat "$nanopb_work/generate.log"; rm -rf "$nanopb_work"; return 1; }
-    out="$(
+    (
         # shellcheck disable=SC1091
         source "$nanopb_work/env"
-        cd crates && WZ_NANOPB_REFERENCE_REQUIRE=1 cargo test -p wz-capture --lib \
-            proto_nanopb_tests --quiet 2>&1
-    )" || { echo "$out"; rm -rf "$nanopb_work"; return 1; }
+        _runci_guarded_test "C1bn nanopb size oracle" env WZ_NANOPB_REFERENCE_REQUIRE=1 \
+            cargo test -p wz-capture --lib proto_nanopb_tests --quiet
+    ) || { rm -rf "$nanopb_work"; return 1; }
     rm -rf "$nanopb_work"
-    grep -qE '^test result: ok\. 9 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the nanopb size oracle did not run"
-        echo "$out"; return 1; }
 
     # R2118 (open-debt item 507) — what a deadline SAYS when the process it
     # spawned stalls, asserted where nothing has to be provisioned.
@@ -19546,12 +19406,8 @@ layer_c1bn_passive_dissection_features() {
     # `-- --ignored`, which selects an un-ignored one NEVER. A witness in no
     # lane is item 479's class, so the message and its assertion moved to the
     # lib, where they need no zenohd, no demo and no socket.
-    out="$(cd crates && cargo test -p wz-integration-tests --lib \
-        the_stalled_message_offers_hypotheses_rather_than_a_verdict \
-        --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 1 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the stalled-message witness did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn stalled-message witness" cargo test -p wz-integration-tests --lib \
+        the_stalled_message_offers_hypotheses_rather_than_a_verdict --quiet || return 1
 
     # Debt 846 -- the bounded child run and the census that keeps its population closed:
     # no test of this crate runs a child with a bare `.output()`, `.status()`,
@@ -19562,11 +19418,7 @@ layer_c1bn_passive_dissection_features() {
     # killed C program shows its line) and three of the census (the sources, the lines it
     # must and must not count, each wait and the one kill it spares). Twelve, 11 -> 12
     # MEASURED by this command: the run that hands its stall back to the caller.
-    out="$(cd crates && cargo test -p wz-integration-tests --lib bounded:: \
-        --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. 12 passed' <<<"$out" || {
-        echo "  C1bn FAIL: the bounded child run's tests did not run"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn bounded child run" cargo test -p wz-integration-tests --lib bounded:: --quiet || return 1
 
     # R311y645 — the tests that need BOTH `reassembly` and `network-codecs`, so
     # C1bt's arms cannot see them: its network arm has no reassembly and its
@@ -19601,11 +19453,7 @@ layer_c1bn_passive_dissection_features() {
     # what R311y636 showed to be a gate in its own right.
     (cd crates && cargo clippy -p wz-capture --features dissect --all-targets \
         --quiet -- -D warnings) || return 1
-    out="$(cd crates && cargo test -p wz-capture --features dissect fields_json \
-        --quiet 2>&1)" || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the dissect arm ran no fields_json tests"; echo "$out"
-        return 1; }
+    _runci_guarded_test "C1bn dissect fields_json" cargo test -p wz-capture --features dissect fields_json --quiet || return 1
     listing="$(cd crates && cargo test -p wz-capture --features dissect -- --list \
         2>/dev/null)" \
         || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
@@ -19641,10 +19489,7 @@ layer_c1bn_passive_dissection_features() {
             echo "  C1bn FAIL: $name is absent from the dissect build"; return 1; }
     done
 
-    out="$(cd crates && cargo test -p wz-session-core --features dissect-serde dissect:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the dissect filter matched no test"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bn dissect" cargo test -p wz-session-core --features dissect-serde dissect:: --quiet || return 1
 
     # R311y898 — the two SWEEPS of the extension-body axes, pinned BY NAME
     # rather than left to the count above. Each one is the gate that decides a
@@ -19688,12 +19533,8 @@ layer_c1bn_passive_dissection_features() {
     grep -qF "$name: test" <<<"$listing" || {
         echo "  C1bn FAIL: $name is absent from the auth-union dissect build"
         echo "$listing"; return 1; }
-    out="$(cd crates && cargo test -p wz-session-core \
-        --features dissect,session-extauth,transport-multilink dissect:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the auth-union dissect filter matched no test"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn auth-union dissect" cargo test -p wz-session-core \
+        --features dissect,session-extauth,transport-multilink dissect:: --quiet || return 1
     _runci_guarded_test "C1bn usrpwd body against its own method" \
         cargo test -p wz-auth --test dissect_usrpwd --quiet || return 1
 
@@ -19720,27 +19561,17 @@ layer_c1bn_passive_dissection_features() {
     grep -qF "$gate_name: test" <<<"$listing" || {
         echo "  C1bn FAIL: $gate_name is absent from the multicast-union dissect build"
         echo "$listing"; return 1; }
-    out="$(cd crates && cargo test -p wz-session-core \
-        --features dissect,session-multicast,codec-join,transport-qos dissect:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the multicast-union dissect filter matched no test"
-        echo "$out"; return 1; }
+    _runci_guarded_test "C1bn multicast-union dissect" cargo test -p wz-session-core \
+        --features dissect,session-multicast,codec-join,transport-qos dissect:: --quiet || return 1
 
     # R311y605 — the JOIN arm of `parse_inbound`. Its own filter because the
     # `dissect::` one above cannot reach it: the tests live in `inbound`, and
     # the defect they pin was that the PASSIVE observer's parser reported every
     # multicast peer announcement as `Unknown { mid: 7 }` — a SUCCESSFUL parse,
     # which is why no coarse assertion anywhere noticed.
-    out="$(cd crates && cargo test -p wz-session-core --features dissect,session-unicast inbound::join_tests:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the join_tests filter matched no test"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bn join_tests" cargo test -p wz-session-core --features dissect,session-unicast inbound::join_tests:: --quiet || return 1
 
-    out="$(cd crates && cargo test -p wz-session-core --features transport-link-raweth raweth_link:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the raweth_link filter matched no test"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bn raweth_link" cargo test -p wz-session-core --features transport-link-raweth raweth_link:: --quiet || return 1
 
     # Round 2002 — the crate MOVED (Round 1998, item 470) and this lane did not.
     # Its own carry named the hazard: a lane locates tests by crate, so a split
@@ -19748,10 +19579,7 @@ layer_c1bn_passive_dissection_features() {
     # nothing. R1998 re-pointed C1bs and missed THIS one, and the gate did
     # exactly what it is for -- a filter that matches no test is a FAIL here,
     # so the miss surfaced as a red rather than as a green that meant nothing.
-    out="$(cd crates && cargo test -p wz-packet-socket raweth_socket:: --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<<"$out" || {
-        echo "  C1bn FAIL: the raweth_socket filter matched no test"; echo "$out"; return 1; }
+    _runci_guarded_test "C1bn raweth_socket" cargo test -p wz-packet-socket raweth_socket:: --quiet || return 1
 
     # R2153 (unregistered open-debt item 542) — this leg MOVED into
     # `scripts/lib/nondefault-tests-gate.sh`, which pre-push gate 2h also calls.
@@ -19959,13 +19787,8 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
 # (It does NOT drive the demo binary, so there is no Layer-E feature-variant uplift
 # hazard -- a `cargo test` binary is a different artifact from the driven bin.)
 layer_c1bh_cargo_test_storage_host_dir() {
-    local out
-    out="$(cd crates && cargo test -p wz-ap-demo \
-        --features storage-backend-filesystem --bin wz-ap-demo storage_host_volume --quiet 2>&1)" \
-        || { echo "$out"; return 1; }
-    echo "$out"
-    grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$out" \
-        || { echo "  C1bh FAIL: 0 storage_host_volume tests ran (filter matched nothing)"; return 1; }
+    _runci_guarded_test "C1bh storage_host_volume" cargo test -p wz-ap-demo \
+        --features storage-backend-filesystem --bin wz-ap-demo storage_host_volume --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-ap-demo --features storage-backend-filesystem --quiet -- -D warnings \
         && cargo clippy -p wz-ap-demo --features adminspace-config-hotreload --quiet -- -D warnings \
@@ -23315,16 +23138,12 @@ print(found[0])')" || [[ -z "$bin" ]]; then
         echo "  Layer S FAIL: cargo named no single stress executable for the valgrind leg" >&2
         return 1
     fi
-    local out
-    if ! out="$(WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
+    if ! _runci_guarded_test "Layer S (the sequential sessions under valgrind)" \
+        env WZ_STABILITY_CYCLES="${WZ_STABILITY_VALGRIND_CYCLES:-16}" WZ_STABILITY_TIME_SCALE=20 \
         valgrind --error-exitcode=97 --leak-check=full --errors-for-leak-kinds=definite \
         --show-leak-kinds=definite "$bin" --ignored --nocapture --test-threads=1 --exact \
-        sessions_opened_and_closed_in_sequence_leave_no_allocation_behind 2>&1 | tee /dev/stderr)"; then
+        sessions_opened_and_closed_in_sequence_leave_no_allocation_behind; then
         echo "  Layer S FAIL: the sequential run under valgrind failed (97 is memcheck's own exit)" >&2
-        return 1
-    fi
-    if ! grep -qE '^test result: ok\. 1 passed' <<< "$out"; then
-        echo "  Layer S FAIL: the run under valgrind passed no test" >&2
         return 1
     fi
 }
@@ -30532,7 +30351,7 @@ layer_e18_zenoh_family_conformance() {
     # the cells measure the host, so the file's probe, the upstream control alone, runs first, and
     # where it is not handed the put the group cells are NOT-MEASURED and the two link cells run.
     # WZ_E18_MULTICAST_REQUIRE=1 (hosted CI) makes that a failure.
-    local probe_out
+    local probe_out transport_leg="Layer E18 (differential, zenoh transport shared-memory)"
     local -a shm_group_skip=()
     if ! (cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm --no-run); then
@@ -30543,7 +30362,10 @@ layer_e18_zenoh_family_conformance() {
         --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
         -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
     printf '%s\n' "$probe_out" >&2
-    if ! grep -qE '^test result: ok\. 1 passed' <<< "$probe_out"; then
+    # The probe is a reading of the host, not a leg: what it answers is whether its one named test
+    # passed, which libtest prints as that test's own line.
+    if ! grep -qxF 'test the_host_hands_a_group_put_between_two_upstream_members ... ok' \
+        <<< "$probe_out"; then
         if [[ "${WZ_E18_MULTICAST_REQUIRE:-0}" == "1" ]]; then
             echo "  Layer E18 FAIL: this host hands no group put between two upstream members, and WZ_E18_MULTICAST_REQUIRE is set"
             return 1
@@ -30551,8 +30373,10 @@ layer_e18_zenoh_family_conformance() {
         echo "  Layer E18: this host hands no group put between two upstream members, so the four group cells of the shared-memory transport are NOT-MEASURED (WZ_E18_MULTICAST_REQUIRE=1 makes that a failure)"
         shm_group_skip=(--skip crosses_a_multicast_group --skip a_member_without_shared_memory
             --skip a_member_of_another_batch_size)
+        # A leg of its own: the group cells' names are not this leg's to lose.
+        transport_leg="Layer E18 (differential, zenoh transport shared-memory, link cells only)"
     fi
-    _runci_guarded_test "Layer E18 (differential, zenoh transport shared-memory)" \
+    _runci_guarded_test "$transport_leg" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm -- "${shm_group_skip[@]}" || return 1
     # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):

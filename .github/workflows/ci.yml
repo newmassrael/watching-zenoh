@@ -7593,6 +7593,11 @@ jobs:
           ref: ${{ inputs.sha }}
           submodules: recursive
 
+      - name: Set up Python (a test leg is judged by scripts/lib/test_sets.py)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         # Windows + macOS. clippy comes from the pin's `components`. Pinning the
         # compiler here also removes a lint-drift class this job was exposed to:
@@ -7669,11 +7674,11 @@ jobs:
       # endianness assumption, a path separator, a socket option macOS rejects, a
       # Windows loopback that needs a bind before connect: every one compiles.
       #
-      # Each step guards on "at least one test passed" rather than an exact
-      # count. R311y569 recorded that a bare `N passed` guard goes stale the
-      # moment a test is added or renamed; the property needed here is only that
-      # the filter matched something, so a zero-test run cannot read green (which
-      # it otherwise would — libtest exits 0 on an empty selection).
+      # Each step runs its tests through `_runci_guarded_test`
+      # (scripts/lib/guarded-test.sh): the run must print every test its listing
+      # names and pass them, and the listing must name one, so a zero-test run
+      # cannot read green (which it otherwise would — libtest exits 0 on an empty
+      # selection) and no number is written by hand.
       - name: cargo test — wz-session-core (the host-independent core)
         # The no_std + alloc core: codecs, key expressions, the session FSM's
         # pure logic, the R311y579 dissector. It touches no socket and no
@@ -7691,13 +7696,10 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          out="$( (cd crates && cargo test -p wz-session-core) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result|skip: WZ_DEPLOY_REPORT_REQUIRE' || true
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$out" || {
-            echo "portability FAIL: wz-session-core selected NO tests on ${{ runner.os }}" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          WZ_PYTHON=python _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
+            cargo test -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
+          grep -E 'skip: WZ_DEPLOY_REPORT_REQUIRE' "$RUNNER_TEMP/session-core.log" || true
 
       - name: cargo test — wz-runtime-tokio AP surface (unit)
         # The default AP feature set, which is deliberately the portable one (tcp
@@ -7707,14 +7709,9 @@ jobs:
         # surfaces.
         shell: bash
         run: |
-          set -o pipefail
-          out="$( (cd crates && cargo test -p wz-runtime-tokio --lib) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result' || true
-          grep -qE '^test result: ok\. [1-9][0-9]* passed' <<< "$out" || {
-            echo "portability FAIL: wz-runtime-tokio --lib selected NO tests on ${{ runner.os }}" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          WZ_PYTHON=python _runci_guarded_test "portability wz-runtime-tokio --lib on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --lib
 
       - name: cargo test — a REAL wz<->wz session over loopback TCP
         # THE LOAD-BEARING STEP, and the reason the two above are not enough: it
@@ -7730,17 +7727,13 @@ jobs:
         # provisioned foreign binaries this job has none of.
         shell: bash
         run: |
-          set -o pipefail
-          out="$( (cd crates && cargo test -p wz-runtime-tokio --test accept_and_open_session --test connect_and_open_session) 2>&1 )" || { echo "$out"; exit 1; }
-          echo "$out" | grep -E '^test result' || true
-          # BOTH fixtures must report a passing count: one guard would be
-          # satisfied by one file while the other silently selected nothing.
-          count="$(grep -cE '^test result: ok\. [1-9][0-9]* passed' <<< "$out")"
-          [ "$count" -ge 2 ] || {
-            echo "portability FAIL: expected a passing result from BOTH session fixtures on ${{ runner.os }}, got $count" >&2
-            echo "$out" >&2
-            exit 1
-          }
+          source scripts/lib/guarded-test.sh
+          # One leg a fixture: each must list and pass its own tests, which one leg
+          # over both would not ask of either.
+          WZ_PYTHON=python _runci_guarded_test "portability accept_and_open_session on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --test accept_and_open_session
+          WZ_PYTHON=python _runci_guarded_test "portability connect_and_open_session on ${{ runner.os }}" \
+            cargo test -p wz-runtime-tokio --test connect_and_open_session
 
       # ── R2973 — every link upstream serves on this host, not only TCP ────
       #

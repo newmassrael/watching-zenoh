@@ -16,13 +16,11 @@
 //! simple commands (quotes, captures, groups, heredocs, comments and `case` patterns honoured, so a
 //! `cargo test` inside a string is text). A command runs a filtered test when it holds `cargo test`
 //! and, after it, a positional word libtest reads as a name filter, unless it only lists or only
-//! builds. It is guarded when `_runci_guarded_test` is a word of it before `cargo`, or when it sits
-//! in a `VAR=$(...)` capture whose `$VAR` is fed within `COUNT_WINDOW` lines to
-//! `_runci_passed_count` or to a match on a positive `test result: ok. N passed` summary. Any other
-//! member is a finding unless the exemption table names its lane function and filter with a reason;
-//! the table is a ratchet held both ways, so a converted call takes its row with it. An array
-//! expansion is not a literal filter, and whether a guarded number is right is the count guards' to
-//! say.
+//! builds. It is guarded when `_runci_guarded_test` is a word of it before `cargo`: that helper
+//! (`scripts/lib/guarded-test.sh`) lists what the command selects and holds the run to it, which a
+//! count read out of libtest's summary does not. Any other member is a finding unless the exemption
+//! table names its lane function and filter with a reason; the table is a ratchet held both ways, so
+//! a converted call takes its row with it. An array expansion is not a literal filter.
 //!
 //! # Differences from the script
 //!
@@ -51,8 +49,6 @@ pub const READS: Reads = Reads {
 
 const RUNCI: &str = "scripts/run-ci.sh";
 const GUARD_FN: &str = "_runci_guarded_test";
-/// Lines after a capture's `cargo test` within which its count must be read.
-const COUNT_WINDOW: usize = 10;
 
 const RESERVED: &[&str] = &[
     "!", "{", "}", "if", "then", "elif", "else", "do", "while", "until", "time", "fi", "done",
@@ -86,8 +82,6 @@ const VALUE_FLAGS: &[&str] = &[
     "--shuffle-seed",
 ];
 
-static CAPTURE_RE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"^(?:[A-Za-z_]\w*\s+)*([A-Za-z_]\w*)=", pyre::NONE));
 static ARRAY_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"^"?\$\{[A-Za-z_]\w*\[@\]\}"?$"#, pyre::NONE));
 static REDIRECT_RE: LazyLock<Re> = LazyLock::new(|| {
@@ -98,16 +92,12 @@ static REDIRECT_RE: LazyLock<Re> = LazyLock::new(|| {
 });
 static TOP_FN_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^([A-Za-z_][\w]*)\(\)\s*\{", pyre::NONE));
-static POSITIVE_SUMMARY_RE: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"test result: ok\\?\.\s+(?:\[1-9\]|[1-9])", pyre::NONE));
 static HEREDOC_QUOTES: LazyLock<Re> = LazyLock::new(|| Re::new(r#"["'\\]"#, pyre::NONE));
 
-/// One simple command: its words with their character offsets, and the variable of the
-/// `VAR=$(...)` capture it sits in, if any.
+/// One simple command: its words with their character offsets.
 #[derive(Clone, Debug)]
 struct Command {
     words: Vec<(String, usize)>,
-    capture: Option<String>,
 }
 
 #[derive(Debug)]
@@ -117,7 +107,6 @@ struct Frame {
     word: String,
     wstart: Option<usize>,
     dq: bool,
-    capture: Option<String>,
     pattern_pos: bool,
 }
 
@@ -129,7 +118,6 @@ struct Lexer {
     word: String,
     wstart: Option<usize>,
     dq: bool,
-    capture: Option<String>,
     pattern_pos: bool,
     stack: Vec<Frame>,
     heredocs: Vec<(String, bool)>,
@@ -145,7 +133,6 @@ impl Lexer {
             word: String::new(),
             wstart: None,
             dq: false,
-            capture: None,
             pattern_pos: false,
             stack: Vec::new(),
             heredocs: Vec::new(),
@@ -200,31 +187,19 @@ impl Lexer {
         self.flush_word();
         let words = std::mem::take(&mut self.words);
         if !words.is_empty() {
-            self.out.push(Command {
-                words,
-                capture: self.capture.clone(),
-            });
+            self.out.push(Command { words });
         }
     }
 
     fn push(&mut self, subst: bool) {
-        let capture = if subst {
-            Some(CAPTURE_RE.match_(&self.word).map(|m| m.g(1).to_string()))
-        } else {
-            None
-        };
         self.stack.push(Frame {
             subst,
             words: std::mem::take(&mut self.words),
             word: std::mem::take(&mut self.word),
             wstart: self.wstart.take(),
             dq: self.dq,
-            capture: self.capture.clone(),
             pattern_pos: self.pattern_pos,
         });
-        if let Some(capture) = capture {
-            self.capture = capture;
-        }
         self.dq = false;
         self.pattern_pos = false;
     }
@@ -238,7 +213,6 @@ impl Lexer {
         self.word = f.word;
         self.wstart = f.wstart;
         self.dq = f.dq;
-        self.capture = f.capture;
         self.pattern_pos = f.pattern_pos;
         if f.subst {
             if self.wstart.is_none() {
@@ -461,7 +435,6 @@ struct TestRun {
     filters: Vec<String>,
     guarded: bool,
     lists: bool,
-    capture: Option<String>,
 }
 
 fn unquote(w: &str) -> String {
@@ -530,34 +503,16 @@ fn test_runs(text: &str) -> Vec<TestRun> {
             filters,
             guarded,
             lists,
-            capture: cmd.capture.clone(),
         });
     }
     runs
 }
 
-/// Whether the capture of `run` is read for a positive libtest count below it.
-fn counted_by_hand(lines: &[&str], run: &TestRun) -> bool {
-    let Some(capture) = &run.capture else {
-        return false;
-    };
-    let feed = Re::new(
-        &format!(r#"<<<\s*"?\$\{{?{}\}}?"?"#, pyre::escape(capture)),
-        pyre::NONE,
-    );
-    let from = (run.line - 1).min(lines.len());
-    let to = (run.line - 1 + COUNT_WINDOW).min(lines.len());
-    lines[from..to].iter().any(|ln| {
-        feed.is_match(ln)
-            && (ln.contains("_runci_passed_count") || POSITIVE_SUMMARY_RE.is_match(ln))
-    })
-}
-
-const PREDATES: &str = "predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
+const PREDATES: &str = "predates this lint and nothing counts what it selects; move it under `_runci_guarded_test`, which holds the run to the tests its listing names, then delete this row";
 const LIST_PINNED: &str = "the same package, features and filter are listed by libtest's list mode just above it and the names compared with a pinned set, so a filter that selects nothing already fails there; this run only proves those tests pass";
-const ONE_ARM_PINNED: &str = "a count from libtest's list mode between the two runs pins the filter in the arm with neither feature; the two runs themselves are not counted -- predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
+const ONE_ARM_PINNED: &str = "a count from libtest's list mode between the two runs pins the filter in the arm with neither feature; the two runs themselves are not counted -- predates this lint and nothing counts what it selects; move it under `_runci_guarded_test`, which holds the run to the tests its listing names, then delete this row";
 const EXECUTED_SET: &str = "both runs write one log that `tools/wz-verify/wz-verify/src/gates/own_space_witness_lint.rs` reads in its executed mode, and it fails unless every witness derived from the source is in cargo's executed list -- a set held by name, stronger than a count";
-const LOOPED_EXACT: &str = "one `--exact` run per name of a loop, and nothing counts what each selected; predates this lint and nothing counts what it selects; move it under the guarded-count helper of `scripts/run-ci.sh` with the number the lane prints, then delete this row";
+const LOOPED_EXACT: &str = "one `--exact` run per name of a loop, and nothing counts what each selected; predates this lint and nothing counts what it selects; move it under `_runci_guarded_test`, which holds the run to the tests its listing names, then delete this row";
 
 /// One row of the exemption table: lane function, filter words, members, reason.
 type Exempt = (&'static str, &'static str, usize, &'static str);
@@ -632,7 +587,6 @@ const EXEMPT: &[Exempt] = &[
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Tally {
     guarded: usize,
-    by_hand: usize,
     listed: usize,
     exempt: usize,
     unguarded: usize,
@@ -642,15 +596,14 @@ impl Tally {
     /// Python's `repr` of the script's tally dict, in its key order.
     fn repr(&self) -> String {
         format!(
-            "{{'guarded': {}, 'by_hand': {}, 'listed': {}, 'exempt': {}, 'unguarded': {}}}",
-            self.guarded, self.by_hand, self.listed, self.exempt, self.unguarded
+            "{{'guarded': {}, 'listed': {}, 'exempt': {}, 'unguarded': {}}}",
+            self.guarded, self.listed, self.exempt, self.unguarded
         )
     }
 }
 
 /// `(failures, tally)` for one run-ci.sh text against one exemption table.
 fn grade(text: &str, exempt: &[Exempt]) -> (Vec<String>, Tally) {
-    let lines: Vec<&str> = text.split('\n').collect();
     let mut tally = Tally::default();
     let mut found: BTreeMap<(String, String), (usize, Vec<usize>)> = BTreeMap::new();
     for run in test_runs(text) {
@@ -658,8 +611,6 @@ fn grade(text: &str, exempt: &[Exempt]) -> (Vec<String>, Tally) {
             tally.listed += 1;
         } else if run.guarded {
             tally.guarded += 1;
-        } else if counted_by_hand(&lines, &run) {
-            tally.by_hand += 1;
         } else {
             let entry = found
                 .entry((run.function.clone(), run.filters.join(" ")))
@@ -687,9 +638,9 @@ fn grade(text: &str, exempt: &[Exempt]) -> (Vec<String>, Tally) {
                 .collect::<Vec<_>>()
                 .join(",");
             failures.push(format!(
-                "run-ci.sh:{at}: `cargo test` with the filter `{filter}` in {function} asserts \
-                 no count ({n} such run(s), {allowed} exempt). A filter that selects nothing \
-                 exits 0. Wrap it: `{GUARD_FN} <label> <N|+> cargo test ...`."
+                "run-ci.sh:{at}: `cargo test` with the filter `{filter}` in {function} is not \
+                 held to what it lists ({n} such run(s), {allowed} exempt). A filter that selects \
+                 nothing exits 0. Wrap it: `{GUARD_FN} <label> cargo test ...`."
             ));
         }
     }
@@ -711,12 +662,11 @@ fn grade(text: &str, exempt: &[Exempt]) -> (Vec<String>, Tally) {
 fn check_text(text: &str) -> Report {
     let mut report = Report::default();
     let (failures, tally) = grade(text, EXEMPT);
-    let total = tally.guarded + tally.by_hand + tally.exempt + tally.unguarded;
+    let total = tally.guarded + tally.exempt + tally.unguarded;
     report.out(format!(
         "unguarded-test-filter lint: {total} filtered `cargo test` run(s) in run-ci.sh: {} via \
-         {GUARD_FN}, {} counted by hand, {} exempt in {} row(s), {} unguarded; {} list-only",
+         {GUARD_FN}, {} exempt in {} row(s), {} unguarded; {} list-only",
         tally.guarded,
-        tally.by_hand,
         tally.exempt,
         EXEMPT.len(),
         tally.unguarded,
@@ -844,10 +794,13 @@ fn selftest_findings() -> Vec<String> {
         })
         .collect();
     flagged.sort();
+    // A run whose output is counted by hand is not held to its listing: it is a finding too.
     let want = [
         "after_a_case",
         "bare_filter",
         "captured_uncounted",
+        "counted",
+        "grepped",
         "under_a_leg",
     ];
     if flagged != want {
@@ -859,10 +812,9 @@ fn selftest_findings() -> Vec<String> {
     }
     let want_tally = Tally {
         guarded: 1,
-        by_hand: 2,
         listed: 1,
         exempt: 2,
-        unguarded: 4,
+        unguarded: 6,
     };
     if tally != want_tally {
         bad.push(format!("tally {}", tally.repr()));
@@ -998,7 +950,7 @@ mod tests {
     #[test]
     fn unguarded_test_filter_lint_names_each_finding_by_line_and_lane() {
         let (failures, tally) = grade(FIXTURE, &[("layer_y", "exempted", 2, "fixture")]);
-        assert_eq!(tally.unguarded, 4);
+        assert_eq!(tally.unguarded, 6);
         assert!(
             failures[0].starts_with(
                 "run-ci.sh:26: `cargo test` with the filter `after_a_case` in layer_x"
