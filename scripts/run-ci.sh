@@ -28585,6 +28585,11 @@ _runci_build_capi_c_for_oracle() {
         echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
         return 1
     fi
+    # What this build adds to the default, as a reader of its doors is told it
+    # (`WZ_CAPI_C_CAPABILITIES_ON`): the arm's features and the plane, without the package name.
+    _runci_capi_c_over_default="${capi_c_args#--features }"
+    _runci_capi_c_over_default="${_runci_capi_c_over_default//wz-capi-c\//}"
+    _runci_capi_c_over_default="${_runci_capi_c_over_default:+$_runci_capi_c_over_default,}$plane"
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     (cd crates && cargo build -p wz-capi-c $engine_args $capi_c_args --features "$plane" --quiet)
 }
@@ -28603,6 +28608,17 @@ layer_c1cc_api_compat_c() {
     echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
     _runci_build_capi_c_for_oracle C1cc || return 1
     (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    # The doors of each capability of the zenoh-c ABI, held to the library built with it and to
+    # the default one built without it (`zenoh_c_abi_capability_doors.rs`). Here, before the unit
+    # tests below rebuild the library at its path on the default features: the on form reads the
+    # library the build above made, and is told what that build added to the default.
+    (cd crates && cargo build -p wz-capi-c \
+        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
+    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors
+    WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
+        "C1cc capability doors" 15 \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        "${WZ_TEST_PREFIX}a_wz_capi_c_library_" || return 1
     (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is
