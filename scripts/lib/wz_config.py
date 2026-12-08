@@ -3614,6 +3614,9 @@ _RUST_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re
 _CFG_TOKEN = re.compile(r'"[^"]*"|[A-Za-z_][A-Za-z0-9_]*|[(),=]')
 _CFG_ATTR = re.compile(r"#\s*\[\s*cfg\s*\(")
 _OTHER_ATTR = re.compile(r"#\s*\[[^\]]*\]\s*")
+# Matched in place, as `_OTHER_ATTR` is: a match of the text's rest copies that rest.
+_ATTR_CLOSE = re.compile(r"\s*\]\s*")
+_COMPILE_ERROR = re.compile(r"compile_error\s*!")
 
 
 def parse_cfg(text: str) -> tuple:
@@ -3689,13 +3692,13 @@ def compile_refusals(text: str) -> list[tuple]:
         while depth and i < len(masked):
             depth += {"(": 1, ")": -1}.get(masked[i], 0)
             i += 1
-        rest = re.match(r"\s*\]\s*", masked[i:])
+        rest = _ATTR_CLOSE.match(masked, i)
         if depth or rest is None:
             continue
-        j = i + rest.end()
+        j = rest.end()
         while (other := _OTHER_ATTR.match(masked, j)) is not None:
             j = other.end()
-        if re.match(r"compile_error\s*!", masked[j:]):
+        if _COMPILE_ERROR.match(masked, j):
             out.append(parse_cfg(masked[attr.end():i - 1]))
     return out
 
