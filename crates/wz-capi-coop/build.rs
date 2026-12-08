@@ -73,9 +73,12 @@
 //! the application declared only where the core keeps them.
 //!
 //! And of which items of the router's face and engine the router core of the build declares, each
-//! as a cfg `wz_router_*` (`ROUTER_ITEMS`), from the core's own statement
-//! (`links = "wz_router_core"`), for the same reason: another crate in the graph can turn on the
-//! core's feature an item is under while this crate's `router` asks for none of them.
+//! as a cfg `wz_router_*`, from the core's own statement (`links = "wz_router_core"`), for the
+//! same reason: another crate in the graph can turn on the core's feature an item is under while
+//! this crate's `router` asks for none of them. A statement this crate needs is not left to
+//! another crate: the feature that needs it hands the dependency's feature on itself, and a build in
+//! which that feature is on while the dependency states it did not build the item is refused here,
+//! as is a statement of the router core no row reads (`src/dep_statements.rs`).
 //!
 //! And of whether a peer's gossip (`gossip`) is held in rows the open reserves, as the cfg
 //! `wz_gossip_rows` reads it: where what the peers add is held to the build's rows (not
@@ -90,53 +93,32 @@
 //! in every form, so the state of a session whose tables take their memory on use has places only
 //! where one of them is built.
 
-/// The router core's statement of each of its features an item of a face or of its engine is under
-/// (`DEP_WZ_ROUTER_CORE_<KEY>`, `1` declared), and the cfg this crate writes that item under
-/// (`src/engine/router_role.rs`): Cargo unifies the router core's features across the graph, so this
-/// crate's `router` cannot say which items the core it is built with declares.
-const ROUTER_ITEMS: [(&str, &str); 8] = [
-    (
-        "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
-        "wz_router_transport_stats",
-    ),
-    (
-        "DEP_WZ_ROUTER_CORE_RESOURCE_SNAPSHOT",
-        "wz_router_resource_snapshot",
-    ),
-    (
-        "DEP_WZ_ROUTER_CORE_TRANSPORT_SHM",
-        "wz_router_transport_shm",
-    ),
-    (
-        "DEP_WZ_ROUTER_CORE_SESSION_EXTSHM",
-        "wz_router_session_extshm",
-    ),
-    (
-        "DEP_WZ_ROUTER_CORE_SESSION_CLOSE_INGRESS",
-        "wz_router_close_ingress",
-    ),
-    ("DEP_WZ_ROUTER_CORE_ADMINSPACE_CORE", "wz_router_adminspace"),
-    (
-        "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
-        "wz_router_multicast_faces",
-    ),
-    (
-        "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",
-        "wz_router_shared_key_ids",
-    ),
-];
+#[path = "src/dep_statements.rs"]
+mod dep_statements;
+
+use dep_statements::{Refusal, INTEREST_ANSWER, INTEREST_FUTURE, STATEMENTS};
 
 /// The environment word that withholds the face's locks a host's target would give ([`withheld`]).
 const VALUE_LOCKS: &str = "WZ_COOP_VALUE_LOCKS";
 
-/// The session core's statement of whether it answers a peer's Interest (`1` it does).
-const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
-
-/// The session core's statement of whether it keeps a peer's Interest to answer what is declared
-/// later (`1` it does).
-const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
-
 fn main() {
+    println!("cargo:rerun-if-changed=src/dep_statements.rs");
+    let vars: Vec<String> = std::env::vars_os()
+        .filter_map(|(var, _)| var.into_string().ok())
+        .collect();
+    let stated = |var: &str| std::env::var(var).ok().map(|built| built == "1");
+    match dep_statements::refusal(set, stated, vars.iter().map(String::as_str)) {
+        Some(Refusal::Unbuilt { var, feature }) => panic!(
+            "{feature} is set and {var} states its dependency did not build what it asks: the \
+             feature hands the dependency's feature on itself (Cargo.toml), so no build of the \
+             engine rests on another crate of the graph turning it on"
+        ),
+        Some(Refusal::Unread { var }) => panic!(
+            "the router core states {var} and no row of src/dep_statements.rs reads it: name the \
+             feature of this crate that asks for it, or that none does"
+        ),
+        None => {}
+    }
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
     println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
@@ -300,10 +282,13 @@ fn main() {
     if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
         println!("cargo:rustc-cfg=wz_interest_future");
     }
-    for (var, cfg) in ROUTER_ITEMS {
+    for statement in &STATEMENTS {
+        println!("cargo:rerun-if-env-changed={}", statement.var);
+        let Some(cfg) = statement.cfg else {
+            continue;
+        };
         println!("cargo:rustc-check-cfg=cfg({cfg})");
-        println!("cargo:rerun-if-env-changed={var}");
-        if std::env::var(var).is_ok_and(|declared| declared == "1") {
+        if stated(statement.var) == Some(true) {
             println!("cargo:rustc-cfg={cfg}");
         }
     }

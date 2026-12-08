@@ -306,6 +306,10 @@ impl ChainGrowth for wz_session_core::table_growth::GrowingTable {
 // How the engine's calls stand to its threads, and the locks that choice decides.
 mod form;
 
+// What `build.rs` does with each statement of its dependencies, compiled here for its tests.
+#[cfg(test)]
+mod dep_statements;
+
 /// How the handles on the parts of one link of the engine's sessions are counted: what a stack the
 /// engine opens its links over is counted by (`counted_by`) before it is handed to the open. One
 /// task's count where one thread steps the session, or where the build gives no value a lock of its

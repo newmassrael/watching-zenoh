@@ -18,7 +18,9 @@
 //! under (a method of `face_io::FaceIo`, an item of `router_engine::RouterEngine`), as the
 //! metadata of `links = "wz_router_core"` (`1` declared, `0` not), and whether it routes the
 //! lifecycle verbs, under the key `session_close_ingress`: the engine's own features cannot say it
-//! for the same reason, and a direct dependent reads each as `DEP_WZ_ROUTER_CORE_<KEY>`.
+//! for the same reason, and a direct dependent reads each as `DEP_WZ_ROUTER_CORE_<KEY>`. It states
+//! the same way which axes of the sessions it routes between it was built for ([`SESSION_AXES`]),
+//! so an engine whose sessions carry an axis can refuse a build whose router was not built for it.
 
 /// The session core's metadata variable for each fact, and the cfg this crate reads it as.
 const FACTS: [(&str, &str); 3] = [
@@ -51,9 +53,32 @@ const IMPLEMENTED_ITEMS: [(&str, &str); 7] = [
     ("CARGO_FEATURE_SHARED_KEY_IDS", "shared_key_ids"),
 ];
 
+/// The features of this crate that build the router for an axis of the sessions it routes between,
+/// each handing the session core (the node's clock for `time-hlc`) its feature of the same name,
+/// and the metadata key each is stated as.
+const SESSION_AXES: [(&str, &str); 14] = [
+    (
+        "CARGO_FEATURE_TRANSPORT_FRAGMENTATION",
+        "transport_fragmentation",
+    ),
+    ("CARGO_FEATURE_TRANSPORT_BATCHING", "transport_batching"),
+    ("CARGO_FEATURE_TRANSPORT_KEEPALIVE", "transport_keepalive"),
+    ("CARGO_FEATURE_TRANSPORT_QOS", "transport_qos"),
+    ("CARGO_FEATURE_TRANSPORT_MULTILINK", "transport_multilink"),
+    ("CARGO_FEATURE_CODEC_CLOSE", "codec_close"),
+    ("CARGO_FEATURE_CODEC_RESPONSE_FINAL", "codec_response_final"),
+    ("CARGO_FEATURE_PUBSUB_PUT", "pubsub_put"),
+    ("CARGO_FEATURE_PUBSUB_DELETE", "pubsub_delete"),
+    ("CARGO_FEATURE_PUBSUB_TIMESTAMP", "pubsub_timestamp"),
+    ("CARGO_FEATURE_PUBSUB_TS_STACK", "pubsub_ts_stack"),
+    ("CARGO_FEATURE_TIME_HLC", "time_hlc"),
+    ("CARGO_FEATURE_ROUTING_NAMESPACE", "routing_namespace"),
+    ("CARGO_FEATURE_SESSION_EXTAUTH", "session_extauth"),
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    for (feature, key) in IMPLEMENTED_ITEMS {
+    for (feature, key) in IMPLEMENTED_ITEMS.into_iter().chain(SESSION_AXES) {
         println!(
             "cargo:{key}={}",
             u8::from(std::env::var_os(feature).is_some())
