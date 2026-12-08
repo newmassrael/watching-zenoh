@@ -1454,8 +1454,40 @@ struct MeshDeclaredIds {
     queryables: DeclaredIdsOf,
     #[cfg(feature = "routing-token-tables")]
     tokens: DeclaredIdsOf,
+    /// How many ids of each plane the faces hold, together: what the plane's limit bounds the
+    /// index by ([`OnTables::admits_declaration`]).
+    held: DeclaredIdCounts,
     /// The router's keys, which every face's map of ids hashes under.
     keys: RemoteKeyHasher,
+}
+
+/// The ids [`MeshDeclaredIds`] holds of each plane, over every face.
+#[derive(Clone, Copy, Default)]
+struct DeclaredIdCounts {
+    subscribers: usize,
+    queryables: usize,
+    #[cfg(feature = "routing-token-tables")]
+    tokens: usize,
+}
+
+impl DeclaredIdCounts {
+    fn of_mut(&mut self, plane: DeclKind) -> &mut usize {
+        match plane {
+            DeclKind::Subscriber => &mut self.subscribers,
+            DeclKind::Queryable => &mut self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => &mut self.tokens,
+        }
+    }
+
+    fn of(self, plane: DeclKind) -> usize {
+        match plane {
+            DeclKind::Subscriber => self.subscribers,
+            DeclKind::Queryable => self.queryables,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => self.tokens,
+        }
+    }
 }
 
 /// One plane's declarations of [`MeshDeclaredIds`]: per face, the key of each id. The ids are the
@@ -1469,8 +1501,22 @@ impl MeshDeclaredIds {
             queryables: DeclaredIdsOf::default(),
             #[cfg(feature = "routing-token-tables")]
             tokens: DeclaredIdsOf::default(),
+            held: DeclaredIdCounts::default(),
             keys,
         }
+    }
+
+    /// How many ids of `plane` the faces hold.
+    fn held(&self, plane: DeclKind) -> usize {
+        self.held.of(plane)
+    }
+
+    /// Whether `face` holds `id` of `plane`: a declaration under it again moves its key and adds
+    /// no id.
+    fn holds(&self, plane: DeclKind, face: FaceId, id: u64) -> bool {
+        self.of(plane)
+            .get(&face)
+            .is_some_and(|ids| ids.contains_key(&id))
     }
 
     fn of(&self, plane: DeclKind) -> &DeclaredIdsOf {
@@ -1493,9 +1539,13 @@ impl MeshDeclaredIds {
 
     fn remember(&mut self, plane: DeclKind, face: FaceId, id: u64, keyexpr: &str) {
         let keys = self.keys;
-        self.of_mut(plane)
+        let replaced = self
+            .of_mut(plane)
             .get_mut_or_insert_with(face, || PersistentMap::with_hasher(keys))
             .insert(id, keyexpr.to_owned());
+        if replaced.is_none() {
+            *self.held.of_mut(plane) += 1;
+        }
     }
 
     fn recall(&self, plane: DeclKind, face: FaceId, id: u64) -> Option<String> {
@@ -1513,6 +1563,7 @@ impl MeshDeclaredIds {
         if ids.is_empty() {
             by_face.remove(&face);
         }
+        *self.held.of_mut(plane) -= 1;
     }
 
     fn forget_face(&mut self, face: FaceId) {
@@ -1523,7 +1574,9 @@ impl MeshDeclaredIds {
             DeclKind::Token,
         ] {
             if self.of(plane).contains_key(&face) {
-                self.of_mut(plane).remove(&face);
+                if let Some(ids) = self.of_mut(plane).remove(&face) {
+                    *self.held.of_mut(plane) -= ids.len();
+                }
             }
         }
     }
@@ -6771,8 +6824,9 @@ impl<
     /// Whether the node takes `declared` on `plane` from `inbound`: refused when it would add a
     /// row to a plane that holds as many as the node's limits state, and then counted
     /// ([`FaceRouter::refused_declarations`]) and neither held nor passed on, so its withdrawal
-    /// finds nothing. What the node hosts is written to the tables without passing here, and is
-    /// counted among the rows held.
+    /// finds nothing; and so when a face that numbers its declarations would add an id past as
+    /// many to the index of its ids ([`MeshDeclaredIds`]). What the node hosts is written to the
+    /// tables without passing here, and is counted among the rows held.
     fn admits_declaration(
         &self,
         plane: DeclKind,
@@ -6785,10 +6839,15 @@ impl<
         let Some(most) = limit.most() else {
             return true;
         };
-        if !self.adds_a_declaration(plane, inbound, region, decl_id, declared) {
-            return true;
-        }
-        if limit.admits(self.declarations_held(plane).saturating_add(1)) {
+        let adds_row = self.adds_a_declaration(plane, inbound, region, decl_id, declared);
+        // A face that numbers its declarations is kept the key of each id too, an index the same
+        // limit bounds: one key declared under ever new ids adds no row and an id each time.
+        let adds_id = matches!(declared, Declared::Sourced(_))
+            && self.numbers_declarations(region)
+            && !self.tables.mesh_ids.holds(plane, inbound, decl_id);
+        let row_fits = !adds_row || limit.admits(self.declarations_held(plane).saturating_add(1));
+        let id_fits = !adds_id || limit.admits(self.tables.mesh_ids.held(plane).saturating_add(1));
+        if row_fits && id_fits {
             return true;
         }
         let refused = self.declarations_refused.of(plane);
@@ -8360,6 +8419,13 @@ impl<
         }
     }
 
+    /// Whether the faces of `region` number their declarations, so that the node keeps the key of
+    /// each id ([`MeshDeclaredIds`]): the faces of a mesh region the peer hat or the client hat
+    /// serves.
+    fn numbers_declarations(&self, region: Region) -> bool {
+        is_peer_hat(region, self.tables.node_mode) || is_client_hat(region, self.tables.node_mode)
+    }
+
     /// Keep the key a face of the peer region declared under `decl_id`, for the retraction that
     /// names only the id ([`resolve_withdrawn`](Self::resolve_withdrawn)). Only the peer hat's
     /// faces number their declarations, as the pin's face-based hat takes them
@@ -8379,9 +8445,7 @@ impl<
         // to declares to it by an id of its own and withdraws by that id with no key
         // (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `.remote_subs.remove(&id)`).
         if let Declared::Sourced(sourced) = declared {
-            if is_peer_hat(region, self.tables.node_mode)
-                || is_client_hat(region, self.tables.node_mode)
-            {
+            if self.numbers_declarations(region) {
                 self.tables
                     .mesh_ids_mut()
                     .remember(kind, inbound, decl_id, &sourced.keyexpr);
@@ -33583,6 +33647,44 @@ mod tests {
         }
         assert!((1..=100u64).all(|id| keeps_sub_interest(&fwd, id)));
         assert_eq!(fwd.refused_interests(), 0);
+    }
+
+    /// A peer of a router that declares one key under ever new ids adds no row of the table and an
+    /// id each time: the index of its ids is held to the same limit, the id past it refused and
+    /// counted, an id held taken again, a retraction by id makes room, and the face going down
+    /// gives back every id it held.
+    #[test]
+    fn a_peers_ids_are_held_to_the_subscriber_limit() {
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (peer, _sink) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &peer);
+        fwd.tick();
+        let ids =
+            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.held(DeclKind::Subscriber);
+        for id in 1..=most as u64 {
+            forward_one(&fwd, FaceId(0), declare_sub_id(id, "demo/k"));
+        }
+        assert_eq!(ids(&fwd), most);
+        assert_eq!(fwd.refused_declarations().subscribers, 0);
+        let past = most as u64 + 1;
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/k"));
+        assert_eq!(ids(&fwd), most, "the id past the limit is not kept");
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(1, "demo/k"));
+        assert_eq!(
+            fwd.refused_declarations().subscribers,
+            1,
+            "an id held is taken"
+        );
+        forward_one(&fwd, FaceId(0), undeclare_sub_id(1));
+        assert_eq!(ids(&fwd), most - 1);
+        forward_one(&fwd, FaceId(0), declare_sub_id(past, "demo/k"));
+        assert_eq!(ids(&fwd), most, "the room made is taken");
+        assert_eq!(fwd.refused_declarations().subscribers, 1);
+        fwd.deregister(FaceId(0));
+        assert_eq!(ids(&fwd), 0, "a face gone holds no id");
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the

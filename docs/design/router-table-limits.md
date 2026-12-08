@@ -1,7 +1,7 @@
 # Router table limits
 
-Status: design, 2026-12-08. The first two units (section 7) are built: the three declaration
-planes and the future interests.
+Status: design, 2026-12-08. The first three units (section 7) are built: the three declaration
+planes, the future interests and the index of a numbering face's ids.
 
 ## 1. What is bounded, and why
 
@@ -51,6 +51,14 @@ A declaration that changes an existing row is not a new row and is always taken:
 holds already (a queryable whose completeness changed, a token moved to another key), or a source a
 mesh hat holds under the key already, whatever face brought it.
 
+A face of a mesh region the peer hat or the client hat serves numbers its declarations, and the
+node keeps the key of each (face, id) for a withdrawal that names only the id (`MeshDeclaredIds`).
+That index is a table of its own: one key declared under ever new ids adds no (key, source) row
+and an id each time. The plane's limit bounds it too, apart from the rows: a declaration that
+would add an id past the limit is refused and counted as one that would add a row is, and an id
+the face holds already is taken. The limit stays a count of declarations, and the index holds at
+most as many ids as it states.
+
 ## 4. The gate
 
 The router resolves a declaration to its key and hat, then asks whether it would add a row to a
@@ -97,9 +105,8 @@ admin space carrying them is a later step; the counts are what it will read.
 1. Built. The three declaration limits, the gate in `declare_subscriber`, `declare_queryable`,
    `declare_token` and the answered-token path, the per-plane counts and their read.
 2. Built. `ROUTER_MAX_INTERESTS`, the gate in `respond_to_interest` (section 5) and its count.
-3. The index a numbered mesh face's ids keep for an id-only withdrawal (`MeshDeclaredIds`): a peer
-   that declares a key the hat holds under a new id adds an index entry and no table row, so the
-   index is not bounded by section 3's rows. Its bound is the third unit.
+3. Built. The index of a numbering face's ids (`MeshDeclaredIds`), held to the plane's limit apart
+   from the rows (section 3), with a count per plane kept as it is written.
 4. The admin space leaf of section 6.
 5. What a face was told under a future interest (the declarations the store keeps per face so that
    a withdrawal is told under the same id) is as many as the declarations its interests matched,
@@ -117,6 +124,8 @@ choose it, and to the build's value otherwise:
 - the limit counts every face and every mesh source, and a held source is no new row;
 - the planes are limited and counted apart; the token plane, with a held id moved to another key;
 - the default limits refuse nothing, and a fixed build states its capacity;
+- a peer declaring one key under new ids is refused the id past the limit, takes an id it holds
+  again, makes room by a retraction by id, and gives back every id when its face goes;
 - an interest past the interest limit is answered with what is held and its final, and is not
   kept; a future-only one is sent nothing; a held id is kept again and a final makes room; an
   interest takes a row per kind it asks for; the default limits keep every interest.
