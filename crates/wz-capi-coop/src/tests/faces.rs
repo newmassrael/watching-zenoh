@@ -206,7 +206,8 @@ fn walking_the_faces_a_row_at_a_time_allocates_nothing() {
 /// sample the second pushed in the same turn of the world, which the read reads after it, the first
 /// face's row lying ahead of the second's. The CONTROL is each face's arrival, told as it came.
 /// Turned red by a change left to a hand-out at the end of the read's pass, which tells it after
-/// the sample.
+/// the sample, or by a read with no read task that claims one face a pass as a team's does
+/// (`CoopEngine::team_follows`), which reads the second face first.
 #[cfg(feature = "listen")]
 #[test]
 fn a_face_change_is_told_before_the_records_that_follow_it() {
@@ -290,6 +291,16 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
             *told.lock().unwrap(),
             ["down", "sample"],
             "the departure is told before the record read after it: {turns:?}"
+        );
+        // A read with no read task has no thread of a team to leave a face to.
+        #[cfg(all(wz_leaders, feature = "read-team"))]
+        assert_eq!(
+            listener
+                .takes
+                .faces_left_to_followers
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a read with no team left no face to a follower"
         );
     });
 }

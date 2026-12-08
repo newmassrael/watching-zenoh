@@ -6722,9 +6722,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the read task's team leads and follows on the reader's seat (`read-team`): a team
-    /// whose threads past the first own faces (`owners`) has none that comes to the seat, each
-    /// waiting on its own set, so its first thread claims every face a pass owes a turn; a team
-    /// whose stack made it no set, and a read task of the program's, lead and follow.
+    /// whose stack made it no set has threads past its first that come to the seat. A team whose
+    /// threads past the first own faces (`owners`) has none, each waiting on its own set, and a
+    /// read of the program's or a read with no task running has no thread of the team to leave a
+    /// face to: their read claims every face a pass owes a turn, so it waits on none it could
+    /// step, and the faces it steps hand out what they read in the order of their rows.
     #[cfg(all(
         wz_leaders,
         feature = "read-team",
@@ -6732,14 +6734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     #[inline(always)]
     fn team_follows(&self) -> bool {
-        #[cfg(wz_owners)]
-        {
-            self.owners.width() == 0
-        }
-        #[cfg(not(wz_owners))]
-        {
-            true
-        }
+        self.followers.load(Ordering::Acquire)
     }
 
     /// Whether a pass that claimed a face already leaves the next face it owes a turn to the read
