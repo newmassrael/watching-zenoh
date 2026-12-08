@@ -133,31 +133,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
         "a FIXTURE string in that script's `--selftest` that its cargo-call reader parses, naming "
         "an invented package (`a`) and feature, its own test input rather than a command anyone runs"
     ),
-    ("scripts/lib/lane_feature_membership_gate.py", "harmless"): (
-        "R2659 — the same shape as the two rows above: a FIXTURE string in that "
-        "gate's `--selftest`, naming an invented package (`demo`) and an "
-        "invented feature, which is its own test input rather than a command "
-        "anyone runs. The fixture is deliberately synthetic because the selftest "
-        "INJECTS its package set, so naming a real package here would couple the "
-        "fixture to the workspace and its `--features` would then have to name a "
-        "real feature of that package too"
-    ),
-    # The four rows below are the same shape again: the `--selftest` of the lane build-restore
-    # gate parses a made-up lane script whose builds name an invented package (`demo`) with
-    # invented features, and what it asserts is how those statements are grouped, so a real
-    # package would couple the fixture to the workspace for nothing.
-    ("scripts/lib/lane_build_restore_gate.py", "a"): (
-        "a FIXTURE lane script in that gate's `--selftest`, invented package `demo`"
-    ),
-    ("scripts/lib/lane_build_restore_gate.py", "b"): (
-        "the same fixture, the second invented feature of `demo`"
-    ),
-    ("scripts/lib/lane_build_restore_gate.py", "nope"): (
-        "the same fixture's commented-out build, which the selftest asserts is not read as one"
-    ),
-    ("scripts/lib/lane_build_restore_gate.py", "q"): (
-        "the same fixture, a build of `demo` stating another feature"
-    ),
     # The six rows below are the same shape again: the `--selftest` of the lane shape reader reads
     # a made-up lane script, and the shapes it expects are spelled as the reader shows them, each
     # naming an invented package (`wz-a`, `wz-refused`); what it asserts is how a lane's calls
@@ -181,17 +156,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str], str] = {
     ("scripts/lib/preflight_shapes.py", "both"): (
         "the same fixture's build that its lane refuses to see succeed, of an invented package "
         "`wz-refused`, which the selftest asserts is no shape"
-    ),
-    ("scripts/lib/unguarded_test_filter_lint.py", "a"): (
-        "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) "
-        "and feature; it asserts how a bare filtered run is told from a guarded one, so a "
-        "real package would couple the fixture to the workspace for nothing"
-    ),
-    ("scripts/lib/sce_codegen_spawn_lint.py", "cli"): (
-        "a FIXTURE shell file in that lint's `--selftest`: the build of SCE's own `sce-codegen` "
-        "it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the "
-        "vendored SCE workspace (the row of that script above), which this workspace's "
-        "metadata cannot adjudicate"
     ),
     # R2551 — the `("scripts/run-ci.sh", "transport-link-vsock")` row is GONE,
     # and its deletion is the whole repair for a hosted red. It excused one
