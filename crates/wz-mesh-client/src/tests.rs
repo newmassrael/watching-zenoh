@@ -2,14 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 use super::*;
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("the host lends a port")
-        .port()
-}
+use wz_host_test_support::free_port;
 
 /// A node a client can connect to: a peer of this process listening on the loopback at `port`.
 fn open_node(port: u16) -> Session {

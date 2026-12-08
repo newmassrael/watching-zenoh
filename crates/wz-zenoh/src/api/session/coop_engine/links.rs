@@ -447,22 +447,7 @@ mod support {
     use zenoh_core::Wait;
 
     use crate::api::config::Config;
-
-    /// A loopback port nothing holds for TCP or UDP, below every platform's ephemeral range, each
-    /// handed out once, as the tests of a process run side by side.
-    pub(super) fn free_port() -> u16 {
-        use std::sync::atomic::{AtomicU16, Ordering};
-
-        static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-        let start = 34_000 + (std::process::id() % 2_000) as u16;
-        (0..2_000)
-            .map(|_| start + HANDED_OUT.fetch_add(1, Ordering::Relaxed) % 2_000)
-            .find(|port| {
-                std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()
-                    && std::net::UdpSocket::bind(("127.0.0.1", *port)).is_ok()
-            })
-            .expect("a free port below the ephemeral range")
-    }
+    pub(super) use wz_host_test_support::free_port;
 
     /// The session an open of `config` comes to, or `None` where it has not come to one in ten
     /// seconds: an open that waits on its dials is a named failure, not a test that never ends.

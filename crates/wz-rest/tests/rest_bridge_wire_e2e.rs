@@ -28,6 +28,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use wz_host_test_support::free_port;
 use zenoh::bytes::Encoding;
 use zenoh::sample::SampleKind;
 use zenoh::time::{Timestamp, TimestampId, NTP64};
@@ -59,14 +60,6 @@ struct SeenQuery {
 struct Received {
     kind: SampleKind,
     payload: Vec<u8>,
-}
-
-/// A port of the loopback no socket holds now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("the host lends a port")
-        .port()
 }
 
 /// A peer of this process that scouts nothing, listening on `listen` or
