@@ -80,7 +80,5 @@ job's code moves.
   `joined_on`, `sent_from`, `host_group::join`, `with_rx`, `split_receive`, `destinations_of`,
   `GroupRx::of_heap` and `JoinedPorts::port_of` each kept out of line (not landed: +447 B for the
   calls), which gives AD-3's parts above.
-- The same reading of the group's sessions-area bodies (`GroupStep::read_one` 7,246,
-  `Session::group_look` 5,372, `Session::step_group` 3,095): the multicast plane is +47,156 over
-  zenoh-pico's 14,296 across the areas, the largest feature excess after the driver, and its own
-  design (`feat-mcast.md`) is read again against it before a step is written.
+- The same reading of the group's sessions-area bodies is `arch-api-mcast.md`, and of the
+  advanced plane `arch-api-adv.md`.
