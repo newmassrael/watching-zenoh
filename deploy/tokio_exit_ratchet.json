@@ -106,6 +106,7 @@
       ],
       "forward": [
         "advanced-host",
+        "declaration-watch",
         "shared-key-ids",
         "shared-memory",
         "tracing-instrument",

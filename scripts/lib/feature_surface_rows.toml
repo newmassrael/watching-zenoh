@@ -33,6 +33,11 @@
 # compound, which the second clause reads off the site.
 "axis_reachable wz transport-unicast" = ""
 
+# `zenoh-declaration-watch` joins with its OFF_AXIS row: its one site, `ext::declaration_watch`,
+# is inside `pub mod ext` behind `all(zenoh-declaration-watch, any(api-compat-rust,
+# zenoh-engine-coop))`, nested and compound.
+"axis_reachable wz zenoh-declaration-watch" = ""
+
 # `zenoh-engine-coop` joins with its OFF_AXIS row: its one site is
 # `zenoh_family`, behind `any(api-compat-rust, zenoh-engine-coop)`, a compound.
 "axis_reachable wz zenoh-engine-coop" = ""
@@ -308,6 +313,10 @@
 # peers its declarations again; it is a forward of the tokio runtime's unicast
 # transport, whose own row is where its surface is probed.
 "off_axis wz transport-unicast" = ""
+
+# `zenoh-declaration-watch` re-exports the zenoh crate's `declaration_watch` module in
+# `ext::declaration_watch`: the items are `zenoh`'s, whose row is where they are held.
+"off_axis wz zenoh-declaration-watch" = ""
 
 # `zenoh-engine-coop` opens `zenoh_family` with the session crate alone, on the
 # cooperative engine: the subtree is `zenoh`'s, whose row is where it is probed.
@@ -1308,10 +1317,11 @@
 # R3688 -- `plugins` joins with the config module: it gates the subscription of the
 # configuration's notifier, and is enabled on the crate by `conformance/differential`, which
 # exercises what a subscriber receives.
-"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier; `plugins` also gates the plugins an application starts on a node (`Session::start_plugin`, `internal::plugins`), each checking a change of its configuration before it lands, which a leg of the non-default tests gate runs on each engine. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; `advanced-host` is the door the ecosystem crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`: the engine a session runs on and its node clock), which upstream's crate reaches by paths of its own; and `program-driver` is the Rust door of the open that hands its session to a driver of the program's; all seven are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
+"off_axis zenoh" = "the top crate of the zenoh compatibility family: `shared-memory` and `unstable` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`shared-memory` adds the buffer of a payload in shared memory and the `shm` module, `unstable` the cancellation token), `internal` is enabled on the crate by `conformance/differential`, which exercises the group under the token with it, and `plugins` is enabled there too, which exercises the subscription of the configuration's notifier; `plugins` also gates the plugins an application starts on a node (`Session::start_plugin`, `internal::plugins`), each checking a change of its configuration before it lands, which a leg of the non-default tests gate runs on each engine. Held to `FAMILY_GRADED` below rather than to this sentence. `admission-retry`, `atomic-publish`, `link-restriction` and `targeted-query` are wz's own additions beyond upstream's surface, each the Rust door of a default-off policy switch, and `open-policies` is the Rust door of the open's own layer of policies and of the snapshot an open resolved; `advanced-host` is the door the ecosystem crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`: the engine a session runs on and its node clock), which upstream's crate reaches by paths of its own; `program-driver` is the Rust door of the open that hands its session to a driver of the program's; and `declaration-watch` is the Rust door of the engine's watch of what the peers of a session's links declare and retract; all eight are held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate with each on"
 "off_axis zenoh admission-retry" = ""
 "off_axis zenoh advanced-host" = ""
 "off_axis zenoh atomic-publish" = ""
+"off_axis zenoh declaration-watch" = ""
 "off_axis zenoh internal" = ""
 "off_axis zenoh link-restriction" = ""
 "off_axis zenoh open-policies" = ""
