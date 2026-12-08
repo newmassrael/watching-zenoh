@@ -69,6 +69,20 @@ fn main() {
         writeln!(out, "    {name:?},").expect("a String takes writes");
     }
     out.push_str("];\n");
+    // One test per gate, so each is run, and fails, by its name.
+    out.push_str(
+        "\n/// Each gate over this repository, held to what its port declares a run reads\n\
+         /// (`gate::hold_over_this_repository`).\n#[cfg(test)]\nmod over_this_repository {\n",
+    );
+    for (name, _) in &gates {
+        writeln!(
+            out,
+            "    #[test]\n    #[ignore = \"runs the gate over this repository: run it by name\"]\n    \
+             fn {name}() {{\n        crate::gate::hold_over_this_repository(super::{name}::GATE);\n    }}"
+        )
+        .expect("a String takes writes");
+    }
+    out.push_str("}\n");
     let target = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo")).join("gates.rs");
     std::fs::write(&target, out).unwrap_or_else(|e| panic!("{}: {e}", target.display()));
 }

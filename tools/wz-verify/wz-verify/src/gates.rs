@@ -38,10 +38,7 @@ mod tests {
 
     #[test]
     fn a_gate_names_its_script_while_this_repository_holds_it_and_only_then() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(3)
-            .expect("the crate lives at tools/wz-verify/wz-verify");
+        let root = crate::gate::this_repository();
         for (gate, file) in ALL.iter().zip(FILES) {
             #[expect(
                 clippy::disallowed_methods,
@@ -57,6 +54,170 @@ mod tests {
                 gate.origin()
             );
         }
+    }
+
+    /// The wired gates whose ports do not yet declare what a run of them reads, by name: what a
+    /// lane captures of a run of one is keyed by nothing it reads, so it is run again by every
+    /// plan. The list only shrinks; each gate leaves it with the declaration its runs over this
+    /// repository are held to (`over_this_repository`).
+    const NOT_YET_DECLARED: &[&str] = &[
+        "accept_deadline_lint",
+        "allfeat_clippy_plan",
+        "analysis_surface_config_free",
+        "analysis_surface_parity",
+        "anyke_reader_gate",
+        "armed_oracle_census",
+        "armed_skip_guard",
+        "artifact_root",
+        "artifact_root_lint",
+        "attachment_capacity_witness_gate",
+        "barrier_needle_gate",
+        "bounded_output_parity",
+        "build_evidence_lint",
+        "c1cn_part_binding",
+        "capi_abi_pin",
+        "capi_c_abi_provenance",
+        "capi_c_config_verdict_population",
+        "capi_c_wz_door_header",
+        "capi_replay_vocabulary",
+        "census_arm_gate_lint",
+        "census_shard_plan",
+        "claude_md_upstream_pin_gate",
+        "close_reason_gate",
+        "completeness_gate",
+        "config_key_fixture_gate",
+        "cookie_carrier_gate",
+        "coop_critical_section_gate",
+        "coverage_floor_gate",
+        "crossimpl_corpus",
+        "datagram_half_lint",
+        "decline_arming_gate",
+        "denied_term_lane_gate",
+        "deny_diagnostic_gate",
+        "depth_axis_census",
+        "deterministic_test_layer_gate",
+        "differential_literal_gate",
+        "discard_site_lint",
+        "discarded_evidence_lint",
+        "dissect_feature_census",
+        "dissect_label_census",
+        "dissect_name_census",
+        "doc_feature_sets",
+        "doc_merge_gate",
+        "doc_revision_consumer_pin",
+        "doclink_dependents",
+        "duplicate_module_lint",
+        "expired_blocker_lint",
+        "ext_identity_gate",
+        "flag_precondition_gate",
+        "foreign_query_readiness_gate",
+        "framing_refusal_reachability_gate",
+        "fuzz_seeds",
+        "gate_reason_claims",
+        "gate_test_pin_lint",
+        "genuine_axis_witness_gate",
+        "grading_pin_ratchet",
+        "home_path_range_gate",
+        "hook_gate_boundary_gate",
+        "hook_graded_surface_gate",
+        "hook_script_reference_gate",
+        "job_budget_binding",
+        "json_integer_cell_gate",
+        "lane_build_restore_gate",
+        "lane_decline_read",
+        "lane_feature_membership_gate",
+        "lane_locality_claim_gate",
+        "lane_reach_gate",
+        "layer_direction_gate",
+        "link_drop_disposition_gate",
+        "literal_key_gate",
+        "literal_wire_flag_lint",
+        "logic_census_coverage_gate",
+        "mcast_egress_callers_gate",
+        "message_producer_lint",
+        "multicast_address_collision_gate",
+        "multicast_stop_wiring_gate",
+        "mutation_ratchet_gate",
+        "narrow_vle_read_census",
+        "negotiated_axis_witness_gate",
+        "no_heap_ratchet_gate",
+        "nondefault_feature_legs_gate",
+        "one_sided_wait_lint",
+        "oracle_pin_gate",
+        "oracle_provenance_gate",
+        "own_space_witness_lint",
+        "packet_fixture_lint",
+        "payload_measurement_lint",
+        "platform_surface_matrix",
+        "platform_trigger_paths_gate",
+        "prose_build_closure_gate",
+        "prose_named_identifier_gate",
+        "publish_selector_paths",
+        "python_selftest_layer_gate",
+        "qemu_guest_clock_gate",
+        "reduced_docs_gate",
+        "released_port_gate",
+        "relicense_spdx",
+        "replication_fingerprint_recipe_gate",
+        "replication_log_funnel_gate",
+        "resource_budget_gate",
+        "root_relative_exclusion_lint",
+        "round_prose_shape",
+        "router_interest_qos_gate",
+        "runci_leg_ledger_gate",
+        "rust_comments",
+        "sce_codegen_spawn_lint",
+        "sce_feature_model",
+        "scouting_socket_axis_census",
+        "self_counted_table_gate",
+        "self_report_lint",
+        "serde_format_surface_gate",
+        "shard_matrix_binding",
+        "silent_skip_gate",
+        "sn_resolution_words",
+        "soft_job_gate",
+        "solo_plane_page_lint",
+        "stack_bound_gate",
+        "stack_frame_gate",
+        "store_reader_lane_lint",
+        "store_reason_citation_gate",
+        "store_reasons_resolve",
+        "tcp_tuning_seam_gate",
+        "test_double_knob_gate",
+        "text_owner_gate",
+        "totality_debt_gate",
+        "transport_stats_surface_gate",
+        "tree_citation_gate",
+        "unguarded_test_filter_lint",
+        "unhonoured_kind_evidence_gate",
+        "unsequenced_probe_lint",
+        "upstream_citation_anchor_gate",
+        "upstream_feature_census",
+        "upstream_link_axis_gate",
+        "upstream_link_config_keys_gate",
+        "verdict_assertion_lint",
+        "verdict_reason_lint",
+        "windows_longpaths_gate",
+        "witness_boundary_gate",
+        "workflow_cache_budget_gate",
+        "workflow_cache_save_gate",
+        "workspace_exclude_lane_gate",
+        "z8_expectation_gate",
+        "zenoh_c_archive_arm",
+        "zenoh_c_oracle_arms",
+        "zenoh_stats_golden",
+        "zephyr_board_table_gate",
+    ];
+
+    #[test]
+    fn every_wired_gate_declares_what_a_run_reads_but_those_not_yet_declared() {
+        let undeclared: Vec<&str> = ALL
+            .iter()
+            .filter(|gate| gate.wired() && gate.reads().is_none())
+            .map(|gate| gate.name())
+            .collect();
+        // Red when a gate is wired without READS, or when one listed declares and stays listed.
+        assert_eq!(undeclared, NOT_YET_DECLARED);
     }
 
     /// A declaration as the plan reads it: the graph, the paths, the variables, what is outside.

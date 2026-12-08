@@ -355,6 +355,112 @@ pub fn traced_main<G: Gate + ?Sized>(
     (report, cx.tracer().end())
 }
 
+/// The top level of this repository, whose sources hold this crate.
+#[cfg(test)]
+pub fn this_repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(3)
+        .expect("the crate lives at tools/wz-verify/wz-verify")
+        .to_path_buf()
+}
+
+/// The declaration, as rustfmt writes `const READS`, that covers `reads` and no more than it
+/// must: the graph where one was asked about; each path read and directory listed that is under
+/// no other of them; every variable and everything outside.
+#[cfg(test)]
+pub fn covering(reads: &BTreeSet<Read>) -> String {
+    let places: BTreeSet<&str> = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Path(path) | Read::Listing(path) => Some(path.as_str()),
+            _ => None,
+        })
+        .collect();
+    let under = |path: &str, dir: &str| {
+        dir.is_empty()
+            || path
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let named = |items: Vec<&str>| {
+        items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let paths = places
+        .iter()
+        .copied()
+        .filter(|path| !places.iter().any(|dir| dir != path && under(path, dir)))
+        .collect();
+    let env = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Env(name) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    let outside = reads
+        .iter()
+        .filter_map(|read| match read {
+            Read::Outside(what) => Some(what.as_str()),
+            _ => None,
+        })
+        .collect();
+    let graph = reads.iter().any(|read| matches!(read, Read::Graph(_)));
+    format!(
+        "pub const READS: Reads = Reads {{\n    graph: {graph},\n    paths: &[{}],\n    env: &[{}],\n    outside: &[{}],\n}};\n",
+        named(paths),
+        named(env),
+        named(outside)
+    )
+}
+
+/// `gate` over this repository in each form a lane runs every gate in, its check, its selftest
+/// and its listing where it lists, held to what its port declares a run reads: a read the
+/// declaration does not cover fails, and so does a port that declares none, each with the
+/// declaration that covers what the runs read ([`covering`]).
+#[cfg(test)]
+pub fn hold_over_this_repository(gate: &dyn Gate) {
+    let check: Vec<String> = gate
+        .check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    let mut forms = vec![check, vec!["--selftest".to_string()]];
+    if gate.lists() {
+        forms.push(vec!["--list".to_string()]);
+    }
+    let mut every = BTreeSet::new();
+    let mut uncovered = Vec::new();
+    for argv in &forms {
+        let (_, reads) = traced_main(gate, &Context::new(this_repository()), argv);
+        if let Some(declared) = gate.reads() {
+            uncovered.extend(
+                reads
+                    .iter()
+                    .filter(|read| !declared.covers(read))
+                    .map(|read| format!("{} read {read}", argv.join(" "))),
+            );
+        }
+        every.extend(reads);
+    }
+    let name = gate.name();
+    assert!(
+        gate.reads().is_some(),
+        "{name} declares no READS; what its runs over this repository read:\n{}",
+        covering(&every)
+    );
+    assert!(
+        uncovered.is_empty(),
+        "{name}: runs over this repository read outside its READS:\n{}\nwhat covers them:\n{}",
+        uncovered.join("\n"),
+        covering(&every)
+    );
+}
+
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
 /// reason.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
