@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""LANDING (no register item) -- the pico C ABI library's manual, built from its sources and held
+"""R<landing> (no register item) -- the pico C ABI library's manual, built from its sources and held
 to the interface it describes.
 
 ## What it is
