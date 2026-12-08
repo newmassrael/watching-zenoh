@@ -2304,6 +2304,12 @@ impl Engine {
         self.coop().shm_promotion()
     }
 
+    /// Admit a peer key on the session's links (`coop_engine::CoopSession::add_pubkey`).
+    #[cfg(feature = "internal")]
+    fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
+        self.coop().add_pubkey(public_key_pem)
+    }
+
     /// The session the engine is: the one variant a build that selects this engine alone has.
     fn coop(&self) -> &coop_engine::CoopSession {
         let Engine::Coop(coop) = self;
@@ -4358,6 +4364,19 @@ impl Session {
         WeakSession {
             inner: std::mem::ManuallyDrop::new(Session(self.0.clone())),
         }
+    }
+
+    /// Admit the peer whose RSA public key is `public_key_pem` (PKCS#1 PEM) on the links the
+    /// session takes, from the next handshake on: the set of peer keys its public-key
+    /// authentication (`transport/auth/pubkey`) admits, which its configuration cannot name, as
+    /// upstream reads no `known_keys_file`. Upstream adds to that set only through its transport's
+    /// test door (`AuthPubKey::add_pubkey` under its `test` feature); this is the same door, and
+    /// a build without `internal` has none. An error for a session whose configuration names no
+    /// identity, which runs no public-key authentication, and for text that is no such key.
+    #[zenoh_macros::internal]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
+    pub fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
+        self.0.engine.add_pubkey(public_key_pem)
     }
 
     /// A group for the callback of one entity of the session ([`WeakSession::callback_group`]).

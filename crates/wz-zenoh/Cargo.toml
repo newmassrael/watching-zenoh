@@ -97,6 +97,10 @@ engine-coop = [
     # `auth_pubkey`) and the tokio engine carries in its own default.
     "wz-capi-coop/auth-usrpwd",
     "wz-capi-coop/auth-pubkey",
+    # The peer keys a session's public-key authentication admits, which `Session::add_pubkey`
+    # (`internal`) adds to as upstream's test door does, each read as a PKCS#1 key by `wz-auth`'s
+    # `rsa`. The crate is the one the engine's method already builds, so nothing more is compiled.
+    "wz-auth/pubkey",
     # The lz4 compression of each batch on a link both ends offer it on
     # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
     # run it.
@@ -413,6 +417,8 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The set of peer keys a session's public-key authentication admits (`engine-coop`).
+wz-auth = { path = "../wz-auth", optional = true }
 # The node clock a hosted publisher stamps by, as `advanced-host` lends it.
 wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 # The decoder of wz's storage intents and the storage manager's document each is written as

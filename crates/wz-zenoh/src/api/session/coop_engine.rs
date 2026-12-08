@@ -321,6 +321,12 @@ pub(super) struct CoopSession {
     /// Which large payloads the session copies into its provider, as the open compiled it.
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_promotion: ShmPromotion,
+    /// The peer keys the session's public-key authentication admits: the one set every link's
+    /// method reads, shared with the engine, so a key added here is admitted from the next
+    /// handshake on ([`CoopSession::add_pubkey`]). `None` for a session whose document names no
+    /// identity, whose links run no public-key authentication.
+    #[cfg(feature = "internal")]
+    peer_keys: Option<wz_auth::pubkey::PubKeyLookup>,
 }
 
 impl CoopSession {
@@ -414,6 +420,8 @@ impl CoopSession {
         })?;
         // The space is the session's under the role its config opens it as.
         let whatami = config.whatami;
+        #[cfg(feature = "internal")]
+        let peer_keys = config.pubkey.as_ref().map(|auth| auth.lookup().clone());
         // The plan gives a session whose document enables shared memory the reader of the
         // process; one opened over the application's clients reads through them instead and lists
         // their protocols to its peers, as upstream's transport manager reads through the clients
@@ -495,9 +503,34 @@ impl CoopSession {
                 rows: Mutex::new(HashMap::new()),
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 shm_promotion: session.shm_promotion,
+                #[cfg(feature = "internal")]
+                peer_keys,
             },
             zid,
         ))
+    }
+
+    /// Admit the peer whose RSA public key is `public_key_pem` (PKCS#1) on the links the session
+    /// takes from the next handshake on, as upstream's `AuthPubKey::add_pubkey` adds to the set its
+    /// test door hands out (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `pub fn get_auth_handle_unicast(&self) -> Arc<Auth> {`). A key the set holds already is
+    /// admitted as it was. Refused for a session that runs no public-key authentication, whose
+    /// upstream test door finds no method to add to, and for text that is no such key.
+    #[cfg(feature = "internal")]
+    pub(super) fn add_pubkey(&self, public_key_pem: &str) -> ZResult<()> {
+        use wz_auth::pubkey::rsa::{pkcs1::DecodeRsaPublicKey, RsaPublicKey};
+
+        let Some(peer_keys) = &self.peer_keys else {
+            return Err(zerror!(
+                "the session runs no public-key authentication: its configuration names no \
+                 identity (`transport/auth/pubkey`), so it has no set of peer keys"
+            )
+            .into());
+        };
+        let key = RsaPublicKey::from_pkcs1_pem(public_key_pem)
+            .map_err(|error| zerror!("not a PKCS#1 RSA public key: {error}"))?;
+        peer_keys.add_pubkey(key);
+        Ok(())
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.

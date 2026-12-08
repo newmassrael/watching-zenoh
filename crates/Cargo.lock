@@ -5085,6 +5085,7 @@ dependencies = [
  "tracing-subscriber",
  "uhlc",
  "wz-admin",
+ "wz-auth",
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
