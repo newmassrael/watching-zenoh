@@ -122,22 +122,26 @@ pub struct InitSizes {
 pub struct NegotiatedAxes {
     sizes: InitSizes,
     sn_mask: crate::sn::Sn,
+    batch_mtu: usize,
     patch: Option<u8>,
     qos: bool,
 }
 
 impl NegotiatedAxes {
-    /// The axes `sizes`, the ring `sn_mask` the session mints on, the patch level `patch`
-    /// (`None` when no Init was admitted) and whether QoS was negotiated (`qos`).
+    /// The axes `sizes`, the ring `sn_mask` the session mints on, the budget `batch_mtu` its
+    /// reliable frames are cut to, the patch level `patch` (`None` when no Init was admitted) and
+    /// whether QoS was negotiated (`qos`).
     pub const fn new(
         sizes: InitSizes,
         sn_mask: crate::sn::Sn,
+        batch_mtu: usize,
         patch: Option<u8>,
         qos: bool,
     ) -> Self {
         Self {
             sizes,
             sn_mask,
+            batch_mtu,
             patch,
             qos,
         }
@@ -156,6 +160,7 @@ impl NegotiatedAxes {
                 batch_size: params.batch_size,
             },
             sn_mask: actions.negotiated_sn_mask(),
+            batch_mtu: actions.negotiated_batch_mtu(),
             patch: actions
                 .patch_was_negotiated()
                 .then(|| actions.negotiated_patch()),
@@ -171,6 +176,12 @@ impl NegotiatedAxes {
     /// The ring the session's frame sequence numbers are minted and judged on.
     pub const fn negotiated_sn_mask(&self) -> crate::sn::Sn {
         self.sn_mask
+    }
+
+    /// The budget the session's reliable frames are cut to: the smaller of the two batches the
+    /// handshake stated, and of the link's own bound.
+    pub const fn negotiated_batch_mtu(&self) -> usize {
+        self.batch_mtu
     }
 
     /// The negotiated patch level, [`NO_PATCH`] when no Init was admitted.
@@ -255,14 +266,16 @@ mod tests {
             batch_size: 512,
         };
         let mask = crate::sn::mask_from_res(1);
-        let none = NegotiatedAxes::new(sizes, mask, None, false);
+        let none = NegotiatedAxes::new(sizes, mask, 512, None, false);
         assert_eq!(none.negotiated_patch(), NO_PATCH);
         assert!(!none.patch_was_negotiated());
-        let zero = NegotiatedAxes::new(sizes, mask, Some(NO_PATCH), true);
+        let zero = NegotiatedAxes::new(sizes, mask, 480, Some(NO_PATCH), true);
         assert_eq!(zero.negotiated_patch(), NO_PATCH);
         assert!(zero.patch_was_negotiated());
         assert!(zero.is_qos());
         assert_eq!(zero.init_ack_params(), sizes);
         assert_eq!(zero.negotiated_sn_mask(), mask);
+        assert_eq!(zero.negotiated_batch_mtu(), 480);
+        assert_eq!(none.negotiated_batch_mtu(), 512);
     }
 }

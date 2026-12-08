@@ -24889,6 +24889,7 @@ mod up_facts_tests {
                     batch_size: 512,
                 },
                 wz_session_core::sn::mask_from_res(2),
+                512,
                 None,
                 false,
             ),
