@@ -228,13 +228,13 @@ impl<K: Hash + Eq> RowIndex<K> for hashbrown::HashMap<K, usize> {
     }
 }
 
-#[cfg(test)]
+// Its one case reads the growing table's index, which only an allocator holds.
+#[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
 
     /// A table that does not grow keeps no index and is told to scan; one that grows answers by
     /// key, through admission, departure and reset.
-    #[cfg(feature = "alloc")]
     #[test]
     fn an_index_answers_only_for_a_table_that_grows() {
         let mut none: <FixedTable as TableGrowth>::Index<u16> = RowIndex::empty();
