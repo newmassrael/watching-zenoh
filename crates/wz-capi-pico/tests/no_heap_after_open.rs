@@ -5894,6 +5894,24 @@ fn allocations_after_open_are_counted_per_operation_family() {
     }
 }
 
+/// A test runs on a thread of its own and starts others, none of them the harness's thread the
+/// count leaves out, so what a family makes on them is counted whatever the harness prints beside.
+#[test]
+fn no_thread_a_test_runs_is_left_out_of_the_count() {
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the test's own thread is counted"
+    );
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the answer read once stands for the thread"
+    );
+    let spawned = std::thread::spawn(pipe_pair::on_the_harness_thread)
+        .join()
+        .expect("the thread ends");
+    assert!(!spawned, "a thread the test starts is counted");
+}
+
 /// The site lines read a site as the reading reads a family: one allocation in every window is
 /// one in `ROUNDS` rounds, as the reading of a family allocating once a window is, and a site of
 /// one window only reads 0 a round and is told apart by its windows.
