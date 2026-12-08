@@ -12,15 +12,15 @@
 //! this crate needs it, the feature hands the dependency's feature on itself, and a build in which
 //! the feature is on while the dependency states it did not build the item is refused
 //! ([`refusal`]): no build of the engine rests on another crate turning a dependency's feature on.
-//! A statement of the router core with no row here is refused too, so each one the core makes is
-//! read or declined by name.
+//! A statement of the router core or of the open plan with no row here is refused too, so each one
+//! they make is read or declined by name.
 
-/// The feature of this crate that asks a dependency for what a statement states.
+/// The features of this crate that ask a dependency for what a statement states.
 #[derive(Clone, Copy)]
 pub(crate) enum Asker {
-    /// The feature's `CARGO_FEATURE_*` variable: where it is set, the feature hands the dependency
-    /// the feature the statement is of.
-    Feature(&'static str),
+    /// The features' `CARGO_FEATURE_*` variables: where any of them is set, that feature hands the
+    /// dependency the feature the statement is of.
+    Feature(&'static [&'static str]),
     /// No feature: the engine writes the item where the dependency declares it and reads it nowhere
     /// else.
     Nobody,
@@ -39,6 +39,12 @@ pub(crate) struct Statement {
 /// The prefix of every statement of the router core (`links = "wz_router_core"`).
 pub(crate) const ROUTER_CORE: &str = "DEP_WZ_ROUTER_CORE_";
 
+/// The prefix of every statement of the open plan (`links = "wz_open_plan"`).
+pub(crate) const OPEN_PLAN: &str = "DEP_WZ_OPEN_PLAN_";
+
+/// The dependencies each of whose statements has a row.
+const READ_WHOLE: [&str; 2] = [ROUTER_CORE, OPEN_PLAN];
+
 /// The session core's statement of whether it answers a peer's Interest (`1` it does).
 pub(crate) const INTEREST_ANSWER: &str = "DEP_WZ_SESSION_CORE_INTEREST_ANSWER";
 
@@ -48,31 +54,32 @@ pub(crate) const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 
 /// Every session of the engine batches, fragments, keeps its lease, reads Close and carries Put,
 /// Delete and a Put's time, whatever the build names, so a router of the engine routes them.
-const ROUTES: Asker = Asker::Feature("CARGO_FEATURE_ROUTER");
+const ROUTES: Asker = Asker::Feature(&["CARGO_FEATURE_ROUTER"]);
 
 /// Each statement this crate reads: of the router core, which items of the router's face and engine
 /// it declares (`src/engine/router_role.rs`) and which axes of the sessions it routes between it was
-/// built for; of the session core, the Interests it answers and keeps.
-pub(crate) const STATEMENTS: [Statement; 24] = [
+/// built for; of the session core, the Interests it answers and keeps; of the open plan, which
+/// capabilities' keys the reader of a document reads.
+pub(crate) const STATEMENTS: [Statement; 43] = [
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         cfg: Some("wz_router_transport_stats"),
-        asked_by: Asker::Feature("CARGO_FEATURE_TRANSPORT_STATS"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_STATS"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_RESOURCE_SNAPSHOT",
         cfg: Some("wz_router_resource_snapshot"),
-        asked_by: Asker::Feature("CARGO_FEATURE_RESOURCE_SNAPSHOT"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_RESOURCE_SNAPSHOT"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_SHM",
         cfg: Some("wz_router_transport_shm"),
-        asked_by: Asker::Feature("CARGO_FEATURE_TRANSPORT_SHM"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_SHM"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_SESSION_EXTSHM",
         cfg: Some("wz_router_session_extshm"),
-        asked_by: Asker::Feature("CARGO_FEATURE_TRANSPORT_SHM"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_SHM"]),
     },
     // Stated from the session core's lifecycle verbs, which the crate that names a secure
     // channel turns on; a face is their target where the router routes them.
@@ -96,7 +103,7 @@ pub(crate) const STATEMENTS: [Statement; 24] = [
     Statement {
         var: "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",
         cfg: Some("wz_router_shared_key_ids"),
-        asked_by: Asker::Feature("CARGO_FEATURE_SHARED_KEY_IDS"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_SHARED_KEY_IDS"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_FRAGMENTATION",
@@ -116,12 +123,12 @@ pub(crate) const STATEMENTS: [Statement; 24] = [
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_QOS",
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_TRANSPORT_QOS"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_QOS"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TRANSPORT_MULTILINK",
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_TRANSPORT_MULTILINK"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_MULTILINK"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_CODEC_CLOSE",
@@ -152,17 +159,17 @@ pub(crate) const STATEMENTS: [Statement; 24] = [
     Statement {
         var: "DEP_WZ_ROUTER_CORE_PUBSUB_TS_STACK",
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_PUBSUB_TS_STACK"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_PUBSUB_TS_STACK"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_TIME_HLC",
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_TIMESTAMPING"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TIMESTAMPING"]),
     },
     Statement {
         var: "DEP_WZ_ROUTER_CORE_ROUTING_NAMESPACE",
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_ROUTING_NAMESPACE"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ROUTING_NAMESPACE"]),
     },
     // The engine's runtime authenticates each link before the router is given its face; the
     // router's own authentication is for an engine whose router accepts its links itself.
@@ -174,12 +181,114 @@ pub(crate) const STATEMENTS: [Statement; 24] = [
     Statement {
         var: INTEREST_ANSWER,
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_INTEREST_ANSWER"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_ANSWER"]),
     },
     Statement {
         var: INTEREST_FUTURE,
         cfg: None,
-        asked_by: Asker::Feature("CARGO_FEATURE_INTEREST_FUTURE"),
+        asked_by: Asker::Feature(&["CARGO_FEATURE_INTEREST_FUTURE"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_ACL",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_INTERCEPTORS"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_DOWNSAMPLING",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ACCESS_DOWNSAMPLING"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_EXTAUTH_PUBKEY",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_AUTH_PUBKEY"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_EXTAUTH_USRPWD",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_AUTH_USRPWD"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_QOS_OVERWRITE",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ACCESS_QOS_OVERWRITE"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ACCESS_QUOTA",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ACCESS_QUOTA"]),
+    },
+    // The engine loads no plugin library and takes no configuration through its admin space.
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ADMINSPACE_CONFIG_HOTRELOAD",
+        cfg: None,
+        asked_by: Asker::Nobody,
+    },
+    // A helper of the tokio runtime's tests; nothing of the engine calls it.
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ADMINSPACE_CORE",
+        cfg: None,
+        asked_by: Asker::Nobody,
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_INTERCEPTORS",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_INTERCEPTORS"]),
+    },
+    // The engine loads no plugin library.
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_PLUGIN_DYNAMIC_LOADING",
+        cfg: None,
+        asked_by: Asker::Nobody,
+    },
+    // A node's south partition, which the router places its remotes by.
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_ROUTING_ROUTER_HAT",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_ROUTER"]),
+    },
+    // Only the tokio runtime's links read with no pool of their own; the engine is handed the
+    // pool the reader reads (`CoopConfig::link_rx`).
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_RUNTIME_ZERO_COPY",
+        cfg: None,
+        asked_by: Asker::Nobody,
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_SHARED_KEY_IDS",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_SHARED_KEY_IDS"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_LINK_QUIC",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_QUIC"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_LINK_TLS",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TLS_RUSTLS", "CARGO_FEATURE_TLS_MBEDTLS"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_LINK_UNIXPIPE",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_UNIXPIPE_HOST"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_MULTILINK",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_MULTILINK"]),
+    },
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_QOS",
+        cfg: None,
+        asked_by: Asker::Feature(&["CARGO_FEATURE_TRANSPORT_QOS"]),
+    },
+    // The engine counts under no filter yet, so the reader refuses `stats/filters` by the key.
+    Statement {
+        var: "DEP_WZ_OPEN_PLAN_TRANSPORT_STATS",
+        cfg: None,
+        asked_by: Asker::Nobody,
     },
 ];
 
@@ -192,7 +301,7 @@ pub(crate) enum Refusal<'a> {
         var: &'static str,
         feature: &'static str,
     },
-    /// The router core states `var` and no row of [`STATEMENTS`] reads it.
+    /// The router core or the open plan states `var` and no row of [`STATEMENTS`] reads it.
     Unread { var: &'a str },
 }
 
@@ -205,10 +314,13 @@ pub(crate) fn refusal<'a>(
     vars: impl IntoIterator<Item = &'a str>,
 ) -> Option<Refusal<'a>> {
     for statement in &STATEMENTS {
-        let Asker::Feature(feature) = statement.asked_by else {
+        let Asker::Feature(features) = statement.asked_by else {
             continue;
         };
-        if set(feature) && stated(statement.var) == Some(false) {
+        let Some(feature) = features.iter().copied().find(|feature| set(feature)) else {
+            continue;
+        };
+        if stated(statement.var) == Some(false) {
             return Some(Refusal::Unbuilt {
                 var: statement.var,
                 feature,
@@ -216,7 +328,10 @@ pub(crate) fn refusal<'a>(
         }
     }
     vars.into_iter()
-        .find(|var| var.starts_with(ROUTER_CORE) && !STATEMENTS.iter().any(|row| row.var == *var))
+        .find(|var| {
+            READ_WHOLE.iter().any(|prefix| var.starts_with(prefix))
+                && !STATEMENTS.iter().any(|row| row.var == *var)
+        })
         .map(|var| Refusal::Unread { var })
 }
 
@@ -287,12 +402,37 @@ mod tests {
     }
 
     #[test]
+    fn any_feature_of_a_row_asks_for_its_statement() {
+        let tls = "DEP_WZ_OPEN_PLAN_TRANSPORT_LINK_TLS";
+        let mbedtls = "CARGO_FEATURE_TLS_MBEDTLS";
+        let refused = refusal(only(&[mbedtls]), stating(&[(tls, false)]), [tls]);
+        assert_eq!(
+            refused,
+            Some(Refusal::Unbuilt {
+                var: tls,
+                feature: mbedtls,
+            })
+        );
+        assert_eq!(
+            refusal(only(&[mbedtls]), stating(&[(tls, true)]), [tls]),
+            None
+        );
+    }
+
+    #[test]
     fn a_router_core_statement_with_no_row_is_refused_and_another_crates_is_not() {
         let unread = "DEP_WZ_ROUTER_CORE_AN_ITEM_NOBODY_READS";
         let refused = refusal(only(&[]), stating(&[]), [STATS, unread]);
         assert_eq!(refused, Some(Refusal::Unread { var: unread }));
         let other = "DEP_WZ_SESSION_CORE_AN_ITEM_NOBODY_READS";
         assert_eq!(refusal(only(&[]), stating(&[]), [other]), None);
+    }
+
+    #[test]
+    fn an_open_plan_statement_with_no_row_is_refused() {
+        let unread = "DEP_WZ_OPEN_PLAN_A_KEY_NOBODY_READS";
+        let refused = refusal(only(&[]), stating(&[]), [unread]);
+        assert_eq!(refused, Some(Refusal::Unread { var: unread }));
     }
 
     #[test]
@@ -309,8 +449,11 @@ mod tests {
                 assert!(row.var.starts_with(ROUTER_CORE), "{}", row.var);
                 assert!(cfg.starts_with("wz_router_"), "{cfg}");
             }
-            if let Asker::Feature(feature) = row.asked_by {
-                assert!(feature.starts_with("CARGO_FEATURE_"), "{feature}");
+            if let Asker::Feature(features) = row.asked_by {
+                assert!(!features.is_empty(), "{}", row.var);
+                for feature in features {
+                    assert!(feature.starts_with("CARGO_FEATURE_"), "{feature}");
+                }
             }
         }
     }

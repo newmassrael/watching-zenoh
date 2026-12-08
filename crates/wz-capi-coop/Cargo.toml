@@ -803,7 +803,11 @@ serial-host = ["dep:wz-runtime-posix", "wz-runtime-posix/serial"]
 # (`host_unixpipe`): the FIFOs of `wz-runtime-posix`'s `unixpipe`, on Linux, Android and macOS,
 # placed beside the sockets as every ABI places them. Inert on Windows, which has no named FIFO, as
 # upstream's unixpipe link is built on Unix alone.
-unixpipe-host = ["dep:wz-runtime-posix", "wz-runtime-posix/unixpipe"]
+unixpipe-host = [
+    "dep:wz-runtime-posix",
+    "wz-runtime-posix/unixpipe",
+    "wz-open-plan?/transport-link-unixpipe",
+]
 # `multicast-beside-unicast`: a session's groups held beside its unicast links, and more than one
 # group (wz-own). Off, as zenoh-pico's session holds one transport, a unicast one or a group
 # (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @ `} _z_transport_t;`), an open
@@ -846,13 +850,20 @@ multicast-declarations = ["group", "wz-session-core/carries-multicast-declaratio
 # start, its wall clock, its lock and each stream's lock are `wz-host-sync`'s. A C library without `std` (`wz-capi-pico-lib` under `capi-nostd`)
 # carries it as it carries every other link; selecting `std` here put `std`'s panic handler
 # beside the library's own.
-tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-tls-mbedtls/host-lock", "wz-tls-mbedtls/rsa"]
+tls-mbedtls = [
+    "host-sys",
+    "dep:wz-tls-mbedtls",
+    "wz-tls-mbedtls/vendored",
+    "wz-tls-mbedtls/host-lock",
+    "wz-tls-mbedtls/rsa",
+    "wz-open-plan?/transport-link-tls",
+]
 # The `tls/` link on a host (`tls::HostTls`) sealed by rustls (`wz-tls-rustls`): zenoh's own TLS
 # library and provider, verifying as zenoh's TLS link does, its dial trusting the public
 # authorities beside the roots a config names. A host's link like `tls-mbedtls`, it links no
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
-tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+tls-rustls = ["host-sys", "dep:wz-tls-rustls", "wz-open-plan?/transport-link-tls"]
 # The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
 # `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
 # plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
@@ -865,7 +876,7 @@ stream-socket-buffers = [
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
-quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic", "wz-open-plan?/transport-link-quic"]
 # The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
 # (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
 # link the host's wall clock to read its peer's expiry against (`tls::HostTls`, `quic::quic_tls`),
@@ -1019,6 +1030,7 @@ shared-key-ids = [
     "wz-session-core/shared-key-ids",
     "wz-capi-port/shared-key-ids",
     "wz-router-core?/shared-key-ids",
+    "wz-open-plan?/shared-key-ids",
 ]
 # The session's transport counters (`Session::transport_stats`): each link's session counts
 # what it sends, receives and drops, as the tokio engine's sessions do under the same session-core
@@ -1097,6 +1109,7 @@ transport-qos = [
     "wz-runtime-coop/transport-qos",
     "wz-session-core/transport-qos",
     "wz-router-core?/transport-qos",
+    "wz-open-plan?/transport-qos",
 ]
 # The QoS band and class an endpoint states (zenoh's `prio=` and `rel=` metadata): a link dialled
 # to or taken on it offers them in its handshake, and a session that holds more than one link to a
@@ -1168,7 +1181,11 @@ south-bound = ["router", "wz-runtime-coop/south-bound"]
 # `transport-multilink`, over `wz-auth`'s method, which needs a host with `std`). The open plan
 # reads the count. Off, the config's field holds no value, and a plan that asks for more than one
 # link to a peer is refused.
-transport-multilink = ["wz-runtime-coop/transport-multilink", "wz-router-core?/transport-multilink"]
+transport-multilink = [
+    "wz-runtime-coop/transport-multilink",
+    "wz-router-core?/transport-multilink",
+    "wz-open-plan?/transport-multilink",
+]
 # The traffic policy of the session's faces (`CoopConfig::traffic_policy`), its access control
 # (zenoh's `access_control`): each record a face's peer sends is judged by the policy's ingress
 # rules before it is handed out, and one they refuse is handed nowhere; each message a link sends

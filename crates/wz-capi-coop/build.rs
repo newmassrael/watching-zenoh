@@ -78,7 +78,7 @@
 //! this crate's `router` asks for none of them. A statement this crate needs is not left to
 //! another crate: the feature that needs it hands the dependency's feature on itself, and a build in
 //! which that feature is on while the dependency states it did not build the item is refused here,
-//! as is a statement of the router core no row reads (`src/dep_statements.rs`).
+//! as is a statement of the router core or the open plan no row reads (`src/dep_statements.rs`).
 //!
 //! And of whether a peer's gossip (`gossip`) is held in rows the open reserves, as the cfg
 //! `wz_gossip_rows` reads it: where what the peers add is held to the build's rows (not
@@ -114,7 +114,7 @@ fn main() {
              engine rests on another crate of the graph turning it on"
         ),
         Some(Refusal::Unread { var }) => panic!(
-            "the router core states {var} and no row of src/dep_statements.rs reads it: name the \
+            "a dependency states {var} and no row of src/dep_statements.rs reads it: name the \
              feature of this crate that asks for it, or that none does"
         ),
         None => {}

@@ -1043,6 +1043,7 @@ dependencies = [
  "wz-host-sync",
  "wz-link-quic",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",
@@ -1198,6 +1199,20 @@ dependencies = [
  "wz-codecs",
  "wz-host-sync",
  "wz-session-core",
+]
+
+[[package]]
+name = "wz-open-plan"
+version = "0.1.0"
+dependencies = [
+ "wz-capi-port",
+ "wz-codecs",
+ "wz-node-time",
+ "wz-platform",
+ "wz-router-core",
+ "wz-routing-graph",
+ "wz-session-core",
+ "wz-tls-pem",
 ]
 
 [[package]]
