@@ -843,17 +843,30 @@ pub enum PlanError {
 
 /// `plan(text, None, hosted, commands, packages, parted)`, the parts listed from `cwd` (and
 /// `build_checkout`, as [`read_parts`] takes it).
+/// The lane tables a plan reads: `LANE_COMMANDS` with the census, `LANE_PACKAGES`,
+/// `LANE_TOOLS` and `PARTED_LANES`, or a selftest's.
+#[derive(Clone, Debug, Default)]
+pub struct LaneTables {
+    pub commands: Table,
+    pub packages: Table,
+    pub tools: Table,
+    pub parted: Parted,
+}
+
 pub fn plan(
     text: &str,
     hosted: &IndexMap<String, Hosted>,
-    commands: &Table,
-    packages_by_lane: &Table,
-    tools_by_lane: &Table,
-    parted: &Parted,
+    tables: &LaneTables,
     cwd: &Path,
     build_checkout: Option<&Path>,
 ) -> Result<Vec<J>, PlanError> {
     use PlanError::Refused;
+    let LaneTables {
+        commands,
+        packages: packages_by_lane,
+        tools: tools_by_lane,
+        parted,
+    } = tables;
     let ids = lanes(text).map_err(Refused)?;
     let unwired: Vec<&String> = ids.iter().filter(|i| !hosted.contains_key(*i)).collect();
     if !unwired.is_empty() {

@@ -715,25 +715,25 @@ pub fn own_parting(text: &str, parted: &Parted) -> Parted {
 }
 
 /// The tables the planner runs with when no selftest overrides them.
-fn planner_tables(tables: &Tables) -> (Table, Table, Parted, Table) {
-    (
-        tables
+fn planner_tables(tables: &Tables) -> runci_plan::LaneTables {
+    runci_plan::LaneTables {
+        commands: tables
             .commands
             .clone()
             .unwrap_or_else(runci_plan::lane_commands),
-        tables
+        packages: tables
             .packages
             .clone()
             .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_PACKAGES)),
-        tables
+        parted: tables
             .parted
             .clone()
             .unwrap_or_else(runci_plan::parted_lanes),
-        tables
+        tools: tables
             .tools
             .clone()
             .unwrap_or_else(|| runci_plan::table(runci_plan::LANE_TOOLS)),
-    )
+    }
 }
 
 type Queued = (String, String, &'static str, String, Names, Names);
@@ -1909,10 +1909,11 @@ impl Digester {
     ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
-        let (commands, packages, mut parted, tools) = planner_tables(tables);
+        let mut planned = planner_tables(tables);
         if !judged {
-            parted = own_parting(&b.text, &parted);
+            planned.parted = own_parting(&b.text, &planned.parted);
         }
+        let parted = &planned.parted;
         // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
         // is that tree and nothing tracked is modified, else the tree unpacked, whose gates build
         // in the root's artifact directory (`runci_plan::BUILD_CHECKOUT`).
@@ -1942,10 +1943,7 @@ impl Digester {
         let units = runci_plan::plan(
             &b.text,
             &b.hosted,
-            &commands,
-            &packages,
-            &tools,
-            &parted,
+            &planned,
             &cwd,
             build_checkout.as_deref(),
         )

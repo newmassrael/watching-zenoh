@@ -1534,7 +1534,14 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             let why = dg
                 .explain(&base, &head, id, Some(reader))
                 .expect("an explanation");
-            let moved: Vec<&str> = why.lines().skip(1).collect();
+            // That the dispatch script is an input whole says what the unit reads, not what moved:
+            // a change of the script would be a file changed.
+            let whole = format!("  {RUNCI} is an input whole: ");
+            let moved: Vec<&str> = why
+                .lines()
+                .skip(1)
+                .filter(|l| !l.starts_with(&whole))
+                .collect();
             let through = moved.iter().all(|l| {
                 l.starts_with("  files changed (") && {
                     let named = l.split_once("): ").map_or("", |(_, rest)| rest);
