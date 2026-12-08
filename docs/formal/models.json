@@ -457,6 +457,49 @@
       ]
     },
     {
+      "module": "WzApiService",
+      "decision": "docs/formal/README.md, section \"wz's promise past the preset's\" (coordinator, 2026-12-08)",
+      "parts": {
+        "TimelyLink": "TRUE"
+      },
+      "runs": [
+        {
+          "config": "WzApiService_samples.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "WzApiService_samples_without_timely_link.cfg",
+          "expect": "violates",
+          "invariant": "DeliveredBySettle",
+          "without": "TimelyLink"
+        }
+      ],
+      "promise": "RefinesPico",
+      "refines": "PicoApiService",
+      "no_progress": "its clause DELIVERED is a safety property of the settle, the environment step that says a lease passed; the progress of a get is PicoApiService's GetsEnd"
+    },
+    {
+      "module": "WzApi",
+      "decision": "docs/formal/README.md, section \"wz's promise past the preset's\" (coordinator, 2026-12-08)",
+      "runs": [
+        {
+          "config": "WzApi_samples.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "WzApi_queries.cfg",
+          "expect": "holds"
+        },
+        {
+          "config": "WzApi_liveliness.cfg",
+          "expect": "holds"
+        }
+      ],
+      "promise": "RefinesData",
+      "refines": "WzApiService",
+      "no_progress": "a composition of two promises at their shared calls; its progress is theirs, PicoApiService's GetsEnd and EntityLifecycleService's Ends under their fairness"
+    },
+    {
       "module": "EntityLifecycles",
       "decision": "docs/c-abi-architecture.md, P11 and section 8.5; docs/c-abi-migration/sce-seam.md, section 4.6",
       "parts": {

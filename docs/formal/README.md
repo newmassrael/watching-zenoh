@@ -1,6 +1,6 @@
 # Formal models of wz: the promises are written here, and SCE's judge checks them once wz pins it
 
-Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
+Status, 2026-11-28: each configuration here has been run by hand with the TLC release SCE pins (1.7.4), and each run's outcome is the one models.json declares, but for the configurations section 7 changed or added, which have not been run since, and those of `WzApiService` and `WzApi` (section 8), which have not been run; the judge itself, which also checks state counts, promises and what stays possible, waits for SCE (section 4).
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -32,6 +32,10 @@ promises those levels will be held to.
 | `FragmentPacing*.cfg` | bounded exploration | A burst of two, a gap of three, six datagrams of either kind over five ticks; one configuration per part taken out |
 | `PicoApiService.tla` | 1, promise | What a program written to zenoh-pico's API may rely on: a session opened and closed, declarations and their undeclaration, the samples a put or a delete delivers by reliability and congestion control, a get's replies and its one end (`QueryFinalService` instantiated whole as the queryable's clause), what a liveliness subscriber is told; the network's faults as environment |
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
+| `WzApiService.tla` | 1, promise | wz's API promise: every clause of `PicoApiService` and DELIVERED, a reliable BLOCK sample reaching every subscriber known at its put before the next settle (`DeliveredBySettle`), which zenoh-pico does not keep; `RefinesPico` checks it is a promise of the preset's too |
+| `WzApi.tla` | 1, composition | One session of wz's C API whole: `EntityLifecycleService` (the life, at the grain of a call's begin and return on threads) and `WzApiService` (the data) joined at the calls they share; `RefinesData` and `RefinesLife` check every behaviour is one of each |
+| `WzApiService*.cfg`, `WzApi*.cfg` | bounded exploration | The samples run of `PicoApiService` under the settle, and its run without `TimelyLink`; two threads over a publisher and a subscriber, a get and a queryable, a token and two liveliness subscribers |
+| `api-trace/` | 5, a run of the code | `TraceWzApi.tla`, the trace validation of a run of the pico C ABI the `api-trace` door recorded against `WzApi`, its checker `scripts/lib/api_trace_check.py`, and the traces its selftest judges; its README says what is recorded, how a run is projected on each session, and what a trace cannot say |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01 |
 | `transport/` | 4, generated, with its own manifest | The proposed transport chart's model as SCE writes it, and the contract modules of its two seams (`transport_seam`, stacked on SCE's `link_tx`, and `session_seam`); its README says what each run checks, the bounds and why they suffice |
@@ -549,3 +553,48 @@ configuration whose trace is read by hand. Neither is run: the first record (sec
 runs both, and a `GraphKept` run that holds, or a `ResetGenerations.cfg` that does not end, is a
 finding to read before the record is committed. With them, and the nine counts recorded, the judge
 refuses nothing of `models.json`, so section 6's layer runs both manifests without `--record`.
+
+## 8. wz's promise past the preset's, and a run of the code read against it (2026-12-08)
+
+Two defects of the pico C ABI broke what `PicoApiService` and `EntityLifecycleService` state: a
+close returned while a queryable's or a liveliness subscriber's callback it ended still ran on
+another thread (`vendor/zenoh-pico/tests/z_api_callback_drop_on_undeclare_test.c`, the close of
+the background form), and a declared publisher's samples did not reach a peer that did not answer
+its Interest. No check tied the code to the models, so the models did not see either.
+
+**The promise.** The second defect is not one of the preset's promise: zenoh-pico 1.10.2 drops
+the sample there too, a publisher's write waiting on its write filter
+(`vendor/zenoh-pico/src/api/api.c` @ `// Check if write filter is active before writing`), and
+the upstream control run of the defect lost it. Under the coordinator's ruling of 2026-12-08,
+`PicoApiService` stays the preset's promise and a run of zenoh-pico is read against it alone;
+`WzApiService` extends it with DELIVERED, wz's stronger promise, and a run of wz is read against
+`WzApi`, which holds it. The difference is the row "a reliable BLOCK sample to a subscriber
+whose session does not answer the publisher's Interest" of section 7 of
+`docs/upstream-parity.md`, the table of where a preset departs from its original by decision,
+which names this section; the two say one fact.
+
+DELIVERED is stated with a settle: an environment step that says a lease has passed with every
+link holding. A subscriber is known once a settle has passed since its declaration, so its
+declaration has reached every session; under `TimelyLink` no settle passes while a reliable BLOCK
+sample put to a known subscriber is still in flight, and a link lost forgets what was owed. The
+configuration without `TimelyLink` finds the settle that passes with a sample owed.
+
+**The composition.** `WzApi` joins the life and the data where they meet: a declaration is taken
+by both, an undeclaration and a close begin in the life and end the data's entity when they
+return, a callback begins in the life as the data hands it a sample, a query, a reply or a
+liveliness telling, and a get's Final or timeout is both. It is the mapping of the API promise's
+samples and queries onto the life promise that section 7 said was not written. Its runs check
+`RefinesData` and `RefinesLife`; they have not been run, and the first record writes their state
+counts.
+
+**The run of the code** (level 5): `api-trace/README.md`. The trace of the first defect is the
+control: `api-trace/traces/refuse_close_returns_inside_query.jsonl` is refused at the close's
+return; the second's, `refuse_settle_with_sample_owed.jsonl`, at the settle.
+
+The checker is wz's until SCE's judge takes a trace of a hand-written model: SCE's `sce-codegen
+formal traces` reads the runs of a document against `AppendixD`, and the runs of a door's and a
+link's tables against `HostHandle` and `LinkChannel`, and no other model. Asked of SCE on
+2026-12-08 (through its requests session); the checker moves into the judge when a traces
+manifest can name a module, its configuration and the mapping of a run's events to its actions,
+and judges altered runs the same way. Until then the move is debt `api-trace-checker-in-sce` of
+`docs/formal/api-trace/README.md`, section 6.
