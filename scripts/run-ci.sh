@@ -6541,8 +6541,8 @@ EOF
 # back alone. A widener that always returned the workspace would pass the
 # positive case and make the hook cost the full lane every time.
 layer_c0d_doclink_dependents() {
-    local script="scripts/lib/doclink_dependents.py" out
-    out="$(python3 "$script" wz-session-core)" || {
+    local out
+    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core)" || {
         echo "  Layer C0d FAIL: the expander exited non-zero on a real crate" >&2
         return 1
     }
@@ -6587,7 +6587,7 @@ layer_c0d_doclink_dependents() {
     # which binds names this reader cannot enumerate, so the import ITSELF is the
     # edge. Asserted from the other direction on purpose: it is the test-support
     # crate that must pull wz-session-core in.
-    out="$(python3 "$script" wz-session-core-test-support)" || return 1
+    out="$(bash scripts/wz-verify.sh doclink_dependents wz-session-core-test-support)" || return 1
     grep -qx "wz-session-core" <<<"$out" || {
         echo "  Layer C0d FAIL: wz-session-core is absent from" \
             "wz-session-core-test-support's expansion, though it glob-imports it --" \
@@ -6596,14 +6596,14 @@ layer_c0d_doclink_dependents() {
         return 1
     }
 
-    out="$(python3 "$script" wz-ap-demo)" || return 1
+    out="$(bash scripts/wz-verify.sh doclink_dependents wz-ap-demo)" || return 1
     if [[ "$out" != "wz-ap-demo" ]]; then
         echo "  Layer C0d FAIL: wz-ap-demo is a leaf nothing links INTO and must expand" \
             "to itself alone; got: $(tr '\n' ' ' <<<"$out")" >&2
         return 1
     fi
 
-    if python3 "$script" >/dev/null 2>&1; then
+    if bash scripts/wz-verify.sh doclink_dependents >/dev/null 2>&1; then
         echo "  Layer C0d FAIL: an EMPTY crate set was accepted" >&2
         return 1
     fi
@@ -6618,12 +6618,12 @@ layer_c0d_doclink_dependents() {
     # The reader of macro bodies is itself witnessed: it once ended a macro at
     # the first column-0 `}`, so an INDENTED macro swallowed the doc comments
     # after it and the pin above reported links no macro emits.
-    if ! python3 "$script" --selftest; then
+    if ! bash scripts/wz-verify.sh doclink_dependents --selftest; then
         echo "  Layer C0d FAIL: the macro-body reader mis-closes an indented macro" >&2
         return 1
     fi
 
-    if ! python3 "$script" --check-blind-spots; then
+    if ! bash scripts/wz-verify.sh doclink_dependents --check-blind-spots; then
         echo "  Layer C0d FAIL: the expander's blind spot is no longer empty (above)" >&2
         return 1
     fi

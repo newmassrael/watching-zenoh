@@ -264,7 +264,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `doc_feature_sets` |  |  | yes | JSON |  | .rs text, cargo | wired |
 | `doc_merge_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `doc_revision_consumer_pin` |  |  |  |  |  | .rs text | wired |
-| `doclink_dependents` |  |  |  |  |  | .rs text, git | not |
+| `doclink_dependents` |  |  |  |  |  | .rs text, git | wired |
 | `drop_in_header_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_switch_map, pico_windows_package, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `duplicate_module_lint` |  |  |  |  |  | .rs text | wired |
 | `elf_facts` |  |  |  | JSON |  |  | not |
