@@ -1709,6 +1709,13 @@ impl<
         self.counts().drops(priority)
     }
 
+    /// How many replies the group dropped, for want of a slot or of room, or of a place in its
+    /// row. Read only by `CoopEngine::group_reply_drops`, and compiled where it is.
+    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    pub(super) fn reply_drops(&self) -> u32 {
+        self.counts().dropped()
+    }
+
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place.
     fn counts(&self) -> &GroupTxCounts<super::LinkRuntime<C, K>> {
@@ -4076,6 +4083,13 @@ impl<
         Abi: EngineCallbacks,
     > RowReplies<K, C, G, Abi>
 {
+    /// Count one reply the group dropped, as a reply its congestion drops is: a refused Request's
+    /// Final its row had no place for (`RecordActions::count_answer_drop`).
+    #[cfg(wz_finals_kept)]
+    pub(super) fn count_reply_drop(&self) {
+        self.counts.count_reply_drop();
+    }
+
     /// The group as the session's rules judge the current join, `None` where the session does not
     /// govern its groups.
     #[cfg(feature = "access-acl-multicast")]
