@@ -15,7 +15,12 @@
 //! exactly one declared class and each class has a use; the jobs that save a class are its declared
 //! owners and the jobs that only read a shared key are its declared readers; a key that names a
 //! commit or a run is refused unless its class allows it; and the declared sizes stay under the
-//! repository's cache cap.
+//! repository's cache cap. The pruner, `.github/workflows/cache-prune.yml`, holds only a
+//! schedule, a manual dispatch and a default-branch `workflow_run`, with one job whose token is
+//! `actions: write` and `contents: read`. Its `workflow_run` follows `ci.yml`, `nightly.yml`
+//! and `platform.yml`, whose superseded generations it deletes after each run, and no job of
+//! those runs deletes a cache: one would wait for every saver and then hold the run and its
+//! concurrency group open for a runner of its own.
 //!
 //! # Differences from the script
 //!
