@@ -64,7 +64,10 @@ whose `debt` is its repay item; the search does not run for it.
 
 The API answers a call now and then with a server error or a rate limit (`gh: Server Error (HTTP
 502)`), which the next ask passes. Each `gh` call that fails so (`TRANSIENT`) is asked again after
-a wait that doubles, five asks in all (`gh_call`); any other failure is final at once. A call that
+a wait that doubles, five asks in all (`gh_call`); any other failure is final at once. A paged list
+(the runs of a day, a run's jobs) that fails so at 100 a page is read again at 50, then at 25
+(`read_pages`): a run with many jobs can outlast the API's own time at a large page on every ask,
+and only the last size failing leaves it unread. A call that
 still fails leaves out only what it reads, said as a line `unread` (a JSON line with `--json` and
 `--culprits`): the runs of a day, whether a cancelled run ran, or one run's jobs. The rest is
 judged. A run left out only widens a span, so a culprit named is still in it; but with `--apply`
@@ -78,7 +81,9 @@ Exit codes: 0 done (a red found is data, not a failure of this); 3 done, with so
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import json
 import re
 import subprocess
@@ -113,6 +118,12 @@ TRANSIENT = re.compile(r"\bHTTP (5[0-9][0-9]|429)\b")
 GH_ATTEMPTS = 5
 GH_FIRST_WAIT = 2.0
 GH_LAST_WAIT = 16.0
+# The page sizes a paged list is read at, in turn: a list with many items (a run's jobs with their
+# steps) can outlast the API's own time at a large page and be answered 502 at every ask, and the
+# same list read at a smaller page passes. A size before the last is asked `WIDER_PAGE_ATTEMPTS`
+# times, since its failure is the page's more often than the moment's; the last gets `GH_ATTEMPTS`.
+PAGE_SIZES = (100, 50, 25)
+WIDER_PAGE_ATTEMPTS = 2
 #: The exit status of a reading some of whose reads still failed after the retries.
 PARTIAL = 3
 
@@ -334,13 +345,13 @@ def range_line(rng: Range, commits: list[str]) -> str:
 
 
 def gh_call(args: list[str], run: Callable[..., subprocess.CompletedProcess],
-            sleep: Callable[[float], None]) -> str:
+            sleep: Callable[[float], None], attempts: int = GH_ATTEMPTS) -> str:
     """`gh <args>`'s output. A failure `TRANSIENT` reads as passing is asked again after a wait
-    that doubles (`GH_FIRST_WAIT` up to `GH_LAST_WAIT`), `GH_ATTEMPTS` asks in all, then raised
+    that doubles (`GH_FIRST_WAIT` up to `GH_LAST_WAIT`), `attempts` asks in all, then raised
     as `Unread`; any other failure is raised at once, as `CalledProcessError`."""
     wait = GH_FIRST_WAIT
     what = "gh " + " ".join(args[:1] + [a for a in args[1:] if not a.startswith("-")][:1])
-    for attempt in range(1, GH_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         done = run(["gh", *args], capture_output=True, text=True, check=False)
         if done.returncode == 0:
             return done.stdout
@@ -348,9 +359,9 @@ def gh_call(args: list[str], run: Callable[..., subprocess.CompletedProcess],
         last = said[-1] if said else f"exit {done.returncode}"
         if not TRANSIENT.search(done.stderr or ""):
             raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
-        if attempt == GH_ATTEMPTS:
-            raise Unread(what, f"{last}, {GH_ATTEMPTS} times")
-        print(f"hosted-ranges: {what}: {last}; asked again in {wait:.0f} s ({attempt} of {GH_ATTEMPTS})",
+        if attempt == attempts:
+            raise Unread(what, f"{last}, {attempts} time{'s' if attempts > 1 else ''}")
+        print(f"hosted-ranges: {what}: {last}; asked again in {wait:.0f} s ({attempt} of {attempts})",
               file=sys.stderr)
         sleep(wait)
         wait = min(wait * 2, GH_LAST_WAIT)
@@ -359,6 +370,26 @@ def gh_call(args: list[str], run: Callable[..., subprocess.CompletedProcess],
 
 def gh(*args: str) -> str:
     return gh_call(list(args), subprocess.run, time.sleep)
+
+
+def read_pages(query: str, jq: str, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+               sleep: Callable[[float], None] = time.sleep) -> list[dict]:
+    """Every item `jq` takes from each page of the list `query` (a path with its query string, no
+    `per_page`), read at each of `PAGE_SIZES` in turn until one is read whole; unread
+    (`Unread`, naming every size's failure) only when the last size is."""
+    failed: list[str] = []
+    for size in PAGE_SIZES:
+        last = size == PAGE_SIZES[-1]
+        try:
+            return _lines(gh_call(["api", "--paginate", f"{query}&per_page={size}", "--jq", jq], run, sleep,
+                                  GH_ATTEMPTS if last else WIDER_PAGE_ATTEMPTS))
+        except Unread as err:
+            failed.append(f"{size} a page: {err.why}")
+            if last:
+                raise Unread(err.what, "; ".join(failed)) from None
+            print(f"hosted-ranges: {err.what}: {err.why} at {size} a page; read again at a smaller page",
+                  file=sys.stderr)
+    raise AssertionError("unreachable: the last size returns or raises")
 
 
 def git(*args: str) -> str:
@@ -373,8 +404,8 @@ def read_day(repo: str, day: dt.date) -> list[dict]:
     """The push runs of the workflow on the branch created on one day. A day at a time, as the API
     lists at most 1,000 runs of one filtered query."""
     query = (f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?branch={BRANCH}&event=push"
-             f"&per_page=100&created={day.isoformat()}")
-    return _lines(gh("api", "--paginate", query, "--jq", ".workflow_runs[]"))
+             f"&created={day.isoformat()}")
+    return read_pages(query, ".workflow_runs[]")
 
 
 def newest_first(runs: list[dict]) -> list[dict]:
@@ -421,8 +452,7 @@ def counted(repo: str, run: dict) -> tuple[dict, int | None]:
 
 def read_jobs(repo: str, run_id: int) -> list[dict]:
     """Every job of every attempt of a run, with its steps."""
-    return _lines(gh("api", "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&filter=all",
-                     "--jq", ".jobs[]"))
+    return read_pages(f"repos/{repo}/actions/runs/{run_id}/jobs?filter=all", ".jobs[]")
 
 
 def first_parents(base: str, head: str) -> list[str]:
@@ -782,6 +812,39 @@ def selftest() -> int:
         got = err
     check("a 404 is final at the first ask", got is not None and len(calls) == 1 and waits == [],
           (got, calls, waits))
+
+    # A gh whose list answers 502 at every page size above `passes` and lists two items at the rest.
+    def paged(passes: int) -> tuple[Callable[..., subprocess.CompletedProcess], list[str]]:
+        asked: list[str] = []
+
+        def answer(argv: list[str], **_: object) -> subprocess.CompletedProcess:
+            size = int(re.search(r"per_page=(\d+)", argv[3]).group(1))
+            asked.append(f"{size}")
+            if size > passes:
+                return subprocess.CompletedProcess(argv, 1, "", "gh: Server Error (HTTP 502)")
+            return subprocess.CompletedProcess(argv, 0, '{"id": 1}\n{"id": 2}\n', "")
+        return answer, asked
+
+    # Red if a list that fails only at a large page is left unread, or is not read at a smaller one.
+    answer, asked = paged(50)
+    waits = []
+    with contextlib.redirect_stderr(io.StringIO()):
+        got = read_pages("repos/o/r/actions/runs/7/jobs?filter=all", ".jobs[]", answer, waits.append)
+    check("a list answered 502 only at the large page is read whole at a smaller one",
+          got == [{"id": 1}, {"id": 2}] and asked == ["100"] * WIDER_PAGE_ATTEMPTS + ["50"], (got, asked))
+    # Red if a list is unread before its last size failed, or its reason drops a size's failure.
+    answer, asked = paged(0)
+    waits = []
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            read_pages("repos/o/r/actions/runs/7/jobs?filter=all", ".jobs[]", answer, waits.append)
+        got = None
+    except Unread as err:
+        got = err
+    check("a list unread at every page size is unread, after the last size's every ask, naming each size",
+          got is not None and asked == ["100"] * WIDER_PAGE_ATTEMPTS + ["50"] * WIDER_PAGE_ATTEMPTS
+          + ["25"] * GH_ATTEMPTS and all(f"{s} a page" in got.why for s in PAGE_SIZES)
+          and "runs/7/jobs" in got.what, (got, asked))
     # Red if a run whose count could not be read is read as one that ran or was replaced without a
     # word, or the range it lies in does not say so.
     gap = unread_entry("whether run 8 ran (its jobs)", "HTTP 502, 5 times", "2026-12-08T08:00:00Z")
