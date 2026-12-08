@@ -2928,6 +2928,11 @@
 "wz-capi-pico:--test=object_pool_doors:d3759313 session-step" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 time-base" = ""
 
+# The build's region of the pools read in the process's mappings, given back to the system by the
+# release door (`object_pool_region_pages`).
+"wz-capi-pico:--test=object_pool_region_pages:a031b592" = "wz-capi-pico|hook|--test=object_pool_region_pages|"
+"wz-capi-pico:--test=object_pool_region_pages:a031b592 object-pool" = ""
+
 # The pools of a build that does not read the limits key: an open asks the build's held values
 # and is refused by pools reserved below them (`object_pool_unread_limits`).
 "wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
