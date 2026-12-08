@@ -25,7 +25,8 @@ import pathlib
 import sys
 import tempfile
 
-from artifact_root import CHECKOUT, artifact
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from artifact_root import CHECKOUT, artifact  # noqa: E402
 
 #: The variable that names the directory in place of the clone's.
 ENV = "WZ_PLAN_STORE"

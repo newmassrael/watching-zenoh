@@ -110,7 +110,8 @@ import subprocess
 import sys
 import tempfile
 
-import cargo_workspaces
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import cargo_workspaces  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 

@@ -223,7 +223,7 @@ from typing import Callable, Iterable, Iterator, NamedTuple
 #: This file, resolved once at import: `lanes` plans inside a checkout (`_chdir`), where a
 #: `__file__` given relative names another file.
 _SELF = Path(__file__).resolve()
-sys.path.insert(0, str(_SELF.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402

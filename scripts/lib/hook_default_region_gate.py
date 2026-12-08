@@ -137,8 +137,9 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-import lane_digest
-from runci_plan import HOSTED_WORKFLOWS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_digest  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HOOK_REL = ".githooks/pre-push"
