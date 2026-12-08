@@ -924,9 +924,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/face_pump.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/face_pump/link.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/filesystem_datainfo.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/filesystem_keypath.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/filesystem_storage.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/frame_arena.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/gossip_plane.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/group.rs` | S4 | |
@@ -1505,6 +1502,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-spi-scb/src/lib.rs` | S9 | |
 | `crates/wz-spi-scb/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-statechart-bridge/src/lib.rs` | S9 | |
+| `crates/wz-storage-filesystem/src/datainfo.rs` | S5 | |
+| `crates/wz-storage-filesystem/src/keypath.rs` | S5 | |
+| `crates/wz-storage-filesystem/src/lib.rs` | S5 | |
 | `crates/wz-storage-host/src/aligner.rs` | S6 | |
 | `crates/wz-storage-host/src/aligner/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/garbage_collector.rs` | S6 | |

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! R311y279 — the `storage-backend-filesystem` atom (§5.24 storage): a
+//! The `storage-backend-filesystem` atom (§5.24 storage): a
 //! **durable, filesystem-backed** [`Volume`] / [`StorageBackend`], the wz
 //! counterpart of zenoh's `zenoh-backend-filesystem` plugin. It plugs into the
 //! same runtime-agnostic seam ([`wz_storage::storage_backend`] /
 //! [`wz_storage::storage_volume`]) the in-memory
 //! [`MemoryStorage`](wz_storage::storage_backend::MemoryStorage) /
 //! [`MemoryVolume`](wz_storage::storage_volume::MemoryVolume) implement,
-//! and lives in the std runtime crate because the `no_std` kernel has no
-//! filesystem.
+//! and is a crate of its own, naming no engine, because the `no_std` kernel
+//! has no filesystem and a storage host on either engine registers it.
 //!
 //! ## Model: the directory IS the store (R2801)
 //!
@@ -17,7 +17,7 @@
 //! directory -- `demo/a/b` is the file `<base>/demo/a/b` holding exactly the
 //! payload bytes -- and the two things a raw file cannot carry, the value's
 //! encoding and the timestamp that versioned it, live in the `.zenoh_datainfo`
-//! sidecar ([`crate::filesystem_datainfo`]). Every read goes to the directory:
+//! sidecar ([`datainfo`]). Every read goes to the directory:
 //! [`get`](wz_storage::storage_backend::StorageBackend::get) opens the
 //! key's file, and
 //! [`get_all_entries`](wz_storage::storage_backend::StorageBackend::get_all_entries)
@@ -39,7 +39,7 @@
 //!
 //! The key-to-path rules -- identity on unix, the conflict suffix when a key is
 //! also a directory, the `@root` file for the mount-point key -- are
-//! [`crate::filesystem_keypath`]'s, and each is upstream's.
+//! [`keypath`]'s, and each is upstream's.
 //!
 //! ## Durability, which is where wz is deliberately STRONGER
 //!
@@ -76,6 +76,9 @@
 //! same directory while the first lives -- another wz store, or zenohd. A store
 //! is single-threaded (`&mut self` serializes every mutation).
 
+pub mod datainfo;
+pub mod keypath;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -94,8 +97,8 @@ use wz_storage::storage_backend::{
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_volume::{Capability, Persistence, Volume, VolumeError};
 
-use crate::filesystem_datainfo::{self, DataInfo, DataInfoError, DataInfoStore, DB_FILENAME};
-use crate::filesystem_keypath::{
+use crate::datainfo::{self, DataInfo, DataInfoError, DataInfoStore, DB_FILENAME};
+use crate::keypath::{
     is_confinable, is_keyexpr, is_listable_key, relpath_to_zkey, trimmed_key, zkey_to_relpath,
     CONFLICT_SUFFIX, ROOT_KEY, STAGING_DIR,
 };
@@ -802,7 +805,7 @@ impl StorageBackend for FilesystemStorage {
         };
         // A row the sidecar cannot hold is refused BEFORE the payload moves, so
         // a refused put leaves the previous value exactly as it was.
-        if let Err(e) = filesystem_datainfo::encode(&row) {
+        if let Err(e) = datainfo::encode(&row) {
             log::error!("wz-fs-storage: refusing key {key:?}: {e}");
             return Err(StorageWriteError);
         }

@@ -220,11 +220,12 @@ impl core::fmt::Display for VolumeBuildError {
 ///
 /// The parameter vocabulary is each backend's own, and it is derived from the
 /// constructor rather than invented: `fs` takes `root` because
-/// [`FilesystemVolume::new`](crate::filesystem_storage::FilesystemVolume::new)
-/// takes a `root`. That name is wz's, not mirrored -- upstream's fs volume reads
-/// no parameter at all and takes its root from the environment -- so it is
-/// OPTIONAL (R2802): without it the volume is rooted exactly where upstream's
-/// is (`FilesystemVolume::from_env`, which exists only in a build carrying the
+/// `wz_storage_filesystem::FilesystemVolume::new` (a plain span: a build
+/// without the backend has no such item to link) takes a `root`. That name is
+/// wz's, not mirrored -- upstream's fs volume reads no parameter at all and
+/// takes its root from the environment -- so it is OPTIONAL (R2802): without it
+/// the volume is rooted exactly where upstream's is
+/// (`FilesystemVolume::from_env`, which exists only in a build carrying the
 /// backend).
 ///
 /// ⚠ `mem` takes NO parameters and says so rather than ignoring them, for the
@@ -279,16 +280,14 @@ pub fn build_volume(
                 .find(|(k, _)| k == "root")
                 .map(|(_, v)| v.as_str())
             else {
-                return crate::filesystem_storage::FilesystemVolume::from_env()
+                return wz_storage_filesystem::FilesystemVolume::from_env()
                     .map(|v| Box::new(v) as Box<dyn Volume>)
                     .map_err(|e| VolumeBuildError::Unavailable {
                         backend: String::from(backend),
                         reason: e.to_string(),
                     });
             };
-            Ok(Box::new(crate::filesystem_storage::FilesystemVolume::new(
-                root,
-            )))
+            Ok(Box::new(wz_storage_filesystem::FilesystemVolume::new(root)))
         }
         other => Err(VolumeBuildError::UnknownBackend(String::from(other))),
     }
@@ -1909,7 +1908,8 @@ mod tests {
     // stands". Upstream roots it somewhere definite (`ZENOH_BACKEND_FS_ROOT`,
     // else under the zenoh home), so the no-root arm now builds that volume, and
     // its rule is witnessed where it lives without touching this process's
-    // environment: `filesystem_storage::tests::the_root_is_derived_as_upstreams_plugin_derives_it`
+    // environment: in `wz_storage_filesystem`,
+    // `tests::the_root_is_derived_as_upstreams_plugin_derives_it`
     // and `..._creates_and_canonicalizes_the_derived_root`.
     #[cfg(feature = "storage-backend-filesystem")]
     #[test]
@@ -2270,9 +2270,9 @@ mod tests {
     // exactly as production does. Nothing about the assertions changed.
     #[tokio::test]
     async fn filesystem_volume_composes_durably_across_a_manager_restart() {
-        use crate::filesystem_storage::FilesystemVolume;
         use crate::session::PublishOptions;
         use wz_session_core::locality::Locality;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         // R2802 — an fs storage names its directory, as upstream's must.
@@ -2334,7 +2334,7 @@ mod tests {
     ))]
     #[tokio::test]
     async fn a_hosted_fs_storage_reports_the_directory_its_volume_resolved() {
-        use crate::filesystem_storage::FilesystemVolume;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let spelled = dir.path().join("x").join("..");
@@ -2376,7 +2376,7 @@ mod tests {
     ))]
     #[test]
     fn the_fs_volume_reports_upstreams_root_and_version() {
-        use crate::filesystem_storage::FilesystemVolume;
+        use wz_storage_filesystem::FilesystemVolume;
 
         let dir = tempfile::tempdir().expect("tempdir");
         // Spelled through a `..` over a directory that exists, so the body must

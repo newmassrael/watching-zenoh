@@ -3817,6 +3817,7 @@ dependencies = [
  "wz-runtime-tokio",
  "wz-runtime-zephyr",
  "wz-session-lwip",
+ "wz-storage-filesystem",
  "zenoh",
  "zenoh-buffers",
  "zenoh-codec",
@@ -4383,6 +4384,7 @@ dependencies = [
  "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-storage",
+ "wz-storage-filesystem",
  "zenoh",
  "zenoh-pico-sys",
 ]
@@ -4673,16 +4675,13 @@ dependencies = [
  "io-uring",
  "libc",
  "libloading",
- "librocksdb-sys",
  "log",
- "mime_guess",
  "parking_lot",
  "portable-atomic",
  "quinn",
  "quinn-proto",
  "rand 0.8.6",
  "rcgen",
- "rocksdb",
  "rustls-pemfile",
  "sce-forge-runtime",
  "sce-portable-bytes",
@@ -4699,7 +4698,6 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
- "walkdir",
  "webpki-roots",
  "windows-sys 0.61.2",
  "wz-access-control",
@@ -4728,6 +4726,7 @@ dependencies = [
  "wz-shm-host",
  "wz-statechart-bridge",
  "wz-storage",
+ "wz-storage-filesystem",
  "wz-switchboard-schema",
  "wz-tls-pem",
  "wz-volume-abi",
@@ -4877,6 +4876,21 @@ dependencies = [
  "wz-platform",
  "wz-session-core",
  "xxhash-rust",
+]
+
+[[package]]
+name = "wz-storage-filesystem"
+version = "0.1.0"
+dependencies = [
+ "dunce",
+ "librocksdb-sys",
+ "log",
+ "mime_guess",
+ "rocksdb",
+ "tempfile",
+ "walkdir",
+ "wz-session-core",
+ "wz-storage",
 ]
 
 [[package]]

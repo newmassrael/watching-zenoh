@@ -20,7 +20,7 @@
 //! [`DynamicVolume`] implements the same runtime-agnostic
 //! [`Volume`] trait
 //! [`MemoryVolume`](wz_storage::storage_volume::MemoryVolume) and
-//! [`FilesystemVolume`](crate::filesystem_storage::FilesystemVolume) do, so
+//! `wz_storage_filesystem::FilesystemVolume` do, so
 //! `RuntimeStorageManager::register_volume` takes it with no change and every
 //! storage-manager feature above it — strip-prefix, the complete flag, GC,
 //! wildcard updates — composes over a loaded volume for free. A dynamic volume

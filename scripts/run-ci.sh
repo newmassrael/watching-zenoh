@@ -19648,9 +19648,9 @@ layer_c1bnl_all_nondefault_test_legs() {
 # ─── Layer C1bg — storage-backend-filesystem: durable fs Volume/Storage ─
 #
 # R311y279: `storage-backend-filesystem` (OFF in the default set) is a durable,
-# filesystem-backed Volume/StorageBackend (the `filesystem_storage` module in
-# wz-runtime-tokio), forwarding ONLY the no_std storage seam (the wz-storage
-# crate since the server-layer split), NOT the runtime storage driver. C1bf's
+# filesystem-backed Volume/StorageBackend (the `wz-storage-filesystem` crate,
+# which names no engine; wz-runtime-tokio's feature of that name takes it for
+# the `fs` backend its storage manager builds), over ONLY the no_std storage seam. C1bf's
 # `--all-features` clippy already COMPILES the module; what no lane does is
 # EXECUTE the durability tests (the atom's whole claim). This lane runs them:
 #   1. cargo TEST the module's unit tests under the feature (put/get/delete, the
@@ -19691,9 +19691,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # and one retired with the name-based rooting it tested.
     # R2804: 35 -> 36, the volume's own status (`{"root", "version"}`).
     # PRINTED by `guarded_count_gate.py --range 69a8d5da..715e936a`.
+    # The crate's own tests, by module: the store at its root, and the two modules
+    # below it, which the root's run skips.
     _runci_guarded_test "C1bg filesystem_storage" 36 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_storage --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib --quiet -- --skip datainfo:: --skip keypath:: || return 1
     # R2801 — the two modules the store now stands on, which no named lane ran:
     # the `.zenoh_datainfo` sidecar (upstream's row, byte for byte, and the
     # lock that refuses a second store) and the key <-> path rules (R2573's six
@@ -19701,11 +19703,11 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     # datainfo 9 -> 10, the ExprId, RequestId and schema bytes carried through (d34329edfc),
     # printed by hosted run 43914611055 and pc5.
     _runci_guarded_test "C1bg filesystem_datainfo" 10 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_datainfo --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib datainfo:: --quiet || return 1
     _runci_guarded_test "C1bg filesystem_keypath" 9 \
-        cargo test -p wz-runtime-tokio \
-        --features storage-backend-filesystem --lib filesystem_keypath --quiet || return 1
+        cargo test -p wz-storage-filesystem \
+        --lib keypath:: --quiet || return 1
     # R311y280 — the live-driver composition + durability proof (+ its discriminator).
     _runci_guarded_test "C1bg manager_restart" 2 \
         cargo test -p wz-runtime-tokio \
@@ -19714,8 +19716,7 @@ layer_c1bg_cargo_test_storage_backend_filesystem() {
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets \
             --features storage-backend-filesystem --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features \
-            --features storage-backend-filesystem --quiet -- -D warnings)
+        && cargo clippy -p wz-storage-filesystem --all-targets --quiet -- -D warnings)
 }
 # ─── Layer C1bh — wz-ap-demo storage-host durable backing (--storage-host-dir) ─
 #

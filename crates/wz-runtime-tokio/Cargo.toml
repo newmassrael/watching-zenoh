@@ -613,28 +613,10 @@ storage-backend = [
 # available so a `StorageService::declare_with_backend(.., HistoryStorage)`
 # is usable end-to-end. Implies storage-backend.
 storage-history = ["storage-backend", "wz-storage/storage-history"]
-# R311y279 — storage-backend-filesystem (§5.24): a durable, filesystem-backed
-# Volume/StorageBackend (the `filesystem_storage` module). It only IMPLEMENTS the
-# storage seam, so it pulls ONLY the kernel seam (wz-storage's
-# `StorageBackend`/`Volume`/`StoredData`, the core's `StorageConfig`), NOT the runtime
-# `storage-backend` driver (the StorageService + its query/pubsub/transport deps
-# a bare backend never touches).
-# R2801 — the backend mirrors the key space onto a real directory tree, which is
-# the owner's full-parity decision (R2573), and full parity reaches the ON-DISK
-# FORMAT: zenoh's filesystem backend keeps each value's encoding and timestamp in
-# a RocksDB sidecar beside the files, so a directory either implementation wrote
-# must be one the other can serve without losing them. The optional deps are
-# upstream's own at the versions its 1.10.1 manifest pins (see the dependency
-# block and `filesystem_datainfo`), so they are derived, not chosen; R2802 added
-# the fifth, `dunce`, with the volume root upstream derives.
-storage-backend-filesystem = [
-    "dep:wz-storage",
-    "dep:rocksdb",
-    "dep:librocksdb-sys",
-    "dep:mime_guess",
-    "dep:walkdir",
-    "dep:dunce",
-]
+# `storage-backend-filesystem` (§5.24): the durable volume over a directory tree, a crate of its
+# own (`wz-storage-filesystem`) since it names no engine. This crate takes it for the `fs` backend
+# its storage manager builds by name (`storage_manager_service::build_volume`).
+storage-backend-filesystem = ["dep:wz-storage-filesystem"]
 # Round 311vm — storage-replication (§5.11 storage, replication driver). The
 # digest publisher/subscriber DRIVER (`storage_replication_service`). Forwards
 # the no_std kernel digest stack (wz-storage/storage-replication =
@@ -2199,6 +2181,8 @@ wz-auth = { path = "../wz-auth", optional = true }
 # volume, the manager and the features of their names. Optional — pulled by `storage-backend`
 # and every storage feature that implements or drives the seam.
 wz-storage = { path = "../wz-storage", optional = true }
+# The durable volume the `fs` backend names, pulled by `storage-backend-filesystem`.
+wz-storage-filesystem = { path = "../wz-storage-filesystem", optional = true }
 # The host's lock a hosted storage's data is shared under. wz-storage takes the platform naming no
 # host; this engine runs on one, so it names the host's. Pulled by `storage-backend`.
 wz-platform = { path = "../wz-platform", optional = true }
@@ -2370,52 +2354,6 @@ toml = { version = "0.9.6", optional = true }
 # links the verbs are taken over already link, so the graph gains no crate.
 wz-command-seal = { path = "../wz-command-seal", optional = true }
 
-# R2801 — the filesystem storage backend's dependencies, pulled ONLY by
-# `storage-backend-filesystem`, each at the version zenoh-backend-filesystem
-# 1.10.1 declares. `rocksdb` is the `.zenoh_datainfo` sidecar that holds every
-# value's encoding and timestamp.
-#
-# ONE codec, snappy, and the reason is what upstream WRITES rather than what it
-# compiles. Upstream builds rocksdb with its five default codecs, but opens the
-# sidecar with `DB::open_default`, which leaves RocksDB's default `compression`
-# -- snappy when snappy is compiled in (the `ColumnFamilyOptions` constructor in
-# the RocksDB source librocksdb-sys vendors, unchanged from 9.9.3 to 10.4.2) -- and configures nothing
-# else, so snappy is the one codec a sidecar zenohd wrote can hold. R2801's
-# first cut kept all five "so a reader can open whatever upstream compiled in";
-# that confused compiled with used, and the other four brought three
-# system-library probes (zlib, bzip2, zstd, via pkg-config) for blocks upstream
-# never writes. `bindgen-runtime` is the other default upstream builds with.
-#
-# `librocksdb-sys` is named only to choose the engine, because `rocksdb 0.23`
-# accepts any `^0.17.1`. It is `=0.17.3` (RocksDB 10.4.2), not the 9.9.3 that
-# upstream's lock holds: 9.9.3's `db/blob/blob_file_meta.h` does not include
-# <cstdint>, so it no longer builds under GCC 15 (Ubuntu 26.04), and 10.4.2
-# does. A newer engine's files are not promised readable by the older one, so
-# that was MEASURED, not assumed: a sidecar written by 10.4.2 the way upstream
-# writes it (`DB::open_default`, 20000 puts, a flush, a full compaction, then
-# deletes) opens under 9.9.3 with every surviving row, takes a write and a
-# flush there, and reopens under 10.4.2. The oracle workspace's lock moves with
-# this one, because the CI engine is ONE shared library and
-# `scripts/lib/rocksdb_engine.py` refuses two. `mime_guess` is
-# the extension-to-MIME guess behind `keep_mime_types`, and `walkdir` is the
-# directory walk behind `follow_links`; both are upstream's rather than
-# re-implemented, because their tables and link semantics ARE the behaviour.
-# `dunce` (R2802) canonicalizes the volume root as upstream's plugin does; on
-# unix it is `std::fs::canonicalize`, on windows it drops the verbatim `\\?\`
-# prefix where the path allows, and the root's spelling is part of the format
-# because the sidecar keys each row by the file's full path.
-#
-# In THIS table, not a target one (R2802 moved them): R2801 had placed them in
-# the `cfg(unix)` table beside `libloading`, which made the backend unbuildable
-# off unix although its code names no unix-only API outside its tests --
-# upstream's backend is portable, and `filesystem_keypath` carries its windows
-# separator rule for exactly that reason. (Whether it RUNS correctly off unix is
-# a different question and an open one: nothing here builds or runs it there.)
-rocksdb = { version = "0.23.0", optional = true, default-features = false, features = ["snappy", "bindgen-runtime"] }
-librocksdb-sys = { version = "=0.17.3", optional = true, default-features = false }
-mime_guess = { version = "2.0.5", optional = true }
-walkdir = { version = "2.5.0", optional = true }
-dunce = { version = "1.0.3", optional = true }
 
 # R311xj — AF_VSOCK link backend dep. Linux-only (the same platform gate
 # zenoh-link-vsock uses, `[target.'cfg(target_os="linux")']`): `tokio-vsock`
@@ -2502,6 +2440,8 @@ default-features = false
 features = ["reassembly"]
 
 [dev-dependencies]
+# The root a hosted fs storage reports, spelled as the volume canonicalizes it.
+dunce = "1.0.3"
 # The route memo's instruments, which the router's tests read (`asks_off_version`, the retire
 # forms, the keys of a router of the tests); never in a build of this crate.
 wz-router-core = { path = "../wz-router-core", features = ["route-instruments"] }

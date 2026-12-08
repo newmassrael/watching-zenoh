@@ -448,9 +448,10 @@ help = "The demo executable: log timestamps (env_logger) and the files its argum
 # wz-ap-demo enables 54 of them (cargo's own resolution, read from the entry's manifest; an earlier
 # read of `cargo tree` that found 13 had been cut short by its repeated-subtree marks). The OS is
 # touched by few: sockets are opened in `udp_pipeline.rs`, `stream_link.rs`, `link_socket.rs` and
-# `session_open.rs`, the interface list by `link_interfaces.rs`, files by the `*_store.rs`,
-# `tls_config.rs` and `filesystem_storage.rs` modules, and the wall clock by `timestamp_source.rs`
-# (behind `timestamp-wall-clock`) and `stream_link.rs`' certificate-expiry sleep. The core
+# `session_open.rs`, the interface list by `link_interfaces.rs`, files by the `*_store.rs` and
+# `tls_config.rs` modules and the `wz-storage-filesystem` crate `storage-backend-filesystem` pulls,
+# and the wall clock by `timestamp_source.rs` (behind `timestamp-wall-clock`) and `stream_link.rs`'
+# certificate-expiry sleep. The core
 # (`wz-session-core`), the codecs and the switchboard schema use none of them: what their sources
 # say about `std::net` or `SystemTime` is documentation. The rows of a feature that only selects
 # protocol code say `[]`.

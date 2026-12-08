@@ -24,6 +24,10 @@
 "axis_reachable wz runtime-tokio" = ""
 "axis_reachable wz session-lwip-shell" = ""
 
+# `storage-backend-filesystem` joins with its OFF_AXIS row: its one site is the crate-root
+# `pub use wz_storage_filesystem as storage_filesystem` under a simple cfg.
+"axis_reachable wz storage-backend-filesystem" = ""
+
 # `transport-unicast` joins with its OFF_AXIS row: its one site, `ext::redeclare`,
 # is inside `pub mod ext` behind `all(runtime-tokio, transport-unicast)`, nested and
 # compound, which the second clause reads off the site.
@@ -295,6 +299,10 @@
 "off_axis wz runtime-coop-fixed" = ""
 "off_axis wz runtime-tokio" = ""
 "off_axis wz session-lwip-shell" = ""
+
+# `storage-backend-filesystem` re-exports the `wz-storage-filesystem` crate whole: the subtree is
+# that crate's, which gates nothing of its own.
+"off_axis wz storage-backend-filesystem" = ""
 
 # `transport-unicast` gates `ext::redeclare`, the door that tells a session's
 # peers its declarations again; it is a forward of the tokio runtime's unicast

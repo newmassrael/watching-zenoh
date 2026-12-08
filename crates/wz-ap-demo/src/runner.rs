@@ -9037,7 +9037,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     let hosted_volume_id = storage_host_volume_id(storage_dir.as_deref());
     #[cfg(feature = "storage-backend-filesystem")]
     if let Some(ref dir) = storage_dir {
-        use wz::runtime_tokio::filesystem_storage::FilesystemVolume;
+        use wz::storage_filesystem::FilesystemVolume;
         manager.register_volume("fs", Box::new(FilesystemVolume::new(dir.clone())));
         log::info!(
             "wz-ap-demo storage-host: durable filesystem volume 'fs' rooted at {dir} \
