@@ -244,6 +244,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/host_unixpipe.rs` | S7 | |
 | `crates/wz-capi-coop/src/image.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
+| `crates/wz-capi-coop/src/look_up.rs` | S7 | |
+| `crates/wz-capi-coop/src/look_up/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/open_plan.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
 | `crates/wz-capi-coop/src/quic.rs` | S7 | |
@@ -252,7 +254,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout/autoconnect.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout/autoconnect/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-capi-coop/src/scout/lookup.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout/scouted.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout/survey_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/scout/tests.rs` | excluded: test | Test-only file by its name. |
@@ -367,6 +368,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/transport_mode.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/tx_expiry.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/tx_pool.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/walk_lookup.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/time_base.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/mbedtls.rs` | S7 | |

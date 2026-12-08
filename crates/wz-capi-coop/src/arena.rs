@@ -297,6 +297,10 @@ pub enum ArenaPart {
     AdvancedSubscriberPlaces,
     AbiValueRecord,
     AbiValue,
+    #[cfg(feature = "lookup-walk")]
+    LookupRecord,
+    #[cfg(feature = "lookup-walk")]
+    Lookup,
     RuntimeState,
     LinkAdmissionState,
 }
@@ -369,6 +373,10 @@ impl ArenaPart {
             }
             Self::AbiValueRecord => ("ABI value record", ""),
             Self::AbiValue => ("ABI value", ""),
+            #[cfg(feature = "lookup-walk")]
+            Self::LookupRecord => ("lookup sockets record", ""),
+            #[cfg(feature = "lookup-walk")]
+            Self::Lookup => ("lookup sockets", ""),
             Self::RuntimeState => ("runtime state", "MAX_TASKS + MAX_TIMERS"),
             Self::LinkAdmissionState => ("link admission", ""),
         }
@@ -530,6 +538,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + HANDLE_ROWS
     + ENTITY_PLACE_ROWS
     + ABI_VALUE_ROWS
+    + LOOKUP_ROWS
     + CACHE_RING_ROWS
     + GOSSIP_ROWS
     + RUNTIME_ROWS
@@ -539,6 +548,10 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
 /// ([`HeldPlaces::with_abi_value`]): none where the tables take their memory on use, whose value
 /// takes a place of its own at the open.
 const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
+/// The record and the place of the sockets a dial walk that looks its node up asks by
+/// ([`HeldPlaces::with_lookup`]): none where the tables take their memory on use, whose sockets
+/// take a place of their own at the open.
+const LOOKUP_ROWS: usize = 2 * cfg!(all(feature = "lookup-walk", not(wz_on_use))) as usize;
 /// The record and the span of the ring the advanced publishers' caches keep their samples in
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
@@ -597,6 +610,10 @@ pub struct HeldPlaces {
     entities: [Option<Layout>; ENTITY_KINDS],
     /// The place of the ABI's one value the engine keeps for its life ([`Self::with_abi_value`]).
     abi_value: Option<Layout>,
+    /// The place of the sockets a dial walk that looks its node up asks by
+    /// ([`Self::with_lookup`]).
+    #[cfg(feature = "lookup-walk")]
+    lookup: Option<Layout>,
 }
 
 impl Default for HeldPlaces {
@@ -1098,6 +1115,8 @@ impl HeldPlaces {
         handle: None,
         entities: [None; ENTITY_KINDS],
         abi_value: None,
+        #[cfg(feature = "lookup-walk")]
+        lookup: None,
     };
 
     /// A place of `layout` for the ABI's handle of the session, and none for its entities.
@@ -1113,6 +1132,16 @@ impl HeldPlaces {
     /// [`Self::with_entity`].
     pub const fn with_abi_value(mut self, layout: Layout) -> Self {
         self.abi_value = Some(layout);
+        self
+    }
+
+    /// These places, with a place of `layout` for the sockets the dial walk of a session that
+    /// looks its node up asks by ([`crate::look_up::LookupPort::layout`]), opened in it as each
+    /// look begins and let go of as it ends, so a look takes no memory after the open. A `const
+    /// fn`, as [`Self::with_entity`].
+    #[cfg(feature = "lookup-walk")]
+    pub const fn with_lookup(mut self, layout: Layout) -> Self {
+        self.lookup = Some(layout);
         self
     }
 
@@ -1815,6 +1844,9 @@ pub struct PlaceRows {
     /// The bytes of the place of the ABI's one value the engine keeps ([`HeldPlaces::with_abi_value`]),
     /// `0` for none.
     abi_value_bytes: usize,
+    /// The bytes of the place of the lookup's sockets ([`HeldPlaces::with_lookup`]), `0` for none.
+    #[cfg(feature = "lookup-walk")]
+    lookup_bytes: usize,
 }
 
 /// The places a session's arena lent the ABI ([`PlaceRows::lent_from`]).
@@ -1827,6 +1859,9 @@ pub(crate) struct PlaceTables {
     /// The place of the ABI's one value the engine keeps, a table of one buffer, `None` for a plan
     /// with no place.
     pub(crate) abi_value: Option<LentByteCells>,
+    /// The place of the lookup's sockets, a table of one buffer, `None` for a plan with no place.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) lookup: Option<LentByteCells>,
 }
 
 impl PlaceRows {
@@ -1836,6 +1871,8 @@ impl PlaceRows {
         entity_bytes: [0; ENTITY_KINDS],
         held: HeldBits(0),
         abi_value_bytes: 0,
+        #[cfg(feature = "lookup-walk")]
+        lookup_bytes: 0,
     };
 
     /// The places, lent by `lend` in the order the plan laid them out: the handle's first, then
@@ -1855,10 +1892,14 @@ impl PlaceRows {
         }
         let abi_value =
             (self.abi_value_bytes != 0).then(|| lend.byte_cells(self.abi_value_bytes, 1));
+        #[cfg(feature = "lookup-walk")]
+        let lookup = (self.lookup_bytes != 0).then(|| lend.byte_cells(self.lookup_bytes, 1));
         PlaceTables {
             handle,
             entities,
             abi_value,
+            #[cfg(feature = "lookup-walk")]
+            lookup,
         }
     }
 }
@@ -2504,16 +2545,20 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// is let go, and a buffer dropped then would write its table's record into an arena given back
     /// before it. Refused as an arena with no room for a table lent no buffer.
     /// The place of the ABI's one value the engine keeps ([`PlaceTables::abi_value`]) is claimed
-    /// the same way, beside it.
+    /// the same way, beside it, and so is the place of the lookup's sockets
+    /// ([`PlaceTables::lookup`]).
     #[cfg(not(wz_on_use))]
     pub(crate) fn claim_handle(
         &self,
         handle: Option<LentByteCells>,
         abi_value: Option<LentByteCells>,
+        #[cfg(feature = "lookup-walk")] lookup: Option<LentByteCells>,
     ) -> Result<ClaimedPlaces, ArenaRefused> {
         Ok(ClaimedPlaces {
             handle: claimed_place(handle, self.places.handle_bytes)?,
             abi_value: claimed_place(abi_value, self.places.abi_value_bytes)?,
+            #[cfg(feature = "lookup-walk")]
+            lookup: claimed_place(lookup, self.places.lookup_bytes)?,
         })
     }
 
@@ -2784,6 +2829,35 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 );
             }
         }
+        #[cfg(feature = "lookup-walk")]
+        if let Some(sockets) = held.lookup {
+            if let Err(refused) = self.lay_lookup(sockets) {
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    /// Lay out the place of the sockets of a dial walk that looks its node up, of `sockets`
+    /// ([`HeldPlaces::with_lookup`], or the config's own where the open lays its plan out from it):
+    /// after the ABI's value, and not again where the plan holds one already. Refused as
+    /// [`Self::lay_held`]'s places are.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) const fn lay_lookup(&mut self, sockets: Layout) -> Result<(), ArenaRefused> {
+        if sockets.align() > ARENA_ALIGN {
+            return Err(ArenaRefused::TooLarge);
+        }
+        if sockets.size() != 0 && self.places.lookup_bytes == 0 {
+            self.places.lookup_bytes = sockets.size();
+            // As the ABI's value's: taken at the open apart from the arena where the tables take
+            // their memory on use.
+            #[cfg(not(wz_on_use))]
+            self.put_table(
+                [ArenaPart::LookupRecord, ArenaPart::Lookup],
+                1,
+                sockets.size(),
+            );
+        }
         Ok(())
     }
 
@@ -2903,6 +2977,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// none.
     pub fn abi_value_bytes(&self) -> usize {
         self.places.abi_value_bytes
+    }
+
+    /// The bytes of the place the plan holds for the lookup's sockets, `0` for none.
+    #[cfg(feature = "lookup-walk")]
+    pub fn lookup_bytes(&self) -> usize {
+        self.places.lookup_bytes
     }
 
     /// The bytes of each place the plan holds for an entity of `kind`, `0` for none.
@@ -3430,7 +3510,7 @@ const fn hold_under<const CEILING: usize>(
 /// attaches later is one of `max_faces`.
 pub(crate) fn dials(config: &CoopConfig<impl EndpointList>) -> bool {
     dials_of(
-        config.endpoints.count(),
+        crate::engine::dial_rows(config),
         config.listen.count(),
         config.groups.len(),
     )
@@ -3618,7 +3698,7 @@ impl PlanShape {
     /// The numbers of `config`, under the policy its open resolves.
     pub fn of<E: EndpointList>(config: &CoopConfig<E>) -> Self {
         Self {
-            dials: config.endpoints.count(),
+            dials: crate::engine::dial_rows(config),
             listens: config.listen.count(),
             #[cfg(feature = "udp-listen")]
             udp_listens: config.listen.udp(),
@@ -4238,6 +4318,9 @@ pub(crate) struct ClaimedPlaces {
     pub(crate) handle: Option<HandlePlace>,
     /// The place of the ABI's one value the engine keeps, `None` for a plan with no place.
     pub(crate) abi_value: Option<HandlePlace>,
+    /// The place of the lookup's sockets, `None` for a plan with no place.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) lookup: Option<HandlePlace>,
 }
 
 /// The place of `cells`, a table of one buffer of `bytes` the plan laid out, claimed for the

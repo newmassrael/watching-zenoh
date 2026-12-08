@@ -385,8 +385,6 @@ impl CoopSession {
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
-            // A client's lookup attaches the face to the node it finds (`scouted::start`).
-            found: None,
         };
         // The links are made of the plan's certificate material, which the engine's config does
         // not carry: material that cannot make a channel refuses the open here.
@@ -470,13 +468,7 @@ impl CoopSession {
             &policy,
             drive.engine_hold(),
         )
-        .map_err(|refused| match refused {
-            // A client that found no node fails its open in upstream's words (`bail!("timeout")`).
-            wz_capi_coop::scout::scouted::NotStarted::NoneFound(none) => zerror!("{none}"),
-            wz_capi_coop::scout::scouted::NotStarted::Thread(error) => {
-                zerror!("the session's scouting did not start: {error}")
-            }
-        })?;
+        .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -1231,7 +1223,7 @@ pub(super) fn start_scout(
                     ttl: plan.ttl,
                     loopback,
                 };
-                let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+                let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
                 wz_capi_coop::scout::survey_until::<host::Multicast, _>(
                     &host::clock(),
                     ask,
@@ -1253,9 +1245,6 @@ pub(super) fn start_scout(
         thread: Some(thread),
     }))
 }
-
-/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
-const SCOUT_DATAGRAM_BYTES: usize = 65_535;
 
 /// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
 fn hello_of(
@@ -1349,6 +1338,16 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
     };
     match (error, scope.dialled, unbound) {
         (_, _, Some(unbound)) => unbound,
+        // A client whose lookup found no node within `scouting/timeout`, in upstream's words for
+        // it (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("timeout")`).
+        (
+            OpenError::Unreachable(EndpointRefusal {
+                why: Refusal::NoNodeFound,
+                ..
+            }),
+            _,
+            None,
+        ) => zerror!("timeout").into(),
         (OpenError::Unreachable(_), Some(peers), None) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
@@ -2784,6 +2783,33 @@ mod tests {
             unread.starts_with("the session could not be opened: Listen"),
             "{unread}"
         );
+    }
+
+    /// A client whose lookup found no node fails in upstream's word for it, where a dial that
+    /// reached none of the endpoints it was told keeps upstream's words for that (the CONTROL).
+    /// Turned red by the lookup's refusal left to the dial's arm or to the engine's own words.
+    #[test]
+    fn a_lookup_that_found_no_node_fails_in_upstreams_word() {
+        use super::{open_error, OpenScope};
+        use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
+        let unreachable =
+            |why| super::OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Dial(0), why));
+        let scope = |dialled: Option<&str>| OpenScope {
+            dialled: dialled.map(str::to_owned),
+            listen: Vec::new(),
+            listen_deadline: false,
+        };
+        let reached_none = open_error(
+            unreachable(Refusal::NoAnswerInTime),
+            scope(Some("[tcp/10.0.0.1:7447]")),
+        )
+        .to_string();
+        assert!(
+            reached_none.starts_with("Unable to connect to any of [tcp/10.0.0.1:7447]"),
+            "CONTROL: {reached_none}"
+        );
+        let found_none = open_error(unreachable(Refusal::NoNodeFound), scope(None)).to_string();
+        assert!(found_none.starts_with("timeout"), "{found_none}");
     }
 
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
