@@ -544,7 +544,8 @@ pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(7
 
 /// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
 /// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
-/// are, the number of its runs and its longest, so the limit can be held to what runs take.
+/// are, the number of its runs and its longest, so the limit can be held to what runs take, and
+/// each run's exit code: what the gate judged of this repository, which the hold does not judge.
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
@@ -567,13 +568,15 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let mut uncovered = Vec::new();
     let mut longest = (std::time::Duration::ZERO, String::new());
     let mut count = 0;
+    let mut exits = Vec::new();
     for run in runs {
         let argv = run.argv.clone();
         let traced = wz_corpus::hold::within(limit, move || {
             let cx = Context::new(this_repository()).fed(run.stdin);
-            traced_main(gate, &cx, &run.argv).1
+            let (report, reads) = traced_main(gate, &cx, &run.argv);
+            (report.code, reads)
         });
-        let (reads, took) = match traced {
+        let ((code, reads), took) = match traced {
             Ok(done) => done,
             Err(took) => wz_corpus::hold::failed(
                 HOLD,
@@ -588,6 +591,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             ),
         };
         count += 1;
+        exits.push(format!("`{}` {code}", argv.join(" ")));
         if took >= longest.0 {
             longest = (took, argv.join(" "));
         }
@@ -612,10 +616,11 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     uncovered.dedup();
     let name = gate.name();
     wz_corpus::hold::note(&format!(
-        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}",
+        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}; exits {}",
         longest.1,
         longest.0.as_secs_f64(),
-        limit
+        limit,
+        exits.join(", ")
     ));
     if gate.reads().is_none() {
         wz_corpus::hold::failed(
