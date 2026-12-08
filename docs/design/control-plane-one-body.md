@@ -188,6 +188,14 @@ column at its head's slot index:
 | the per-message path | unchanged: a delivery pins the row once, as now | a second pin and unpin on every delivery that calls a callback, which acceptance 1 forbids |
 | the invariant "a callback lies at its head's index and lives as long" | held by construction: one free list, one generation, one pin count | held by every caller: the two free lists must stay identical, a column full while the heads have room is a refusal with no meaning, and a generation or pin count that drifts is a callback dropped under a call or a row whose callback was never dropped |
 
+Lane D9 built columns of this kind for the entities and refused them
+(`docs/design/d9-entity-relation.md` section 10): its tables already share their untyped core, so a
+column view adds a walk, a room check and views at the callers, read at 1,008 B client and 2,202 B
+api for the filters and listeners alone, more than the typed shells it removed. The same holds
+here in an image of one ABI, where no body is instantiated twice: the column pays only where an
+image instantiates more than one ABI over the same tables (T9). CP-4 is therefore built only on a
+reading of such an image, and the column of (A) with it, not before.
+
 (A) is chosen. What it asks of T-ROWS: `RawSlots` carries an optional second rows column
 (`RowsAt` and its stride, none for a table without one), laid out by the region plan beside the
 heads as one more line of the table; `take`, `remove`, `unpin` and `release_over` hand back
@@ -205,7 +213,7 @@ Each step lands alone and is judged by section 6's criteria.
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
 | CP-5 | the replay as plane functions, `Abi` left in the rows until CP-4, in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
 | T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
-| CP-4 | the row heads: `CoopTables<Abi>` becomes a table of heads over a non-generic shape and `Columns<Abi>`, one slot and two arrays (section 3.6) | T-ROWS (the second rows column of 3.6), the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
+| CP-4 | the row heads: `CoopTables<Abi>` becomes a table of heads over a non-generic shape and `Columns<Abi>`, one slot and two arrays (section 3.6) | T-ROWS (the second rows column of 3.6), and a reading of an image of two ABIs; the entity relation of `docs/design/d9-entity-relation.md` was refused (its section 10) | the control code's `Abi` |
 | CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
 | CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
@@ -227,7 +235,7 @@ of section 2:
 |---|---:|---:|---|
 | open, assembly, close (CP-7) | about 15,200 (text.md S3) | -8 to -10.7 K | text.md S3's estimate, which holds by P5's form alone |
 | replay and its writers (CP-1, CP-5) | to be read in CP-0 | 0 to -0.5 K | read 2026-12-09: the change's send is one body already and the replay is instantiated once in this image, so what moves out of the record's type is not copied less here; the two closures and the second walk over the kinds go |
-| the tables' heads and callback column (CP-4) | the three tables of rows that keep a callback | 0 to +0.2 K | one ABI is instantiated in this image, so the tables' bodies are not copied less here; form (A) of 3.6 adds its second place to four shared bodies. Each further ABI an image instantiates copies the heads' bodies no more |
+| the tables' heads and callback column (CP-4) | the three tables of rows that keep a callback | +0.1 to +2.2 K | one ABI is instantiated in this image, so the tables' bodies are not copied less here; form (A) of 3.6 adds its second place to four shared bodies, and a column view at the callers was read at +1,008 B client and +2,202 B api by D9.2. Each further ABI an image instantiates copies the heads' bodies no more |
 | control in (CP-6) | part of text.md S4's 11,600 | -2 to -4 K | the control arms out of the generic receive |
 | scouting, admin (CP-8) | to be read in CP-0 | -1 to -3 K | the same form |
 | total on the pico image | 145 K of generic control code | -11 to -18 K | |
