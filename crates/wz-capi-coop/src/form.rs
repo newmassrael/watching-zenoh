@@ -305,17 +305,17 @@ impl<T> Drop for PlacedLock<T> {
 }
 
 /// The owner of the values the session's runtime lends its links' sessions: the session's lock
-/// (`CoreLock`), under which alone they are reached, so they take no lock of their own
+/// (`CoopEngine::lock`), under which alone they are reached, so they take no lock of their own
 /// ([`SessionLock`]).
 pub(crate) enum UnderCoreLock {}
 
 // SAFETY: the values a runtime of `Confined<UnderCoreLock>` lends are the state of the session's
 // links (their actions, link states and kernels), all owned by the `Core` inside a `Confined` and
 // reached by one thread at a time on the ground the engine's `Send` of `Confined` states: every
-// path to them holds the session's `CoreLock` (the read steps each link under it, in one thread
+// path to them holds the session's lock (`CoopEngine::lock`) (the read steps each link under it, in one thread
 // and in the one-lock form, `wz_one_lock`, and lets it go only while a record is handed out, with
 // no link's value reached), the engine's drop reaches them with the lock's value owned
-// (`CoreLock::dropping`), and no handle of them is handed out of the lock. Their words alone are
+// (`CoopEngine::dropping`), and no handle of them is handed out of the lock. Their words alone are
 // read with the lock not held, by a read that works out its wait (a link's due, the bound over the
 // links' dues): where a read task runs beside the program's calls they are the target's atomic word
 // (`HeldUnderOneLock`), written under the lock and loaded from any thread, and without one the
