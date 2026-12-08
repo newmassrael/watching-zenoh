@@ -106,6 +106,7 @@ mod wz_fragment_tx_to_pico_zsub;
 mod wz_fragment_tx_zenohd_interop;
 mod wz_fs_backend_shares_a_directory_with_upstream;
 mod wz_gossip_autoconnect_zenohd_interop;
+mod wz_group_cut_marker_netns_zenohd_interop;
 mod wz_group_membership_zenoh_ext_interop;
 mod wz_initiator_to_wz_acceptor;
 mod wz_initiator_to_zsub;

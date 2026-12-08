@@ -7851,6 +7851,9 @@ pub mod common {
         ifname: String,
         host_cidr: String,
         peer_cidr: String,
+        /// The words of the host end's root qdisc ([`Self::up_shaped`]), none for a link
+        /// that carries what it is given at the device's own pace.
+        qdisc: Vec<String>,
     }
 
     /// Whether this process runs inside the sandbox of `scripts/lib/netns-topology.sh`
@@ -7880,13 +7883,22 @@ pub mod common {
         /// `peer_cidr`. Tear-down runs on drop, and also first, so a previous
         /// run that died mid-test does not leave this one unable to build.
         pub fn up(tag: &str, host_cidr: &str, peer_cidr: &str) -> Self {
-            let ifname = topology_call("netns_topology_up", tag, host_cidr, peer_cidr);
+            Self::up_shaped(tag, host_cidr, peer_cidr, &[])
+        }
+
+        /// [`Self::up`] whose host end sends through the `tc` qdisc `qdisc` (its words, as
+        /// `tc qdisc add dev <host end> root` takes them): what this side sends into the
+        /// namespace leaves at that qdisc's pace, so a sender's socket fills from the link's own
+        /// back-pressure. A re-attached link carries the same qdisc.
+        pub fn up_shaped(tag: &str, host_cidr: &str, peer_cidr: &str, qdisc: &[&str]) -> Self {
+            let ifname = topology_call("netns_topology_up", tag, host_cidr, peer_cidr, qdisc);
             Self {
                 tag: tag.to_owned(),
                 ns: format!("wzns{tag}"),
                 ifname,
                 host_cidr: host_cidr.to_owned(),
                 peer_cidr: peer_cidr.to_owned(),
+                qdisc: qdisc.iter().map(|word| (*word).to_owned()).collect(),
             }
         }
 
@@ -7909,11 +7921,13 @@ pub mod common {
         /// [`Self::up`] gave, on new devices, into the namespace that outlived the old ones.
         /// Panics as [`Self::up`] does, and also when the link was never detached.
         pub fn reattach(&self) {
+            let qdisc: Vec<&str> = self.qdisc.iter().map(String::as_str).collect();
             let ifname = topology_call(
                 "netns_topology_reattach",
                 &self.tag,
                 &self.host_cidr,
                 &self.peer_cidr,
+                &qdisc,
             );
             assert_eq!(
                 ifname, self.ifname,
@@ -8597,16 +8611,22 @@ pub mod common {
     }
 
     /// Run `function` of `scripts/lib/netns-topology.sh` (`netns_topology_up` or
-    /// `netns_topology_reattach`) on `tag` and the two addresses, and return the pair's
-    /// interface stem. Panics on both of the script's non-zero codes, with its reason; the
+    /// `netns_topology_reattach`) on `tag`, the two addresses and the words of the host end's
+    /// qdisc (none for an unshaped link), and return the pair's interface stem. Panics on both of the script's non-zero codes, with its reason; the
     /// policy is [`NetnsPair`]'s.
-    fn topology_call(function: &str, tag: &str, host_cidr: &str, peer_cidr: &str) -> String {
+    fn topology_call(
+        function: &str,
+        tag: &str,
+        host_cidr: &str,
+        peer_cidr: &str,
+        qdisc: &[&str],
+    ) -> String {
         let script = wz_codegen_build::data("scripts/lib/netns-topology.sh");
         let out = Command::new("bash")
             .arg("-c")
             .arg(
                 r#"source "$1" || exit 4
-                   "$2" "$3" "$4" "$5"; rc=$?
+                   "${@:2}"; rc=$?
                    printf '%s' "$NETNS_TOPOLOGY_WHY" >&2
                    [ "$rc" -eq 0 ] && printf '%s' "$(_netns_ifname "$3")"
                    exit "$rc""#,
@@ -8614,6 +8634,7 @@ pub mod common {
             .arg("netns-topology")
             .arg(&script)
             .args([function, tag, host_cidr, peer_cidr])
+            .args(qdisc)
             .output_bounded()
             .expect("run bash for netns-topology.sh");
         let why = String::from_utf8_lossy(&out.stderr).into_owned();
