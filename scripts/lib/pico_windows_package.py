@@ -2900,6 +2900,26 @@ CHECK_NAMINGS = (("the default names", Naming()),
 CHECK_LICENSING = Licensing((pathlib.Path("LICENSE"),), "Checked Library", "LicenseRef-Checked",
                             "Copyright (c) the maker")
 
+# The families of the ABI register (`abi_register.py`) whose numbers and revision history a package
+# ships: the headers' `zext/revision.h` and the summaries of the revisions in its manual. The one
+# list of them: `abi_register.py --check` reads it and holds those families' summaries to
+# `shipped_core_names`.
+SHIPPED_ABI_FAMILIES = ("capi-pico",)
+
+
+def shipped_core_names(text: str) -> list[str]:
+    """The core's names a text of wz's own holds once a package ships it, read as `check` reads
+    the texts it stages: in each naming of `CHECK_NAMINGS`, the text in that naming's names
+    (`named_text`), the package's own words apart (`package_own_words`). Each name once."""
+    found: list[str] = []
+    for _, naming in CHECK_NAMINGS:
+        own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate,
+                                CHECK_LICENSING.own)
+        for name in shipped_names.core_names(named_text(text, naming), own):
+            if name not in found:
+                found.append(name)
+    return found
+
 
 def check() -> int:
     """`--check`: the texts a package ships of its source (`stage_source_texts`) and the written
@@ -4952,6 +4972,12 @@ def selftest() -> int:
            "`LICENSE`, `NOTICE.txt`" in readme and "Pinned Pico" in readme
            and "LicenseRef-pinned OR MIT" in readme and "watching" not in readme.lower()
            and "LICENSE-COMMERCIAL" not in readme)
+    expect("a text of wz's own names the core when a package would ship it so, in either naming, and "
+           "not for the library's default name, which a package renames",
+           shipped_core_names("with wz's doors, wz's own, and `WZ_CAPI_PICO_RELEASED_MAJORS`") == ["wz", "WZ"]
+           and shipped_core_names("`wz_capi_pico-1.dll` and `zext_pico.dll`, zext.h") == []
+           and shipped_core_names("the library's own doors") == []
+           and SHIPPED_ABI_FAMILIES == ("capi-pico",))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
