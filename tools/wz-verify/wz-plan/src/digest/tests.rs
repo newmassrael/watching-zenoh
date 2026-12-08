@@ -460,10 +460,10 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &data, "G") && !moved(&mut dg, &data, "C"),
         "a data file a lane's script names moves that lane"
     );
-    let declared = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    let globbed = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
     // Red if the `decl` globs leave the inputs.
     assert!(
-        moved(&mut dg, &declared, "G") && !moved(&mut dg, &declared, "C"),
+        moved(&mut dg, &globbed, "G") && !moved(&mut dg, &globbed, "C"),
         "a file a lane declares moves it"
     );
     let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
@@ -766,6 +766,52 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     assert!(
         text.contains("crates/core/src/lib.rs") && text.starts_with("C: selected"),
         "explain names the input that moved: {text}"
+    );
+    // Red if explain stops saying what made a moved file an input: a lane selected by a file it
+    // should not read would not say which reading took it.
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("    a source of the build in crates of ")
+                && l.ends_with(": crates/core/src/lib.rs")),
+        "explain says a moved file is a source of a package the lane builds: {text}"
+    );
+    let said_of = |dg: &mut Digester, step: &(String, String), unit: &str| {
+        dg.explain(&step.0, &step.1, unit, Some(reader))
+            .expect("an explanation")
+    };
+    let said = said_of(&mut dg, &data, "G");
+    // Red if a named file stops naming the text that names it, or the chain of texts that ran it.
+    assert!(
+        said.lines()
+            .any(|l| l == format!("    named by scripts/lib/gate.py <- {RUNCI}: deploy/table.json")),
+        "explain says which text names a moved file, and what ran that text: {said}"
+    );
+    let said = said_of(&mut dg, &globbed, "G");
+    // Red if a file the entry's glob holds is said to come from anything but that glob.
+    assert!(
+        said.lines().any(|l| l
+            == "    matched by docs/notes/**, which the lane's entry declares: docs/notes/a.md"),
+        "explain says which glob of the entry a moved file matches: {said}"
+    );
+    let said = said_of(&mut dg, &manifest, "R");
+    // Red if a manifest read for the graph is said to be read for anything else.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    read for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks about: \
+                 tool/Cargo.toml"
+            )),
+        "explain says a moved manifest is read for the graph a text asks cargo about: {said}"
+    );
+    let said = said_of(&mut dg, &found_target, "R");
+    // Red if a path the graph reads for being there is said to be read whole.
+    assert!(
+        said.lines().any(|l| l
+            == format!(
+                "    there or not for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks \
+                 about: crates/core/tests/added.rs"
+            )),
+        "explain says a target added is read for being there: {said}"
     );
     let text = dg
         .explain(&outside.0, &outside.1, "C", Some(reader))
@@ -1540,7 +1586,7 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             let moved: Vec<&str> = why
                 .lines()
                 .skip(1)
-                .filter(|l| !l.starts_with(&whole))
+                .filter(|l| !l.starts_with(&whole) && !l.starts_with("    "))
                 .collect();
             let through = moved.iter().all(|l| {
                 l.starts_with("  files changed (") && {
@@ -1720,17 +1766,82 @@ fn digest_the_selection_guard_holds_a_unit_and_wants_tests() {
     let tables = empty_tables();
     let mut dg = Digester::new(fx.root());
     let ctx = dg.context(&first, None).expect("a context");
-    let found: Vec<usize> = [
-        ("crates/core/src", "G"),
-        ("crates/core/src", "B"),
-        ("crates/none", "G"),
+    let guarded: Vec<(usize, String)> = [
+        ("crates/core/src", &["G"][..]),
+        ("crates/core/src", &["G", "B"][..]),
+        ("crates/none", &["G"][..]),
     ]
     .iter()
-    .map(|(dir, unmoved)| guard_selection(&mut dg, &ctx, dir, unmoved, &tables).expect("a guard"))
+    .map(|(dir, unmoved)| {
+        let mut said: Vec<u8> = Vec::new();
+        let found =
+            guard_selection(&mut dg, &ctx, dir, unmoved, &tables, &mut said).expect("a guard");
+        (found, String::from_utf8(said).expect("text"))
+    })
     .collect();
-    // Red if the guard finds nothing where the unit it holds moves or no source is there to
-    // change, or finds something where the change moves units and leaves that one.
-    assert_eq!(found, vec![0, 1, 1]);
+    // Red if the guard finds nothing where a unit it holds unmoved moves or there is no source to
+    // change, finds something where a lane builds the sources and the units stay, or stops
+    // explaining a unit it finds moved.
+    assert_eq!(
+        guarded.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+        vec![0, 1, 1],
+        "{guarded:?}"
+    );
+    assert!(
+        guarded[1]
+            .1
+            .contains("moves B, which reads no Rust source:\nB: selected")
+            && !guarded[1].1.contains("moves G")
+            && guarded[2].1.contains("has none"),
+        "{guarded:?}"
+    );
+}
+
+#[test]
+fn digest_origin_names_the_innermost_directory_and_the_reading_that_named_it() {
+    let reading = |text: &str, parent: &str| (text.to_string(), parent.to_string());
+    let held_dirs = Analysis {
+        runci: J::Dict(vec![("unit".into(), J::s("definitions"))]),
+        scripts: IndexMap::new(),
+        files: ["crates/a/tests/t.rs", "docs/x.md"]
+            .iter()
+            .map(|p| p.to_string())
+            .collect(),
+        links: IndexMap::new(),
+        lock: vec![],
+        opaque: vec![],
+        views: BTreeMap::new(),
+        why: Origins {
+            named: [
+                (
+                    "crates".to_string(),
+                    vec![reading("scripts/lib/conf.py", "scripts/lib/doc.py")],
+                ),
+                (String::new(), vec![reading("tools/g.rs", "")]),
+            ]
+            .into_iter()
+            .collect(),
+            ..Origins::default()
+        },
+        via: [
+            ("scripts/lib/conf.py", "scripts/lib/other.py"),
+            ("scripts/lib/doc.py", RUNCI),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect(),
+    };
+    let no_graph = |_: &str| false;
+    // Red if `origin` stops naming the innermost directory that holds a path, or the reading
+    // that named it: the importer whose names reached it, not the first text that reached it.
+    assert_eq!(
+        origin(&held_dirs, "crates/a/tests/t.rs", &no_graph),
+        format!("under crates/, named by scripts/lib/conf.py <- scripts/lib/doc.py <- {RUNCI}")
+    );
+    assert_eq!(
+        origin(&held_dirs, "docs/x.md", &no_graph),
+        "under the whole tree, named by tools/g.rs"
+    );
 }
 
 #[test]
