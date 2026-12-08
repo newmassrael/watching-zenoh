@@ -409,7 +409,10 @@ pub fn wire_app_stream(
             tx,
             Arc::new(AtomicBool::new(false)),
             // No interface of the system carries it: the program's stack does.
-            addressless_link_subject(LinkKind::Tcp, Vec::new()),
+            addressless_link_subject(
+                LinkKind::Tcp,
+                Some(wz_session_core::link::InterfaceNames::NONE),
+            ),
             endpoints,
         )
         .settling_rx(inbound.rx_settler()),
@@ -650,7 +653,10 @@ pub fn wire_app_datagram(
     let outbound = Arc::new(crate::udp_pipeline::UdpWriteDriver::new(
         tx,
         // No interface of the system carries it: the program's stack does.
-        addressless_link_subject(LinkKind::Udp, Vec::new()),
+        addressless_link_subject(
+            LinkKind::Udp,
+            Some(wz_session_core::link::InterfaceNames::NONE),
+        ),
         None,
     ));
     (inbound, outbound, writer_handle)

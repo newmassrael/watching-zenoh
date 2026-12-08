@@ -69,7 +69,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut key = KeyexprRow::new_static();
         let owned: Option<Sample>;
         #[cfg(all(test, feature = "std"))]
-        let lookups = held.0.session.delivery.counts.lookups();
+        let lookups = held.0.delivery.counts.lookups();
         let push = held.0.hand().lend_push(
             face,
             record,
@@ -98,7 +98,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         #[cfg(all(test, feature = "std"))]
-        held.0.session.delivery.counts.counted_push(lookups);
+        held.0.delivery.counts.counted_push(lookups);
         let Some(sample) = sample else {
             return;
         };
@@ -126,11 +126,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(feature = "link-peer")]
         let sample = SampleRef {
-            link_peer: link_peer_of(&held.0.session.faces, face),
+            link_peer: link_peer_of(&held.0.faces, face),
             ..sample
         };
-        let class = super::registry::peer_class(&held.0.session.faces, face);
-        let link = super::registry::peer_link(&held.0.session.faces, face);
+        let class = super::registry::peer_class(&held.0.faces, face);
+        let link = super::registry::peer_link(&held.0.faces, face);
         #[cfg(wz_pushes_apart)]
         if let Some(apart) = apart {
             apart.face = Some(FaceKept {
@@ -296,15 +296,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         while {
             let mut guard = self.lock();
             let core = &mut guard.0;
-            let taken = core.session.departed.take_lost_token(
-                &core.session.matching,
-                &mut core.session.faces,
-                &mut news,
-            );
+            let taken = core
+                .departed
+                .take_lost_token(&core.matching, &mut core.faces, &mut news);
             // Every token handed: the places departed faces kept for theirs go.
             #[cfg(feature = "listen")]
             if !taken {
-                core.engine.let_go_retracted(&mut core.session);
+                core.let_go_retracted();
             }
             taken
         } {
@@ -369,7 +367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(core) = self.live() else {
                     break;
                 };
-                let tables = tables(&core.0.session.app);
+                let tables = tables(&core.0.app);
                 let Some(id) = tables
                     .liveliness_subscribers()
                     .get(handle)
@@ -380,19 +378,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The session's own tokens follow its peers' where the ABI tells them to it.
                 #[cfg(feature = "liveliness-to-self")]
                 let next = registry::next_history_or_own_token(
-                    &core.0.session.app,
-                    &core.0.session.faces,
+                    &core.0.app,
+                    &core.0.faces,
                     u64::from(id),
                     cursor,
                     core.0.engine.config.liveliness_to_self.is_some(),
                 );
                 #[cfg(not(feature = "liveliness-to-self"))]
-                let next = registry::next_history_token(
-                    &core.0.session.app,
-                    &core.0.session.faces,
-                    u64::from(id),
-                    cursor,
-                );
+                let next =
+                    registry::next_history_token(&core.0.app, &core.0.faces, u64::from(id), cursor);
                 let Some((at, token_id, text)) = next else {
                     break;
                 };
@@ -473,7 +467,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         };
         // One pin for every record, so the one body begins every kind's call.
-        tables_mut(&mut held.0.session.app).pin(reach, calls, |callback| {
+        tables_mut(&mut held.0.app).pin(reach, calls, |callback| {
             #[cfg(feature = "queryable")]
             if let wz_session_core::row_callback::Listener::Queries(row) = callback {
                 let (generation, rid) = asked?;

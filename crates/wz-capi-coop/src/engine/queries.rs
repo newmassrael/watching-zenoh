@@ -231,7 +231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let from = QueryFrom {
             generation: records.generation(),
             #[cfg(feature = "link-peer")]
-            link_peer: link_peer_of(&held.0.session.faces, records.face()),
+            link_peer: link_peer_of(&held.0.faces, records.face()),
         };
         let (rid, qos) = (query.rid(), query.qos());
         let mut walk = Walk::Query(query, from);

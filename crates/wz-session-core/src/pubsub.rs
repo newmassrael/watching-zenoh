@@ -1609,11 +1609,11 @@ impl<Q: Storage> SubscriberPeer<Q> {
         //
         // Encoding is Put-only on the wire: zenoh-pico's _Z_FLAG_Z_P_E
         // lives in `_z_msg_put_t` but not `_z_msg_del_t`, so the Del
-        // arm fills None for encoding. Reliability is filled with the
-        // zenoh-pico default Reliable — transport-context wire-up so
-        // wz can surface the actual link-layer reliability is an R226+
-        // carry (Sample::with_reliability is the surface the future
-        // wire-up will use).
+        // arm fills None for encoding. The Sample's reliability is the
+        // `reliability` argument: the channel of the Frame, or of the
+        // Fragments of a rejoined message, that carried the Push (its
+        // `R` flag), as upstream hands a subscriber the reliability of
+        // the transport message its sample came in.
         //
         // PushVariant::Default { .. } is the catalog's fallback arm
         // for unknown body tags (RFC variant-default-uniformity).

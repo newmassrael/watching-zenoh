@@ -287,7 +287,7 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
 /// on its key; under `session`, the CONTROL, of both. Turned red by a walk of the get's faces that
-/// reads no filter (`CoopEngine::get_through_filter`, `Core::next_face_on`). The stand-in declares
+/// reads no filter (`CoopEngine::get_through_filter`, `FaceWires::next_face_on`). The stand-in declares
 /// a queryable in the builds whose tests match a peer's queryables (`key-matching-listener`).
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
 #[test]

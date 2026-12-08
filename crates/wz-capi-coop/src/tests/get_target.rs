@@ -73,7 +73,7 @@ fn ask(sim: &Sim, session: &wz_capi_port::PortEngine, opts: &QueryOptions) -> (u
 /// node alone; one addressed to a node no face reaches asks nobody and ends with no reply, never
 /// widened. The CONTROL is the same get addressed to no node: a leg for each face and both
 /// answers. Run under each seed of `SEEDS`. Turned red by a walk of the faces that reads no
-/// target (`Core::next_face_on` without `Reach::reaches_peer`), or a reach of a get that keeps
+/// target (`FaceWires::next_face_on` without `Reach::reaches_peer`), or a reach of a get that keeps
 /// none (`Reach::of_query`).
 #[test]
 fn an_addressed_get_asks_the_face_of_its_node_alone() {

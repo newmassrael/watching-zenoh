@@ -158,7 +158,7 @@ pub(in crate::engine) fn lend_session<
     // The faces' plane, the queryables' plane, the declaration watches and the plain tables' rows
     // lie in the region, each in a field of it no other owner reaches.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
-    // which writes each once; the block is held after every owner written in it (`Core`), and
+    // which writes each once; the block is held after every owner written in it (`StateHolds`), and
     // neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
@@ -256,12 +256,12 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(wz_face_spans))]
     let sets = registry::Sets::region(keys, *resolve_limits(config));
     // SAFETY: the region was written and placed by `StateRegion::place` above, its places are
-    // reached by the table alone, and the block is held after the table (`Core`).
+    // reached by the table alone, and the block is held after the table (`StateHolds`).
     #[cfg(not(wz_face_spans))]
     let faces = unsafe { RegistryRegion::faces(StateRegion::registry_at(state.as_ptr()), sets) };
     // The application's tables are the region's, placed above (`RegistryRegion`).
     // SAFETY: the region was written and placed by `StateRegion::place` above and nothing reaches
-    // its application's half yet; the block is held after the handle (`Core`).
+    // its application's half yet; the block is held after the handle (`StateHolds`).
     let app = unsafe {
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
@@ -272,7 +272,7 @@ pub(in crate::engine) fn lend_session<
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
-    let core = unsafe { CoopEngine::core_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
+    let core = unsafe { CoopEngine::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
     let departed = registry::Departed::new();
     let TransportTables {
         links,
@@ -293,7 +293,6 @@ pub(in crate::engine) fn lend_session<
     // lets go of each where it lies on a refusal of the open after this (`OpenHold`).
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
-        let session = addr_of_mut!((*core).session);
         addr_of_mut!((*core).engine.face_chains).write(reassembly);
         addr_of_mut!((*transport).endpoints).write(endpoints);
         // A lock that holds the table, made where it stays; dropped whole, with the table, by a
@@ -303,24 +302,24 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
             |table| table.write(handed),
         );
-        addr_of_mut!((*session).keys).write(keys);
+        addr_of_mut!((*core).keys).write(keys);
         #[cfg(not(wz_face_spans))]
-        addr_of_mut!((*session).faces).write(faces);
+        addr_of_mut!((*core).faces).write(faces);
         // Where faces come and go, the table is written where the session keeps it, never in this
         // frame.
         #[cfg(wz_face_spans)]
         sets.write_face_table(
-            NonNull::new_unchecked(addr_of_mut!((*session).faces)),
+            NonNull::new_unchecked(addr_of_mut!((*core).faces)),
             #[cfg(feature = "group")]
             members,
         );
-        addr_of_mut!((*session).app).write(app);
-        addr_of_mut!((*session).departed).write(departed);
-        addr_of_mut!((*session).decl_watches).write(decl_watches);
-        addr_of_mut!((*session).delivery).write(delivery);
-        addr_of_mut!((*session).gets).write(GetsStore::default());
+        addr_of_mut!((*core).app).write(app);
+        addr_of_mut!((*core).departed).write(departed);
+        addr_of_mut!((*core).decl_watches).write(decl_watches);
+        addr_of_mut!((*core).delivery).write(delivery);
+        addr_of_mut!((*core).gets).write(GetsStore::default());
         #[cfg(feature = "queryable")]
-        addr_of_mut!((*session).plane).write(plane);
+        addr_of_mut!((*core).plane).write(plane);
         addr_of_mut!((*engine_at).handle_place).write(handle_place);
         addr_of_mut!((*core).engine.places).write(places);
         addr_of_mut!((*engine_at).abi_value).write(abi_value);
@@ -332,8 +331,8 @@ pub(in crate::engine) fn lend_session<
             NonNull::new_unchecked(addr_of_mut!((*engine_at).cache)),
             |held| held.write(cache),
         );
-        addr_of_mut!((*core)._state).write(state);
-        addr_of_mut!((*core).arena).write(arena);
+        addr_of_mut!((*core).holds._state).write(state);
+        addr_of_mut!((*core).holds.arena).write(arena);
     }
     #[cfg(feature = "udp-listen")]
     ports_at.write(ports);
@@ -369,7 +368,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's arena, written where the state keeps it, to lend from.
     fn arena(&mut self) -> &mut SessionArena {
         // SAFETY: as `Self::endpoints`.
-        unsafe { &mut (*self.core_at()).arena }
+        unsafe { &mut (*self.state_at()).holds.arena }
     }
 
     /// The arena and the table of chain buffers the faces' Routers stage their chains in, to lend
@@ -379,9 +378,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(feature = "listen", feature = "reassembly-router")
     ))]
     fn arena_and_chains(&mut self) -> (&mut SessionArena, &ChainSource) {
-        let core = self.core_at();
+        let core = self.state_at();
         // SAFETY: as `Self::endpoints`, for two fields apart.
-        unsafe { (&mut (*core).arena, &(*core).engine.face_chains) }
+        unsafe { (&mut (*core).holds.arena, &(*core).engine.face_chains) }
     }
 
     /// A place for one `T` the session keeps for its life, nothing written in it yet: lent by the

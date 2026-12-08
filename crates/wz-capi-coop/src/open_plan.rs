@@ -387,6 +387,9 @@ impl PlannedOpen {
             #[cfg(not(feature = "timestamping"))]
             node_clock: None,
             limits: plan.session_limits,
+            // The open takes the process's snapshot, which the plan's statement of it was held to
+            // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
+            process_rows: wz_session_core::process_limits::snapshot::take(),
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,

@@ -294,8 +294,8 @@ fn a_write_filter_undeclared_after_a_step_ended_the_session_lets_go_of_its_liste
 
 /// A publisher's write filter, whose row holds the declaration of its key, undeclared once a step
 /// ended its session leaves its table and gives that declaration back with it, through the body a
-/// live session's undeclaration runs (`Core::unwatch_filter`). Turned red by that body's give-back
-/// of the filter's key (`Core::let_go_of_keyexpr`) left out, which leaves the declaration held.
+/// live session's undeclaration runs (`Declarations::unwatch_filter`). Turned red by that body's give-back
+/// of the filter's key (`Declarations::let_go_of_keyexpr`) left out, which leaves the declaration held.
 #[test]
 fn an_ended_sessions_filter_goes_with_its_key_given_back() {
     each_seed(|seed| {

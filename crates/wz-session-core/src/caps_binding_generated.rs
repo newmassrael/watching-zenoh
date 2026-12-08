@@ -946,6 +946,30 @@ pub const MAX_STATIC_CONNECT: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LINK_INTERFACES`] is bound.
+pub const LINK_INTERFACES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::LINK_INTERFACE_NAME_BYTES`] is bound.
+pub const LINK_INTERFACE_NAME_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_PEER_NODES`] is bound.
 pub const MAX_PEER_NODES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

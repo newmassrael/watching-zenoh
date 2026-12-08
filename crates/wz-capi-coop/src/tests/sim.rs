@@ -4088,7 +4088,7 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
 
 /// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
 /// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
-/// stand-in and, in a build with `threads`, the session's one wake its open made (`Core::wake`),
+/// stand-in and, in a build with `threads`, the session's one wake its open made (`EngineHalf::wake`),
 /// which the reader's seat waits on whatever the build asks. The
 /// CONTROL is the waits of the open and of the steps that brought the session to rest, taken
 /// before the read. Turned red by a record that leaves out a wait a read asks, or one that counts

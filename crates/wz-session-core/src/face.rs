@@ -75,7 +75,7 @@ impl LinkSnapshot {
             src: String::from(src),
             dst: String::from(dst),
             kind: subject.and_then(|s| s.kind),
-            interfaces: subject.and_then(|s| s.interfaces.clone()),
+            interfaces: subject.and_then(interface_list),
             mtu,
             group: None,
             cert_common_name: subject.and_then(|s| s.cert_common_name.clone()),
@@ -203,7 +203,7 @@ impl SnapshotFacts {
     ) -> Self {
         let (interfaces, cert_common_name) = actions.with_link_subject(|subject| {
             (
-                subject.and_then(|s| s.interfaces.clone()),
+                subject.and_then(interface_list),
                 subject.and_then(|s| s.cert_common_name.clone()),
             )
         });
@@ -1165,6 +1165,14 @@ fn group_member_interfaces() -> Option<Vec<String>> {
     Some(Vec::new())
 }
 
+/// The NICs `subject` names, as a snapshot lists them: `None` where it could not say.
+fn interface_list(subject: &LinkSubject) -> Option<Vec<String>> {
+    subject
+        .interfaces
+        .as_ref()
+        .map(|names| names.iter().map(String::from).collect())
+}
+
 /// The locator of the end of a member of the group joined by `endpoint` whose datagrams come
 /// from `at`, written into `out`: a raweth group's member is the `reth/` locator of its MAC
 /// (`raweth_member_text`), any other group's its address on UDP, as upstream records a member's
@@ -1967,7 +1975,7 @@ mod tests {
     fn named_subject(kind: Option<LinkKind>) -> LinkSubject {
         LinkSubject {
             kind,
-            interfaces: Some(alloc::vec![String::from("lo")]),
+            interfaces: crate::link::InterfaceNames::one(crate::link::InterfaceBounds::BUILD, "lo"),
             ..LinkSubject::default()
         }
         .with_cert_common_name(Some(String::from("alice")))

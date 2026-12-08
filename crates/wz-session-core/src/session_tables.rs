@@ -66,8 +66,8 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    ByteBacking, CapacityFull, Described, KeyBacking, KeyLength, KeyMaker, KeyUnkept, Profile,
-    Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
+    ByteBacking, CapacityFull, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept,
+    Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -4163,7 +4163,7 @@ fn admit_key<'a, P: Storage>(
             }
             _ => None,
         });
-    let key = KeyMaker::shared(keys, text).map_err(unkept)?;
+    let key = KeyMaker::key(keys, text).map_err(unkept)?;
     if next_entity.is_some_and(|ids| ids.next().is_none()) {
         return Err(RegisterError::IdsExhausted);
     }
@@ -4171,13 +4171,14 @@ fn admit_key<'a, P: Storage>(
     // before.
     #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     let proven = crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(text).is_ok();
-    // The hold the caller handed is counted already, and the row takes none of its own of it; a
-    // declaration that is both the key's prefix and its own is held once.
-    let handed = form.handed();
-    let unhanded =
-        |held: Option<FoundDeclaration<'a>>| held.filter(|held| Some(held.handle) != handed);
-    let named_apart =
-        named.filter(|named| prefix.map(|prefix| prefix.handle) != Some(named.handle));
+    // The holds the row takes, the prefix's first: each declaration once, and none of the one whose
+    // hold the caller handed the row, which counts it already.
+    let mut taken = [form.handed(), None];
+    let holds = [prefix, named].map(|found| {
+        let found = found.filter(|found| !taken.contains(&Some(found.handle)))?;
+        taken[1] = Some(found.handle);
+        Some(found)
+    });
     Ok(KeyAdmitted {
         key: EntityKey {
             key,
@@ -4187,7 +4188,7 @@ fn admit_key<'a, P: Storage>(
             #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
             proven,
         },
-        holds: [unhanded(prefix), unhanded(named_apart)],
+        holds,
     })
 }
 
@@ -4810,15 +4811,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<KeyexprDeclared, RegisterError> {
+        // Find, then insert: the key the text is kept as already is looked up, taking no room, and
+        // the declaration found by it; a key is made only once the table has room for its row, so
+        // a refusal is counted where the caller is refused for it alone.
+        let lookup = KeyMaker::lookup(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
         // hold, so the key is declared apart.
-        let found = if apart {
+        let found = if apart || lookup.held_by_none() {
             None
         } else {
             self.keyexpr_rows()
-                .find(|(_, row)| text(&row.key) == key && row.links() == links)
+                .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
                 .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
         };
         match found {
@@ -4840,7 +4845,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = KeyMaker::shared(&self.keys, key).map_err(unkept)?;
+        let kept = match lookup.into_kept() {
+            Some(kept) => kept,
+            None => KeyMaker::key(&self.keys, key).map_err(unkept)?,
+        };
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let (handle, row) = self
@@ -4989,7 +4997,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         for _ in 0..=usize::from(ExprId::MAX) {
             let id = self.next_expr.max(1);
             self.next_expr = id.wrapping_add(1);
-            if usable(id) && !self.keyexpr_rows().any(|(_, row)| row.id() == id) {
+            if usable(id) && keyexpr_row_by_id(self.keyexprs(), id).is_none() {
                 return Some(id);
             }
         }
@@ -6359,7 +6367,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let gate = match accept {
             crate::reply_acceptance::ReplyAcceptance::Any => None,
             crate::reply_acceptance::ReplyAcceptance::Matching(key) => {
-                match KeyMaker::shared(&self.keys, key) {
+                match KeyMaker::key(&self.keys, key) {
                     Ok(key) => Some(key),
                     Err(why) => return Err(Refused::new(unkept(why), callback)),
                 }

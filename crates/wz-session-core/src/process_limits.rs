@@ -50,6 +50,10 @@ pub struct ProcessRows {
     /// The bytes one serializer's storage takes at most, `0` for no quota
     /// (`SERIALIZE_QUOTA_BYTES`): a quota, sizing nothing, so it is the runtime's value as stated.
     pub serialize_quota_bytes: usize,
+    /// The network interfaces one link names at most (`LINK_INTERFACES`).
+    pub link_interfaces: usize,
+    /// The bytes of one interface name a link keeps at most (`LINK_INTERFACE_NAME_BYTES`).
+    pub link_interface_name_bytes: usize,
 }
 
 /// A limit that gives a machine of the process no rows under the build's value.
@@ -79,6 +83,8 @@ impl ProcessRows {
             message_catalog_entries: 0,
             e2e_supervised_streams: 0,
             serialize_quota_bytes: 0,
+            link_interfaces: 0,
+            link_interface_name_bytes: 0,
         },
     };
 
@@ -106,11 +112,25 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        let link_interfaces =
+            match lent::<{ caps::LINK_INTERFACES }>("LINK_INTERFACES", limits.link_interfaces()) {
+                Ok(rows) => rows,
+                Err(refused) => return Err(refused),
+            };
+        let link_interface_name_bytes = match lent::<{ caps::LINK_INTERFACE_NAME_BYTES }>(
+            "LINK_INTERFACE_NAME_BYTES",
+            limits.link_interface_name_bytes(),
+        ) {
+            Ok(rows) => rows,
+            Err(refused) => return Err(refused),
+        };
         Ok(Self {
             supervision_checkpoints,
             message_catalog_entries,
             e2e_supervised_streams,
             serialize_quota_bytes: limits.serialize_quota_bytes(),
+            link_interfaces,
+            link_interface_name_bytes,
         })
     }
 }
@@ -128,6 +148,10 @@ pub struct ProcessStatement {
     pub e2e_supervised_streams: Option<usize>,
     /// The quota of one serializer's storage, where stated (`SERIALIZE_QUOTA_BYTES`).
     pub serialize_quota_bytes: Option<usize>,
+    /// The interfaces one link names, where stated (`LINK_INTERFACES`).
+    pub link_interfaces: Option<usize>,
+    /// The bytes of one interface name, where stated (`LINK_INTERFACE_NAME_BYTES`).
+    pub link_interface_name_bytes: Option<usize>,
 }
 
 impl ProcessStatement {
@@ -150,6 +174,9 @@ impl ProcessStatement {
                 .then_some(rows.e2e_supervised_streams),
             serialize_quota_bytes: stated("SERIALIZE_QUOTA_BYTES")
                 .then_some(rows.serialize_quota_bytes),
+            link_interfaces: stated("LINK_INTERFACES").then_some(rows.link_interfaces),
+            link_interface_name_bytes: stated("LINK_INTERFACE_NAME_BYTES")
+                .then_some(rows.link_interface_name_bytes),
         })
     }
 
@@ -159,6 +186,8 @@ impl ProcessStatement {
             && self.message_catalog_entries.is_none()
             && self.e2e_supervised_streams.is_none()
             && self.serialize_quota_bytes.is_none()
+            && self.link_interfaces.is_none()
+            && self.link_interface_name_bytes.is_none()
     }
 
     /// Whether `rows` holds every row it states.
@@ -171,6 +200,11 @@ impl ProcessStatement {
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
             && agrees(self.serialize_quota_bytes, rows.serialize_quota_bytes)
+            && agrees(self.link_interfaces, rows.link_interfaces)
+            && agrees(
+                self.link_interface_name_bytes,
+                rows.link_interface_name_bytes,
+            )
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -188,6 +222,10 @@ impl ProcessStatement {
             serialize_quota_bytes: self
                 .serialize_quota_bytes
                 .unwrap_or(rows.serialize_quota_bytes),
+            link_interfaces: self.link_interfaces.unwrap_or(rows.link_interfaces),
+            link_interface_name_bytes: self
+                .link_interface_name_bytes
+                .unwrap_or(rows.link_interface_name_bytes),
         }
     }
 }
@@ -207,7 +245,10 @@ const fn lent<const CEILING: usize>(
 mod tests {
     use super::*;
     use crate::limit_binding::LimitSpec;
-    use crate::limits::{E2eSupervisedStreams, MessageCatalogEntries, SupervisionCheckpoints};
+    use crate::limits::{
+        E2eSupervisedStreams, LinkInterfaceNameBytes, LinkInterfaces, MessageCatalogEntries,
+        SupervisionCheckpoints,
+    };
 
     /// With nothing stated every machine holds the build's rows.
     #[test]
@@ -219,6 +260,8 @@ mod tests {
                 message_catalog_entries: caps::MESSAGE_CATALOG_ENTRIES,
                 e2e_supervised_streams: caps::E2E_SUPERVISED_STREAMS,
                 serialize_quota_bytes: caps::SERIALIZE_QUOTA_BYTES,
+                link_interfaces: caps::LINK_INTERFACES,
+                link_interface_name_bytes: caps::LINK_INTERFACE_NAME_BYTES,
             }
         );
         assert_eq!(
@@ -281,6 +324,36 @@ mod tests {
                 .expect("one is inside the domain");
             let rows = ProcessRows::of(&limits).expect("every value is under the build's");
             assert_eq!(rows.e2e_supervised_streams, 1);
+        }
+    }
+
+    /// The interfaces a link names and the bytes of each name are lent apart: one lowered leaves
+    /// the other at the build's value, and one over the build's is refused by its own name.
+    #[test]
+    fn a_links_interface_rows_are_lent_apart() {
+        let mut lowered = RuntimeLimits::defaults();
+        if !LinkInterfaces::DOMAIN.is_singleton() && caps::LINK_INTERFACES > 1 {
+            lowered
+                .select_link_interfaces(Quota::at_most(1))
+                .expect("one is inside the domain");
+            let rows = ProcessRows::of(&lowered).expect("one is under the build's");
+            assert_eq!(rows.link_interfaces, 1);
+            assert_eq!(
+                rows.link_interface_name_bytes,
+                caps::LINK_INTERFACE_NAME_BYTES
+            );
+        }
+        let mut over = RuntimeLimits::defaults();
+        match over
+            .select_link_interface_name_bytes(Quota::at_most(caps::LINK_INTERFACE_NAME_BYTES + 1))
+        {
+            Ok(()) => assert_eq!(
+                ProcessRows::of(&over).map_err(|refused| refused.limit),
+                Err("LINK_INTERFACE_NAME_BYTES")
+            ),
+            Err(_) => assert!(!LinkInterfaceNameBytes::DOMAIN.contains(
+                crate::limit_binding::LimitValue::Integer(caps::LINK_INTERFACE_NAME_BYTES + 1)
+            )),
         }
     }
 

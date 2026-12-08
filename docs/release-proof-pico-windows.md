@@ -146,6 +146,24 @@ the library's and not the host's; L23 is the same runner on Linux against the PO
 is on Linux with `std`. The release workflow attaches the nostd package of each threading arm and
 width and no other (L18, L29, C05).
 
+To run L22 or L32 by hand on a Windows host (Git Bash, in a checkout of the commit to judge):
+initialise the submodules the run builds over, `git submodule update --init vendor/zenoh-pico
+vendor/mbedtls vendor/tf-psa-crypto` (zenoh-pico's programs and the control; the Mbed TLS the
+library vendors, whose crypto library a program that calls it links); make the pinned Kconfig
+interpreter's venv, `bash scripts/provision-kconfiglib.sh`; from a shell that `vcvars64.bat` of the
+installation holding the pinned MSVC toolset has set up (`vcvars32.bat` for x86), build the package
+as the push job does, `python scripts/lib/pico_windows_package.py --build <dir> --profile
+host-peer-all --arch x64 --form single`, with the four licensing options the packager asks of its
+maker and never supplies (`--license-file`, given once for each file, `--notice-name`, `--spdx-id`
+and `--copyright`; the core's own are the ones `.github/actions/pico-windows-package/action.yml`
+passes); install zenohd at the router's pin (`cargo install zenohd --version <ZENOHD_VERSION of
+scripts/build-zenohd.sh> --locked --root <dir>`); then run `python scripts/lib/pico_upstream_programs.py
+--package <the nostd zip> --zenohd <dir>\bin\zenohd.exe`, with `--no-control` as the push job runs it
+and `--only <scenario id>` to narrow it. The runner sets MSVC up again for each `cl` it runs; it
+first asks that environment for `cl`, and a host where it has none reads every scenario NOT-MEASURED
+with the reason, and a program that does not compile or link is said with the compiler's and the
+linker's last lines under its verdict line.
+
 ## 3. The API
 
 The population is every function zenoh-pico's header declares whose name starts `z_`, `zp_` or

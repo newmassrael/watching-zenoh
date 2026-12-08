@@ -1337,23 +1337,6 @@ unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
     None
 }
 
-/// The NICs a stack named through `ask` (`StreamSocket::interfaces_of`,
-/// `DatagramSocket::interfaces_of`), as a link's subject keeps them: each once, in the order first
-/// named, as a stack whose list holds an entry per address names a NIC once per entry; `None`
-/// when the stack could not say, kept apart from a stack that said none.
-#[cfg(feature = "link-interfaces")]
-pub(crate) fn interface_names(
-    ask: impl FnOnce(&mut dyn FnMut(&str)) -> bool,
-) -> Option<alloc::vec::Vec<alloc::string::String>> {
-    let mut names: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
-    let answered = ask(&mut |name: &str| {
-        if !names.iter().any(|held| held == name) {
-            names.push(alloc::string::String::from(name));
-        }
-    });
-    answered.then_some(names)
-}
-
 #[cfg(feature = "link-interfaces")]
 unsafe fn no_interfaces(_: &SocketPlace, _: IpAddr, _: &mut dyn FnMut(&str)) -> bool {
     false

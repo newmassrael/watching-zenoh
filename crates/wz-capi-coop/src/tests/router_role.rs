@@ -120,7 +120,7 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
 /// of the router's yet: the filter is declared after C's subscriber, and the write is made before
 /// the session serves its own entry, which asks the router. That the filter still reads nothing
 /// matching then is the CONTROL. Turned red by a filter that holds the write back on that reading
-/// in the router role (`Core::publish_verdicts` without the router's case: C hears nothing), as
+/// in the router role (`Declarations::publish_verdicts` without the router's case: C hears nothing), as
 /// the router routes each write by its own tables.
 #[test]
 fn a_routing_sessions_write_goes_to_the_router_before_its_filter_is_answered() {
@@ -170,7 +170,7 @@ const MATCHED: &str = "demo/matched/**";
 /// and as that one goes, as the router holds them, and the hub's matching status of the other
 /// nodes reads the same; a status of the session's own entities alone reads none of C's, nor does
 /// a listener of them. Turned red by filters read off the faces' peers once the router speaks for
-/// the session (`Peers::routed` in `Core::peers`: no peer of a face declares anything to the
+/// the session (`Peers::routed` in `Declarations::peers`: no peer of a face declares anything to the
 /// session), answers the router is not asked again for when its tables are written
 /// (`CoopEngine::match_in_router`), or a status read off the faces
 /// (`CoopEngine::routed_matching` in `CoopEngine::matching_status`).
@@ -539,7 +539,7 @@ fn the_routing_sessions_own_put_reaches_a_face_and_not_the_session_again() {
 /// The routing session's write filter reads what the faces' peers declare off the router, which
 /// they declare to: it matches nothing until C declares its key, and then C's subscriber. A write
 /// of its publisher goes to the router, and a write that brings nothing of its own is answered as
-/// the general publish's. Turned red by a filter read off the faces' peers (`Core::peers`: it
+/// the general publish's. Turned red by a filter read off the faces' peers (`Declarations::peers`: it
 /// never reads C's subscriber), or a plain write sent the plain way, which the router is never
 /// handed (`CoopEngine::put_on_links`).
 #[test]
@@ -974,6 +974,97 @@ fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
     });
 }
 
+/// A leg of the router that finds a face's send place held by another thread is told as that
+/// thread lets go of it, through the waker the router's egress set on the face: the place, not the
+/// link, is what the leg waits for, and nothing else rings while it is held. Once rung the ask is
+/// spent, so a later hold and let go ring nothing; a face whose watch is let go of rings nothing.
+/// That the try finds no room while the place is held is the control. Turned red by a face whose
+/// watch is set on the link (`CoopFace::watch_link_room` reaching the link's actions, which tell no
+/// room on this engine: nothing rings), a held try that asks nothing (`CoopFace::ask_room` not
+/// called), or a place's let go that tells no ask (`FaceSite::let_go`).
+#[test]
+fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let c_zid = &c_zid[..];
+        let hub: &IpEngine = &hub;
+        let rang = Arc::new(AtomicUsize::new(0));
+        let ring = Arc::clone(&rang);
+        assert!(
+            hub.watch_room_of_peer(
+                c_zid,
+                Some(Arc::new(move || {
+                    ring.fetch_add(1, Ordering::SeqCst);
+                }))
+            ),
+            "CONTROL: the hub holds a face to C"
+        );
+        let leg = super::push_on_receivers_id(1, b"held");
+        // Hold the place of the hub's face to C on a thread of its own while `inside` runs here.
+        let held_while = |inside: &dyn Fn()| {
+            std::thread::scope(|threads| {
+                let (held, place_held) = channel();
+                let (release, released) = channel::<()>();
+                let holder = threads.spawn(move || {
+                    hub.with_place_of_peer(c_zid, move || {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                    })
+                });
+                place_held
+                    .recv_timeout(BOUND)
+                    .expect("CONTROL: the place of the face to C held");
+                inside();
+                let _ = release.send(());
+                assert!(holder.join().expect("the holder ends"), "a face to C");
+            });
+        };
+        held_while(&|| {
+            assert_eq!(
+                hub.router_try_send_to_peer(c_zid, &leg),
+                Some(false),
+                "CONTROL: a leg finds no room on a held place"
+            );
+            assert_eq!(
+                rang.load(Ordering::SeqCst),
+                0,
+                "nothing rings while it is held"
+            );
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "the let go rang the watcher once"
+        );
+        held_while(&|| {});
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a hold no leg asked of rings nothing"
+        );
+        assert!(hub.watch_room_of_peer(c_zid, None));
+        held_while(&|| {
+            assert_eq!(hub.router_try_send_to_peer(c_zid, &leg), Some(false));
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a watch let go of rings nothing"
+        );
+    });
+}
+
 /// What a face's link counted stays in the router's reading once the link goes and the router
 /// retires the face: the reading after B closed is no less than before. That the reading counted
 /// B's puts while B was up is the control. Turned red by a face whose link went that is read as
@@ -1169,7 +1260,7 @@ fn a_face_the_router_stops_reading_is_read_again_once_its_puts_are_sent() {
 /// at the closed link takes C out of the router, and D hears every put B sent, in order. Turned
 /// red by a router that closes the face without letting go of the faces it held back
 /// (`FaceRouter::sweep_egress` without its `release_gates`: B is let go only once C is taken
-/// out), by a session whose due misses the router's next tick (`Core::due_inputs`), or a router
+/// out), by a session whose due misses the router's next tick (`Timing::due_inputs`), or a router
 /// whose deadlines run on the wall's clock (`router_clock`): C is never closed in time.
 #[test]
 fn a_face_the_router_stops_reading_is_read_again_once_the_face_with_no_room_is_closed() {
@@ -3793,7 +3884,7 @@ mod node_shared_key_ids {
 
     /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
     /// after its open, as its scouting and its gossip attach one to a node they find
-    /// (`CoopEngine::attach_face`, `Core::dial_named`): L listens under `shared` with the
+    /// (`CoopEngine::attach_face`, `AddedFaces::dial_named`): L listens under `shared` with the
     /// dictionary, and the node holds the dictionary when `held`.
     fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
         let sim = Sim::new(seed);
