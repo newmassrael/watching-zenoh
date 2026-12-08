@@ -1035,10 +1035,10 @@ pub(crate) fn engine_ref(handle: &PicoSessionHandle) -> &Engine {
 
 /// Open a session, consuming the moved config (pico `z_open`). A `connect`
 /// config blocks until Established; a `listen` config returns as soon as the
-/// bind succeeds. A config naming neither scouts for the first node that answers
-/// and connects to its locators, as pico's `_z_open` does (see
-/// `crate::scout::locators_by_scout`); nobody answering, or a build without
-/// `scout`, is `Z_ERR_SCOUT_NO_RESULTS`.
+/// bind succeeds. A config naming neither looks up the first node that answers
+/// its scouting and connects to its locators, as pico's `_z_open` does (see
+/// `crate::scout::look_ask`); nobody answering, or a build without `scout`, is
+/// `Z_ERR_SCOUT_NO_RESULTS`.
 ///
 /// `options->auto_start_read_task` decides whether the session's read task runs
 /// from the open, as pico starts its executor only if it is set (default true);
@@ -1637,27 +1637,19 @@ unsafe fn open_request(
     // The node's own address the config's document states, which heads a zid the session derives
     // (`zid-derivation = address-ports`).
     let owned_address = cfg.policies.document_owned_address();
-    // The connect locators: the configured one, or with neither locator configured the
-    // first scouted node's (`vendor/zenoh-pico/src/net/session.c` @
-    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`); a build without scouting
-    // was refused such a config by the reading. A session that is re-dialled after it
-    // lost its link dials the locators found here again. pico re-runs the whole open,
-    // scouting included (`_z_client_reopen_task_fn` calls `_z_open`), so a router that
-    // comes back on another locator is found there and not here. The scout runs under the
-    // snapshot of the open it finds a node for, and a config the reading refused scouts for
-    // nothing.
+    // Where the walk takes its endpoints: the configured ones, or with neither locator configured
+    // those of the first node its lookup finds (`crate::scout::look_ask`), looked up again after a
+    // loss under the session's `lookup-after-loss` policy, as pico's reopen runs the whole open
+    // again; a build without scouting was refused such a config by the reading. The lookup runs
+    // under the snapshot of the open it finds a node for.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = if scouts {
-        Some(crate::scout::locators_by_scout(
-            cfg,
-            &policy,
-            &stated.limits,
-        )?)
+    let dial_from = if scouts {
+        wz_capi_coop::DialFrom::LookedUp(crate::scout::look_ask(cfg, &policy)?)
     } else {
-        ScoutedLocators::default()
+        wz_capi_coop::DialFrom::Listed
     };
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let scouted = ScoutedLocators::default();
+    let dial_from = wz_capi_coop::DialFrom::Listed;
     // The time base the config names, which the session holds from here on.
     #[cfg(feature = "time-base")]
     let time_base = cfg.time_base.clone();
@@ -1678,7 +1670,7 @@ unsafe fn open_request(
     };
     Ok(OpenRequest {
         config: placed,
-        scouted,
+        dial_from,
         persistence: persistence.engine(),
         dial_whatami,
         zid,
@@ -2754,23 +2746,6 @@ mod read_open_tests {
     }
 }
 
-#[cfg(any(feature = "scout", feature = "scout-mcu"))]
-type ScoutedLocators = Option<crate::scout::FirstHello>;
-#[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-type ScoutedLocators = Option<core::convert::Infallible>;
-
-#[cfg(test)]
-mod scouted_locators_tests {
-    /// A cooperative build without a scout opens on no scouted list: none is held in the open's
-    /// request, and none is let go on any of its exits. One that scouts holds the list it found.
-    #[test]
-    fn a_build_without_a_scout_opens_on_no_scouted_list() {
-        let scouts = cfg!(any(feature = "scout", feature = "scout-mcu"));
-        assert_eq!(core::mem::size_of::<super::ScoutedLocators>() != 0, scouts);
-        assert_eq!(core::mem::needs_drop::<super::ScoutedLocators>(), scouts);
-    }
-}
-
 /// The policies and the session limits an open runs under, as [`OpenRequest`] carries them from
 /// the config's reading to the engine's open. A build whose every session opens by the region of its
 /// shape (the cooperative engine without `config-policy` and `config-limits`) has no config that
@@ -2882,8 +2857,9 @@ pub(crate) struct OpenRequest {
     /// The moved config, whose texts the cooperative engine's open writes into its rows, its
     /// place given back once they are written, before anything is dialled or bound.
     config: crate::object_slot::Placed<ConfigState>,
-    /// The locators of the node a scout found, for a config that names none.
-    scouted: ScoutedLocators,
+    /// Where the walk takes its endpoints: those the config names, or those of the node its
+    /// lookup finds, for a config that names none.
+    dial_from: wz_capi_coop::DialFrom,
     /// How the cooperative engine's open goes on past an endpoint it does not open at once.
     persistence: wz_capi_coop::OpenPersistence,
     dial_whatami: WhatAmI,
@@ -3168,20 +3144,18 @@ mod dial_set_tests {
 }
 
 /// The unicast endpoints the open writes, where the door keeps them: `dial`, the endpoints the
-/// config states to connect to, in the order they are dialled ([`stated_dials`]), `listen`, the
-/// one it states to listen on, and `scouted`, those the scout found, which are dialled when the
-/// config states no endpoint to connect to (a scout runs only for a config that states none). Each
-/// is read as pico's link of its scheme reads it (`crate::endpoint::engine_text`, judged at
-/// `open_request`) by the engine as it writes it.
+/// config states to connect to, in the order they are dialled ([`stated_dials`]), and `listen`,
+/// the one it states to listen on. Each is read as pico's link of its scheme reads it
+/// (`crate::endpoint::engine_text`, judged at `open_request`) by the engine as it writes it, and
+/// so is each locator a lookup finds where the config states none to connect to.
 fn unicast_endpoints<'a>(
     dial: &'a [&'a str],
     listen: &'a Option<&'a str>,
-    scouted: &'a [&'a str],
 ) -> wz_capi_coop::open_source::OpenEndpoints<'a> {
     use wz_capi_coop::open_source::{EndpointTextList, OpenEndpoints};
     OpenEndpoints {
         dial: EndpointTextList {
-            views: if dial.is_empty() { scouted } else { dial },
+            views: dial,
             strings: &[],
         },
         listen: EndpointTextList {
@@ -3211,69 +3185,6 @@ fn stated_dials<'v, 'a>(
     (views.get(..written).unwrap_or_default(), counted)
 }
 
-/// The first `written` of the scout's locators `views` the open dials, kept in their order at
-/// the head of `views`: those pico's reading refuses are passed over, as pico's walk over the
-/// locators a scout found passes over one it cannot open, and when every one is so the open fails
-/// with the code of the last (`vendor/zenoh-pico/src/net/session.c` @
-/// `return last_non_retryable_ret;`).
-#[cfg(any(feature = "scout", feature = "scout-mcu"))]
-fn dialled_found<'v, 'a>(
-    views: &'v mut [&'a str],
-    written: usize,
-) -> Result<&'v [&'a str], ZResult> {
-    let (mut kept, mut last): (usize, Option<ZResult>) = (0, None);
-    for at in 0..written {
-        let Some(&text) = views.get(at) else {
-            break;
-        };
-        match crate::endpoint::checked_endpoint(text) {
-            Ok(()) => {
-                if let Some(slot) = views.get_mut(kept) {
-                    *slot = text;
-                }
-                kept = kept.saturating_add(1);
-            }
-            Err(code) => last = Some(code),
-        }
-    }
-    match last {
-        Some(code) if kept == 0 => Err(code),
-        _ => Ok(views.get(..kept).unwrap_or_default()),
-    }
-}
-
-#[cfg(all(test, any(feature = "scout", feature = "scout-mcu")))]
-mod dialled_found_tests {
-    use super::dialled_found;
-    use crate::endpoint::checked_endpoint;
-
-    const GOOD: &str = "tcp/127.0.0.1:7447";
-    const ALSO_GOOD: &str = "tcp/127.0.0.1:7448";
-    const UNKNOWN: &str = "vsock/2:7447";
-    const UNREAD: &str = "tcp/127.0.0.1:7447#tout";
-
-    /// The scout's locators the reading takes are dialled in their order, the others passed over,
-    /// and with none taken the open fails with the code of the last. Turned red by a refused
-    /// locator kept, one past `written` read, or the first's code answered.
-    #[test]
-    fn the_found_locators_the_reading_refuses_are_passed_over() {
-        let mut views = [UNKNOWN, GOOD, UNREAD, ALSO_GOOD];
-        assert_eq!(dialled_found(&mut views, 4), Ok(&[GOOD, ALSO_GOOD][..]));
-        let mut views = [UNKNOWN, GOOD, UNREAD, ALSO_GOOD];
-        assert_eq!(
-            dialled_found(&mut views, 1),
-            Err(checked_endpoint(UNKNOWN).unwrap_err())
-        );
-        let mut views = [UNKNOWN, UNREAD, GOOD];
-        assert_eq!(
-            dialled_found(&mut views, 2),
-            Err(checked_endpoint(UNREAD).unwrap_err())
-        );
-        let mut views = [GOOD];
-        assert_eq!(dialled_found(&mut views, 0), Ok(&[][..]));
-    }
-}
-
 #[cfg(test)]
 mod unicast_endpoint_tests {
     use super::{stated_dials, unicast_endpoints, REGION_DIALS};
@@ -3285,7 +3196,7 @@ mod unicast_endpoint_tests {
     #[test]
     fn the_stated_dial_is_dialled_and_the_listen_one_listened_on() {
         let listen = Some("tcp/0.0.0.0:7448");
-        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen, &[]);
+        let endpoints = unicast_endpoints(&["tcp/10.0.0.1:7447"], &listen);
         assert_eq!(
             endpoints.dial,
             EndpointTextList {
@@ -3303,8 +3214,7 @@ mod unicast_endpoint_tests {
     }
 
     /// Every endpoint the config states to connect to is dialled, in the order the config reads
-    /// them, and none of what a scout would have found. Turned red by a dial list of the first
-    /// stated endpoint alone.
+    /// them. Turned red by a dial list of the first stated endpoint alone.
     #[test]
     fn every_stated_dial_is_dialled_in_the_order_read() {
         let mut views = [""; REGION_DIALS];
@@ -3312,7 +3222,7 @@ mod unicast_endpoint_tests {
         let (dial, counted) = stated_dials(stated.iter().copied(), &mut views);
         assert_eq!(dial, &stated[..stated.len().min(REGION_DIALS)]);
         assert_eq!(counted.count, stated.len(), "every one stated is counted");
-        let endpoints = unicast_endpoints(dial, &None, &["tcp/10.0.0.9:7447"]);
+        let endpoints = unicast_endpoints(dial, &None);
         assert_eq!(endpoints.dial.views, dial);
         assert_eq!(endpoints.listen, EndpointTextList::NONE);
     }
@@ -3338,28 +3248,11 @@ mod unicast_endpoint_tests {
         assert_eq!(counted.udp, REGION_DIALS + 1, "each as the link it names");
     }
 
-    /// A config that states nothing dials what the scout found, in the order it found them, read
-    /// where the scout's window keeps them: no string of them is made. Turned red by the scouted
-    /// ones dropped, or reordered.
-    #[test]
-    fn a_config_that_states_nothing_dials_the_scouted_ones() {
-        let scouted = ["tcp/10.0.0.2:7447", "tcp/10.0.0.3:7447"];
-        let endpoints = unicast_endpoints(&[], &None, &scouted);
-        assert_eq!(
-            endpoints.dial,
-            EndpointTextList {
-                views: &scouted,
-                strings: &[],
-            }
-        );
-        assert_eq!(endpoints.listen, EndpointTextList::NONE);
-    }
-
     /// The engine reads each text as pico's link reads it: a key pico's TCP link does not know is
     /// left out. Turned red by the texts handed to the engine as written.
     #[test]
     fn the_engine_reads_each_text_as_picos_link_does() {
-        let endpoints = unicast_endpoints(&["tcp/127.0.0.1:7447#iface=lo"], &None, &[]);
+        let endpoints = unicast_endpoints(&["tcp/127.0.0.1:7447#iface=lo"], &None);
         let mut kept = LocatorText::new();
         assert_eq!(
             (endpoints.reading)("tcp/127.0.0.1:7447#iface=lo", &mut kept),
@@ -4374,32 +4267,6 @@ unsafe fn open_on_coop(
     // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
     // locator it cannot open; `read_open` refused the config where the open fails on it.
     let listen = listened_endpoint(listen);
-    // The scouted node's locators, as views of the window's row, read once: a scout runs only for
-    // a config that states no endpoint, so they are the dial's whole list when there are any.
-    let scouted = request.scouted;
-    // The node the scout found, for which its locators are dialled, as pico opens to the node
-    // that answered (`vendor/zenoh-pico/src/net/session.c` @
-    // `ret = _z_locators_by_scout(config, zid, &connect_locators);`).
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let found_node = scouted.as_ref().and_then(crate::scout::FirstHello::node);
-    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let found_node: Option<[u8; 16]> = None;
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let mut found_views = [""; wz_session_core::caps::SCOUT_HELLO_LOCATORS];
-    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let found: &[&str] = {
-        // Their rows as a slice whose length is data: a walk of the array itself is unrolled into
-        // one judgement of each locator it holds.
-        let rows = wz_session_core::bounded::rows_of_mut(&mut found_views);
-        let written = scouted.as_ref().map_or(0, |node| node.views(&mut *rows));
-        // The scout's answer is read as the stated endpoints are, before anything is opened.
-        match dialled_found(rows, written) {
-            Ok(found) => found,
-            Err(code) => return code,
-        }
-    };
-    #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    let found: &[&str] = &[];
     // A build without `peer` is a client build: `z_open` refused a listener and the peer role
     // before this.
     #[cfg(not(feature = "peer"))]
@@ -4418,7 +4285,7 @@ unsafe fn open_on_coop(
     // connect locator otherwise (`vendor/zenoh-pico/src/net/session.c` @
     // `// First, try to open the optional listen locator.`).
     // The endpoints the config states to dial, read once: the views the engine writes into its
-    // rows, as many as the region holds, and the count of every one, the scout's added below.
+    // rows, as many as the region holds, and the count of every one.
     let mut dial_views = [""; REGION_DIALS];
     let (stated_views, stated_count) = stated_dials(dialled_endpoints(stated), &mut dial_views);
     let dials_stated = stated_count.count != 0;
@@ -4426,7 +4293,6 @@ unsafe fn open_on_coop(
     let transport_endpoint = group
         .or(listen)
         .or_else(|| stated_views.first().copied())
-        .or_else(|| found.first().copied())
         .map(String::from);
     // pico's config carries ONE listen locator, so the session listens on that one or none,
     // unless it names the group the session joins.
@@ -4458,13 +4324,14 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "multicast-transport"))]
     let groups: Vec<wz_capi_port::group::GroupJoin> = Vec::new();
-    // The unicast endpoints: none beside a group, and otherwise those the config states or those
-    // the scout found to dial, and the one it states to listen on.
+    // The unicast endpoints: none beside a group, and otherwise those the config states to dial,
+    // which a lookup's walk writes in their place where it states none, and the one it states to
+    // listen on.
     let listen_list = wz_capi_coop::open_source::Counted::of(listen.filter(|_| !joins_a_group));
     let dial_list = if joins_a_group {
         wz_capi_coop::open_source::Counted::default()
     } else {
-        stated_count.and(found.iter().copied())
+        stated_count
     };
     let (unicast_listens, unicast_dials) = (listen_list.count, dial_list.count);
     let dial_set = dial_set(dial_whatami, !joins_a_group && dials_stated);
@@ -4486,7 +4353,7 @@ unsafe fn open_on_coop(
     #[cfg(feature = "session-memory")]
     let memory = memory_basis(
         group.or(listen),
-        dials_stated || !found.is_empty(),
+        dials_stated || request.dial_from.looks_up(),
         if unicast_listens == 0 { max_faces } else { 0 },
         &tx_queue,
         &link_rx,
@@ -4659,7 +4526,6 @@ unsafe fn open_on_coop(
     // group: the engine reads and writes each into its row as it assembles the session.
     let dial_texts: &[&str] = if joins_a_group { &[] } else { stated_views };
     let listen_text = listen.filter(|_| !joins_a_group);
-    let found: &[&str] = if joins_a_group { &[] } else { found };
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
     // application drives waits for nothing, the application waiting on its own host instead.
     #[cfg(feature = "multi-thread")]
@@ -4703,8 +4569,7 @@ unsafe fn open_on_coop(
                 // (`vendor/zenoh-pico/src/net/session.c` @
                 // `return _z_fut_fn_result_wake_up_after(1000);`).
                 redial_ms: Some(1000),
-                dial_for: found_node,
-                looks_up: false,
+                dial_from: request.dial_from,
                 // A read waits on the link as long as pico's socket receive times out, its
                 // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
                 idle_wait_ms,
@@ -4779,7 +4644,7 @@ unsafe fn open_on_coop(
                 #[cfg(not(feature = "config-e2e"))]
                 sample_judge: None,
             },
-            endpoints: unicast_endpoints(dial_texts, &listen_text, found),
+            endpoints: unicast_endpoints(dial_texts, &listen_text),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
             #[cfg(feature = "link-settings")]
@@ -4796,9 +4661,9 @@ unsafe fn open_on_coop(
             engine.hold_key_set(catalogue);
         }
     });
-    // The config's place and the scout's answers go back once the texts are in the session's
-    // rows, before the first link is opened.
-    drop((config, scouted));
+    // The config's place goes back once the texts are in the session's rows, before the first link
+    // is opened.
+    drop(config);
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(feature = "multi-thread")]
     let until = if app_driven {
@@ -4985,6 +4850,25 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
             wz_session_core::diag_warn!("z_open: {why}");
             crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
         }
+        // A lookup that found no node in its window, as pico's open that scouted nobody
+        // (`vendor/zenoh-pico/src/net/session.c` @ `ret = _Z_ERR_SCOUT_NO_RESULTS;`).
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why: wz_capi_coop::Refusal::NoNodeFound,
+            ..
+        }) => crate::result::Z_ERR_SCOUT_NO_RESULTS,
+        // A node the lookup found whose locators name no link this build carries: the endpoints a
+        // config states are judged before the open (`crate::endpoint::checked_endpoint`), so only
+        // a found one reaches the walk so, and pico's open answers it as it answers a stated one
+        // (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`).
+        #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+        OpenError::Unreachable(wz_capi_coop::EndpointRefusal {
+            why:
+                wz_capi_coop::Refusal::Locator(
+                    wz_session_core::transport_refusal::DialRefused::Unsupported,
+                ),
+            ..
+        }) => crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
     }
 }
@@ -5090,6 +4974,36 @@ mod coop_open_refusal_tests {
         assert_eq!(
             coop_open_refusal(&OpenError::ClockRefused(refused)),
             Z_ERR_CONFIG_INVALID_VALUE
+        );
+    }
+
+    /// An open whose lookup found no node answers pico's code for a scout with no result, and one
+    /// whose found node names no link the build carries pico's unknown scheme; another refusal of
+    /// the first dial stays a failed transport (the CONTROL). Turned red by either arm left to the
+    /// arm of every other refusal.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    #[test]
+    fn a_lookups_refusals_are_answered_as_picos_open_answers_them() {
+        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
+        use wz_session_core::transport_refusal::DialRefused;
+        let first = |why| {
+            coop_open_refusal(&OpenError::Unreachable(EndpointRefusal {
+                endpoint: EndpointAt::Dial(0),
+                why,
+            }))
+        };
+        assert_eq!(
+            first(Refusal::NoAnswerInTime),
+            Z_ERR_TRANSPORT_OPEN_FAILED,
+            "CONTROL"
+        );
+        assert_eq!(
+            first(Refusal::NoNodeFound),
+            crate::result::Z_ERR_SCOUT_NO_RESULTS
+        );
+        assert_eq!(
+            first(Refusal::Locator(DialRefused::Unsupported)),
+            crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN
         );
     }
 

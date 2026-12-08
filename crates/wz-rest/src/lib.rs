@@ -59,8 +59,9 @@
 //!
 //! ## Deployment
 //!
-//! [`serve`] drives its operations on a clone of the caller's [`Session`], on
-//! the tokio runtime it is awaited on. A `GET` is bounded by
+//! [`serve`] accepts on the tokio runtime it is awaited on and serves each
+//! connection, on a clone of the caller's [`Session`], on the acceptor role of
+//! the zenoh crate's runtime pool. A `GET` is bounded by
 //! [`QUERY_TIMEOUT_MS`], the session's own query timeout, so a queryable that
 //! never answers ends the request rather than holding it.
 //!
@@ -75,6 +76,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{timeout, Duration};
 
+use zenoh::internal::runtime::ZRuntime;
 use zenoh::Session;
 
 pub mod admin;
@@ -125,9 +127,11 @@ pub async fn serve_on(listener: TcpListener, session: Session) -> io::Result<()>
     loop {
         let (stream, _peer) = listener.accept().await?;
         let session = session.clone();
-        // One task per connection, on the runtime the accept loop runs on: a
-        // slow client holds its own task and no other.
-        tokio::spawn(async move {
+        // One task per connection, so a slow client holds its own task and no
+        // other; on the acceptor role of the zenoh crate's runtime pool, as the
+        // children of the links' own accept loops are, so `ZENOH_RUNTIME` paces
+        // it rather than whichever runtime awaits this loop.
+        ZRuntime::Acceptor.spawn(async move {
             handle_connection(session, stream).await;
         });
     }

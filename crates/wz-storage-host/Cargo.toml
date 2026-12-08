@@ -64,6 +64,9 @@ plugins = [
 # volume loaded from a library at run time. Each is the wz-storage-volumes feature of its name.
 storage-backend-filesystem = ["wz-storage-volumes/storage-backend-filesystem"]
 storage-mgr-dynamic-volume-loading = ["wz-storage-volumes/storage-mgr-dynamic-volume-loading"]
+# Where the node places a storage its admin space adds without a volume (the API's wz-only
+# `storage-placement` door), which this crate's plugin tests set.
+storage-placement = ["plugins", "zenoh/storage-placement"]
 
 [dependencies]
 # The session the storage is hosted on: wz's Rust API, the crate named `zenoh` in this workspace. The

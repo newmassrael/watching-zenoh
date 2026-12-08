@@ -391,8 +391,8 @@ pub mod common {
     pub const COOP_ENGINE: &str = "--coop-engine";
 
     /// The `wz-ap-demo` a leg spawns with [`COOP_ENGINE`]: the binary at the one path every demo
-    /// build writes, which the lane running such legs builds with the demo's `engine-coop` (run-ci.sh,
-    /// Layer E4c). A binary built without it is refused here, by the features its own banner states,
+    /// build writes, which a lane running such legs builds with the demo's `engine-coop` beside the
+    /// features its legs read (run-ci.sh, Layer E). A binary built without it is refused here, by the features its own banner states,
     /// naming the build to run; otherwise each leg would read its demo's refusal of the flag as a
     /// fault of the run under test.
     pub fn wz_ap_demo_coop_engine_binary() -> PathBuf {
@@ -423,6 +423,44 @@ pub mod common {
                 features.join(" ")
             )),
             None => Some(format!("printed no `BUILD FEATURES = [..]` line; {BUILD}")),
+        }
+    }
+
+    /// The engine a leg runs its `wz-ap-demo`s on, and the words the run states the two facts in
+    /// that every leg reads. A leg that stands on both engines takes one of [`TOKIO_RUN`] and
+    /// [`COOP_RUN`] and keeps beside it only the lines its own roles state differently.
+    #[derive(Debug, Clone, Copy)]
+    pub struct DemoRun {
+        /// The demo binary the run spawns, refused before anything is spawned when its build
+        /// cannot run on the engine.
+        pub demo: fn() -> PathBuf,
+        /// What every demo of the run is given before its role.
+        pub args: &'static [&'static str],
+        /// The line a dialling demo logs once its session is open to the node it dialled.
+        pub dialled: &'static str,
+    }
+
+    /// The demo's tokio run, its default.
+    pub const TOKIO_RUN: DemoRun = DemoRun {
+        demo: wz_ap_demo_binary,
+        args: &[],
+        dialled: "connected to",
+    };
+
+    /// The demo's run on the zenoh API over the cooperative engine (`--coop-engine`), whose
+    /// dialler is open once `zenoh::open` returns, as upstream's client is.
+    pub const COOP_RUN: DemoRun = DemoRun {
+        demo: wz_ap_demo_coop_engine_binary,
+        args: &[COOP_ENGINE],
+        dialled: "OPENED SESSION",
+    };
+
+    impl DemoRun {
+        /// A command of `demo`, a binary of [`Self::demo`], given the run's arguments first.
+        pub fn command(&self, demo: &Path) -> Command {
+            let mut command = Command::new(demo);
+            command.args(self.args);
+            command
         }
     }
 
@@ -3913,7 +3951,10 @@ pub mod common {
     /// from this lib target), so the caller owns the `tempfile::tempfile()` call
     /// and passes the File in; the helper owns the dup-for-child + Command shape
     /// + ChildGuard wrapping, which is the duplicated bulk.
+    ///
+    /// The acceptor stands on `run`'s engine, `demo` being a binary of it.
     pub fn spawn_listen_acceptor(
+        run: &DemoRun,
         demo: &Path,
         addr: &str,
         key: &str,
@@ -3923,7 +3964,7 @@ pub mod common {
         let writer = stderr.try_clone().expect("dup acceptor stderr handle");
         let guard = ChildGuard::wrap(
             label.to_string(),
-            Command::new(demo)
+            run.command(demo)
                 .arg("--listen")
                 .arg(addr)
                 .arg("--key")
@@ -8373,7 +8414,7 @@ mod tests {
         parse_igmp_devices, parse_zenoh_admin_session_regions, parse_zenoh_admin_sessions,
         project_root, read_whole, stale_demo_message, still_running_reason,
         wait_for_tcp_accept_alive, workspace_crate_dirs_in, CaptureTooLarge, ChildGuard, DemoScope,
-        ZenohSession, ZENOHD_TCP_ACCEPT_BUDGET,
+        ZenohSession, COOP_RUN, TOKIO_RUN, ZENOHD_TCP_ACCEPT_BUDGET,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
@@ -9608,6 +9649,25 @@ mod tests {
     /// A demo carries the cooperative engine when its banner names `engine-coop`, and is refused
     /// with the build to run when the banner names other features or none. Turned red by a check
     /// that reads a feature whose name only contains the word, or lets a banner-less demo through.
+    /// A run's command is its binary given the run's engine arguments before anything a leg adds:
+    /// `--coop-engine` for the cooperative run, nothing for the tokio run, which is the demo's
+    /// default. Turned red by a command that drops the flag, or gives the tokio run one.
+    #[test]
+    fn a_runs_command_names_its_engine_before_the_role() {
+        let demo = Path::new("/no/such/wz-ap-demo");
+        let mut coop = COOP_RUN.command(demo);
+        coop.arg("--listen");
+        assert_eq!(coop.get_program(), demo.as_os_str());
+        assert_eq!(
+            coop.get_args().collect::<Vec<_>>(),
+            ["--coop-engine", "--listen"]
+        );
+        let tokio = TOKIO_RUN.command(demo);
+        assert_eq!(tokio.get_args().count(), 0);
+        assert_eq!(COOP_RUN.dialled, "OPENED SESSION");
+        assert_eq!(TOKIO_RUN.dialled, "connected to");
+    }
+
     #[test]
     fn a_demo_runs_the_cooperative_engine_only_when_its_banner_names_it() {
         assert_eq!(

@@ -28,6 +28,12 @@ fn zid(b: u8) -> Zid {
     Zid::from_slice(&[b, b, b, b])
 }
 
+/// A write of the tables that changes one field and nothing a test reads of its routes: what the
+/// policy's tests write to tell one version from another.
+fn flip(tables: &mut Tables<TestFace, TestLocks>) {
+    tables.keeps_draft_routes = !tables.keeps_draft_routes;
+}
+
 /// A client face whose remote is `peer`, and what its link was given.
 fn client(peer: Zid) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     let (actions, sink) = recording_actions();
@@ -303,7 +309,7 @@ fn routing_table_sharing_snapshot_frees_a_retired_version_on_the_writer_not_the_
     );
 
     let held = fwd.on_tables();
-    fwd.on_tables_mut().tables.next_hosted_id += 1;
+    flip(&mut fwd.on_tables_mut().tables);
     assert_eq!(
         fwd.tables.retired(),
         (1, 0),
@@ -315,7 +321,7 @@ fn routing_table_sharing_snapshot_frees_a_retired_version_on_the_writer_not_the_
         (1, 1),
         "the reader let the version go and did not free it"
     );
-    fwd.on_tables_mut().tables.next_hosted_id += 1;
+    flip(&mut fwd.on_tables_mut().tables);
     assert_eq!(
         fwd.tables.retired(),
         (0, 0),
@@ -323,7 +329,7 @@ fn routing_table_sharing_snapshot_frees_a_retired_version_on_the_writer_not_the_
     );
 
     let held = fwd.on_tables();
-    fwd.on_tables_mut().tables.next_hosted_id += 1;
+    flip(&mut fwd.on_tables_mut().tables);
     drop(held);
     assert_eq!(fwd.tables.retired(), (1, 1));
     fwd.tables.synchronize();
@@ -399,21 +405,21 @@ fn routing_table_sharing_snapshot_serves_a_reader_of_an_older_version_its_versio
 #[test]
 fn routing_table_sharing_snapshot_does_not_publish_a_write_that_panicked() {
     let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
-    let before = fwd.on_tables().tables.next_hosted_id;
+    let before = fwd.on_tables().tables.keeps_draft_routes;
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut on = fwd.on_tables_mut();
-        on.tables.next_hosted_id = before + 1;
+        on.tables.keeps_draft_routes = !before;
         panic!("a writer of the tables fails in the middle of its write");
     }));
     assert!(unwound.is_err(), "the write panicked");
     assert_eq!(
-        fwd.on_tables().tables.next_hosted_id,
+        fwd.on_tables().tables.keeps_draft_routes,
         before,
         "the draft of the write that panicked was never published"
     );
     // The writers' lock was let go with the abandoned draft: the next write gets in.
-    fwd.on_tables_mut().tables.next_hosted_id = before + 1;
-    assert_eq!(fwd.on_tables().tables.next_hosted_id, before + 1);
+    fwd.on_tables_mut().tables.keeps_draft_routes = !before;
+    assert_eq!(fwd.on_tables().tables.keeps_draft_routes, !before);
 }
 
 /// The value is chosen before any face registers: the faces a router holds are not carried into
@@ -455,9 +461,14 @@ fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_ro
     let done = std::sync::Mutex::new(done);
     let inner = Arc::clone(&fwd);
     fwd.register_local_subscriber(
+        test_entity_id(),
         "demo/outer/**",
         Box::new(move |_sample: &SampleRef<'_>| {
-            inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
+            inner.register_local_subscriber(
+                test_entity_id(),
+                "demo/inner/**",
+                Box::new(|_: &SampleRef<'_>| {}),
+            );
             let _ = done.lock().unwrap().send(());
         }),
     );
@@ -547,24 +558,24 @@ fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
     let tables = Tables::clone(&RouterForwarder::new(zid(0x01)).tables.read());
     let cell = <Cell as TablesHold<Tables<TestFace, TestLocks>>>::new(tables, sharing);
     assert_eq!(TablesHold::sharing(&cell), sharing);
-    let before = TablesHold::read(&cell).next_hosted_id;
+    let before = TablesHold::read(&cell).keeps_draft_routes;
     let mut write = TablesHold::write(&cell);
-    write.next_hosted_id = before + 7;
+    write.keeps_draft_routes = !before;
     Publish::publish(write);
-    assert_eq!(TablesHold::read(&cell).next_hosted_id, before + 7);
+    assert_eq!(TablesHold::read(&cell).keeps_draft_routes, !before);
     assert_eq!(
-        TablesHold::read_behind_a_writer_waiting(&cell, FINISHES_WITHIN).next_hosted_id,
-        before + 7
+        TablesHold::read_behind_a_writer_waiting(&cell, FINISHES_WITHIN).keeps_draft_routes,
+        !before
     );
     let mut abandoned = TablesHold::write(&cell);
-    abandoned.next_hosted_id = before + 9;
+    abandoned.keeps_draft_routes = before;
     drop(abandoned);
-    let seen = TablesHold::read(&cell).next_hosted_id;
+    let seen = TablesHold::read(&cell).keeps_draft_routes;
     match sharing {
         RoutingTableSharing::Snapshot => {
-            assert_eq!(seen, before + 7, "the draft was not published")
+            assert_eq!(seen, !before, "the draft was not published")
         }
-        RoutingTableSharing::Rwlock => assert_eq!(seen, before + 9, "the lock's write stays"),
+        RoutingTableSharing::Rwlock => assert_eq!(seen, before, "the lock's write stays"),
     }
     drop(TablesHold::between_writes(&cell));
     TablesHold::synchronize(&cell);

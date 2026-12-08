@@ -631,8 +631,8 @@ struct PlaceState {
     kept: Option<KeptChain>,
 }
 
-/// A blocking message's chain whose fragment past its first found no room, kept for the sender
-/// that comes back with the message (`PushDeadline::keeps_chain`): that sender, the chain's
+/// A message's chain whose fragment past its first found no room, blocking or droppable, kept for
+/// the sender that comes back with the message (`PushDeadline::keeps_chain`): that sender, the chain's
 /// lane, and the plan of what is left of it, sent back to the fragment that found no room
 /// (`FragmentPlan::back_to`), which is written first when the sender comes back. Its number is
 /// not taken, so the lane's next number is that fragment's.
@@ -1235,6 +1235,17 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
     pub fn keeps_chain_for(&self, sender: u64) -> bool {
         self.state.kept.is_some_and(|kept| kept.sender == sender)
+    }
+
+    /// How many fragments of the chain the place keeps for `sender` left before the one that
+    /// found no room (`KeptChain`), `None` where it keeps none for that sender: what extends a
+    /// droppable message's wait, fragment by fragment (`PushDeadline::drop_wait_us`).
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    pub fn kept_chain_sent(&self, sender: u64) -> Option<usize> {
+        self.state
+            .kept
+            .filter(|kept| kept.sender == sender)
+            .map(|kept| kept.plan.yielded())
     }
 
     /// Let go of what the batch holds, unsent, and of the lender's bytes with it: a transport
@@ -3670,6 +3681,136 @@ mod tests {
             socket.seen().len() - before > 2,
             "a whole chain of its own: {}",
             socket.seen().len() - before
+        );
+    }
+
+    /// A droppable chain whose fragment past its first finds no room is kept for its sender as a
+    /// blocking one is, the place telling how many of its fragments left (one: the first), and
+    /// goes on from the fragment that found no room once its sender comes back with room, byte
+    /// for byte the chain an unbroken send leaves. Back with its wait spent and still no room,
+    /// the sender has it cut there, a drop and not an expiry, with the stop fragment at the cut
+    /// fragment's number where the build carries one, and the place is free behind it. The
+    /// CONTROL is the same chain of a droppable sender that names none, cut at once. Red if
+    /// `PushDeadline::keeps_chain` cuts a droppable chain its sender comes back for, if
+    /// `FragmentPlan::yielded` miscounts, or if a spent droppable return reads as an expiry.
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_droppable_chain_is_kept_for_its_sender_until_its_wait_is_spent() {
+        let conf = waits(0);
+        let control = Socket::with_room(64);
+        let mut cut = place(24, false);
+        control
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Congested]);
+        assert_eq!(
+            push_by(
+                &mut cut,
+                &control,
+                message(true, true),
+                LONG,
+                PushDeadline::probe(true, &conf)
+            ),
+            Ok(PushOutcome::Congested),
+            "CONTROL: a droppable sender that names none has its chain cut"
+        );
+        assert_eq!(cut.kept_chain_sent(0), None, "CONTROL: nothing kept");
+
+        let unbroken = Socket::with_room(64);
+        let mut reference = place(24, false);
+        push_by(
+            &mut reference,
+            &unbroken,
+            message(true, true),
+            LONG,
+            PushDeadline::new(true, &conf),
+        )
+        .expect("CONTROL: the unbroken chain");
+
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        socket
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Congested]);
+        assert_eq!(
+            push_by(
+                &mut place,
+                &socket,
+                message(true, true),
+                LONG,
+                PushDeadline::probe(true, &conf).of_sender(7)
+            ),
+            Ok(PushOutcome::Congested),
+            "kept, the sender's to send again"
+        );
+        assert_eq!(place.kept_chain_sent(7), Some(1), "the first fragment left");
+        assert_eq!(place.kept_chain_sent(8), None, "kept for its sender alone");
+        assert_eq!(
+            push_by(
+                &mut place,
+                &socket,
+                message(true, true),
+                LONG,
+                PushDeadline::probe(true, &conf).of_sender(7)
+            ),
+            Ok(PushOutcome::Pushed),
+            "its sender goes on with it once there is room"
+        );
+        assert_eq!(
+            socket.seen(),
+            unbroken.seen(),
+            "the chain an unbroken send leaves"
+        );
+
+        let spent = Socket::with_room(64);
+        let mut dropped = self::place(24, false);
+        spent
+            .rooms
+            .borrow_mut()
+            .extend([LinkRoom::Free, LinkRoom::Congested, LinkRoom::Congested]);
+        assert_eq!(
+            push_by(
+                &mut dropped,
+                &spent,
+                message(true, true),
+                LONG,
+                PushDeadline::probe(true, &conf).of_sender(7)
+            ),
+            Ok(PushOutcome::Congested)
+        );
+        assert_eq!(
+            push_by(
+                &mut dropped,
+                &spent,
+                message(true, true),
+                LONG,
+                PushDeadline::spent(true, &conf).of_sender(7)
+            ),
+            Ok(PushOutcome::Congested),
+            "a drop at the spent wait, not an expiry"
+        );
+        assert_eq!(
+            dropped.kept_chain_sent(7),
+            None,
+            "nothing kept past the cut"
+        );
+        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+        assert_eq!(
+            spent.seen().len(),
+            1 + stop,
+            "the first fragment, then the stop where the build sends one"
+        );
+        assert_eq!(
+            push_by(
+                &mut dropped,
+                &spent,
+                message(true, false),
+                b"next",
+                PushDeadline::probe(false, &conf).of_sender(8)
+            ),
+            Ok(PushOutcome::Pushed),
+            "the place is free behind the cut"
         );
     }
 

@@ -1820,6 +1820,15 @@ held-tick = ["alloc", "dep:wz-platform"]
 # build script (build.rs, which states the cfgs its features decide) generates
 # nothing and the crate pulls no sce-codegen toolchain.
 
+# What the serialization format costs per fixed-width number, written and read back, one value at
+# a time and as a run (benches/serde_numbers_cost.rs): the instrument the move of those bytes into
+# SCE documents is held to, built against the tree before the move and after. `harness = false`
+# because the libtest bench harness is nightly-only and this toolchain is pinned stable.
+[[bench]]
+name = "serde_numbers_cost"
+harness = false
+required-features = ["ext-pubsub-serde-codec"]
+
 [dependencies]
 # Why a link went (`link::LinkCause`), the kinds a face's departure is told with and the one reading of
 # a host's error numbers into them, which every engine reads a link's failure through.

@@ -199,6 +199,8 @@ const _: () = assert!(
     APP_LINK_QUEUE_BYTES >= PICO_MULTICAST_BATCH_BYTES.saturating_add(2),
     "APP_LINK_QUEUE_BYTES is stated under PICO_MULTICAST_BATCH_BYTES plus 2, the least it holds"
 );
+pub(super) const SERIALIZE_QUOTA_BYTES: usize =
+    limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);

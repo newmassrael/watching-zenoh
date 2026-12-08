@@ -95,7 +95,7 @@ impl HistoryConfig {
             return Err(zerror!("max_samples must not be zero").into());
         }
         match self.max_age {
-            Some(age) if age == 0.0 => Err(zerror!("max_age must not be zero").into()),
+            Some(0.0) => Err(zerror!("max_age must not be zero").into()),
             Some(age) if age.is_nan() || age < 0.0 => {
                 Err(zerror!("max_age must be a positive number of seconds, not {}", age).into())
             }

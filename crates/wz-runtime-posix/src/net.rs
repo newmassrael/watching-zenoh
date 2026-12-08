@@ -127,13 +127,11 @@ impl PosixNetError {
 }
 
 wz_runtime_coop::with_heap_link_seams! {
-/// What a wait on a socket asks `poll` for: input, and room as well when `room`.
-fn wait_events(room: bool) -> libc::c_short {
-    if room {
-        libc::POLLIN | libc::POLLOUT
-    } else {
-        libc::POLLIN
-    }
+/// What a wait on a socket asks `poll` for: input where `input`, room where `room`.
+fn wait_events(input: bool, room: bool) -> libc::c_short {
+    let input = if input { libc::POLLIN } else { 0 };
+    let room = if room { libc::POLLOUT } else { 0 };
+    input | room
 }
 
 /// The waits of this platform's sockets ([`LinkWaits`]): one `poll` over the descriptors the
@@ -181,7 +179,7 @@ fn poll_on<'s>(
             (Some(fd), Some(entry)) => {
                 entry.write(libc::pollfd {
                     fd,
-                    events: wait_events(wait.room),
+                    events: wait_events(wait.input, wait.room),
                     revents: 0,
                 });
                 // Below the set's length, at most the bits of the word (asserted above).

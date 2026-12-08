@@ -2080,6 +2080,161 @@ mod stalled_link {
         });
     }
 
+    /// A payload of some batches, which leaves in a chain longer than a lane of two batches and
+    /// short enough for the stand-in to rejoin (its chains are held to zenoh-pico's bound,
+    /// `PICO_FRAG_MAX_BYTES`).
+    static DROPPABLE_CHAIN: [u8; 3_500] = [b'd'; 3_500];
+
+    /// When the link of [`droppable_chain_on_a_link`] has room for the publish.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ChainRoom {
+        /// Throughout.
+        Always,
+        /// From the publish's first wait for it.
+        Back,
+        /// Not until the publish returned.
+        Never,
+    }
+
+    /// What a droppable publish of [`DROPPABLE_CHAIN`] came to.
+    struct DroppableChain {
+        /// Its answer.
+        answer: Result<usize, FanoutError>,
+        /// The session's clock it took.
+        took_us: u64,
+        /// How many times the peer rejoined the chain once the link had room again.
+        heard: usize,
+        /// How many pushes reached the peer.
+        pushes: usize,
+        /// Whether the session was closed when it returned.
+        closed: bool,
+    }
+
+    /// A client publisher whose queue is `tx_queue`, each lane two batches long, dials a
+    /// stand-in on TCP and publishes [`DROPPABLE_CHAIN`] droppable. Unless the link has room
+    /// throughout, it takes nothing more from before the publish, so the chain fills the lane and
+    /// finds no room for a fragment past it; where `room` is [`ChainRoom::Back`] the stand-in
+    /// reads again inside the publish's first wait for that room. Once the publish returned the
+    /// link has room and the peer reads what it was sent.
+    fn droppable_chain_on_a_link(
+        seed: u64,
+        tx_queue: TxQueueConf,
+        room: ChainRoom,
+    ) -> DroppableChain {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let lanes = TxQueueConf {
+            sizes: [2; wz_session_core::qos::Priority::NUM],
+            ..tx_queue
+        };
+        let publisher = stalling_publisher(&sim, 0xbd, lanes);
+        sim.rest(&publisher);
+        if room != ChainRoom::Always {
+            sim.withhold_room(STAND_IN_AT);
+        }
+        if room == ChainRoom::Back {
+            sim.beside_withheld_room(|| super::super::sim::room_again(STAND_IN_AT));
+        }
+        let clock = sim.clock();
+        let started = clock.now_us();
+        let answer = publisher.publish_on_wire_all(
+            "demo/chain",
+            &WireKey::literal(),
+            &DROPPABLE_CHAIN,
+            &publish(CongestionControl::Drop),
+        );
+        let took_us = clock.now_us() - started;
+        let closed = SessionDrive::is_closed(&*publisher);
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&publisher);
+        let (heard, pushes) = peer.seen(|seen| {
+            let heard = seen
+                .samples
+                .iter()
+                .filter(|(_, payload)| payload.as_slice() == DROPPABLE_CHAIN.as_slice())
+                .count();
+            (heard, seen.pushes)
+        });
+        DroppableChain {
+            answer,
+            took_us,
+            heard,
+            pushes,
+            closed,
+        }
+    }
+
+    /// Under either profile a droppable publish whose chain finds its link full past the first
+    /// fragments waits for the link's room with nothing held, its chain kept for it, and once the
+    /// peer reads again within that wait the chain leaves whole, as upstream's queue waits for each
+    /// fragment's batch within a droppable message's deadline: the peer rejoins it once, the
+    /// publish succeeds and the session stays open. CONTROL: the same chain on a link with room
+    /// throughout is rejoined once, and the publish found no room at first and waited for it.
+    /// Turned red by a droppable publish dropped at the link's first want of room
+    /// (`CoopEngine::on_dial_unheld` and `CoopEngine::legs_unheld` sending it once), or its
+    /// chain cut where its sender would come back for it (`PushDeadline::keeps_chain`).
+    #[test]
+    fn a_droppable_chain_leaves_whole_once_room_returns_within_its_wait() {
+        each_seed(|seed| {
+            for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
+                let control = droppable_chain_on_a_link(seed, tx_queue, ChainRoom::Always);
+                assert_eq!(
+                    (control.answer, control.heard),
+                    (Ok(0), 1),
+                    "CONTROL ({profile}): the chain on a link with room is rejoined once \
+                     ({} pushes)",
+                    control.pushes
+                );
+                let sent = droppable_chain_on_a_link(seed, tx_queue, ChainRoom::Back);
+                assert!(
+                    sent.took_us > 0,
+                    "CONTROL ({profile}): the publish waited for the link's room"
+                );
+                assert_eq!(
+                    (sent.answer, sent.heard, sent.closed),
+                    (Ok(0), 1, false),
+                    "({profile}) the publish succeeds, the peer rejoins the chain once and the \
+                     session stays open (took {} us, {} pushes)",
+                    sent.took_us,
+                    sent.pushes
+                );
+            }
+        });
+    }
+
+    /// Under either profile a droppable publish whose chain finds its link full and no room
+    /// within its wait is dropped once that wait is spent, and not before: its `wait_before_drop`
+    /// extended for the fragments that left, as upstream extends it for each (zenoh's queue up to
+    /// its `max_wait_before_drop_fragments`, pico's not at all), and within a look of its
+    /// deadline. The publish succeeds, as zenoh's dropped put does, the session stays open, and
+    /// the peer rejoins nothing of the cut chain. Turned red by a drop at the first want of room
+    /// (a publish that took none of its wait), by a wait that ignores the fragments that left
+    /// (`SendWait::deadline`), or by one past the message's own bound.
+    #[test]
+    fn a_droppable_chain_with_no_room_is_dropped_at_its_own_deadline() {
+        each_seed(|seed| {
+            for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
+                let floor = wz_session_core::tx_deadline::PushDeadline::drop_wait_us(&tx_queue, 1);
+                let ceiling = tx_queue.wait_before_drop_us
+                    + tx_queue.max_wait_before_drop_fragments_us
+                    + crate::engine::ROOM_LOOK_MS * 1_000;
+                let dropped = droppable_chain_on_a_link(seed, tx_queue, ChainRoom::Never);
+                assert!(
+                    (floor..=ceiling).contains(&dropped.took_us),
+                    "({profile}) the droppable chain was dropped after {} us, not within \
+                     {floor}..={ceiling}",
+                    dropped.took_us
+                );
+                assert_eq!(
+                    (dropped.answer, dropped.heard, dropped.closed),
+                    (Ok(0), 0, false),
+                    "({profile}) a dropped put succeeds, its cut chain reaches no subscriber and \
+                     the session stays open"
+                );
+            }
+        });
+    }
+
     /// The counts of the generations of the line of the publisher's face at place 0.
     fn counted_line(publisher: &EngineHold<IpEngine>) -> (LineCount, LineCount) {
         let (first, second, _) = publisher.line_of(0);

@@ -26,9 +26,9 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::erased_socket::SocketFault;
-use crate::session_drive::SessionDatagramLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
+use crate::session_drive::{CloseTurn, SessionDatagramLink};
 use crate::stream_link::StreamFlow;
 use crate::udp_link::DatagramFlow;
 
@@ -574,6 +574,14 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
             LinkBody::Datagram(_) => {}
             LinkBody::Stream(flow) => flow.write_owed_now(),
             LinkBody::Added(link) => link.write_owed_now(),
+        }
+    }
+
+    fn close_turn(&self, now_us: u64) -> CloseTurn {
+        match self {
+            LinkBody::Datagram(_) => CloseTurn::Ended,
+            LinkBody::Stream(flow) => flow.close_turn(now_us),
+            LinkBody::Added(link) => link.close_turn(now_us),
         }
     }
 

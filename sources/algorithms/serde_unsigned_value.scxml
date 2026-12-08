@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A fixed-width number read back as the serialization format writes it
+  (docs/design/sce-generic-instances.md, section 5): the unsigned integer W of the first bits / 8
+  bytes of `bytes`, the least significant first, the inverse of serde_unsigned_byte. The caller
+  hands the bytes left to read, at most 8 of them, and reads a signed integer or a float back from
+  the unsigned integer of its bits.
+
+  Fewer bytes than the width are refused, failing `precondition` with no value: the format holds
+  no shorter number. Each byte is widened to W before it is shifted into place, below the width.
+
+  Vectors: 01 -> uint8 0x01 · 01 02 -> uint16 0x0201 · 01 02 03 04 -> uint32 0x04030201 ·
+  01 02 03 04 05 06 07 08 -> uint64 0x0807060504030201. Refused: 01 as a uint16, none as a uint8.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_unsigned_value"
+       version="1.0">
+  <sce:type-param name="W" of="unsigned"/>
+  <sce:signature>
+    <sce:param name="bytes" type="bytes[8]"/>
+    <sce:return type="$W" may-fail="true"/>
+  </sce:signature>
+  <sce:body>
+    <sce:require cond="len(bytes) &gt;= _x.types.$W.bits / 8"/>
+    <sce:var name="v" type="$W" init="0"/>
+    <sce:var name="k" type="uint32" init="0"/>
+    <sce:while cond="k &lt; _x.types.$W.bits / 8">
+      <sce:var name="b" type="$W" init="bytes[k]"/>
+      <sce:assign target="v" expr="v | (b &lt;&lt; (8 * k))"/>
+      <sce:assign target="k" expr="k + 1"/>
+    </sce:while>
+    <sce:return expr="v"/>
+  </sce:body>
+</scxml>

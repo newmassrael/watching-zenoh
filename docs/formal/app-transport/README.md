@@ -44,21 +44,49 @@ TLC checks the same refinement at the holding sizes.
 
 | Part (constant) | What it keeps | Without it TLC finds | Promise |
 |---|---|---|---|
-| `SeeWritables` | a would-block heard after a writable that came during the send is retried | a writer parked although the program owes no writable (`BlockedOwed`): the link never sends again | broken (progress) |
+| `SeeWritables` | a would-block heard after a writable that came during the send is retried | a writer parked although the program owes no writable (`BlockedOwed`); under `LiveSpec`, the link left blocked for good (`Unblocks`, a run of its own) | kept: the promise is of safety alone, and what is lost is progress |
 | `ResumeAtOffset` | a partial send moves the writer's offset by what the program took | bytes offered again that the program took (`OffsetIsTaken`) | broken |
 | `OneCallPerLink` | the table lets one call of the program's through on a link at a time, and next_due passes over a link with a call out | a send let through while the open the program reported up from inside it is still out (`OneCall`) | broken |
 | `RefuseTakesNothing` | a run refused as full takes none of its bytes | bytes taken twice when the program hands the run in again (`HandedIsGiven`) | broken |
-| `DrainedAtHalf` | a link read down to half of its bound after a refusal owes the program drained | the drained the promise owes never told (`Refines`) | broken |
+| `DrainedAtHalf` | a link read down to half of its bound after a refusal owes the program drained | the drained the promise owes never told (`Refines`); under `LiveSpec`, the program waiting for it for good (`DrainedTold`, a run of its own) | broken |
 | `NoCloseOnGone` | a link the program said is gone is let go without a close | the program's close called on a link it ended (`Refines`) | broken |
 | `FreeWhenNoCallOut` | no row is freed while a call of the program's is out on it | a call out on a link whose handle is unknown (`NothingOnFreed`) | broken |
 | `ReleaseOwesNoDrained` | a link the session lets go owes no drained | drained told after the close (`Refines`) | broken |
 | `AcceptOnlyOnUpListener` | the program's accept is taken only on a listener that is up (one opening is refused as not open, one closing or closed as closed) | a link accepted on a listener the session already let go, after the listener's accepted links were let go with it, waits for a take that never comes (`AcceptedLetGo`) | broken (progress) |
-| `ReleaseAcceptedWithListener` | letting a listener go lets go, in the same step, every link accepted on it that the session never took (`close_accepted_of`) | those links stay held with no one to take them (`Refines`; `AcceptedLetGo`) | broken |
+| `ReleaseAcceptedWithListener` | letting a listener go lets go, in the same step, every link accepted on it that the session never took (`close_accepted_of`) | those links stay held with no one to take them (`Refines`; `AcceptedLetGo`: each by a run of its own) | broken |
 | `ListenerCarriesNothing` | bytes handed in on a listener are refused (`ZEXT_ERR_LINK_KIND`) | bytes taken on a link that carries none (`Refines`) | broken |
 | `OneLender` | the front run of a remainder is lent to one writer at a time | a second writer lent the same run offers bytes the program already took (`OfferFromTaken`) | broken |
-| `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | broken |
-| `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | broken (progress) |
+| `KeepLentRow` | no row is freed while a run of its remainder is lent | the row of a link that ended freed while a writer holds its run (`LentRowHeld`) | kept: the promise names no row, and the link has ended in both |
+| `WritableMark = "counter"` | (taken out: a count of writables compared with the ticket's copy) | at `WrapAt = 2`, two writables during one send read as none (`BlockedOwed`) | kept: the promise is of safety alone, and what is lost is progress |
 | `EndByEvent` (`AppTransportEndCause`) | every reach tells the cause the table decided for the link's end | the link up, the program closes it, and a write that meets the end tells a failure with no number where the read tells the peer's close (`EndToldAsDecided`) | kept: the service promise states no cause; zext.h's link event does |
+| `DecideOnce` (`AppTransportEndCause`) | the cause is decided in the step that ends a link that carried, and in no step after it | the program's close of a link the peer closed deciding anew (`DecidedOnce`) | kept: a superposition |
+| `DecideAtEnd` (`AppTransportEndCause`) | a step decides only when it ends the link | a send answered on a link it leaves up deciding a cause (`DecidedOnEnd`) | kept: a superposition |
+| `EveryEndDecides` (`AppTransportEndCause`) | every step that ends a link decides | an open the program refused ending its link with no cause (`EndDecidedWhileHeld`) | kept: a superposition |
+
+`AppTransportEndCause` checks the invariants of the table too, so each part of the table whose
+run shows one of them fail has a run of its own over the causes
+(`AppTransportEndCause_without_<part>.cfg`, the same eight parts: `SeeWritables`,
+`ResumeAtOffset`, `OneCallPerLink`, `RefuseTakesNothing`, `FreeWhenNoCallOut`, `OneLender`,
+`KeepLentRow`, and `DrainedAtHalf` for `Refines`), which fails the same way.
+
+## Each check has a run that fails it
+
+SCE's judge refuses a check no run shows can fail. Where no part of the protocol is what keeps a
+check, its run puts a mutant in place of one step (the "Mutants" of `AppTransport.tla` and
+`AppTransportEndCause.tla`, TLC's `<-` in the configuration), declared `against` it; the modules
+of `proof/` and `apalache/` read none of them.
+
+| Check | Run | What it puts in place | Promise |
+|---|---|---|---|
+| `TypeOK` | `AppTransport_mutant_writables_over_wrap.cfg`, `AppTransportEndCause_mutant_writables_over_wrap.cfg` | `WritableOverWrap` for `Writable`: the counter of writables wraps one past its modulus (`WrapAt = 2`) | kept: the mapping reads no counter |
+| `TypeEC` | `AppTransportEndCause_mutant_unnamed_cause.cfg` | `DecideUnnamed` for `Decide`: an end recorded with a cause no reach names | kept: a superposition |
+| `CloseOnce` | `AppTransport_without_one_call_per_link_mutant_close_kept_due.cfg`, `AppTransportEndCause_without_one_call_per_link_mutant_close_kept_due.cfg` | `HostTakeCloseKeepsDue` for `HostTakeClose` (next_due leaves a close it handed out due), with `OneCallPerLink` out | broken |
+| `Forgotten` | `AppTransport_live_without_fairness.cfg` | nothing: `Spec`, without the fairness of `LiveSpec` | kept: the promise is of safety |
+
+`CloseOnce` is kept twice: next_due marks a close taken when it hands it out, and with
+`OneCallPerLink` it passes over a link with a call out. With either alone taken out TLC finds no
+violation to the end at `AppTransport.cfg`'s bounds (without `OneCallPerLink`, 144,126 distinct
+states; the mutant alone, 74,586); with both, a close is asked twice in a trace of a few steps.
 
 ## The defects the model found, fixed 2026-12-01
 

@@ -627,6 +627,150 @@ pub fn sibling_keys(tree: &Tree) -> BTreeSet<String> {
     keys
 }
 
+/// Reads a string constant `name` of the sibling module `module` under scripts/lib, or None.
+pub type Sibling<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
+/// A [`Sibling`] that reads none.
+pub fn no_sibling(_module: &str, _name: &str) -> Option<String> {
+    None
+}
+
+/// The names `tree` binds, at its top level, to one string literal.
+pub fn module_strings(tree: &Tree) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for &node in tree.body() {
+        let K::Assign { targets, value } = tree.kind(node) else {
+            continue;
+        };
+        let [target] = targets.as_slice() else {
+            continue;
+        };
+        if let (Some(name), Some(text)) = (tree.name_id(*target), tree.const_str(*value)) {
+            out.insert(name.to_string(), text.to_string());
+        }
+    }
+    out
+}
+
+/// Name -> (module, name) for each top-level import of a one-segment module: `import m [as a]`
+/// binds `a` to (m, None), whose attributes are m's names; `from m import n [as a]` binds `a`
+/// to (m, n).
+fn module_imports(tree: &Tree) -> HashMap<String, (String, Option<String>)> {
+    let mut out = HashMap::new();
+    let alias = |id: Id| match tree.kind(id) {
+        K::Alias { name, asname } => Some((name.clone(), asname.clone())),
+        _ => None,
+    };
+    for &node in tree.body() {
+        match tree.kind(node) {
+            K::Import(names) => {
+                for (name, asname) in names.iter().filter_map(|&a| alias(a)) {
+                    if !name.contains('.') {
+                        out.insert(asname.unwrap_or_else(|| name.clone()), (name, None));
+                    }
+                }
+            }
+            K::ImportFrom {
+                module: Some(module),
+                names,
+                level: 0,
+            } if !module.is_empty() && !module.contains('.') => {
+                for (name, asname) in names.iter().filter_map(|&a| alias(a)) {
+                    if name != "*" {
+                        let bound = asname.unwrap_or_else(|| name.clone());
+                        out.insert(bound, (module.clone(), Some(name)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A name or an attribute chain as Python writes it, `value` for any other expression.
+fn dotted(tree: &Tree, node: Id) -> String {
+    match tree.kind(node) {
+        K::Name { id, .. } => id.clone(),
+        K::Attribute { value, attr, .. } => format!("{}.{attr}", dotted(tree, *value)),
+        _ => "value".to_string(),
+    }
+}
+
+/// The texts of the string literals under `value`, an f-string read whole: adjacent literals with
+/// one f-string among them are one `JoinedStr`, and read part by part a citation it formats
+/// splits at the value and the sentence after it is paired into a token. A formatted value that
+/// names a string constant of this module or of a sibling it imports stands as that string; any
+/// other (a call, a conversion, a format spec) stands as `<unread NAME>`, which no arm resolves.
+fn string_texts(tree: &Tree, value: Id, sibling: Sibling<'_>) -> Vec<String> {
+    let own = module_strings(tree);
+    let imports = module_imports(tree);
+    let read = |node: Id| -> Option<String> {
+        match tree.kind(node) {
+            K::Name { id, .. } => {
+                if let Some(text) = own.get(id) {
+                    return Some(text.clone());
+                }
+                match imports.get(id) {
+                    Some((module, Some(name))) => sibling(module, name),
+                    _ => None,
+                }
+            }
+            K::Attribute { value, attr, .. } => match imports.get(tree.name_id(*value)?) {
+                Some((module, None)) => sibling(module, attr),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let formatted = |part: Id| -> String {
+        if let Some(text) = tree.const_str(part) {
+            return text.to_string();
+        }
+        let inner = match tree.kind(part) {
+            K::FormattedValue {
+                value,
+                conversion,
+                format_spec,
+            } => {
+                if *conversion == -1 && format_spec.is_none() {
+                    if let Some(text) = read(*value) {
+                        return text;
+                    }
+                }
+                *value
+            }
+            _ => part,
+        };
+        format!("<unread {}>", dotted(tree, inner))
+    };
+    let walked = tree.walk(value);
+    let mut parts = HashSet::new();
+    let mut specs = HashSet::new();
+    for &node in &walked {
+        match tree.kind(node) {
+            K::JoinedStr(values) => parts.extend(values.iter().copied()),
+            K::FormattedValue {
+                format_spec: Some(spec),
+                ..
+            } => {
+                specs.insert(*spec);
+            }
+            _ => {}
+        }
+    }
+    walked
+        .into_iter()
+        .filter_map(|sub| match tree.kind(sub) {
+            K::JoinedStr(values) if !specs.contains(&sub) => {
+                Some(values.iter().map(|&p| formatted(p)).collect())
+            }
+            K::Constant(C::Str(text)) if !parts.contains(&sub) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The backticked tokens of `text` that are this gate's to resolve. An upstream citation the
 /// anchor gate grades against the pin (a span of [`resolved_spans`]) is that gate's claim, both
 /// halves of it: the path is not a file of this tree and the needle is upstream's text.
@@ -648,7 +792,7 @@ pub type Table = (String, &'static str, Vec<String>);
 
 /// The tables of a module that carry backticked tokens, in the order the module first assigns
 /// them.
-pub fn classify(tree: &Tree) -> Vec<Table> {
+pub fn classify(tree: &Tree, sibling: Sibling<'_>) -> Vec<Table> {
     let mut assigns: Vec<(String, Id)> = Vec::new();
     for &node in tree.body() {
         let K::Assign { targets, .. } = tree.kind(node) else {
@@ -668,10 +812,9 @@ pub fn classify(tree: &Tree) -> Vec<Table> {
     let closure = selftest_closure(tree);
     let mut out = Vec::new();
     for (name, node) in &assigns {
-        let tokens: Vec<String> = tree
-            .walk(assign_value(tree, *node))
-            .into_iter()
-            .filter_map(|sub| tree.const_str(sub))
+        let tokens: Vec<String> = string_texts(tree, assign_value(tree, *node), sibling)
+            .iter()
+            .map(String::as_str)
             .flat_map(claimed_tokens)
             .collect();
         if tokens.is_empty() {
@@ -704,6 +847,13 @@ pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
     let mut declared = Vec::new();
     let mut tables = 0;
     let prefix = format!("{GATES}/");
+    let sibling = |module: &str, name: &str| -> Option<String> {
+        let Ok(Some(text)) = corpus.text(&format!("{GATES}/{module}.py")) else {
+            return None;
+        };
+        let tree = pyparse::parse(text).ok()?;
+        module_strings(&tree).remove(name)
+    };
     for path in corpus.entries().keys() {
         if !path.starts_with(&prefix) || !path.ends_with(".py") {
             continue;
@@ -715,7 +865,7 @@ pub fn survey(corpus: &Corpus, claims: &Claims) -> Survey {
             continue;
         };
         let siblings = sibling_keys(&tree);
-        for (_name, kind, tokens) in classify(&tree) {
+        for (_name, kind, tokens) in classify(&tree, &sibling) {
             tables += 1;
             *counts.entry(kind).or_default() += tokens.len();
             if kind != "REASON" {
@@ -848,7 +998,7 @@ fn run(corpus: &Corpus, root: Option<&Path>) -> Result<Report, String> {
 
 fn classes(source: &str) -> HashMap<String, &'static str> {
     match pyparse::parse(source) {
-        Ok(tree) => classify(&tree)
+        Ok(tree) => classify(&tree, &no_sibling)
             .into_iter()
             .map(|(name, kind, _)| (name, kind))
             .collect(),
@@ -949,7 +1099,7 @@ fn classifier_cases() -> Result<(), String> {
         "def main():\n    return TABLE\n"
     );
     let read = pyparse::parse(anchored).ok().and_then(|tree| {
-        classify(&tree)
+        classify(&tree, &no_sibling)
             .into_iter()
             .find(|(name, ..)| name == "TABLE")
             .map(|(_, kind, tokens)| (kind, tokens))
@@ -960,6 +1110,7 @@ fn classifier_cases() -> Result<(), String> {
                 .to_string(),
         );
     }
+    formatted_cases()?;
     let not_a_pattern = "import re\nSUBJ = 'a `token` here'\ndef main():\n    return \
                          re.sub(r'x', '', SUBJ) + SUBJ.split(',')[0]\n";
     expect_class(
@@ -968,6 +1119,53 @@ fn classifier_cases() -> Result<(), String> {
         "REASON",
         "a regex SUBJECT was classed",
     )
+}
+
+/// The class and tokens `classify` reads for `key` in `source`, as Python's `repr` of
+/// `classify(...).get(key)` writes them.
+fn tokens_repr(source: &str, key: &str, sibling: Sibling<'_>) -> String {
+    let found = pyparse::parse(source).ok().and_then(|tree| {
+        classify(&tree, sibling)
+            .into_iter()
+            .find(|(name, ..)| name == key)
+    });
+    match found {
+        Some((_, kind, tokens)) => format!("({}, {})", py_str(kind), py_str_list(&tokens)),
+        None => "None".to_string(),
+    }
+}
+
+/// The f-string derivations: a citation an f-string formats is read whole.
+fn formatted_cases() -> Result<(), String> {
+    let formatted = "PATH = 'crates/x.rs'\nTABLE = {'k': 'reads ' f'`{PATH}` -- and then ' 'cites \
+                     `after`'}\ndef main():\n    return TABLE\n";
+    let got = tokens_repr(formatted, "TABLE", &no_sibling);
+    if got != "('REASON', ['crates/x.rs', 'after'])" {
+        return Err(format!(
+            "an f-string citation of a module constant was read as {got}"
+        ));
+    }
+    let sib = |module: &str, name: &str| {
+        (module == "sib" && name == "P").then(|| "crates/y.rs".to_string())
+    };
+    for imported in [
+        "import sib\nV = f'`{sib.P}`'\n",
+        "from sib import P\nV = f'`{P}`'\n",
+    ] {
+        let source = format!("{imported}def main():\n    return V\n");
+        let got = tokens_repr(&source, "V", &sib);
+        if got != "('REASON', ['crates/y.rs'])" {
+            return Err(format!(
+                "a sibling's constant in an f-string was read as {got}"
+            ));
+        }
+    }
+    let unread = "T = {'k': f'`{make()}` and `{sib.P!r}`'}\ndef main():\n    return T\n";
+    let got = tokens_repr(unread, "T", &no_sibling);
+    if got != "('REASON', ['<unread value>', '<unread sib.P>'])" {
+        return Err(format!("an unread f-string value was read as {got}"));
+    }
+    Ok(())
 }
 
 /// The resolver's derivations over `corpus`: the real tree, or a fixture that holds what the
@@ -988,6 +1186,9 @@ fn corpus_cases(corpus: &Corpus, root: Option<&Path>) -> Result<(), String> {
     }
     if resolve("deploy/*.nosuchext").is_some() {
         return Err("a glob matching nothing resolved".to_string());
+    }
+    if resolve("<unread sib.P>").is_some() {
+        return Err("the placeholder of an unread f-string value resolved".to_string());
     }
     if resolve("platform-*") != Some("inventory ids") {
         return Err("a glob over real inventory ids did not resolve as one".to_string());
@@ -1097,7 +1298,7 @@ fn selftest_over(corpus: Result<&Corpus, String>, root: Option<&Path>) -> Report
     let result = classifier_cases().and_then(|()| corpus_cases(corpus?, root));
     let mut report = Report::default();
     match result {
-        Ok(()) => report.out("gate-reason-claims: selftest OK (30 derivations driven)"),
+        Ok(()) => report.out("gate-reason-claims: selftest OK (34 derivations driven)"),
         Err(message) => {
             report.err(format!("gate-reason-claims: SELFTEST FAIL -- {message}"));
             report.code = 1;
@@ -1202,7 +1403,7 @@ mod tests {
             (report.code, report.stdout.as_str(), report.stderr.as_str()),
             (
                 0,
-                "gate-reason-claims: selftest OK (30 derivations driven)\n",
+                "gate-reason-claims: selftest OK (34 derivations driven)\n",
                 ""
             )
         );
@@ -1294,6 +1495,36 @@ mod tests {
              declared upstream: 3 citation(s) name a repository this tree clones (1 known), \
              exactly as pinned; what follows the colon is checked by nothing and says so\n"
         ));
+    }
+
+    #[test]
+    fn gate_reason_claims_reads_an_f_string_citation_through_the_sibling_it_imports() {
+        let store = r#"{"inventory_entries": [{"id": "platform-a"}]}"#;
+        let gate = "import paths\nREASONS = {'a': 'fed by ' f'`{paths.READER}` -- and ' \
+                    '`zenoh:a` `zenoh:b` `zenoh:c`'}\ndef main():\n    return REASONS\n";
+        let files = |reader: &str| {
+            Corpus::in_memory([
+                (STORE, store.to_string()),
+                (
+                    ".gitmodules",
+                    "url = https://github.com/o/zenoh\n".to_string(),
+                ),
+                ("crates/a/src/lib.rs", "pub fn real_name() {}\n".to_string()),
+                ("scripts/lib/paths.py", format!("READER = '{reader}'\n")),
+                ("scripts/lib/x_gate.py", gate.to_string()),
+            ])
+        };
+        let report = run(&files("crates/a/src/lib.rs"), None).unwrap();
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let report = run(&files("crates/a/src/gone.rs"), None).unwrap();
+        assert_eq!(report.code, 1);
+        assert!(
+            report.stderr.contains(
+                "x_gate.py: 1 unresolved citation(s), budget 0 -- ['crates/a/src/gone.rs']"
+            ),
+            "{}",
+            report.stderr
+        );
     }
 
     #[test]

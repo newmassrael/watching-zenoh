@@ -193,13 +193,14 @@ fn value_of_query(query: &QueryRef<'_>) -> Option<ZBytes> {
 /// holds, and the notifier is let go with the last of them (and with a call that is still
 /// running). A query is handed over as a `Query` that holds the engine's hold on it, so it may
 /// be answered after the callback has returned, from any thread; the query is over, and its
-/// final goes out, when the last copy of it is dropped.
+/// final goes out, when the last copy of it is dropped. Each query names the queryable by the id
+/// the engine hands with it, the one the engine declared the queryable under, as upstream's
+/// dispatch sets it (`zenoh/src/api/session.rs` @ `query.eid = eid;`).
 pub(super) fn queryable_sink<H: EngineHolder>(
     engine: &H,
     callback: Callback<Query>,
     notifier: Option<SyncGroupNotifier>,
     zid: ZenohId,
-    eid: Id,
     #[cfg(feature = "unstable")] timestamps: Arc<TimestampSource>,
     #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))] promotion: Option<
         ReplyPromotion,
@@ -212,7 +213,6 @@ where
         engine: H::Handle,
         ordered: Arc<Ordered<Query>>,
         zid: ZenohId,
-        eid: Id,
         #[cfg(feature = "unstable")]
         timestamps: Arc<TimestampSource>,
         #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -222,13 +222,12 @@ where
         engine: H::downgrade(engine),
         ordered: Ordered::new(callback, notifier),
         zid,
-        eid,
         #[cfg(feature = "unstable")]
         timestamps,
         #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
         promotion,
     });
-    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
+    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, queryable: Id| {
         // A closed or gone session keeps nothing, and a reply on it would send nothing.
         let kept = match H::upgrade(&delivery.engine)
             .map_or(Err(Refusal::Closed), |engine| engine.keep_query(row))
@@ -248,7 +247,7 @@ where
             view,
             kept,
             delivery.zid,
-            delivery.eid,
+            queryable,
             #[cfg(feature = "unstable")]
             &delivery.timestamps,
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]

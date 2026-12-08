@@ -23,8 +23,6 @@
 // so the tables are not copied, and the entities that read them (publishers, subscribers, queries,
 // liveliness and matching) arrive with slices Z2 to Z6, and the three other channel sizes with Z3.
 
-#[cfg(feature = "engine-tokio")]
-use std::sync::atomic::AtomicU64;
 use std::{
     fmt,
     sync::{
@@ -229,8 +227,6 @@ pub(crate) struct QueryableDeclaration<'a> {
     pub(crate) keeps: Arc<dyn Send + Sync>,
     /// The id of the session, which the replies say they come from.
     pub(crate) zid: ZenohId,
-    /// The entity id of the queryable, which the replies say they come from.
-    pub(crate) eid: Id,
     /// What records on the timestamp stack of a query it receives and of the replies it sends.
     #[cfg(feature = "unstable")]
     pub(crate) timestamps: Arc<TimestampSource>,
@@ -547,7 +543,9 @@ struct RouterEngine {
     /// Counted, so that a query a queryable of the node keeps is answered through the node as the
     /// port's engine, which it holds weakly.
     node: Arc<wz_capi_core::drive::RouterState>,
-    ids: AtomicU64,
+    /// The liveliness subscribers of the session, by the entity id each was declared under, each
+    /// with the id the node's own face subscribes it under.
+    liveliness: std::sync::Mutex<std::collections::HashMap<Id, u64>>,
     /// The key expressions declared on the session, by the id each was given and the number of
     /// holders. A node names every key whole on the wire, so a declaration costs it nothing and
     /// is kept only so that `Session::undeclare` finds what `Session::declare_keyexpr` made, as
@@ -707,17 +705,12 @@ pub(crate) struct RouterAdminViews {
 
 #[cfg(feature = "engine-tokio")]
 impl RouterEngine {
-    /// The mark of the id of a liveliness subscriber among the ids the engine undeclares as
-    /// subscribers: the hosted subscribers of a router count up from one and never reach it.
-    const LIVELINESS_ID: Id = 1 << 31;
-
-    /// A number for a declaration that holds nothing in the router: a publisher or a querier,
-    /// whose matching is read from the tables the router holds.
+    /// The entity id of a declaration of the session: the node's one count, which the node's data
+    /// plane holds what it hosts under too, as upstream's runtime numbers every entity from one
+    /// counter (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`).
     fn entity_id(&self) -> ZResult<Id> {
-        let id = self.ids.fetch_add(1, Ordering::Relaxed) + 1;
-        Id::try_from(id).map_err(|_| {
-            zerror!("the router numbered an entity {id}, more than an id holds").into()
-        })
+        wz_capi_port::SessionApi::next_entity_id(&*self.node)
+            .ok_or_else(|| zerror!("the router has no entity id left").into())
     }
 
     /// Refuse an entity that is limited to some links: the router forwards by the tables it
@@ -948,7 +941,7 @@ impl Engine {
                 .map_err(|error| tokio_engine::open_error(error, scope))?;
             let engine = Engine::Router(Box::new(RouterEngine {
                 node: Arc::new(node),
-                ids: AtomicU64::new(0),
+                liveliness: std::sync::Mutex::default(),
                 keys: std::sync::Mutex::new(RouterKeys::default()),
             }));
             return Ok((engine, zid));
@@ -1233,10 +1226,17 @@ impl Engine {
 
         match self {
             Engine::Router(router) => {
+                let Ok(id) = router.entity_id() else {
+                    tracing::error!("Unable to serve the admin space: no entity id is left");
+                    return;
+                };
                 router.node.forwarder().register_local_queryable(
+                    id,
                     key,
                     ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| handler(view, out)),
+                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, _: Id| {
+                        handler(view, out)
+                    }),
                 );
             }
             Engine::Tokio(state) => {
@@ -1245,13 +1245,14 @@ impl Engine {
                 // held weakly, as the queryable lives in it.
                 let engine = state.shared.as_engine();
                 let answering = Arc::downgrade(&engine);
-                let sink = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-                    if let Some(engine) = answering.upgrade() {
-                        let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
-                            handler(view, out);
-                        });
-                    }
-                });
+                let sink =
+                    QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow, _queryable| {
+                        if let Some(engine) = answering.upgrade() {
+                            let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
+                                handler(view, out);
+                            });
+                        }
+                    });
                 let _ = engine.declare_entity_on_wire(
                     key,
                     port_glue::wire_key_of(0, None),
@@ -1392,15 +1393,14 @@ impl Engine {
                     #[cfg(feature = "unstable")]
                     timestamps,
                 );
-                let id = router.node.forwarder().host_subscriber_from(
+                let id = router.entity_id()?;
+                router.node.forwarder().host_subscriber_from(
+                    id,
                     key,
                     port_glue::engine_locality(origin),
                     Box::new(move |view: &tokio_engine::SampleRef<'_>| sink.call(view)),
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a subscriber {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let Subscription {
@@ -1452,13 +1452,18 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                if id & RouterEngine::LIVELINESS_ID != 0 {
-                    router
-                        .node
-                        .liveliness()
-                        .unsubscribe(u64::from(id & !RouterEngine::LIVELINESS_ID));
-                } else {
-                    router.node.forwarder().unhost_subscriber(u64::from(id));
+                let face = router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id);
+                match face {
+                    Some(face) => {
+                        router.node.liveliness().unsubscribe(face);
+                    }
+                    None => {
+                        router.node.forwarder().unhost_subscriber(id);
+                    }
                 }
             }
         }
@@ -1544,7 +1549,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1552,6 +1556,7 @@ impl Engine {
                     ..
                 } = queryable;
                 RouterEngine::refuse_links(links)?;
+                let id = router.entity_id()?;
                 // The node is held weakly: the queryable lives in it.
                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                 let promotion = shm_promoter.map(|promoter| {
@@ -1567,7 +1572,6 @@ impl Engine {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1576,16 +1580,14 @@ impl Engine {
                 // The node hands each query to the one sink with the row of its call, which the
                 // sink keeps the query by.
                 let handler = router.node.query_handler(sink);
-                let id = router.node.forwarder().host_queryable_from(
+                router.node.forwarder().host_queryable_from(
+                    id,
                     key,
                     complete,
                     port_glue::engine_locality(origin),
                     handler,
                 );
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a queryable {id}, which is more than an id holds")
-                        .into()
-                })
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let QueryableDeclaration {
@@ -1599,7 +1601,6 @@ impl Engine {
                     notifier,
                     keeps,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1632,7 +1633,6 @@ impl Engine {
                                 callback,
                                 notifier,
                                 zid,
-                                eid,
                                 #[cfg(feature = "unstable")]
                                 timestamps,
                                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1655,7 +1655,7 @@ impl Engine {
                 .as_engine()
                 .undeclare_entity_detached(wz_capi_port::EntityRow::by_id(id)),
             Engine::Router(router) => {
-                router.node.forwarder().unhost_queryable(u64::from(id));
+                router.node.forwarder().unhost_queryable(id);
             }
         }
     }
@@ -1862,11 +1862,9 @@ impl Engine {
         match self {
             Engine::Router(router) => {
                 RouterEngine::refuse_links(links)?;
-                let id = router.node.declare_token(key);
-                Id::try_from(id).map_err(|_| {
-                    zerror!("the router numbered a token {id}, which is more than an id holds")
-                        .into()
-                })
+                let id = router.entity_id()?;
+                router.node.declare_token(id, key);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let wire = port_glue::wire_key_of(scope, suffix);
@@ -1893,7 +1891,7 @@ impl Engine {
     /// Retract the liveliness token `id`, which tells the peers it is gone.
     fn undeclare_liveliness_token(&self, id: Id) {
         match self {
-            Engine::Router(router) => router.node.undeclare_token(u64::from(id)),
+            Engine::Router(router) => router.node.undeclare_token(id),
             Engine::Tokio(state) => state
                 .shared
                 .as_engine()
@@ -1920,25 +1918,20 @@ impl Engine {
                 } = subscription;
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
+                let id = router.entity_id()?;
                 let leg = port_glue::liveliness_legs(callback, notifier)();
-                let id = router.node.liveliness().subscribe(
+                let face = router.node.liveliness().subscribe(
                     key,
                     history,
                     Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
                 );
-                // The ids of a router's subscribers and of its liveliness subscribers are
-                // undeclared through the same call, so the second are marked.
-                u32::try_from(id)
-                    .ok()
-                    .filter(|id| id & RouterEngine::LIVELINESS_ID == 0)
-                    .map(|id| id | RouterEngine::LIVELINESS_ID)
-                    .ok_or_else(|| {
-                        zerror!(
-                            "the router numbered a liveliness subscriber {id}, which is more \
-                             than an id holds"
-                        )
-                        .into()
-                    })
+                // Undeclared through the subscribers' call, which finds it here by its id.
+                router
+                    .liveliness
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id, face);
+                Ok(id)
             }
             Engine::Tokio(state) => {
                 let LivelinessSubscription {
@@ -3042,7 +3035,8 @@ mod tokio_engine {
     /// What a session of this crate applies itself of the keys only a session applies: the QoS
     /// `qos/publication` gives its publications, always; shared memory in a build with it, whose
     /// open makes the subsystem when asked; and, with the provider of the session as well
-    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`).
+    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`);
+    /// and the plugins the `plugins` section configures, in a build with them (`api::plugins`).
     pub(super) const SESSION_REACH: SessionReach = SessionReach {
         publication_qos: true,
         shared_memory: cfg!(feature = "shared-memory"),
@@ -3051,6 +3045,7 @@ mod tokio_engine {
         } else {
             PromotedMessages::NONE
         },
+        plugin_host: cfg!(feature = "plugins"),
     };
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
@@ -3390,6 +3385,10 @@ pub(crate) struct SessionInner {
     /// The plugins started on the node ([`Session::start_plugin`]).
     #[cfg(feature = "plugins")]
     plugins: crate::api::plugins::StartedPlugins,
+    /// Where the node places a storage added without a volume
+    /// ([`Session::place_unnamed_storages`]).
+    #[cfg(feature = "storage-placement")]
+    unnamed_storages: crate::api::plugins::UnnamedStorages,
     /// The node's clock as the session lends it ([`Session::hlc`]), `None` for a node that holds
     /// none.
     #[cfg(feature = "internal")]
@@ -3413,9 +3412,9 @@ pub(crate) struct SessionInner {
     subscriptions: std::sync::Mutex<Vec<Id>>,
     /// The publishers declared on the session and not undeclared, which a close lets go of.
     publishers: std::sync::Mutex<Vec<Id>>,
-    /// The queryables declared on the session and not undeclared, the entity id of each beside the
-    /// engine's id for it, which a close lets go of.
-    queryables: std::sync::Mutex<Vec<(Id, Id)>>,
+    /// The queryables declared on the session and not undeclared, by the one id the engine
+    /// declared each under, which a close lets go of.
+    queryables: std::sync::Mutex<Vec<Id>>,
     /// The queriers declared on the session and not undeclared, which a close lets go of, each
     /// with the queries it has asked that may still be under way.
     queriers: std::sync::Mutex<Vec<QuerierEntry>>,
@@ -3875,7 +3874,7 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<(Id, Id)>> {
+    fn queryables(&self) -> std::sync::MutexGuard<'_, Vec<Id>> {
         self.queryables
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -3884,8 +3883,8 @@ impl SessionInner {
     /// Undeclare every queryable that is left: those of a session that has closed.
     fn release_queryables(&self) {
         let left = std::mem::take(&mut *self.queryables());
-        for (_, engine_id) in left {
-            self.engine.undeclare_queryable(engine_id);
+        for id in left {
+            self.engine.undeclare_queryable(id);
         }
     }
 
@@ -4002,11 +4001,11 @@ impl SessionInner {
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
-        let eid = self
-            .engine
-            .next_entity_id()
-            .ok_or_else(|| zerror!("the engine has no entity id left for a queryable"))?;
-        let engine_id = self.engine.declare_queryable(QueryableDeclaration {
+        // The engine numbers the queryable, and that one id is what the wire declares, what the
+        // API names it by and what its replies say they come from, as upstream's session takes
+        // one `runtime.next_id()` for all three (`zenoh/src/api/session.rs` @
+        // `let qable_state = Arc::new(QueryableState {`).
+        let id = self.engine.declare_queryable(QueryableDeclaration {
             key: key_expr.as_str(),
             scope: wire.scope,
             suffix,
@@ -4019,19 +4018,18 @@ impl SessionInner {
             // records it, whoever else holds the key.
             keeps: Arc::new(key_expr.clone().into_owned()),
             zid: self.zid,
-            eid,
             #[cfg(feature = "unstable")]
             timestamps: Arc::clone(&self.timestamps),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter: self.shm_promoter.clone(),
         })?;
-        self.queryables().push((eid, engine_id));
+        self.queryables().push(id);
         // A close that ran between the check and the record has not seen this queryable.
         if self.is_closed() {
             self.release_queryables();
             return Err(SessionClosedError.into());
         }
-        Ok(eid)
+        Ok(id)
     }
 
     /// Undeclare every subscription that is left: those of a session that has closed.
@@ -4465,6 +4463,8 @@ impl Session {
             timestamps: core.timestamps,
             #[cfg(feature = "plugins")]
             plugins: core.plugins,
+            #[cfg(feature = "storage-placement")]
+            unnamed_storages: core.unnamed_storages,
             #[cfg(feature = "internal")]
             hlc,
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4510,6 +4510,8 @@ pub(crate) struct RuntimeCore {
     timestamps: Arc<TimestampSource>,
     #[cfg(feature = "plugins")]
     plugins: crate::api::plugins::StartedPlugins,
+    #[cfg(feature = "storage-placement")]
+    unnamed_storages: crate::api::plugins::UnnamedStorages,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4619,6 +4621,8 @@ impl RuntimeCore {
             timestamps,
             #[cfg(feature = "plugins")]
             plugins: Default::default(),
+            #[cfg(feature = "storage-placement")]
+            unnamed_storages: Default::default(),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -4648,6 +4652,19 @@ impl Session {
     /// accepted as written, as one of a plugin that is not started is. Whether one was started.
     pub fn stop_plugin(&self, name: &str) -> bool {
         self.0.plugins.stop(name)
+    }
+}
+
+/// The door to where the node places the storages it hosts, wz's beyond upstream's surface.
+#[cfg(feature = "storage-placement")]
+impl Session {
+    /// Place each storage that a later `storage-add` of the node's admin space adds without
+    /// naming a volume as `placement` says, in place of the in-memory volume it is on by
+    /// default. On a filesystem volume a storage is in the directory of its name, and a name that
+    /// cannot be one is refused. The storage manager's document records the placed storage in
+    /// upstream's form (`volume: { id, dir }`); a storage whose add names a volume keeps it.
+    pub fn place_unnamed_storages(&self, placement: crate::api::plugins::UnnamedStorageVolume) {
+        self.0.unnamed_storages.set(placement);
     }
 }
 
@@ -4876,6 +4893,13 @@ impl WeakSession {
         self.0.config.clone()
     }
 
+    /// Where the session's node places a storage added without a volume, which the admin space
+    /// writes in the storage manager's document.
+    #[cfg(all(feature = "storage-placement", wz_engine))]
+    pub(crate) fn unnamed_storage_volume(&self) -> wz_admin::adminspace::UnnamedStorageVolume {
+        self.0.unnamed_storages.get()
+    }
+
     /// The plugins started on the session's node, which the admin space puts a change of their
     /// configuration to.
     #[cfg(all(feature = "plugins", wz_engine))]
@@ -4934,14 +4958,14 @@ impl WeakSession {
         if self.0.is_closed() {
             return Ok(());
         }
-        let engine_id = {
+        let held = {
             let mut queryables = self.0.queryables();
-            let position = queryables.iter().position(|(id, _)| *id == qid);
-            position.map(|at| queryables.remove(at).1)
+            let position = queryables.iter().position(|id| *id == qid);
+            position.map(|at| queryables.remove(at))
         };
-        match engine_id {
-            Some(engine_id) => {
-                self.0.engine.undeclare_queryable(engine_id);
+        match held {
+            Some(id) => {
+                self.0.engine.undeclare_queryable(id);
                 Ok(())
             }
             None => Err(zerror!("Unable to find queryable").into()),
@@ -10476,6 +10500,40 @@ mod tests {
                 assert_eq!(reply.replier_id(), Some(queryable.id()));
             }
             drop(queryable);
+        }
+
+        /// A node's queryable is hosted under the id the program is given, from the node's one
+        /// count: the query the node hands it names it by that id, which its replies carry, and
+        /// its undeclaration retracts what the node hosts under that id.
+        // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
+        #[cfg(all(feature = "engine-tokio", feature = "unstable"))]
+        #[test]
+        fn a_nodes_queryable_is_hosted_and_named_under_the_id_the_program_is_given() {
+            let session = with_the_node(|| open(peer("a1b2fe41")).wait().expect("opens"));
+            let Engine::Router(router) = &*session.0.engine else {
+                panic!("a peer that listens and does not scout is a node");
+            };
+            let queryable = session
+                .declare_queryable("demo/one/id")
+                .callback(|query| {
+                    query.reply("demo/one/id", "v").wait().expect("replies");
+                })
+                .wait()
+                .expect("declares");
+            let id = queryable.id().eid();
+            let replies = session.get("demo/one/id").wait().expect("asks");
+            let all = answers(&replies);
+            assert_eq!(all.len(), 1, "the one queryable answers");
+            assert_eq!(
+                all[0].replier_id(),
+                Some(queryable.id()),
+                "the reply names the queryable by the id the program was given"
+            );
+            queryable.undeclare().wait().expect("undeclares");
+            assert!(
+                !router.node.forwarder().unhost_queryable(id),
+                "the undeclaration retracted what the node hosted under the program's id"
+            );
         }
 
         #[test]

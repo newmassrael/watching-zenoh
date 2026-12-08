@@ -29,7 +29,7 @@ use std::{
 };
 
 use futures::executor::block_on;
-use wz_runtime_tokio_test_support::unbound_unautoselected;
+use wz_host_test_support::unbound_unautoselected;
 use zenoh::{Config, Session, Wait};
 use zenoh_ext::group::{Group, GroupEvent, Member};
 
