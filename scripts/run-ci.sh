@@ -29891,13 +29891,15 @@ layer_c1bv_dynamic_volume_loading() {
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
     _runci_guarded_test "C1bv host" + \
-        cargo test -p wz-runtime-tokio --no-default-features \
+        cargo test -p wz-storage-volumes \
         --features storage-mgr-dynamic-volume-loading --lib --quiet dynamic_volume:: || return 1
     # The WIRE half: the storage-add payload's volume selection, which is what
     # makes a loaded volume reachable from a foreign client at all.
     _runci_guarded_test "C1bv wire" + \
         cargo test -p wz-admin --features adminspace-config-hotreload \
         --lib --quiet adminspace::tests::config_hotreload:: || return 1
+    (cd crates && cargo clippy -p wz-storage-volumes \
+        --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-runtime-tokio --no-default-features \
         --features storage-mgr-dynamic-volume-loading --all-targets -- -D warnings) || return 1
     (cd crates && cargo clippy -p wz-volume-abi -p wz-volume-example --all-targets \

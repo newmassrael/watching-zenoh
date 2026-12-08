@@ -1196,7 +1196,7 @@ storage-backend-volume-trait = []
 storage-mgr-complete-flag = ["wz-runtime-tokio?/storage-mgr-complete-flag"]
 storage-mgr-config = []
 # R311y497 — storage-mgr-dynamic-volume-loading is now a real cfg gate (the
-# `dynamic_volume` dlopen host); forward to the wz-runtime-tokio cfg site rather
+# `dynamic_volume` dlopen host, wz-storage-volumes'); forward through wz-runtime-tokio rather
 # than the no-op `= []` it was (the facade-forward-separate-edit dead-stub trap).
 # AP/std/unix-only: a runtime loader is beyond every MCU and no_std profile.
 storage-mgr-dynamic-volume-loading = ["wz-runtime-tokio?/storage-mgr-dynamic-volume-loading"]

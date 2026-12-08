@@ -918,7 +918,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/config/forwarder_tests.rs` | excluded: test | The config's tests that drive the router the engine runs, compiled only under `#[cfg(all(test, ...))]` (`config.rs:5413-5424`). |
 | `crates/wz-runtime-tokio/src/datagram_pacing.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/declare.rs` | S5 | |
-| `crates/wz-runtime-tokio/src/dynamic_volume.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/emission_cost.rs` | S4 | |
 | `crates/wz-runtime-tokio/src/extauth_pubkey_identity.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/extauth_usrpwd_store.rs` | S5 | |
@@ -1517,6 +1516,11 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage-host/src/replication.rs` | S6 | |
 | `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-volumes/src/built_fixture.rs` | excluded: test | The door for unit tests whose fixture is another member's cdylib, compiled only under `#[cfg(all(test, unix, ...))]` (`lib.rs`). |
+| `crates/wz-storage-volumes/src/dynamic_volume.rs` | S5 | |
+| `crates/wz-storage-volumes/src/lib.rs` | S5 | |
+| `crates/wz-storage-volumes/src/volume_build.rs` | S5 | |
+| `crates/wz-storage-volumes/src/volume_build/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage/src/lib.rs` | S6 | |
 | `crates/wz-storage/src/replica_exchange.rs` | S6 | |
 | `crates/wz-storage/src/replica_exchange/tests.rs` | excluded: test | Test-only file by its name. |

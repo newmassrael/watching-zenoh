@@ -148,6 +148,51 @@ fn the_config_kept_is_the_one_the_volume_left() {
     );
 }
 
+/// A storage on the filesystem volume, the volume a backend's name resolves to, keeps what was put
+/// under its key past the manager that hosted it. Turned red by a volume built from the name that
+/// is not the filesystem's, or a managed storage that does not write through its backend.
+#[cfg(feature = "storage-backend-filesystem")]
+#[test]
+fn a_storage_on_the_filesystem_volume_outlives_its_manager() {
+    use crate::volumes::volume_build::build_volume;
+
+    let root = tempfile::tempdir().expect("a directory");
+    let params = [(
+        "root".to_string(),
+        root.path().to_string_lossy().into_owned(),
+    )];
+    let mut config = StorageConfig::new("durable", "demo/**", "fs");
+    config
+        .volume_cfg
+        .push(("dir".to_string(), Json5Value::String("durable".to_string())));
+
+    let session = open_peer();
+    let mut manager = HostedStorageManager::new();
+    manager.register_volume(
+        "fs",
+        build_volume("fs", &params).expect("the volume builds"),
+    );
+    manager.add_storage(&session, &config).expect("hosted");
+    session.put("demo/kept", "v").wait().expect("puts");
+    answers_once(&session, "demo/kept", |got| got.len() == 1);
+    drop(manager);
+    assert!(
+        answers(&session, "demo/kept").is_empty(),
+        "nothing answers once it is gone"
+    );
+
+    let mut manager = HostedStorageManager::new();
+    manager.register_volume(
+        "fs",
+        build_volume("fs", &params).expect("the volume builds"),
+    );
+    manager
+        .add_storage(&session, &config)
+        .expect("hosted again");
+    let got = answers_once(&session, "demo/kept", |got| got.len() == 1);
+    assert_eq!(got[0].payload, b"v");
+}
+
 /// Turned red by a managed storage whose wildcard updates nothing sweeps: the collector is
 /// started with the storage, on the storage's own schedule.
 #[cfg(feature = "storage-mgr-garbage-collection")]
