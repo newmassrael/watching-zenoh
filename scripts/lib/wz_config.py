@@ -1732,13 +1732,16 @@ def pico_value_env(decl: dict, text: str, macros: dict[str, str]) -> tuple[list[
     value in the header's build is not its default (`header_policy_value`): zenoh-pico's own
     (`original_default`), which a header states nothing of and the drop-in runs as zenoh-pico does,
     as the zenoh-pico defconfig chooses it, and `on` for a carried policy whose capability the
-    header turns on."""
+    header turns on. The header's capabilities are those its build has, a provided one stated by
+    its zenoh-pico switch alone taking its provider (`engine_provided`), as `--features pico
+    --engine` builds it: the reference header's `Z_FEATURE_LINK_TLS` is a TLS link over Mbed
+    TLS, not a capability asked with no provider."""
     defaults = {lim["id"]: lim["default"] for lim in decl["limits"]}
     values, problems = pico_limit_values(decl, text, macros)
     lines = [f"WZ_LIMIT_{lid}={values[lid]}" for _, lid in limit_rows(decl)
              if values[lid] != defaults[lid]]
     policies = decl.get("policies", [])
-    features = (features_for(decl, "pico", read_config(decl, text))
+    features = (features_for(decl, "pico", engine_provided(decl, read_config(decl, text)))
                 if any("capability" in pol for pol in policies) else [])
     lines += [f"{pol['kconfig']}={header_policy_value(pol, features)}"
               for pol in policies if header_policy_value(pol, features) != pol["default"]]
@@ -9128,6 +9131,19 @@ def cmd_selftest() -> int:
                    and {p["id"]: p["value"] for p in on_header["policies"]}[switched["id"]] == "on"
                    and f"{switched['kconfig']}=on" in on_env
                    and not any(line.startswith(f"{switched['kconfig']}=") for line in off_env))
+    provided_cap = next((cid for cid in decl["order"]
+                         if len(decl["caps"][cid].get("provided_by", [])) == 1
+                         and pico_switches(decl, cid)[0]), None)
+    expect("a capability a zenoh-pico switch states has one provider", provided_cap is not None)
+    if provided_cap is not None:
+        switch_alone = "".join(f"#define {flag} 1\n" for flag in pico_switches(decl, provided_cap)[0])
+        provider = decl["caps"][provided_cap]["provided_by"][0]
+        with_provider = switch_alone + f"#define {wz_feature_macro(provider)} 1\n"
+        expect("a pico header that states a provided capability by its zenoh-pico switch alone "
+               "has the environment of its build, which takes the capability's one provider",
+               pico_value_env(decl, switch_alone, identity_macros)
+               == pico_value_env(decl, with_provider, identity_macros)
+               and pico_value_env(decl, switch_alone, identity_macros)[1] == [])
     carried_bool = {"capability": "a", "kind": "bool", "default": "off"}
     expect("a header's carried policy is on with its capability, and upstream's where the build "
            "selects the policies after it or lacks the capability",
