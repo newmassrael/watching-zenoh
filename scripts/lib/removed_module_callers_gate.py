@@ -13,9 +13,8 @@ item of the register names it.
 
 ## The defect, measured
 
-A branch deleted `scripts/lib/subsystem_spawn_gate.py` and `scripts/lib/host_lock_gate.py`
-(92d16b6bb0, under its tip 40632fb8ef) while `limit_read_gate.py`, `log_facade_gate.py` and
-`policy_read_gate.py` still imported them. No local check refused the commit: none asked what a
+A branch deleted two gate modules of `scripts/lib` (92d16b6bb0, under its tip 40632fb8ef)
+while three other gate modules there still imported them. No local check refused the commit: none asked what a
 deletion leaves behind, and each lane that loads one of the three then dies on its import, found
 one lane at a time.
 
