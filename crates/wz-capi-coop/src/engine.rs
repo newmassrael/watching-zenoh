@@ -7190,18 +7190,14 @@ struct UpFacts {
 fn link_priorities<C: ClockSource + 'static, D: ?Sized + DynSink>(
     actions: &LinkActions<C, D>,
 ) -> Option<(u8, u8)> {
-    use wz_session_core::qos::Priority;
-    if !actions.negotiated_qos() {
-        return None;
-    }
     #[cfg(feature = "session-extqos")]
-    if let Some(band) = actions.qos_link_metadata().priorities {
-        return Some((band.start().wire_byte(), band.end().wire_byte()));
-    }
-    Some((
-        Priority::Control.wire_byte(),
-        Priority::Background.wire_byte(),
-    ))
+    let band = actions
+        .qos_link_metadata()
+        .priorities
+        .map(|band| (band.start().wire_byte(), band.end().wire_byte()));
+    #[cfg(not(feature = "session-extqos"))]
+    let band = None;
+    wz_session_core::qos::reported_priorities(actions.negotiated_qos(), band)
 }
 
 /// What a link said of itself as it came up, read back by where its row names it
