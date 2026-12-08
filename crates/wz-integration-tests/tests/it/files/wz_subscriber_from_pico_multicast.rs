@@ -46,6 +46,13 @@ const LEASE_MS: u64 = 10_000;
 /// missed first beacon never fails the leg. A guard against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(12);
 
+/// A sample the wz subscriber heard.
+#[derive(Clone)]
+struct Delivery {
+    key: String,
+    payload: Vec<u8>,
+}
+
 // wz-proves: transport-multicast pico->wz
 // wz-proves: session-multicast pico->wz partial
 // wz-proves: codec-join pico->wz
@@ -59,15 +66,15 @@ const STALL: Duration = Duration::from_secs(12);
 fn wz_subscriber_admits_pico_multicast_push() {
     let locator = group_locator(PORT);
     let wz = group_member(&locator, LEASE_MS);
-    let heard: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+    let heard: Arc<Mutex<Vec<Delivery>>> = Arc::default();
     let _subscriber = {
         let heard = heard.clone();
         wz.declare_subscriber(KEY)
             .callback(move |sample| {
-                heard.lock().unwrap().push((
-                    sample.key_expr().as_str().to_owned(),
-                    sample.payload().to_bytes().into_owned(),
-                ));
+                heard.lock().unwrap().push(Delivery {
+                    key: sample.key_expr().as_str().to_owned(),
+                    payload: sample.payload().to_bytes().into_owned(),
+                });
             })
             .wait()
             .expect("the wz member declares its subscriber")
@@ -80,7 +87,7 @@ fn wz_subscriber_admits_pico_multicast_push() {
     );
 
     let until = Instant::now() + STALL;
-    let (key, payload) = loop {
+    let Delivery { key, payload } = loop {
         if let Some(first) = heard.lock().unwrap().first().cloned() {
             break first;
         }
