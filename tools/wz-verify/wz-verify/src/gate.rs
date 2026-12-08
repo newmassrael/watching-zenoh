@@ -571,19 +571,49 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
     uncovered.sort();
     uncovered.dedup();
     let name = gate.name();
-    assert!(
-        gate.reads().is_some(),
-        "{name} declares no READS; what its runs over this repository read:\n{}",
-        covering(&every)
-    );
-    assert!(
-        uncovered.is_empty(),
-        "{name}: runs over this repository read outside what its port declares:\n{}\n\
-         what covers every form (READS):\n{}\nwhat covers the selftest alone (SELFTEST_READS):\n{}",
-        uncovered.join("\n"),
-        covering(&every),
-        covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
-    );
+    if gate.reads().is_none() {
+        hold_failed(
+            name,
+            &format!(
+                "declares no READS; what its runs over this repository read:\n{}",
+                covering(&every)
+            ),
+        );
+    }
+    if !uncovered.is_empty() {
+        hold_failed(
+            name,
+            &format!(
+                "runs over this repository read outside what its port declares:\n{}\n\
+                 what covers every form (READS):\n{}\n\
+                 what covers the selftest alone (SELFTEST_READS):\n{}",
+                uncovered.join("\n"),
+                covering(&every),
+                covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
+            ),
+        );
+    }
+}
+
+/// The line a hold over this repository writes for what it finds of `gate`: one write of
+/// `wz-verify hold FAIL <gate>: <finding>`, a finding of several lines included, straight to the
+/// process's standard error. libtest holds what `print!`, `eprint!` and a panic's message say
+/// until the whole run ends, and prints none of it when the run is stopped first: a hold that
+/// never ends would take every other hold's finding with it.
+#[cfg(test)]
+pub fn hold_finding(gate: &str, finding: &str) {
+    use std::io::Write as _;
+    std::io::stderr()
+        .lock()
+        .write_all(format!("wz-verify hold FAIL {gate}: {finding}\n").as_bytes())
+        .expect("a hold's finding written to the standard error");
+}
+
+/// [`hold_finding`], then the test fails with the finding.
+#[cfg(test)]
+pub fn hold_failed(gate: &str, finding: &str) -> ! {
+    hold_finding(gate, finding);
+    panic!("{gate}: {finding}")
 }
 
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
@@ -669,8 +699,8 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        declared_reads, held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site,
-        SELFTEST,
+        declared_reads, held_main, hold_finding, list_findings, prog, Context, Gate, Origin, Reads,
+        Report, Site, SELFTEST,
     };
     use std::path::PathBuf;
     use wz_corpus::Read;
@@ -875,6 +905,71 @@ mod tests {
             reading: Vec::new(),
         };
         assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
+    }
+
+    /// The run of the test binary that writes a finding and then waits for its standard input to
+    /// close, under libtest's capture: [`a_holds_finding_reaches_stderr_while_its_run_goes_on`].
+    #[test]
+    #[ignore = "run by a_holds_finding_reaches_stderr_while_its_run_goes_on, as a child"]
+    fn a_finding_written_and_the_run_held_open() {
+        use std::io::Read as _;
+        hold_finding("probe_gate", "a finding\nof two lines");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the child of a test waits on what its parent holds open, in no run of a gate"
+        )]
+        let mut stdin = std::io::stdin();
+        let mut rest = Vec::new();
+        stdin.read_to_end(&mut rest).expect("the parent's pipe");
+    }
+
+    #[test]
+    fn a_holds_finding_reaches_stderr_while_its_run_goes_on() {
+        use std::io::BufRead as _;
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+        let exe = std::env::current_exe().expect("the test binary");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test runs its own binary as a child, in no run of a gate"
+        )]
+        let mut child = Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "gate::tests::a_finding_written_and_the_run_held_open",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the test binary as a child");
+        let stderr = child.stderr.take().expect("the child's stderr");
+        let (lines, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr).lines() {
+                let Ok(line) = line else { break };
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let first = got.recv_timeout(Duration::from_secs(60));
+        let running = child.try_wait().expect("the child's state").is_none();
+        let second = got.recv_timeout(Duration::from_secs(60));
+        drop(child.stdin.take());
+        let ended = child.wait().expect("the child's end");
+        // Red when the finding is held by libtest's capture: the child writes it and waits, and
+        // its run is still going on when the line must already be on its stderr.
+        assert_eq!(
+            (first.as_deref(), second.as_deref(), running),
+            (
+                Ok("wz-verify hold FAIL probe_gate: a finding"),
+                Ok("of two lines"),
+                true
+            )
+        );
+        assert!(ended.success(), "{ended}");
     }
 
     #[test]
