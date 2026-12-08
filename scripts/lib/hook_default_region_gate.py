@@ -117,6 +117,12 @@ Gate 1e refuses a push whose tip still calls a python module the push removes
 landing's merge, where a module one branch removed meets a caller another branch added, runs no
 commit hook.
 
+## 2026-12-08: the plan a landing carries
+
+Gate 1f refuses a push whose tip carries a plan the fleet's planner refuses
+(`runci_plan.py --check --tree`), when the push moves one of the plan's inputs. pre-commit Check 10
+judges each commit that stages one, and a landing's merge runs no commit hook.
+
 ## What this does NOT claim
 
 That the listed checks are sufficient. They are the ones with a measured cost
@@ -242,6 +248,16 @@ REQUIRED: tuple[Required, ...] = (
         "loaded one died on its import; pre-commit refuses such a commit, and a landing's merge, "
         "where a removal meets a caller another branch added, runs no commit hook; this refuses "
         "a push whose tip calls a python module the push removes",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/runci_plan.py --check --tree",),
+        "not timed; six texts read from git and three workflows parsed, and no part lister runs",
+        "a lane declared in lanes.toml and dispatched with no workflow step to run it made the "
+        "fleet's planner refuse every tree after it, and runci_plan.py --check, which names such a "
+        "lane, ran only on hosted CI after the landing; pre-commit judges a commit that stages the "
+        "plan's inputs, and a landing's merge runs no commit hook; this refuses a push whose tip "
+        "carries a plan the planner refuses",
         judges=True,
     ),
     Required(
