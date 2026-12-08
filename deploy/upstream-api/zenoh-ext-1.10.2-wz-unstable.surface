@@ -3,6 +3,8 @@
 # toolchain: nightly-2026-06-07
 # format_version: 57
 enum zenoh_ext::KeySpace
+enum zenoh_ext::group::GroupEvent
+enum zenoh_ext::group::MemberLiveliness
 fn zenoh_ext::AdvancedPublicationBuilder::attachment<TA: core::convert::Into<zenoh::api::bytes::OptionZBytes>>(Self, TA) -> Self ; in impl<P> zenoh_ext::AdvancedPublicationBuilder<'_, P>
 fn zenoh_ext::AdvancedPublicationBuilder::encoding<T: core::convert::Into<zenoh::api::encoding::Encoding>>(Self, T) -> Self ; in impl zenoh_ext::AdvancedPublicationBuilder<'_, zenoh::api::builders::publisher::PublicationBuilderPut>
 fn zenoh_ext::AdvancedPublicationBuilder::timestamp<TS: core::convert::Into<core::option::Option<uhlc::timestamp::Timestamp>>>(Self, TS) -> Self ; in impl<P> zenoh_ext::AdvancedPublicationBuilder<'_, P>
@@ -99,6 +101,21 @@ fn zenoh_ext::ZSerializer::finish(Self) -> zenoh::api::bytes::ZBytes ; in impl z
 fn zenoh_ext::ZSerializer::new() -> Self ; in impl zenoh_ext::ZSerializer
 fn zenoh_ext::ZSerializer::serialize<T: zenoh_ext::Serialize>(&mut Self, T) ; in impl zenoh_ext::ZSerializer
 fn zenoh_ext::ZSerializer::serialize_iter<T: zenoh_ext::Serialize, I: core::iter::traits::collect::IntoIterator<Item = T>>(&mut Self, I) where <I as core::iter::traits::collect::IntoIterator>::IntoIter: core::iter::traits::exact_size::ExactSizeIterator ; in impl zenoh_ext::ZSerializer
+fn zenoh_ext::group::Group::group_id(&Self) -> &str ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::join<T>(alloc::sync::Arc<zenoh::api::session::Session>, T, zenoh_ext::group::Member) -> zenoh_result::ZResult<zenoh_ext::group::Group> where <T as core::convert::TryInto<zenoh_keyexpr::key_expr::owned::OwnedKeyExpr>>::Error: core::convert::Into<zenoh_result::Error>, T: core::convert::TryInto<zenoh_keyexpr::key_expr::owned::OwnedKeyExpr> ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::leader(&Self) -> zenoh_ext::group::Member ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::local_member_id(&Self) -> &str ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::size(&Self) -> usize ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::subscribe(&Self) -> flume::Receiver<zenoh_ext::group::GroupEvent> ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::view(&Self) -> alloc::vec::Vec<zenoh_ext::group::Member> ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Group::wait_for_view_size(&Self, usize, core::time::Duration) -> bool ; async ; in impl zenoh_ext::group::Group
+fn zenoh_ext::group::Member::id(&Self) -> &zenoh_keyexpr::key_expr::borrowed::keyexpr ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::info<T>(Self, T) -> Self where T: core::convert::Into<alloc::string::String> ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::lease(Self, core::time::Duration) -> Self ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::liveliness(Self, zenoh_ext::group::MemberLiveliness) -> Self ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::new<T>(T) -> zenoh_result::ZResult<zenoh_ext::group::Member> where <T as core::convert::TryInto<zenoh_keyexpr::key_expr::owned::OwnedKeyExpr>>::Error: core::convert::Into<zenoh_result::Error>, T: core::convert::TryInto<zenoh_keyexpr::key_expr::owned::OwnedKeyExpr> + core::marker::Send ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::priority(Self, zenoh::api::publisher::Priority) -> Self ; in impl zenoh_ext::group::Member
+fn zenoh_ext::group::Member::refresh_ratio(Self, f32) -> Self ; in impl zenoh_ext::group::Member
 fn zenoh_ext::z_deserialize<T: zenoh_ext::Deserialize>(&zenoh::api::bytes::ZBytes) -> core::result::Result<T, zenoh_ext::ZDeserializeError>
 fn zenoh_ext::z_serialize<T: ?core::marker::Sized + zenoh_ext::Serialize>(&T) -> zenoh::api::bytes::ZBytes
 impl core::clone::Clone for zenoh_ext::AdvancedPublicationBuilder
@@ -110,6 +127,10 @@ impl core::clone::Clone for zenoh_ext::MissDetectionConfig
 impl core::clone::Clone for zenoh_ext::RecoveryConfig
 impl core::clone::Clone for zenoh_ext::RepliesConfig
 impl core::clone::Clone for zenoh_ext::UserSpace
+impl core::clone::Clone for zenoh_ext::group::JoinEvent
+impl core::clone::Clone for zenoh_ext::group::LeaveEvent
+impl core::clone::Clone for zenoh_ext::group::Member
+impl core::clone::Clone for zenoh_ext::group::MemberLiveliness
 impl core::convert::From for zenoh::api::bytes::ZBytes
 impl core::convert::From for zenoh_ext::KeySpace
 impl core::default::Default for zenoh_ext::CacheConfig
@@ -145,6 +166,14 @@ impl core::fmt::Debug for zenoh_ext::ZDeserializeError
 impl core::fmt::Debug for zenoh_ext::ZDeserializer
 impl core::fmt::Debug for zenoh_ext::ZReadIter
 impl core::fmt::Debug for zenoh_ext::ZSerializer
+impl core::fmt::Debug for zenoh_ext::group::Group
+impl core::fmt::Debug for zenoh_ext::group::GroupEvent
+impl core::fmt::Debug for zenoh_ext::group::JoinEvent
+impl core::fmt::Debug for zenoh_ext::group::LeaseExpiredEvent
+impl core::fmt::Debug for zenoh_ext::group::LeaveEvent
+impl core::fmt::Debug for zenoh_ext::group::Member
+impl core::fmt::Debug for zenoh_ext::group::MemberLiveliness
+impl core::fmt::Debug for zenoh_ext::group::NewLeaderEvent
 impl core::fmt::Display for zenoh_ext::ZDeserializeError
 impl core::future::into_future::IntoFuture for zenoh_ext::AdvancedPublisherBuilder
 impl core::future::into_future::IntoFuture for zenoh_ext::AdvancedSubscriberBuilder
@@ -166,6 +195,21 @@ impl core::ops::deref::DerefMut for zenoh_ext::FetchingSubscriber
 impl core::ops::deref::DerefMut for zenoh_ext::SampleMissListener
 impl core::ops::drop::Drop for zenoh_ext::SampleMissListener
 impl core::ops::drop::Drop for zenoh_ext::ZReadIter
+impl core::ops::drop::Drop for zenoh_ext::group::Group
+impl serde_core::de::Deserialize for zenoh_ext::group::GroupEvent
+impl serde_core::de::Deserialize for zenoh_ext::group::JoinEvent
+impl serde_core::de::Deserialize for zenoh_ext::group::LeaseExpiredEvent
+impl serde_core::de::Deserialize for zenoh_ext::group::LeaveEvent
+impl serde_core::de::Deserialize for zenoh_ext::group::Member
+impl serde_core::de::Deserialize for zenoh_ext::group::MemberLiveliness
+impl serde_core::de::Deserialize for zenoh_ext::group::NewLeaderEvent
+impl serde_core::ser::Serialize for zenoh_ext::group::GroupEvent
+impl serde_core::ser::Serialize for zenoh_ext::group::JoinEvent
+impl serde_core::ser::Serialize for zenoh_ext::group::LeaseExpiredEvent
+impl serde_core::ser::Serialize for zenoh_ext::group::LeaveEvent
+impl serde_core::ser::Serialize for zenoh_ext::group::Member
+impl serde_core::ser::Serialize for zenoh_ext::group::MemberLiveliness
+impl serde_core::ser::Serialize for zenoh_ext::group::NewLeaderEvent
 impl zenoh::api::builders::sample::EncodingBuilderTrait for zenoh_ext::AdvancedPublicationBuilder
 impl zenoh::api::builders::sample::EncodingBuilderTrait for zenoh_ext::AdvancedPublisherBuilder
 impl zenoh::api::builders::sample::QoSBuilderTrait for zenoh_ext::AdvancedPublisherBuilder
@@ -188,6 +232,7 @@ impl zenoh_core::Wait for zenoh_ext::PublicationCacheBuilder
 impl zenoh_core::Wait for zenoh_ext::QueryingSubscriberBuilder
 impl zenoh_core::Wait for zenoh_ext::SampleMissHandlerUndeclaration
 impl zenoh_core::Wait for zenoh_ext::SampleMissListenerBuilder
+mod zenoh_ext::group
 struct zenoh_ext::AdvancedPublicationBuilder
 struct zenoh_ext::AdvancedPublisher
 struct zenoh_ext::AdvancedPublisherBuilder
@@ -213,6 +258,12 @@ struct zenoh_ext::ZDeserializeError
 struct zenoh_ext::ZDeserializer
 struct zenoh_ext::ZReadIter
 struct zenoh_ext::ZSerializer
+struct zenoh_ext::group::Group
+struct zenoh_ext::group::JoinEvent
+struct zenoh_ext::group::LeaseExpiredEvent
+struct zenoh_ext::group::LeaveEvent
+struct zenoh_ext::group::Member
+struct zenoh_ext::group::NewLeaderEvent
 trait zenoh_ext::AdvancedPublisherBuilderExt
 trait zenoh_ext::AdvancedSubscriberBuilderExt
 trait zenoh_ext::Deserialize
