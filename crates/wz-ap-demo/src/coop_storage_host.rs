@@ -565,23 +565,23 @@ mod tests {
     fn a_change_of_the_hosted_storages_is_told_once() {
         let a = (String::from("a"), String::from("fs"));
         let b = (String::from("b"), String::from("memory"));
+        let both = [a.clone(), b.clone()];
+        let only_a = std::slice::from_ref(&a);
+        let only_b = std::slice::from_ref(&b);
+        assert_eq!(storage_lines(only_a, only_a), Vec::<String>::new());
         assert_eq!(
-            storage_lines(&[a.clone()], &[a.clone()]),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            storage_lines(&[a.clone()], &[a.clone(), b.clone()]),
+            storage_lines(only_a, &both),
             [
                 "wz-ap-demo storage-host: spawned live storage 'b' — storage_manager Started \
               (volume 'memory')"
             ]
         );
         assert_eq!(
-            storage_lines(&[a.clone(), b.clone()], &[b.clone()]),
+            storage_lines(&both, only_b),
             ["wz-ap-demo storage-host: despawned 'a' — storage_manager Started"]
         );
         assert_eq!(
-            storage_lines(&[b], &[]),
+            storage_lines(only_b, &[]),
             ["wz-ap-demo storage-host: despawned 'b' — storage_manager Loaded"]
         );
     }
