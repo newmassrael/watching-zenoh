@@ -7558,6 +7558,9 @@ mod tests {
         /// shared memory (a node through the pass that holds the chunk, as for a publication),
         /// and the getter reads it with this crate's reader (a node reads it as it routes the
         /// reply to its own get).
+        // Registries of faces and a router node of the tokio engine; the cooperative engine's
+        // shared memory is held by `coop_engine::tests::shared_memory`.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_reply_whose_payload_is_a_buffer_of_shared_memory_reaches_the_getter_as_one() {
             const BODY: &[u8] = b"a reply in shared memory";
@@ -7617,6 +7620,7 @@ mod tests {
         /// configuration the default: two registries of faces, the first listening and the second
         /// dialling it, and a router node listening with a registry dialling it, opened with the
         /// four `ids` in that order.
+        #[cfg(feature = "engine-tokio")]
         fn linked_pairs(ids: [&str; 4]) -> [Session; 4] {
             let on = |id: &str, listen: &str, connect: &str, node: bool| {
                 let opened = || {
@@ -7656,11 +7660,13 @@ mod tests {
         }
 
         /// A payload as a receiver tells it: its bytes, and whether it is shared memory.
+        #[cfg(feature = "engine-tokio")]
         fn seen(payload: &ZBytes) -> (Vec<u8>, bool) {
             (payload.to_bytes().into_owned(), payload.as_shm().is_some())
         }
 
         /// Ask `asker` for `key` until a reply comes, and that reply's payload as it is seen.
+        #[cfg(feature = "engine-tokio")]
         fn first_reply(asker: &Session, key: &str, who: &str) -> (Vec<u8>, bool) {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
@@ -7679,10 +7685,12 @@ mod tests {
 
         /// What a session is told: the bytes it was handed, and whether they came as shared
         /// memory.
+        #[cfg(feature = "engine-tokio")]
         type Told = (Vec<u8>, bool);
 
         /// `act` again every 100 ms until each of `remote` and `own` has been told something, and
         /// the first thing each was told.
+        #[cfg(feature = "engine-tokio")]
         fn until_both_are_told(
             mut act: impl FnMut(),
             remote: &std::sync::mpsc::Receiver<Told>,
@@ -7713,6 +7721,9 @@ mod tests {
         /// into its provider and sends the descriptor over the link that negotiated shared memory.
         /// A subscriber, a queryable and a getter of the sending session itself are handed the
         /// bytes, as upstream's, which copies at the link, hands them.
+        // Registries of faces and a router node of the tokio engine; the cooperative engine's
+        // shared memory is held by `coop_engine::tests::shared_memory`.
+        #[cfg(feature = "engine-tokio")]
         #[test]
         fn a_large_message_the_configuration_optimises_crosses_the_link_in_shared_memory() {
             let big: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
