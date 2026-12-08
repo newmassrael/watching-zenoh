@@ -2072,16 +2072,29 @@ class Windows:
         # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
         # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
         # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
-        # compiled as C++14, the oldest standard cl names, in the place of C11, which cl refuses beside
-        # it (D8016), with the exceptions model CMake gives it; the harness units beside it stay C, by
-        # their extension.
-        std = CXX_STD if program.cxx else pwp.C_STD
-        language = ["/EHsc"] if program.cxx else ["/experimental:c11atomics"]
-        words = (["/MD", "/utf-8"] + language + [f'/I"{d}"' for d in includes]
-                 + [f'"{src}"'] + [f'"{u}"' for u in units_of(program, lib)]
-                 + [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"'])
-        if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words), std) or not exe.is_file():
-            return None
+        # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it,
+        # and the harness units beside it as C11, each in a cl of its own language (cl takes one
+        # standard a call, D8016), so neither is compiled with the other's meaning; one link joins them.
+        common = ["/MD", "/utf-8"] + [f'/I"{d}"' for d in includes]
+        c_words = ["/experimental:c11atomics"]
+        units = [f'"{u}"' for u in units_of(program, lib)]
+        links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
+        if not program.cxx:
+            words = common + c_words + [f'"{src}"'] + units + links
+            if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words)) or not exe.is_file():
+                return None
+        else:
+            # Each object is written in `work`, where cl runs, under its source's stem.
+            objects = []
+            for lang, std, words, sources in (("cxx", CXX_STD, ["/EHsc", "/TP"], [src]),
+                                              ("c", pwp.C_STD, c_words + ["/TC"], units_of(program, lib))):
+                args = common + words + ["/c"] + [f'"{s}"' for s in sources]
+                if not pwp.run_cl(self.vs, self.vcvars, work, f"{program.name}-{lang}", " ".join(args), std):
+                    return None
+                objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
+            if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(["/MD"] + objects + links)) \
+                    or not exe.is_file():
+                return None
         for dll in lib.runtime:
             shutil.copy2(dll, work / dll.name)
         return exe
