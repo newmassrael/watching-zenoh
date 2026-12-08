@@ -1288,6 +1288,8 @@ impl<'a, Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, E
             delivery,
             matching,
             decl_watches,
+            #[cfg(feature = "liveliness")]
+            departed,
             ..
         } = &mut *self.state;
         ControlParts {
@@ -1296,6 +1298,8 @@ impl<'a, Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, E
             delivery,
             matching,
             decl_watches,
+            #[cfg(feature = "liveliness")]
+            departed,
         }
     }
 }
@@ -1307,14 +1311,17 @@ type DeclWatchesOf<Abi> =
 
 /// The parts of a session's state the control arms of a face's records read: the faces' sets, the
 /// application's half, the delivery, where the matching listeners were last read, and the
-/// declaration watches. None of them names the engine's links, its clock or its half, so an arm
-/// written over them is one body for every engine that holds the state.
+/// declaration watches, and what the lost links' tokens still owe. None of them names the engine's
+/// links, its clock or its half, so an arm written over them is one body for every engine that
+/// holds the state.
 pub(super) struct ControlParts<'a, Abi: EngineCallbacks> {
     faces: &'a mut dyn FaceSets,
     app: &'a mut App<Abi>,
     delivery: &'a mut OwnGetDelivery<Abi>,
     matching: &'a MatchingRead,
     decl_watches: &'a DeclWatchesOf<Abi>,
+    #[cfg(feature = "liveliness")]
+    departed: &'a mut Departed,
 }
 
 impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
@@ -1439,6 +1446,41 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
         }
     }
 
+    /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
+    /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
+    /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
+    /// out; and its peer's tokens, retracted as the session hands each out
+    /// (`Session::hand_lost_tokens`), the rest owed.
+    /// The face's tables keep their rows for the link that comes up next. One body for every engine
+    /// that holds the state: no part of it names the engine's links or clock.
+    #[inline(never)]
+    pub(super) fn lose_face(&mut self, id: FaceId) {
+        self.flush_declarations_on_link_loss(id);
+        // The Interests its peer kept went with its session, as its declarations did.
+        #[cfg(feature = "interest-answer")]
+        {
+            let face = self.faces.held(id);
+            if let Some(set) = self.faces.set_mut(face) {
+                set.peer.subscribers_mut().forget_interests();
+            }
+        }
+        #[cfg(feature = "query")]
+        if let Some(at) = leg_place(&*self.faces, id) {
+            self.app.tables.lose_face_legs(at);
+        }
+        #[cfg(feature = "liveliness")]
+        self.departed.lose_tokens(&mut *self.faces, id);
+    }
+
+    /// The link of face `id` was lost: every subscriber and queryable its peer declared is gone,
+    /// and the matching listeners are told what that makes of them, the other faces' peers
+    /// counting as they do.
+    fn flush_declarations_on_link_loss(&mut self, id: FaceId) {
+        let face = self.faces.held(id);
+        self.with_face(face, true, &mut |app, _, set, _, others| {
+            app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
+        });
+    }
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
     /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
     /// whose token it may bind: an alive token answering a pending liveliness get is that get's,
@@ -1975,30 +2017,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     #[inline(always)]
     fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_, Abi>) -> bool {
         self.control().with_face(face, written, with)
-    }
-
-    /// What a lost link of face `id` takes with it: what its peer declared, the gets asked of it,
-    /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
-    /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
-    /// out; and its peer's tokens, retracted as the session hands each out
-    /// (`Session::hand_lost_tokens`), the rest owed.
-    /// The face's tables keep their rows for the link that comes up next.
-    pub(super) fn lose_face(&mut self, id: FaceId) {
-        self.flush_declarations_on_link_loss(id);
-        // The Interests its peer kept went with its session, as its declarations did.
-        #[cfg(feature = "interest-answer")]
-        {
-            let face = self.state.faces.held(id);
-            if let Some(set) = self.state.faces.set_mut(face) {
-                set.peer.subscribers_mut().forget_interests();
-            }
-        }
-        #[cfg(feature = "query")]
-        if let Some(at) = leg_place(&self.state.faces, id) {
-            self.state.app.tables.lose_face_legs(at);
-        }
-        #[cfg(feature = "liveliness")]
-        self.state.departed.lose_tokens(&mut self.state.faces, id);
     }
 
     /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
@@ -2641,18 +2659,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     pub(super) fn end_own_tokens(&mut self, get: PendingGetHandle) {
         // A snapshot already ended or retired has no leg left to end there: nothing to say.
         let _ = self.state.app.tables.answer_leg(get, LOCAL_PLACE);
-    }
-
-    /// The link of face `id` was lost: every subscriber and queryable its peer declared is gone,
-    /// and the matching listeners are told what that makes of them, the other faces' peers
-    /// counting as they do.
-    pub(super) fn flush_declarations_on_link_loss(&mut self, id: FaceId) -> usize {
-        let face = self.state.faces.held(id);
-        let mut flushed = 0;
-        self.with_face(face, true, &mut |app, _, set, _, others| {
-            flushed = app.flush_declarations_on_link_loss_among(&mut set.peer, &others_of(others));
-        });
-        flushed
     }
 }
 
@@ -4145,6 +4151,63 @@ mod tests {
             held.state.matching.written(),
             written + 1,
             "the write is marked where the state reads its matching listeners"
+        );
+    }
+
+    /// A lost link read through the control parts leaves its face's set owing the liveliness
+    /// subscribers its peer's tokens and marks the matching listeners' read as stale; a face the
+    /// table does not hold owes nothing. The CONTROL is the set before the loss, which owes none.
+    /// Turned red by `ControlParts::lose_face` telling another face's set it owes, or flushing a
+    /// face's declarations without the write the matching listeners read.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    #[test]
+    fn a_lost_link_read_through_the_control_parts_owes_its_faces_tokens_alone() {
+        use wz_session_core::declare_build::build_declare_token;
+
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let delivery = &mut held.state.delivery;
+        let peer = &mut row_in(&mut held.state.faces, DIAL_FACE).peer;
+        let declare = build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            4,
+            0,
+            Some("demo/a"),
+        )
+        .expect("a declaration");
+        let (_, mut subscribers) = held.state.app.tables.liveliness_mut();
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers: aliases,
+            remote,
+            ..
+        } = peer.views_mut();
+        remote.into_tokens().dispatch_declare_historical(
+            &mut subscribers,
+            delivery,
+            &declare.body,
+            aliases.into_shared().mapping_spaces(),
+            false,
+        );
+        assert!(
+            !held.state.faces.retracting(),
+            "CONTROL: no set owes a retraction before the loss"
+        );
+        Dispatch::over(&mut held.state).control().lose_face(9);
+        assert!(
+            !held.state.faces.retracting(),
+            "a face the table does not hold owes nothing"
+        );
+        let written = held.state.matching.written();
+        Dispatch::over(&mut held.state)
+            .control()
+            .lose_face(DIAL_FACE);
+        assert!(
+            held.state.faces.retracting(),
+            "the lost link's face owes its peer's token"
+        );
+        assert!(
+            held.state.matching.written() > written,
+            "the flush is a write the matching listeners read"
         );
     }
 

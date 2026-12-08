@@ -12784,7 +12784,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[inline(never)]
     fn lose_link(&mut self, id: FaceId) {
-        Dispatch::over(&mut *self).lose_face(id);
+        Dispatch::over(&mut *self).control().lose_face(id);
     }
 }
 
