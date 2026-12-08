@@ -35,7 +35,8 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::trace::{Outside, LOCATION};
+use wz_corpus::{Corpus, Read, Tracer};
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
@@ -514,9 +515,9 @@ pub fn capi_c_test_feature_sets(text: &str) -> Vec<BTreeSet<String>> {
 }
 
 /// The version a zenoh-c source checkout says it is, from `version.txt`.
-pub fn checkout_version(dir: &Path) -> Result<String, Raised> {
+pub fn checkout_version(checkout: Outside<'_>, dir: &Path) -> Result<String, Raised> {
     let path = dir.join("version.txt");
-    let text = read_text(&path)?;
+    let text = read_text(checkout, &path)?;
     let text = py::strip(&text);
     if text.is_empty() {
         return Err(Raised::value(format!(
@@ -545,9 +546,9 @@ pub fn grade_checkout_version(seen: &str, dir: &str) -> Option<String> {
 
 /// A file read as `Path.read_text(encoding="utf-8")` reads it, an OS error worded as Python
 /// words it.
-fn read_text(path: &Path) -> Result<String, Raised> {
+fn read_text(reader: Outside<'_>, path: &Path) -> Result<String, Raised> {
     let shown = pathlib_str(&path.to_string_lossy());
-    let bytes = std::fs::read(path).map_err(|e| os_error(&e, &shown))?;
+    let bytes = reader.read(path).map_err(|e| os_error(&e, &shown))?;
     let text = String::from_utf8(bytes).map_err(|e| Raised {
         class: "UnicodeDecodeError",
         message: format!("'utf-8' codec can't decode the bytes of {shown}: {e}"),
@@ -601,11 +602,11 @@ fn pathlib_str(p: &str) -> String {
 }
 
 /// The arm upstream's own release workflow builds the package with.
-pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
+pub fn derive_from_upstream(checkout: Outside<'_>, dir: &Path) -> Result<String, Raised> {
     let shown = pathlib_str(&dir.to_string_lossy());
     let cmakelists = dir.join("CMakeLists.txt");
     let workflow = dir.join(".github").join("workflows").join("release.yml");
-    if !cmakelists.is_file() || !workflow.is_file() {
+    if !checkout.is_file(&cmakelists) || !checkout.is_file(&workflow) {
         return Err(Raised {
             class: "FileNotFoundError",
             message: format!("{shown} is not a zenoh-c source checkout"),
@@ -613,7 +614,7 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
     }
     let cmake_shown = format!("{shown}/CMakeLists.txt");
     let workflow_shown = format!("{shown}/.github/workflows/release.yml");
-    let cmake_text = read_text(&cmakelists)?;
+    let cmake_text = read_text(checkout, &cmakelists)?;
     let mut values = Axes {
         unstable: false,
         shm: false,
@@ -630,7 +631,7 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
         };
         values.set(axis, matches!(m.g(1), "TRUE" | "ON"));
     }
-    let workflow_text = read_text(&workflow)?;
+    let workflow_text = read_text(checkout, &workflow)?;
     let lines: Vec<&str> = py::splitlines(&workflow_text)
         .into_iter()
         .filter(|line| line.contains("cmake") && line.contains("CPACK_PACKAGE_NAME"))
@@ -661,13 +662,23 @@ pub fn derive_from_upstream(dir: &Path) -> Result<String, Raised> {
     Ok(arms.into_iter().next().unwrap_or_default())
 }
 
+/// The shared resolver of an installed oracle's arm.
+const RESOLVER: &str = "scripts/lib/zenoh-c-oracle-arm.sh";
+/// The zenoh-c checkout `--ref` names.
+const CHECKOUT: &str = "the zenoh-c checkout --ref names";
+/// The oracle installed under `--prefix`, as the resolver reads it.
+const INSTALL: &str = "the zenoh-c oracle installed under --prefix";
+/// The checkout the selftest writes in a directory of its own.
+const FIXTURES: &str = "the selftest's own checkout";
+
 /// The arm the installed oracle is, through the shared resolver.
-fn derive_from_install(root: &Path, prefix: &str) -> Result<String, Raised> {
-    let resolver = root
-        .join("scripts")
-        .join("lib")
-        .join("zenoh-c-oracle-arm.sh");
-    let done = std::process::Command::new("bash")
+fn derive_from_install(tracer: &Tracer, root: &Path, prefix: &str) -> Result<String, Raised> {
+    // bash reads the resolver from the work tree's copy of it.
+    tracer.record(Read::Path(RESOLVER.to_string()));
+    let resolver = root.join(RESOLVER);
+    let done = tracer
+        .outside(INSTALL)
+        .command("bash")
         .arg(&resolver)
         .arg(prefix)
         .stdin(std::process::Stdio::inherit())
@@ -942,7 +953,10 @@ pub fn check_lattice(
 
 /// `ROOT` as the script computes it: the root, absolute and resolved.
 fn root_of(cx: &Context) -> PathBuf {
-    std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf())
+    cx.tracer()
+        .outside(LOCATION)
+        .canonicalize(cx.root())
+        .unwrap_or_else(|_| cx.root().to_path_buf())
 }
 
 /// The prose population: each file's path and its text, in `git ls-files` order, a file that
@@ -1096,7 +1110,8 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
     let mut rc = 0;
     let mut reached = 0;
     let dir_path = PathBuf::from(dir);
-    let upstream = match derive_from_upstream(&dir_path) {
+    let checkout = cx.tracer().outside(CHECKOUT);
+    let upstream = match derive_from_upstream(checkout, &dir_path) {
         Ok(arm) => Some(arm),
         Err(exc) => {
             if require {
@@ -1117,7 +1132,7 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
     };
     if let Some(upstream) = upstream {
         reached += 1;
-        match checkout_version(&dir_path) {
+        match checkout_version(checkout, &dir_path) {
             Err(exc) => {
                 report.err(format!(
                     "  archive-arm FAIL: {dir} is a zenoh-c checkout whose version\n    \
@@ -1150,7 +1165,7 @@ fn cmd_derive(cx: &Context, report: &mut Report, require: bool, dir: &str, prefi
             rc = 1;
         }
     }
-    let installed = match derive_from_install(&root_of(cx), prefix) {
+    let installed = match derive_from_install(cx.tracer(), &root_of(cx), prefix) {
         Ok(arm) => Some(arm),
         Err(exc) => {
             if require {
@@ -1365,8 +1380,9 @@ fn vocabulary_cases() -> Cases {
 }
 
 /// The checkout's version: the reader over real files, the decision over the pin.
-fn checkout_cases() -> Cases {
+fn checkout_cases(tracer: &Tracer) -> Cases {
     let mut cases = Cases::new();
+    let fixture = tracer.outside(FIXTURES);
     let tmp = match wz_corpus::scratch::TempDir::new("zenoh-c-archive-arm") {
         Ok(tmp) => tmp,
         Err(e) => {
@@ -1380,7 +1396,7 @@ fn checkout_cases() -> Cases {
     case(
         &mut cases,
         "a checkout states its version",
-        made.is_ok() && checkout_version(&ck).as_deref() == Ok(PIN),
+        made.is_ok() && checkout_version(fixture, &ck).as_deref() == Ok(PIN),
     );
     let shown = ck.to_string_lossy().to_string();
     case(
@@ -1405,7 +1421,7 @@ fn checkout_cases() -> Cases {
         &mut cases,
         "an empty version.txt raises",
         matches!(
-            checkout_version(&ck),
+            checkout_version(fixture, &ck),
             Err(Raised {
                 class: "ValueError",
                 ..
@@ -1417,7 +1433,7 @@ fn checkout_cases() -> Cases {
         &mut cases,
         "an absent version.txt raises",
         matches!(
-            checkout_version(&ck),
+            checkout_version(fixture, &ck),
             Err(Raised {
                 class: "FileNotFoundError" | "PermissionError" | "OSError",
                 ..
@@ -1646,7 +1662,7 @@ fn cmd_selftest(cx: &Context, report: &mut Report) -> Result<u8, Raised> {
     cases.extend(prose_cases());
     cases.extend(manifest_cases());
     cases.extend(vocabulary_cases());
-    cases.extend(checkout_cases());
+    cases.extend(checkout_cases(cx.tracer()));
     cases.extend(lattice_cases());
     cases.extend(pin_cases());
     let corpus = cx.corpus().map_err(|e| Raised {
@@ -1705,14 +1721,15 @@ fn died(mut report: Report, raised: &Raised) -> Report {
 }
 
 /// `args.<x> or os.environ.get(<var>) or (Path.home() / <leaf>)`, as `str(Path(...))`.
-fn located(given: Option<&str>, var: &str, leaf: &str) -> String {
+fn located(tracer: &Tracer, given: Option<&str>, var: &str, leaf: &str) -> String {
     if let Some(given) = given.filter(|g| !g.is_empty()) {
         return pathlib_str(given);
     }
-    if let Some(set) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+    if let Some(set) = tracer.var_os(var).filter(|v| !v.is_empty()) {
         return pathlib_str(&set.to_string_lossy());
     }
-    let home = std::env::var_os("HOME")
+    let home = tracer
+        .var_os("HOME")
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_default();
     if home.is_empty() {
@@ -1797,8 +1814,9 @@ impl Gate for ZenohCArchiveArm {
             }
         }
         if derive {
-            let dir = located(args.value("ref"), "WZ_ZENOH_C_REF", "zenoh-c-ref");
-            let prefix = located(args.value("prefix"), "WZ_ZENOH_C_PREFIX", ".local");
+            let tracer = cx.tracer();
+            let dir = located(tracer, args.value("ref"), "WZ_ZENOH_C_REF", "zenoh-c-ref");
+            let prefix = located(tracer, args.value("prefix"), "WZ_ZENOH_C_PREFIX", ".local");
             rc |= cmd_derive(cx, &mut report, args.flag("require"), &dir, &prefix);
         }
         report.code = rc;
@@ -1846,7 +1864,7 @@ mod tests {
 
     #[test]
     fn a_checkout_states_its_version_and_one_off_the_pin_reds() {
-        all_pass(checkout_cases());
+        all_pass(checkout_cases(&Tracer::default()));
     }
 
     #[test]

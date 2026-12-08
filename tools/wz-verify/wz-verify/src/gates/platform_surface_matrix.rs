@@ -38,11 +38,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Caps, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{prog, Context, Docstring, Gate, Report};
@@ -2496,7 +2496,10 @@ pub fn check<'c>(
     out: &mut Vec<String>,
 ) -> Result<Checked<'c>, String> {
     let given = cx.root().to_string_lossy().into_owned();
-    let root = std::fs::canonicalize(cx.root())
+    let root = cx
+        .tracer()
+        .outside(LOCATION)
+        .canonicalize(cx.root())
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|_| given.clone());
     let tree = match read_tree(corpus, &root) {
@@ -2520,7 +2523,7 @@ pub fn check<'c>(
     let pin = pinned(cx)?;
     let upstream_tree = match &pin {
         Some(pin) => {
-            let checkout = Corpus::external(Path::new(pin.shown())).map_err(|e| e.to_string())?;
+            let checkout = pin.tree()?;
             let linked = !checkout.under("io/zenoh-links").is_empty();
             linked.then_some((pin.shown().to_string(), checkout))
         }

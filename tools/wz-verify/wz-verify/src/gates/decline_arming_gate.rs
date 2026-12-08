@@ -735,6 +735,9 @@ fn check_over(tree: Result<Files, String>) -> Report {
     report
 }
 
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
+
 /// The tree at `root`: the process's corpus when it is the context's root, else a corpus of
 /// that work tree.
 fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
@@ -742,7 +745,11 @@ fn files_at(cx: &Context, root: &Path) -> Result<Files, String> {
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
         return Ok(Files::of_corpus(corpus, root));
     }
-    let corpus = Corpus::work_tree(root).map_err(|e| e.to_string())?;
+    let corpus = cx
+        .tracer()
+        .outside(OTHER_TREE)
+        .work_tree(root)
+        .map_err(|e| e.to_string())?;
     Ok(Files::of_corpus(&corpus, root))
 }
 

@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use wz_corpus::py::normpath;
+use wz_corpus::trace::LOCATION;
 
 use crate::gate::{Context, Gate, Report};
 use crate::text::py_str;
@@ -203,12 +204,15 @@ impl Gate for ArtifactRoot {
         match argv {
             [only] if only == "--selftest" => self.selftest(cx),
             [rel] => {
-                let env: BTreeMap<String, String> = std::env::var(ENV)
+                let env: BTreeMap<String, String> = cx
+                    .tracer()
+                    .var(ENV)
                     .map(|value| BTreeMap::from([(ENV.to_string(), value)]))
                     .unwrap_or_default();
                 let checkout = cx
-                    .root()
-                    .canonicalize()
+                    .tracer()
+                    .outside(LOCATION)
+                    .canonicalize(cx.root())
                     .unwrap_or_else(|_| cx.root().to_path_buf());
                 match artifact(rel, &env, &checkout.display().to_string()) {
                     Ok(path) => {

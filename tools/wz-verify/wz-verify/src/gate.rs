@@ -3,10 +3,12 @@
 
 //! What a gate is, what it is handed and what it gives back.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wz_corpus::{Corpus, Error};
+use wz_corpus::trace::LOCATION;
+use wz_corpus::{Corpus, Error, Read, Tracer};
 
 use crate::text::fnmatch;
 
@@ -25,17 +27,47 @@ pub const HOSTED_WORKFLOWS: [&str; 3] = [
 /// (`gate_reason_claims` reads a port's tables, and a constant of this type is not one).
 pub type Docstring = &'static str;
 
-/// What a run of a gate reads of the tree beside the sources of the binary, as its port declares it
-/// in `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
+/// What a run of a gate reads beside the sources of the binary, as its port declares it in
+/// `const READS` (returned by [`Gate::reads`]), so a plan keeps what a captured run printed by
 /// the digest of what it reads. `scripts/lib/lane_digest.py` and `wz-plan` read the declaration
 /// from the port's file, in the form rustfmt writes and with the fields in this order; the
-/// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists.
+/// binary's sources are what `scripts/wz-verify.sh` builds, which no port lists. Every run of a
+/// gate that declares it is held to it ([`held_main`]): what the run read and the declaration
+/// does not cover fails the run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reads {
     /// Whether it asks cargo about the graph of a workspace (`cargo metadata`, `cargo tree`).
     pub graph: bool,
-    /// The files and directories of the tree it reads, from the root.
+    /// The files and directories of the tree it reads, from the root; `""` is the whole tree.
     pub paths: &'static [&'static str],
+    /// The variables of the environment it reads. A plan keys a run by those a program's key
+    /// holds and keys no run of a gate that reads any other.
+    pub env: &'static [&'static str],
+    /// What it reads outside the tree, which no key holds, by the name its reader gives it
+    /// ([`wz_corpus::trace::Outside`]): stated, so what a reused run did not read again is named.
+    pub outside: &'static [&'static str],
+}
+
+impl Reads {
+    /// Whether the declaration covers `read`: a path, or a directory's listing, at or under a
+    /// declared path; the graph where it is declared; a variable or an outside thing it names.
+    pub fn covers(&self, read: &Read) -> bool {
+        let under = |path: &str| {
+            self.paths.iter().any(|declared| {
+                declared.is_empty()
+                    || path == *declared
+                    || path
+                        .strip_prefix(declared)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        match read {
+            Read::Path(path) | Read::Listing(path) => under(path),
+            Read::Graph(_) => self.graph,
+            Read::Env(name) => self.env.contains(&name.as_str()),
+            Read::Outside(what) => self.outside.contains(&what.as_str()),
+        }
+    }
 }
 
 /// A static gate: the port of one Python gate script. Each lives in `src/gates/<module>.rs`,
@@ -214,10 +246,12 @@ pub fn standard_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) 
     gate.check(cx)
 }
 
-/// What every gate of one process shares: the tree and its one corpus.
+/// What every gate of one process shares: the tree, its one corpus and the tracer that records
+/// what a run reads of both and of what lies beyond them.
 pub struct Context {
     root: PathBuf,
     corpus: OnceLock<Result<Corpus, Error>>,
+    tracer: Tracer,
 }
 
 impl Context {
@@ -225,23 +259,77 @@ impl Context {
         Context {
             root,
             corpus: OnceLock::new(),
+            tracer: Tracer::default(),
         }
     }
 
-    /// The top level of the tree.
+    /// The top level of the tree, recorded as a read of its location ([`LOCATION`]): what a run
+    /// prints of it no digest of the tree holds.
     pub fn root(&self) -> &Path {
+        self.tracer.record(Read::Outside(LOCATION.to_string()));
         &self.root
+    }
+
+    /// A context over the tree at `root`, another than this one's, read as `what`: what a run
+    /// reads through it is recorded in this context's run as reads of `what` ([`Tracer::beyond`]).
+    pub fn elsewhere(&self, root: PathBuf, what: &str) -> Context {
+        self.tracer.record(Read::Outside(what.to_string()));
+        Context {
+            root,
+            corpus: OnceLock::new(),
+            tracer: self.tracer.beyond(what),
+        }
+    }
+
+    /// What records the reads of a run ([`held_main`]), and reads the environment and what lies
+    /// outside the tree for it.
+    pub fn tracer(&self) -> &Tracer {
+        &self.tracer
     }
 
     /// The tree, read once for every gate of the process: the work tree when the root is a
     /// checkout's top level, else the files on the disk under it, as an unpacked archive of a
     /// commit holds them ([`Corpus::directory`]).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of the context's tree, traced by its tracer"
+    )]
     pub fn corpus(&self) -> Result<&Corpus, Error> {
         self.corpus
-            .get_or_init(|| Corpus::directory(&self.root))
+            .get_or_init(|| {
+                Corpus::directory(&self.root).map(|corpus| corpus.traced(self.tracer.clone()))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
+}
+
+/// `gate.main` over `argv` with what it reads recorded and, where its port declares what a run
+/// reads ([`Gate::reads`]), held to the declaration: each read it does not cover is a line
+/// `gate <name> read <what> outside its READS` on stderr, and fails the run.
+pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
+    let (mut report, reads) = traced_main(gate, cx, argv);
+    if let Some(declared) = gate.reads() {
+        for read in reads.iter().filter(|read| !declared.covers(read)) {
+            report.err(format!(
+                "gate {} read {read} outside its READS",
+                gate.name()
+            ));
+            report.code = report.code.max(1);
+        }
+    }
+    report
+}
+
+/// `gate.main` over `argv`, and what the run read.
+pub fn traced_main<G: Gate + ?Sized>(
+    gate: &G,
+    cx: &Context,
+    argv: &[String],
+) -> (Report, BTreeSet<Read>) {
+    cx.tracer().begin();
+    let report = gate.main(cx, argv);
+    (report, cx.tracer().end())
 }
 
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
@@ -326,8 +414,9 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{list_findings, Context, Gate, Report, Site};
+    use super::{held_main, list_findings, Context, Gate, Reads, Report, Site};
     use std::path::PathBuf;
+    use wz_corpus::Read;
 
     /// A gate whose every mode says which it is.
     struct Probe {
@@ -366,6 +455,114 @@ mod tests {
         let cx = Context::new(PathBuf::from("/nonexistent"));
         let argv: Vec<String> = argv.iter().map(|arg| arg.to_string()).collect();
         Probe { lists }.main(&cx, &argv)
+    }
+
+    /// A gate that reads what it is told to, under the declaration it is given.
+    struct Reader {
+        reads: Option<Reads>,
+        reading: Vec<Read>,
+    }
+
+    impl Gate for Reader {
+        fn python(&self) -> &'static str {
+            "scripts/lib/reader_gate.py"
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            self.reads
+        }
+
+        fn check(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
+            let mut report = Report::default();
+            report.out("checked");
+            report
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    const DECLARED: Reads = Reads {
+        graph: false,
+        paths: &["crates/a", "docs/x.md"],
+        env: &["WZ_X"],
+        outside: &["the upstream checkout"],
+    };
+
+    #[test]
+    fn a_declaration_covers_what_is_at_or_under_its_paths_and_what_it_names() {
+        let covered = |read: Read| DECLARED.covers(&read);
+        assert!(covered(Read::Path("crates/a".into())));
+        assert!(covered(Read::Path("crates/a/src/lib.rs".into())));
+        assert!(covered(Read::Listing("crates/a/src".into())));
+        assert!(covered(Read::Path("docs/x.md".into())));
+        assert!(covered(Read::Env("WZ_X".into())));
+        assert!(covered(Read::Outside("the upstream checkout".into())));
+        // Red when a sibling sharing a declared path's prefix, a parent's listing, or anything
+        // the declaration does not name counts as covered.
+        assert!(!covered(Read::Path("crates/ab/src/lib.rs".into())));
+        assert!(!covered(Read::Path("docs/x.md.orig".into())));
+        assert!(!covered(Read::Listing("crates".into())));
+        assert!(!covered(Read::Listing(String::new())));
+        assert!(!covered(Read::Graph("crates".into())));
+        assert!(!covered(Read::Env("HOME".into())));
+        assert!(!covered(Read::Outside("the working directory".into())));
+        let whole = Reads {
+            graph: true,
+            paths: &[""],
+            env: &[],
+            outside: &[],
+        };
+        assert!(whole.covers(&Read::Listing(String::new())));
+        assert!(whole.covers(&Read::Path("any/where".into())));
+        assert!(whole.covers(&Read::Graph(String::new())));
+    }
+
+    #[test]
+    fn a_run_reading_outside_its_reads_fails_with_one_line_for_each_read() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv = ["--check".to_string()];
+        let gate = Reader {
+            reads: Some(DECLARED),
+            reading: vec![
+                Read::Path("crates/a/src/lib.rs".into()),
+                Read::Path("crates/b/src/lib.rs".into()),
+                Read::Env("HOME".into()),
+                Read::Env("WZ_X".into()),
+            ],
+        };
+        let held = held_main(&gate, &cx, &argv);
+        assert_eq!(held.stdout, "checked\n");
+        assert_eq!(
+            held.stderr,
+            "gate reader_gate read crates/b/src/lib.rs outside its READS\n\
+             gate reader_gate read $HOME outside its READS\n"
+        );
+        assert_eq!(held.code, 1);
+        // Red when what the run read is held to nothing once the declaration covers it, or when
+        // a gate that declares nothing is held at all.
+        let covered = Reader {
+            reads: Some(DECLARED),
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let undeclared = Reader {
+            reads: None,
+            reading: vec![Read::Env("HOME".into())],
+        };
+        for gate in [covered, undeclared] {
+            let held = held_main(&gate, &cx, &argv);
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""));
+        }
+        // Red when where the tree is goes unrecorded: a run that prints it prints what no
+        // digest of the tree holds.
+        cx.tracer().begin();
+        let _ = cx.root();
+        let got: Vec<Read> = cx.tracer().end().into_iter().collect();
+        assert_eq!(got, [Read::Outside(wz_corpus::trace::LOCATION.into())]);
     }
 
     #[test]
@@ -470,5 +667,22 @@ mod tests {
         assert_eq!(paths, ["README", "scripts/run-ci.sh"]);
         assert_eq!(corpus.text("scripts/run-ci.sh").unwrap(), Some("echo\n"));
         assert!(Context::new(dir.path.join("absent")).corpus().is_err());
+    }
+
+    #[test]
+    fn a_context_over_another_tree_records_its_reads_as_that_tree() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-verify-elsewhere-").expect("a directory");
+        std::fs::write(dir.path.join("a.txt"), "a\n").expect("write");
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        cx.tracer().begin();
+        let other = cx.elsewhere(dir.path.clone(), "the tree --root names");
+        let corpus = other
+            .corpus()
+            .expect("a directory git does not hold is read");
+        assert_eq!(corpus.text("a.txt").unwrap(), Some("a\n"));
+        let _ = other.root();
+        let _ = other.tracer().var("WZ_TRACE_UNSET_FOR_A_TEST");
+        let got: Vec<String> = cx.tracer().end().iter().map(ToString::to_string).collect();
+        assert_eq!(got, ["$WZ_TRACE_UNSET_FOR_A_TEST", "the tree --root names"]);
     }
 }

@@ -22,13 +22,13 @@
 //! 2. A row's test is located among the corpus's files (`pylib::test_sources`, difference 1).
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::pylib::test_sources;
@@ -466,16 +466,20 @@ fn check(corpus: &Corpus) -> Report {
 }
 
 /// Is this oracle present, here or on `host`? One shell command either way.
-fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
+/// What a probe reads outside the tree: what is installed here, or on the host it names.
+const PROBED: &str = "the oracles installed on this machine or on the host a probe names";
+
+fn run_probe(tracer: &Tracer, kind: &str, name: &str, host: Option<&str>) -> bool {
     let cmd = probe_command(kind, name);
+    let outside = tracer.outside(PROBED);
     let mut command = match host {
         Some(host) => {
-            let mut ssh = Command::new("ssh");
+            let mut ssh = outside.command("ssh");
             ssh.args(["-o", "ConnectTimeout=10", host, &cmd]);
             ssh
         }
         None => {
-            let mut bash = Command::new("bash");
+            let mut bash = outside.command("bash");
             bash.args(["-c", &cmd]);
             bash
         }
@@ -488,7 +492,7 @@ fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn probe(tables: &Tables, host: Option<&str>) -> Report {
+fn probe(tracer: &Tracer, tables: &Tables, host: Option<&str>) -> Report {
     let mut report = Report::default();
     if tables.rows.is_empty() {
         report.out(
@@ -506,7 +510,7 @@ fn probe(tables: &Tables, host: Option<&str>) -> Report {
             if !seen.insert((kind, name)) {
                 continue;
             }
-            let ok = run_probe(kind, name, host);
+            let ok = run_probe(tracer, kind, name, host);
             report.out(format!(
                 "  {:8} {kind:13} {name}",
                 if ok { "present" } else { "ABSENT " }
@@ -718,7 +722,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
     }
     if presence {
         for (kind, name, want) in PRESENCE {
-            let got = run_probe(kind, name, None);
+            let got = run_probe(corpus.tracer(), kind, name, None);
             if got != want {
                 failures.push(format!(
                     "the presence test for {kind} `{name}` answered {} and \
@@ -734,7 +738,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
         rows: &[],
         provided: PROVIDED_BY,
     };
-    if probe(&empty, None).code == 0 {
+    if probe(corpus.tracer(), &empty, None).code == 0 {
         failures.push("an empty ROWS table reported the machine as ready".to_string());
     }
     (failures, cases.len())
@@ -799,7 +803,7 @@ impl Gate for ArmedOracle {
             return self.selftest(cx);
         }
         if args.flag("probe") {
-            probe(&REAL, host)
+            probe(cx.tracer(), &REAL, host)
         } else {
             self.check(cx)
         }

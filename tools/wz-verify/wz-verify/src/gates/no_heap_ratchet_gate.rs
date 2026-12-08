@@ -36,6 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 
 use crate::gate::{prog, Context, Gate, Report};
 
@@ -1613,8 +1614,13 @@ pub(crate) fn os_error(error: &std::io::Error, path: &str) -> String {
     }
 }
 
-fn read_disk(path: &str) -> Result<Vec<u8>, String> {
-    std::fs::read(path).map_err(|e| os_error(&e, &path_str(path)))
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// A reading `--check` or `--fill` names, read from the disk.
+const READINGS: &str = "the readings --check or --fill names";
+
+fn read_disk(given: Outside<'_>, path: &str) -> Result<Vec<u8>, String> {
+    given.read(path).map_err(|e| os_error(&e, &path_str(path)))
 }
 
 fn selftest_report() -> Report {
@@ -1697,21 +1703,23 @@ impl Gate for NoHeapRatchet {
                     }
                 }
             }
-            Some(path) => match read_disk(path).map(String::from_utf8) {
-                Ok(Ok(text)) => py::universal_newlines(&text),
-                Ok(Err(e)) => {
-                    return Report::refused(format!(
-                        "  no-heap-ratchet FAIL: {} cannot be read: {e}",
-                        path_str(path)
-                    ))
+            Some(path) => {
+                match read_disk(cx.tracer().outside(TABLE_GIVEN), path).map(String::from_utf8) {
+                    Ok(Ok(text)) => py::universal_newlines(&text),
+                    Ok(Err(e)) => {
+                        return Report::refused(format!(
+                            "  no-heap-ratchet FAIL: {} cannot be read: {e}",
+                            path_str(path)
+                        ))
+                    }
+                    Err(e) => {
+                        return Report::refused(format!(
+                            "  no-heap-ratchet FAIL: {} cannot be read: {e}",
+                            path_str(path)
+                        ))
+                    }
                 }
-                Err(e) => {
-                    return Report::refused(format!(
-                        "  no-heap-ratchet FAIL: {} cannot be read: {e}",
-                        path_str(path)
-                    ))
-                }
-            },
+            }
         };
         if args.flag("declared") {
             let read = |path: &str| match corpus.text(path) {
@@ -1750,7 +1758,7 @@ impl Gate for NoHeapRatchet {
         let paths = checking.or_else(|| args.values("fill")).unwrap_or_default();
         let mut texts = Vec::new();
         for path in paths {
-            match read_disk(path) {
+            match read_disk(cx.tracer().outside(READINGS), path) {
                 Ok(bytes) => texts.push(py::universal_newlines(&py::decode_replace(&bytes))),
                 Err(e) => {
                     return Report::refused(format!(

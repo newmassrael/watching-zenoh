@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
 use crate::gate::{Context, Gate, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
@@ -551,9 +551,10 @@ pub fn iso_text(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Today, in UTC, as days from the epoch.
-pub fn today() -> i64 {
-    let secs = std::time::SystemTime::now()
+/// Today, in UTC, as days from the epoch, read from the clock through `tracer`.
+pub fn today(tracer: &Tracer) -> i64 {
+    let secs = tracer
+        .now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     (secs / 86_400) as i64
@@ -1431,8 +1432,9 @@ fn run_check(corpus: &Corpus) -> Report {
         report.code = 1;
         return report;
     }
-    let github = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
-    for notice in stale_measurements(&reg, today()) {
+    let tracer = corpus.tracer();
+    let github = tracer.var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+    for notice in stale_measurements(&reg, today(tracer)) {
         report.out(format!("workflow-cache-budget NOTICE: {notice}"));
         if github {
             report.out(format!("::warning title=stale cache measurement::{notice}"));

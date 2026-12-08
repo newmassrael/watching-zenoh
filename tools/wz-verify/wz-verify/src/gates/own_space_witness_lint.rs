@@ -107,6 +107,9 @@ fn check_executed(expected: &BTreeSet<String>, log_path: &str, log: &str) -> Vec
         .collect()
 }
 
+/// The cargo test log `--executed` names, read from the disk.
+const LOG: &str = "the test log --executed names";
+
 fn run(corpus: &Corpus, root: &std::path::Path, argv: &[String]) -> Report {
     if !corpus
         .files()
@@ -150,7 +153,7 @@ fn run(corpus: &Corpus, root: &std::path::Path, argv: &[String]) -> Report {
     }
     match argv {
         [flag, log_path] if flag == "--executed" => {
-            let log = match std::fs::read(root.join(log_path)) {
+            let log = match corpus.tracer().outside(LOG).read(root.join(log_path)) {
                 Ok(bytes) => universal_newlines(&String::from_utf8_lossy(&bytes)),
                 Err(e) => {
                     return Report::refused(format!("own-space-witness: {log_path}: {e}"));

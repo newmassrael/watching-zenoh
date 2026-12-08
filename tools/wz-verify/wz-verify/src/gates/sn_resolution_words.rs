@@ -33,17 +33,18 @@
 //!    directory, and a directory that cannot be made fails those cases.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{decode_replace, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::Corpus;
+use wz_corpus::trace::Outside;
+use wz_corpus::{Corpus, Tracer};
 
 use crate::gate::{prog, Context, Gate, Report};
-use crate::gates::upstream_citation_anchor_gate::{checkout_at_pin, pathlib_str, pinned};
+use crate::gates::upstream_citation_anchor_gate::{checkout_at_pin, pathlib_str, pinned, UPSTREAM};
 use crate::pylib::test_sources;
 
 /// The router pin this mapping was derived at.
@@ -290,8 +291,10 @@ pub fn upstream_mapping(text: &str) -> Mapping {
 }
 
 /// `Path(os.environ.get("HOME", "~"))`.
-fn home() -> String {
-    let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+fn home(tracer: &Tracer) -> String {
+    let home = tracer
+        .var_os("HOME")
+        .map(|h| h.to_string_lossy().into_owned());
     pathlib_str(&home.unwrap_or_else(|| "~".to_string()))
 }
 
@@ -307,6 +310,7 @@ fn joined(root: &str, rel: &str) -> String {
 /// checkout (`env_src`, then `<home>/zenoh-ref`) only when it declares the pin, then the
 /// pinned checkout `pinned_root` gives, then the registry crate keyed by the pin.
 pub fn upstream_source(
+    up: Outside<'_>,
     env_src: Option<&str>,
     home: &str,
     pinned_root: impl FnOnce() -> Result<Option<String>, String>,
@@ -319,18 +323,19 @@ pub fn upstream_source(
     roots.push(joined(home, "zenoh-ref"));
     for root in &roots {
         let cand = joined(root, &rel);
-        if Path::new(&cand).is_file() && checkout_at_pin(root, PIN) {
+        if up.is_file(&cand) && checkout_at_pin(up, root, PIN) {
             return Ok(Some(cand));
         }
     }
     if let Some(root) = pinned_root()? {
         let cand = joined(&root, &rel);
-        if Path::new(&cand).is_file() {
+        if up.is_file(&cand) {
             return Ok(Some(cand));
         }
     }
     let registry = PathBuf::from(joined(home, ".cargo/registry/src"));
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&registry)
+    let mut dirs: Vec<PathBuf> = up
+        .read_dir(&registry)
         .map(|entries| {
             entries
                 .filter_map(Result::ok)
@@ -342,7 +347,7 @@ pub fn upstream_source(
     dirs.sort();
     for dir in dirs {
         let cand = dir.join(format!("zenoh-protocol-{PIN}/src/core/resolution.rs"));
-        if cand.is_file() {
+        if up.is_file(&cand) {
             return Ok(Some(cand.display().to_string()));
         }
     }
@@ -556,8 +561,12 @@ fn pinned_root(cx: &Context) -> Result<Option<String>, String> {
 }
 
 fn cmd_derive(cx: &Context, require: bool, report: &mut Report) -> u8 {
-    let env = std::env::var_os("WZ_ZENOH_SRC").map(|v| v.to_string_lossy().into_owned());
-    let src = match upstream_source(env.as_deref(), &home(), || pinned_root(cx)) {
+    let tracer = cx.tracer();
+    let up = tracer.outside(UPSTREAM);
+    let env = tracer
+        .var_os("WZ_ZENOH_SRC")
+        .map(|v| v.to_string_lossy().into_owned());
+    let src = match upstream_source(up, env.as_deref(), &home(tracer), || pinned_root(cx)) {
         Ok(src) => src,
         Err(e) => {
             report.err(format!("sn-res-words: {e}"));
@@ -567,7 +576,7 @@ fn cmd_derive(cx: &Context, require: bool, report: &mut Report) -> u8 {
     let Some(path) = src else {
         return derive(None, require, report);
     };
-    let text = match std::fs::read(&path) {
+    let text = match up.read(&path) {
         Ok(bytes) => universal_newlines(&decode_replace(&bytes)),
         Err(e) => {
             report.err(format!("sn-res-words: {path}: {e}"));
@@ -860,6 +869,7 @@ fn shipped_cases(cases: &mut Cases, dis: &str, inter: &str, pin: &str) {
 /// The resolver takes a hand-kept checkout only when it declares the pin: the same tree at the
 /// pin is taken, and at another release it is passed over.
 fn checkout_cases(
+    up: Outside<'_>,
     cases: &mut Cases,
     home: &str,
     pinned_root: &dyn Fn() -> Result<Option<String>, String>,
@@ -889,7 +899,7 @@ fn checkout_cases(
             continue;
         };
         let root = root.display().to_string();
-        let got = upstream_source(Some(&root), home, pinned_root);
+        let got = upstream_source(up, Some(&root), home, pinned_root);
         let hit = matches!(&got, Ok(Some(path)) if *path == joined(&root, &rel));
         cases.case(&name, got.is_ok() && hit == taken);
     }
@@ -907,7 +917,10 @@ fn selftest(cx: &Context) -> Report {
         }
     };
     shipped_cases(&mut cases, &dis, &inter, &pin);
-    checkout_cases(&mut cases, &home(), &|| pinned_root(cx));
+    let tracer = cx.tracer();
+    checkout_cases(tracer.outside(UPSTREAM), &mut cases, &home(tracer), &|| {
+        pinned_root(cx)
+    });
     finish(cases)
 }
 
@@ -1049,7 +1062,13 @@ mod tests {
     fn sn_resolution_words_takes_a_checkout_only_at_the_pin() {
         let home = TempDir::new("wz-sn-res-words-home-").unwrap();
         let mut cases = Cases::default();
-        checkout_cases(&mut cases, &home.path.display().to_string(), &|| Ok(None));
+        let tracer = Tracer::default();
+        checkout_cases(
+            tracer.outside(UPSTREAM),
+            &mut cases,
+            &home.path.display().to_string(),
+            &|| Ok(None),
+        );
         let report = finish(cases);
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert_eq!(

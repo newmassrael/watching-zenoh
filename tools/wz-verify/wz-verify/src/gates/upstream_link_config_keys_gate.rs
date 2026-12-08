@@ -42,7 +42,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -1359,10 +1358,8 @@ pub fn seam_path_findings(corpus: &Corpus) -> Result<(Vec<String>, Population), 
 // The gate.
 
 /// The pinned checkout, when it has the link crates: `upstream_root()`.
-fn upstream_root(cx: &Context) -> Result<Option<String>, String> {
-    Ok(cite::pinned(cx)?
-        .map(|pin| pin.shown().to_string())
-        .filter(|root| Path::new(root).join("io").join("zenoh-links").is_dir()))
+fn upstream_root(cx: &Context) -> Result<Option<cite::Pin>, String> {
+    Ok(cite::pinned(cx)?.filter(|pin| pin.is_dir("io/zenoh-links")))
 }
 
 /// The pico config header, from the submodule; none when it is not checked out or has none.
@@ -1413,7 +1410,7 @@ fn check_into(cx: &Context, require: bool, report: &mut Report) -> Result<u8, St
         name(parent(crate_src)),
         seam_names.join(", ")
     ));
-    let Some(root) = root else {
+    let Some(pin) = root else {
         if require {
             report.out(
                 "upstream-link-config-keys: FAIL -- the population is upstream's and there is no \
@@ -1430,7 +1427,8 @@ fn check_into(cx: &Context, require: bool, report: &mut Report) -> Result<u8, St
         );
         return Ok(0);
     };
-    let up = Corpus::external(Path::new(&root)).map_err(|e| e.to_string())?;
+    let up = pin.tree()?;
+    let root = pin.shown();
     let (declared_by_link, mut findings) = upstream_keys(&up)?;
     let commons = Commons::new(&up)?;
     let (keys, spellings) = merged_population(&up, &commons, &declared_by_link)?;

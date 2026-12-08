@@ -594,14 +594,11 @@ fn check(cx: &Context) -> Report {
 fn check_tree(cx: &Context) -> Result<Report, String> {
     let corpus = cx.corpus().map_err(|e| e.to_string())?;
     // The script reads any failure of the resolver as no checkout.
-    let Some(root) = cite::pinned(cx)
-        .ok()
-        .flatten()
-        .map(|p| p.shown().to_string())
-    else {
+    let Some(pin) = cite::pinned(cx).ok().flatten() else {
         return check_over(corpus, None);
     };
-    let up = Corpus::external(Path::new(&root)).map_err(|e| e.to_string())?;
+    let up = pin.tree()?;
+    let root = pin.shown().to_string();
     check_over(corpus, Some(Upstream { root, corpus: &up }))
 }
 

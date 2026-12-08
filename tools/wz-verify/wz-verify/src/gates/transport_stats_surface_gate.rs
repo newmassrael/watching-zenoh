@@ -37,10 +37,11 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::Tracer;
 
 use crate::gate::{prog, Context, Docstring, Gate, Report};
 use crate::gates::upstream_citation_anchor_gate::{
-    checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin,
+    checkout_at_pin, env, expanduser, pathlib_str, pinned, upstream_version, Pin, UPSTREAM,
 };
 
 /// The script's docstring, its `argparse` description.
@@ -151,19 +152,24 @@ type Counters = BTreeSet<(String, String)>;
 
 /// The hand-kept checkouts first, each taken only at `pin`, then the one `resolve` gives.
 fn upstream_source(
+    tracer: &Tracer,
     pin: &str,
     zenoh_src: Option<&str>,
     resolve: impl FnOnce() -> Result<Option<Pin>, String>,
 ) -> Result<Option<Pin>, String> {
+    let up = tracer.outside(UPSTREAM);
     let mut roots = Vec::new();
     if let Some(root) = zenoh_src.filter(|r| !r.is_empty()) {
         roots.push(pathlib_str(root));
     }
-    roots.push(pathlib_str(&format!("{}/zenoh-ref", expanduser("~"))));
+    roots.push(pathlib_str(&format!(
+        "{}/zenoh-ref",
+        expanduser(tracer, "~")
+    )));
     for root in roots {
         let cand = Path::new(&root).join(upstream_rel());
-        if cand.is_file() && checkout_at_pin(&root, pin) {
-            return Ok(Some(Pin::at(&root)));
+        if up.is_file(&cand) && checkout_at_pin(up, &root, pin) {
+            return Ok(Some(Pin::at(&root, tracer, UPSTREAM)));
         }
     }
     Ok(resolve()?.filter(|pinned| pinned.is_file(&upstream_rel())))
@@ -335,8 +341,8 @@ fn cmd_check(cx: &Context, require: bool) -> Report {
         Ok(pin) => pin,
         Err(refused) => return refused,
     };
-    let zenoh_src = env("WZ_ZENOH_SRC");
-    let src = match upstream_source(&pin, zenoh_src.as_deref(), || pinned(cx)) {
+    let zenoh_src = env(cx.tracer(), "WZ_ZENOH_SRC");
+    let src = match upstream_source(cx.tracer(), &pin, zenoh_src.as_deref(), || pinned(cx)) {
         Ok(src) => src,
         Err(e) => return Report::refused(format!("  transport-stats-surface FAIL -- {e}")),
     };
@@ -472,6 +478,7 @@ fn cases() -> Vec<Case> {
 /// One checkout arm: whether a hand-kept checkout declaring `version` is taken (`Ok(true)`
 /// when it is).
 fn checkout_arm(
+    tracer: &Tracer,
     pin: &str,
     version: &str,
     resolve: impl FnOnce() -> Result<Option<Pin>, String>,
@@ -490,12 +497,16 @@ fn checkout_arm(
     )
     .map_err(|e| e.to_string())?;
     let root = root.to_string_lossy().into_owned();
-    let got = upstream_source(pin, Some(&root), resolve)?;
+    let got = upstream_source(tracer, pin, Some(&root), resolve)?;
     Ok(got.is_some_and(|got| got.shown() == pathlib_str(&root)))
 }
 
 /// The selftest over a pin and the resolver of the pinned checkout.
-fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -> Report {
+fn selftest_with(
+    tracer: &Tracer,
+    pin: &str,
+    resolve: impl Fn() -> Result<Option<Pin>, String>,
+) -> Report {
     let mut report = Report::default();
     let mut failures = 0;
     let cases = cases();
@@ -510,7 +521,7 @@ fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -
     }
     let arms = [(pin, true), ("9.9.8", false)];
     for (version, taken) in arms {
-        let ok = checkout_arm(pin, version, &resolve).is_ok_and(|got| got == taken);
+        let ok = checkout_arm(tracer, pin, version, &resolve).is_ok_and(|got| got == taken);
         if !ok {
             failures += 1;
         }
@@ -537,7 +548,7 @@ fn selftest_with(pin: &str, resolve: impl Fn() -> Result<Option<Pin>, String>) -
 
 fn cmd_selftest(cx: &Context) -> Report {
     match pin_of(cx) {
-        Ok(pin) => selftest_with(&pin, || pinned(cx)),
+        Ok(pin) => selftest_with(cx.tracer(), &pin, || pinned(cx)),
         Err(refused) => refused,
     }
 }
@@ -671,9 +682,16 @@ mod tests {
 
     #[test]
     fn transport_stats_surface_gate_takes_a_hand_kept_checkout_only_at_the_pin() {
-        assert_eq!(checkout_arm("1.10.2", "1.10.2", || Ok(None)), Ok(true));
-        assert_eq!(checkout_arm("1.10.2", "9.9.8", || Ok(None)), Ok(false));
-        let report = selftest_with("1.10.2", || Ok(None));
+        let tracer = Tracer::default();
+        assert_eq!(
+            checkout_arm(&tracer, "1.10.2", "1.10.2", || Ok(None)),
+            Ok(true)
+        );
+        assert_eq!(
+            checkout_arm(&tracer, "1.10.2", "9.9.8", || Ok(None)),
+            Ok(false)
+        );
+        let report = selftest_with(&tracer, "1.10.2", || Ok(None));
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report
             .stdout

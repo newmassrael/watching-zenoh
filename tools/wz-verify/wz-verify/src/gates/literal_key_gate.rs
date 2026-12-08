@@ -37,10 +37,14 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
+
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
 
 /// A construction, found on the masked text so a call quoted in a comment is not one.
 static CALL: LazyLock<Re> = LazyLock::new(|| Re::new(r"SigningKey\s*::\s*new\s*\(\s*", pyre::NONE));
@@ -1023,13 +1027,21 @@ impl Gate for LiteralKeyGate {
         let root = if given.is_absolute() {
             given
         } else {
-            std::env::current_dir().map_or(given.clone(), |cwd| cwd.join(&given))
+            cx.tracer()
+                .current_dir()
+                .map_or(given.clone(), |cwd| cwd.join(&given))
         };
-        let same = |a: &std::path::Path, b: &std::path::Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        let location = cx.tracer().outside(LOCATION);
+        let same = |a: &std::path::Path, b: &std::path::Path| {
+            matches!(
+                (location.canonicalize(a), location.canonicalize(b)),
+                (Ok(a), Ok(b)) if a == b
+            )
+        };
         if same(&root, cx.root()) {
             return self.check(cx);
         }
-        self.check(&Context::new(root))
+        self.check(&cx.elsewhere(root, OTHER_TREE))
     }
 
     fn cli(&self) -> Cli {

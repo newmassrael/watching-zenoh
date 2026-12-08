@@ -6,11 +6,17 @@
 //! writes the module declarations and `ALL` (ordered by name) to `$OUT_DIR/gates.rs`, so
 //! porting a gate adds one file and edits no list.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "the build script reads the gates' directory and cargo's variables for cargo, in no \
+              gate's run"
+)]
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 3] = ["list", "run", "parity"];
+const COMMANDS: [&str; 4] = ["list", "run", "parity", "trace"];
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));

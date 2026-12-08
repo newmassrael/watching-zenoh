@@ -1780,16 +1780,25 @@ fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration
     let reader: EnvReader = &one;
     let (fx, _) = first_commit();
     let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
-    let declared =
-        "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n};\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let home = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &[\"HOME\"],\n    outside: &[],\n};\n";
     let port_g = gate_port("g");
     let port_h = gate_port("h");
+    let port_e = gate_port("e");
+    let port_o = gate_port("o");
     let g_text = format!("pub struct G;\n\n{declared}");
+    let e_text = format!("pub struct E;\n\n{home}");
+    let o_text = format!(
+        "pub struct O;\n\n{}",
+        declared.replace("    env: &[\"WZ_NOTES\"],\n", "")
+    );
     let gates = fx.commit(
         &[
             (WZ_VERIFY, Some(wrapper)),
             (port_g.as_str(), Some(g_text.as_str())),
             (port_h.as_str(), Some("pub struct H;\n")),
+            (port_e.as_str(), Some(e_text.as_str())),
+            (port_o.as_str(), Some(o_text.as_str())),
         ],
         &[],
     );
@@ -1830,12 +1839,15 @@ fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration
     // Red if a gate run's words are not in its key.
     let more = pd(&mut dg, &gates, &argv(&["bash", WZ_VERIFY, "g", "--x"]));
     assert!(more.is_some() && more != key);
-    // Red if a gate whose port declares nothing, one with no port, or a wrapper run naming no gate
-    // is keyed, or is not said why.
+    // Red if a gate whose port declares nothing, one with no port, a wrapper run naming no gate,
+    // a declaration short of the variables it reads or one reading a variable no program's key
+    // holds is keyed, or is not said why.
     let none: Vec<Vec<String>> = vec![
         argv(&["bash", WZ_VERIFY, "h"]),
         argv(&["bash", WZ_VERIFY, "none"]),
         argv(&["bash", WZ_VERIFY]),
+        argv(&["bash", WZ_VERIFY, "o"]),
+        argv(&["bash", WZ_VERIFY, "e"]),
     ];
     let whys: Vec<(Option<String>, Option<String>)> = none
         .iter()
@@ -1857,6 +1869,14 @@ fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration
             ),
             (None, Some(format!("no gate none is in {GATE_PORTS}"))),
             (None, Some(format!("it names no gate of {GATE_PORTS}"))),
+            (
+                None,
+                Some("the port of o declares no READS this reader reads".to_string())
+            ),
+            (
+                None,
+                Some(format!("{port_e}: reads HOME of the environment"))
+            ),
         ]
     );
     let ctx = dg.context(&gates, None).expect("a context");

@@ -77,9 +77,11 @@ port gates side by side and merge without a conflict.
    - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
      corpus of the submodule's own HEAD, or none when it is not checked out, where the script
      says so.
-   - A tree outside the repository (the pinned upstream checkout): `Corpus::external(root)`,
-     read through git when `root` is a checkout's top level and by a walk of the disk
+   - A tree outside the repository (the pinned upstream checkout): `Corpus::external(root)`
+     through `Tracer::outside(<what>).tree(root)` (the anchor gate's `Pin::tree` for the pinned
+     checkout), read through git when `root` is a checkout's top level and by a walk of the disk
      otherwise, once per root per process. The gate that reads it decides which root.
+   - Anything else the run reads (rule 5): through the context's tracer.
 9. Differences. A difference you cannot or should not remove (the Python is wrong for Rust, an
    input it reads that the corpus reads otherwise) is listed, numbered, in the file's `//!` doc
    comment, with the case that shows it. A difference not listed there is a defect of the port.
@@ -131,11 +133,33 @@ port's commit against the whole script. It follows five rules, in this order.
    reader sees the manifest and the package. The work list below marks the gate `wired`.
 5. A gate whose output a lane captures (`x="$(bash scripts/wz-verify.sh <module>)"`) declares what
    a run of it reads beside the binary's sources: `pub const READS: Reads` in its port, returned by
-   `Gate::reads`, whether it asks cargo about the graph and the paths it reads. The plan reads that
-   declaration from the port's file (`lane_digest.gate_reads` and `wz-plan`'s `gate_reads`) to key
-   the run, and keeps what it printed while nothing it reads moves; a lane that runs the gate reads
-   the same paths. It is the one list of them: no reader keeps its own, and `wz-verify list` shows
-   it. A gate that declares nothing is run again by every plan that captures it.
+   `Gate::reads`, in four fields written in this order: `graph` (whether it asks cargo about the
+   graph), `paths` (the paths of the tree it reads, a directory covering what is under it and `""`
+   the whole tree), `env` (the variables of the environment it reads) and `outside` (what it reads
+   beyond the tree, by the name its reader gives: `wz_corpus::trace::LOCATION`, `CLOCK`, a pinned
+   checkout). The plan reads that declaration from the port's file (`lane_digest.gate_reads` and
+   `wz-plan`'s `gate_reads`) to key the run, and keeps what it printed while nothing it reads moves;
+   a lane that runs the gate reads the same paths. A variable outside `WZ_*`, `CARGO*` and
+   `RUST*`, which the plan does not key, makes the run unkeyed, and the plan says so for that
+   gate; what lies outside the tree is named, not keyed. It is the one list of them: no reader keeps
+   its own, and `wz-verify list` shows it. A gate that declares nothing is run again by every plan
+   that captures it.
+
+   The declaration is held to what the run does. Every run (`wz-verify <module>`, `run`, `parity`)
+   is traced: each read of the corpus, of the environment, of the clock and of what lies outside
+   the tree is recorded (`wz_corpus::trace`), and a run that read something its `READS` does not
+   cover prints `gate <name> read <what> outside its READS`, one line for each, and fails.
+   `wz-verify trace <module> [ARGS...]` prints what one run read, one `<kind> <what>` line each,
+   to write a declaration from. The tracer is the only way to read: `clippy.toml` refuses
+   `std::fs`'s readers, `Path::exists` and its kin, `std::env`, `Command::new`,
+   `SystemTime::now` and the corpus constructors of another tree in `wz-verify`, so a read that
+   would escape the record does not build. Read the tree through `cx.corpus()`; the environment
+   through `cx.tracer().var`; the clock through `now`; the working directory through
+   `current_dir`; anything beyond the tree (a file a flag names, a program, another checkout)
+   through `cx.tracer().outside(<what>)`, whose `<what>` is a `const` of the port that names
+   it; another tree read as a whole through `outside(<what>).work_tree(root)` or
+   `cx.elsewhere(root, <what>)`, whose reads are recorded as reads of `<what>`. A selftest's own
+   scratch directory is read through `outside` too, under a name that says it is the selftest's.
 
 ## Patterns the backtracking VM still runs
 

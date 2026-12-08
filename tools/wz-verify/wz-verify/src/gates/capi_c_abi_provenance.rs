@@ -40,6 +40,10 @@ use crate::gate::{prog, Context, Gate, Report};
 use crate::pylib::artifact_root;
 use crate::text::py_str_list;
 
+/// What the gate reads from the disk outside the tree's files: the generator tables, a product
+/// of the tree, and zenoh-c's opaque-type source, outside it.
+const PRODUCTS: &str = "the generator tables and zenoh-c's opaque-type source";
+
 /// `get_opaque_type_data!(<rust type expr>, <c name>);`, possibly across lines.
 static UPSTREAM_DECL: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -709,7 +713,7 @@ impl CapiCAbiProvenance {
             Some(tables) => tables,
             None => match artifact_root::artifact(
                 "target/zenoh-c-opaque",
-                artifact_root::env_value().as_deref(),
+                artifact_root::env_value(cx.tracer()).as_deref(),
                 cx.root(),
             ) {
                 Ok(path) => path.to_string_lossy().into_owned(),
@@ -719,15 +723,19 @@ impl CapiCAbiProvenance {
         let crate_src =
             crate_src.unwrap_or_else(|| artifact_root::pure_join(&root, "crates/wz-capi-c/src"));
         let opaque = opaque.unwrap_or_else(|| {
-            let reference = std::env::var("WZ_ZENOH_C_REF").ok().unwrap_or_else(|| {
-                artifact_root::pure_join(&std::env::var("HOME").unwrap_or_default(), "zenoh-c-ref")
+            let reference = cx.tracer().var("WZ_ZENOH_C_REF").ok().unwrap_or_else(|| {
+                artifact_root::pure_join(
+                    &cx.tracer().var("HOME").unwrap_or_default(),
+                    "zenoh-c-ref",
+                )
             });
             artifact_root::pure_join(&reference, "build-resources/opaque-types/src/lib.rs")
         });
+        let products = cx.tracer().outside(PRODUCTS);
         let disk = |path: &str| -> Option<String> {
-            let path = Path::new(path);
-            path.is_file()
-                .then(|| std::fs::read(path).ok())
+            products
+                .is_file(path)
+                .then(|| products.read(path).ok())
                 .flatten()
                 .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         };
@@ -736,7 +744,8 @@ impl CapiCAbiProvenance {
                 path.to_string()
             } else {
                 py::join(
-                    &std::env::current_dir()
+                    &cx.tracer()
+                        .current_dir()
                         .map(|d| d.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                     path,

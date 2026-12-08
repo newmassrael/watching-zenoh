@@ -383,7 +383,8 @@ fn inputs(cx: &Context) -> Result<Inputs, InputError> {
     let pin = pinned(cx).ok().flatten().ok_or_else(|| {
             "no zenoh SOURCE checkout at the pinned version is reachable, so no claim could be adjudicated. Provision one (bash scripts/build-zenohd.sh) or point ZENOHD_SRC at a checkout of the pinned tag".to_string()
         })?;
-    let root = Corpus::external(std::path::Path::new(pin.shown()))
+    let root = pin
+        .tree()
         .map_err(|e| format!("{} is not readable ({e})", pin.shown()))?;
     let texts = upstream_texts(&root, pin.shown())?;
     Ok((reasons, texts))

@@ -45,6 +45,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::Outside;
 use wz_corpus::{py, Corpus};
 
 use super::no_heap_ratchet_gate::pyjson::{self, dumps, float_repr, repr, str_of, Pj};
@@ -1027,8 +1028,13 @@ enum Read {
     NotUtf8(String),
 }
 
-fn read_disk(path: &str) -> Read {
-    match std::fs::read(path) {
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// The coverage export a mode names, read from the disk.
+const EXPORT: &str = "the coverage export --check or --fill names";
+
+fn read_disk(given: Outside<'_>, path: &str) -> Read {
+    match given.read(path) {
         Err(e) => Read::OsError(os_error(&e, &path_str(path))),
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(text) => Read::Text(py::universal_newlines(text)),
@@ -1124,7 +1130,7 @@ impl Gate for CoverageFloor {
                     }
                 }
             }
-            Some(path) => match read_disk(path) {
+            Some(path) => match read_disk(cx.tracer().outside(TABLE_GIVEN), path) {
                 Read::Text(text) => text,
                 Read::OsError(e) => {
                     return Report::refused(format!(
@@ -1182,7 +1188,7 @@ impl Gate for CoverageFloor {
                 path_str(path)
             ))
         };
-        let doc = match read_disk(path) {
+        let doc = match read_disk(cx.tracer().outside(EXPORT), path) {
             Read::Text(text) => match pyjson::loads(&text, None) {
                 Ok(doc) => doc,
                 Err(pyjson::Error::Decode(e) | pyjson::Error::Hook(e)) => return unread(e),

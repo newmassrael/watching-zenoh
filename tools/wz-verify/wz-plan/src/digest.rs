@@ -210,12 +210,18 @@ fn gate_run_re() -> &'static Re {
 }
 
 /// `_GATE_READS`: a port's declaration of what a run of its gate reads, in the form rustfmt
-/// writes it: whether it asks cargo about the graph, then the paths it reads.
+/// writes it: whether it asks cargo about the graph, the paths it reads, the variables of the
+/// environment it reads and what it reads outside the tree, which no key holds.
 fn gate_reads_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
         &RE,
-        r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
+        concat!(
+            r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*"#,
+            r#"paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*"#,
+            r#"env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*"#,
+            r#"outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
+        ),
     )
 }
 
@@ -229,11 +235,23 @@ pub fn gate_port(gate: &str) -> String {
     format!("{GATE_PORTS}/{gate}.rs")
 }
 
-/// `gate_reads`: what a run of `gate` reads of the tree beside the binary's sources, as its port
-/// declares it (`const READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns):
-/// whether it asks cargo about the graph, and the files and directories it reads; Err says why
-/// there is no declaration, so no plan keys a run of the gate.
-pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<(bool, Vec<String>), String>, Error> {
+/// What a port declares a run of its gate reads that a plan keys it by ([`gate_reads`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateReads {
+    /// Whether it asks cargo about the graph.
+    pub graph: bool,
+    /// The files and directories of the tree it reads.
+    pub paths: Vec<String>,
+    /// The variables of the environment it reads.
+    pub env: Vec<String>,
+}
+
+/// `gate_reads`: what a run of `gate` reads beside the binary's sources, as its port declares
+/// it (`const READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns and every
+/// run of the gate is held to). What it reads outside the tree is declared beside it for whoever
+/// reads the port, and keyed by nothing. Err says why there is no declaration, so no plan keys a
+/// run of the gate.
+pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<GateReads, String>, Error> {
     let Some(text) = tree.text(&gate_port(gate))? else {
         return Ok(Err(format!("no gate {gate} is in {GATE_PORTS}")));
     };
@@ -242,17 +260,23 @@ pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<(bool, Vec<String>
             "the port of {gate} declares no READS this reader reads"
         )));
     };
-    let paths = gate_path_re()
-        .finditer(m.g(2))
-        .iter()
-        .map(|p| p.g(1).to_string())
-        .collect();
-    Ok(Ok((m.g(1) == "true", paths)))
+    let items = |group: usize| -> Vec<String> {
+        gate_path_re()
+            .finditer(m.g(group))
+            .iter()
+            .map(|p| p.g(1).to_string())
+            .collect()
+    };
+    Ok(Ok(GateReads {
+        graph: m.g(1) == "true",
+        paths: items(2),
+        env: items(3),
+    }))
 }
 
 /// `_reach_gate`: into `r`, what a run of `gate` reads as its port declares it: the port, the
-/// paths it names and the graph where it asks cargo about it; why there is no declaration in
-/// `r.gates`.
+/// paths it names and the graph where it asks cargo about it, and each variable it reads that a
+/// program's key does not hold; why there is no declaration in `r.gates`.
 fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach) -> Result<(), Error> {
     if r.gates.contains_key(gate) {
         return Ok(());
@@ -261,7 +285,7 @@ fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach) -> Result<(), Error> {
         Err(why) => {
             r.gates.insert(gate.to_string(), Some(why));
         }
-        Ok((graph, paths)) => {
+        Ok(GateReads { graph, paths, env }) => {
             r.gates.insert(gate.to_string(), None);
             r.reads_graph = r.reads_graph || graph;
             r.files.insert(gate_port(gate));
@@ -272,6 +296,12 @@ fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach) -> Result<(), Error> {
                     r.named_dirs.insert(path);
                 }
             }
+            let port = gate_port(gate);
+            r.environ.extend(
+                env.iter()
+                    .filter(|name| !pyrefs::keyed_variable(name))
+                    .map(|name| format!("{port}: reads {name} of the environment")),
+            );
         }
     }
     Ok(())

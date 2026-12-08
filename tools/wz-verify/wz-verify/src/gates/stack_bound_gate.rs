@@ -38,7 +38,8 @@ use serde_json::{json, Value};
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::trace::Outside;
+use wz_corpus::{Corpus, Tracer};
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::gates::stack_frame_gate::{COLD, IMAGES, POLLED_TASK, REGISTER_CALL};
@@ -633,16 +634,19 @@ fn derived_stack(bound: i64) -> i64 {
     -((-need).div_euclid(STACK_UNIT)) * STACK_UNIT
 }
 
+/// A tree no corpus can read: its files are read from the disk.
+const COPY: &str = "a copy of the tree no corpus can read";
+
 /// The directories a walk of a tree with no git leaves out: a build's, git's and node's.
 const NOT_SOURCE: [&str; 3] = ["target", ".git", "node_modules"];
 
 /// The Rust sources under `root`, as sorted paths from it, the directories of `NOT_SOURCE` left
 /// out: how a copy of a tree with no repository to ask is read.
-fn walked_sources(root: &Path) -> Vec<String> {
+fn walked_sources((root, copy): (&Path, Outside<'_>)) -> Vec<String> {
     let mut walked = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        let Ok(entries) = copy.read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -674,8 +678,8 @@ fn walked_sources(root: &Path) -> Vec<String> {
 /// test names.
 struct Sources<'c> {
     corpus: Option<&'c Corpus>,
-    /// The top of a tree the corpus cannot read, walked and read from the disk.
-    copy: Option<&'c Path>,
+    /// The top of a tree the corpus cannot read, walked and read from the disk by its reader.
+    copy: Option<(&'c Path, Outside<'c>)>,
     tracked: Option<Vec<String>>,
 }
 
@@ -686,7 +690,7 @@ impl<'c> Sources<'c> {
             Ok(corpus) => Sources::of_corpus(corpus),
             Err(_) => Sources {
                 corpus: None,
-                copy: Some(cx.root()),
+                copy: Some((cx.root(), cx.tracer().outside(COPY))),
                 tracked: None,
             },
         }
@@ -709,14 +713,14 @@ impl<'c> Sources<'c> {
                 .map(|t| t.map(str::to_string))
                 .map_err(|e| e.to_string());
         }
-        let Some(root) = self.copy else {
+        let Some((root, copy)) = self.copy else {
             return Ok(None);
         };
         let file = root.join(path);
-        if !file.is_file() {
+        if !copy.is_file(&file) {
             return Ok(None);
         }
-        std::fs::read(&file)
+        copy.read(&file)
             .map(|bytes| Some(py::universal_newlines(&String::from_utf8_lossy(&bytes))))
             .map_err(|e| e.to_string())
     }
@@ -1095,7 +1099,7 @@ fn with(rule: &Value, key: &str, value: Value) -> Value {
 
 /// The sources of a copy of a tree with no git that holds one source and one under a build's
 /// directory, as `Sources` reads them.
-fn walked_copy() -> Result<Vec<String>, String> {
+fn walked_copy(tracer: &Tracer) -> Result<Vec<String>, String> {
     let copy =
         wz_corpus::scratch::TempDir::new("wz-stack-bound-copy-").map_err(|e| e.to_string())?;
     let write = |rel: &str, text: &str| -> Result<(), String> {
@@ -1109,7 +1113,7 @@ fn walked_copy() -> Result<Vec<String>, String> {
     write("crates/a/target/debug/gen.rs", "fn g() {}\n")?;
     let sources = Sources {
         corpus: None,
-        copy: Some(copy.path.as_path()),
+        copy: Some((copy.path.as_path(), tracer.outside(COPY))),
         tracked: None,
     };
     Ok(sources.tracked())
@@ -1422,6 +1426,9 @@ fn anchor_controls(c: &mut Controls) {
 
 /// The contract against the source, the name reader and the register-call pattern.
 fn contract_controls(c: &mut Controls, corpus: Option<&Corpus>) {
+    // With no tree there is no run to record the copy's reads in.
+    let untraced = Tracer::default();
+    let tracer = corpus.map_or(&untraced, Corpus::tracer);
     let sources = Sources {
         corpus,
         copy: None,
@@ -1487,7 +1494,7 @@ fn contract_controls(c: &mut Controls, corpus: Option<&Corpus>) {
     );
     c.eq(
         "a tree with no git is walked, a build's directory left out",
-        walked_copy(),
+        walked_copy(tracer),
         Ok(vec!["crates/a/src/lib.rs".to_string()]),
     );
     c.eq(

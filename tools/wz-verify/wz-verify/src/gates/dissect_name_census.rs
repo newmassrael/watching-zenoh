@@ -43,6 +43,8 @@ const DISSECT: &str = "crates/wz-session-core/src/dissect.rs";
 const SCHEMA: &str = "crates/wz-session-core/src/dissect_schema.rs";
 const EXT_NAME: &str = "crates/wz-session-core/src/ext_name.rs";
 const CODECS: &str = "out/wz-codecs";
+/// A file an argument names that the tree does not hold, read from the disk.
+const GIVEN: &str = "a file the argument names outside the tree's files";
 
 /// The zenoh wire spec's flag letters: neither a codec field nor wz's to choose.
 pub const PROTOCOL_FLAGS: &[&str] = &["a", "c", "e", "i", "l", "m", "n", "p", "r", "t", "z", "mid"];
@@ -732,9 +734,10 @@ fn walker_file(
             return Ok((shown, name, Some(text.to_string())));
         }
     }
+    let given = cx.tracer().outside(GIVEN);
     let text = disk
-        .filter(|path| path.is_file())
-        .and_then(|path| std::fs::read(path).ok())
+        .filter(|path| given.is_file(path))
+        .and_then(|path| given.read(path).ok())
         .map(|bytes| py::decode_replace(&bytes));
     Ok((shown, name, text))
 }

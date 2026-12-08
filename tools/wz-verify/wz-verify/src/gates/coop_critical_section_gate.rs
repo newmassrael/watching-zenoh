@@ -38,6 +38,7 @@ use std::sync::LazyLock;
 use serde_json::{json, Value};
 use wz_corpus::py::decode_replace;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals};
 
 use crate::gate::{Context, Gate, Report};
@@ -229,7 +230,11 @@ fn grade(
 fn check(cx: &Context) -> Report {
     let graded = cx.corpus().map_err(|e| e.to_string()).and_then(|corpus| {
         let run = cargo_workspaces::metadata(corpus, "crates")?;
-        let root = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
+        let root = cx
+            .tracer()
+            .outside(LOCATION)
+            .canonicalize(cx.root())
+            .unwrap_or_else(|_| cx.root().to_path_buf());
         grade(corpus, &root.to_string_lossy(), run.json()?, &ALLOWED)
     });
     let mut report = Report::default();

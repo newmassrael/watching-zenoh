@@ -24,7 +24,6 @@
 //!    upstream crates; the script raises on wz's own `link.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
@@ -599,7 +598,7 @@ fn upstream_root(cx: &Context) -> Result<Option<Checkout>, String> {
     let Some(pin) = pinned(cx)? else {
         return Ok(None);
     };
-    let corpus = Corpus::external(Path::new(pin.shown())).map_err(|e| e.to_string())?;
+    let corpus = pin.tree()?;
     let prefix = format!("{LINKS}/");
     let has_links = corpus.files().iter().any(|f| f.path().starts_with(&prefix));
     Ok(has_links.then(|| (pin.shown().to_string(), corpus)))

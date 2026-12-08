@@ -23,8 +23,6 @@
 //! 2. A failed selftest assertion is printed as `AssertionError: <message>` on stderr, not as
 //!    a traceback.
 
-use std::path::Path;
-
 use wz_corpus::py;
 
 use crate::gate::{Context, Gate, Report};
@@ -134,13 +132,17 @@ fn os_error(e: &std::io::Error, path: &str) -> String {
     format!("{name}: [Errno {errno}] {what}: {}", py_str(path))
 }
 
-fn bullets(root: &Path, paths: &[String]) -> Report {
+/// The bullet files `--bullets` names, read from the disk.
+const BULLETS: &str = "the bullet files --bullets names";
+
+fn bullets(cx: &Context, paths: &[String]) -> Report {
     if let Err(message) = selftest_cases() {
         return assertion(message);
     }
     let mut findings = Vec::new();
+    let files = cx.tracer().outside(BULLETS);
     for path in paths {
-        let bytes = match std::fs::read(root.join(path)) {
+        let bytes = match files.read(cx.root().join(path)) {
             Ok(bytes) => bytes,
             Err(e) => return Report::refused(os_error(&e, path)),
         };
@@ -205,7 +207,7 @@ impl Gate for RoundProseShape {
             report.code = 2;
             return report;
         }
-        bullets(cx.root(), &argv[1..])
+        bullets(cx, &argv[1..])
     }
 }
 
@@ -258,12 +260,12 @@ mod tests {
         );
         let usage = RoundProseShape.main(&cx, &argv(&["--check"]));
         assert_eq!(usage.code, 2);
-        let none = bullets(&PathBuf::from("/nonexistent"), &[]);
+        let none = bullets(&cx, &[]);
         assert_eq!(
             none.stdout,
             "  round-prose-shape: 0 bullet file(s), one bullet per line\n"
         );
-        let gone = bullets(&PathBuf::from("/nonexistent"), &["x.txt".to_string()]);
+        let gone = bullets(&cx, &["x.txt".to_string()]);
         assert_eq!(
             (gone.code, gone.stderr.as_str()),
             (

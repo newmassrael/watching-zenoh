@@ -1896,8 +1896,11 @@ const CATALOGUE_SERVED_BY: &str =
     "WZ_FEATURE_CATALOGUE is served by scripts/lib/completeness_gate.py";
 
 impl CompletenessGate {
-    fn catalogue_named(&self) -> Option<Report> {
-        let named = std::env::var_os(CATALOGUE_ENV).is_some_and(|v| !v.is_empty());
+    fn catalogue_named(&self, cx: &Context) -> Option<Report> {
+        let named = cx
+            .tracer()
+            .var_os(CATALOGUE_ENV)
+            .is_some_and(|v| !v.is_empty());
         named.then(|| {
             let mut report = Report::default();
             report.err(format!("{}: error: {CATALOGUE_SERVED_BY}", prog(self)));
@@ -1921,11 +1924,11 @@ impl Gate for CompletenessGate {
     }
 
     fn check(&self, cx: &Context) -> Report {
-        if let Some(refused) = self.catalogue_named() {
+        if let Some(refused) = self.catalogue_named(cx) {
             return refused;
         }
         match cx.corpus() {
-            Ok(corpus) => check(corpus, &iso_text(today()), None),
+            Ok(corpus) => check(corpus, &iso_text(today(cx.tracer())), None),
             Err(e) => fatal(&e.to_string()),
         }
     }
@@ -1945,7 +1948,7 @@ impl Gate for CompletenessGate {
         if args.flag("check") {
             return self.check(cx);
         }
-        if let Some(refused) = self.catalogue_named() {
+        if let Some(refused) = self.catalogue_named(cx) {
             return refused;
         }
         match cx.corpus() {

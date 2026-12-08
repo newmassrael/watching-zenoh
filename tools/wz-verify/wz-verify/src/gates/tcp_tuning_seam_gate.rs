@@ -646,12 +646,17 @@ fn selftest() -> Report {
     report
 }
 
+/// A tree `--root` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --root names";
+
 /// The scan of the tree at `root`: the context's corpus when it is the context's root.
 fn check_at(cx: &Context, root: &Path) -> Report {
     let found = if root == cx.root() {
         cx.corpus().map_err(|e| e.to_string()).and_then(sources)
     } else {
-        Corpus::work_tree(root)
+        cx.tracer()
+            .outside(OTHER_TREE)
+            .work_tree(root)
             .map_err(|e| e.to_string())
             .and_then(|corpus| sources(&corpus))
     };

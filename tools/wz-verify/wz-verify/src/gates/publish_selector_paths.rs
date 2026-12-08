@@ -26,7 +26,7 @@
 
 use std::collections::BTreeSet;
 
-use wz_corpus::{git, py, Corpus};
+use wz_corpus::{py, Corpus};
 
 use crate::gate::{Context, Docstring, Gate, Report};
 use crate::text::{py_str, py_str_list};
@@ -139,10 +139,16 @@ pub fn lost<'a>(before: &'a str, after: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// The ledger as another ref of the repository holds it: history, not the tree.
+const AT_REF: &str = "the ledger as the ref the command line names holds it, through git";
+
 /// The ledger as `reference` holds it, None where that ref has none yet; Err when git cannot run.
 fn ledger_at(cx: &Context, reference: &str) -> Result<Option<String>, String> {
     let spec = format!("{reference}:{LEDGER_REL}");
-    let done = git::command(cx.root(), &["show", &spec])
+    let done = cx
+        .tracer()
+        .outside(AT_REF)
+        .git_command(cx.root(), &["show", &spec])
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("cannot run git ({e})"))?;

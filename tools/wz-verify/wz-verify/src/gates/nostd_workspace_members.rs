@@ -64,6 +64,8 @@ use crate::gate::{Context, Gate, Reads, Report};
 pub const READS: Reads = Reads {
     graph: true,
     paths: &[],
+    env: &[],
+    outside: &[],
 };
 
 /// The workspace, by its manifest's directory: cargo reads the graph there, where it finds the

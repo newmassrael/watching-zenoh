@@ -790,6 +790,11 @@ fn fail_lines(report: &mut Report, findings: &[String]) {
     }
 }
 
+/// A table `--table` names, read from the disk.
+const TABLE_GIVEN: &str = "the table --table names";
+/// The mutation outcomes `--check` or `--rows` names, read from the disk.
+const OUTCOMES: &str = "the outcomes --check or --rows names";
+
 fn run(cx: &Context, args: &Args) -> Report {
     let mut report = Report::default();
     let tree = match cx.corpus() {
@@ -799,7 +804,10 @@ fn run(cx: &Context, args: &Args) -> Report {
     let (shown, bytes) = match args.value("table") {
         Some(path) => (
             path_str(path),
-            std::fs::read(path).map_err(|e| os_error(&e, &path_str(path))),
+            cx.tracer()
+                .outside(TABLE_GIVEN)
+                .read(path)
+                .map_err(|e| os_error(&e, &path_str(path))),
         ),
         None => {
             let shown = format!("{}/{TABLE}", cx.root().display());
@@ -892,7 +900,12 @@ fn run(cx: &Context, args: &Args) -> Report {
         .iter()
         .map(|p| {
             let shown = path_str(p);
-            let text = read_text(std::fs::read(p).map_err(|e| os_error(&e, &shown)));
+            let text = read_text(
+                cx.tracer()
+                    .outside(OUTCOMES)
+                    .read(p)
+                    .map_err(|e| os_error(&e, &shown)),
+            );
             (shown, text)
         })
         .collect();

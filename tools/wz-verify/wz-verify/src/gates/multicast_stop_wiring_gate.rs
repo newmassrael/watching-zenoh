@@ -328,11 +328,16 @@ fn report(files: Vec<(String, String)>, list: bool) -> Report {
     report
 }
 
+/// A tree `--repo` names other than the context's, read whole outside it.
+const OTHER_TREE: &str = "the tree --repo names";
+
 fn run(cx: &Context, repo: &Path, list: bool) -> Report {
     let files = if repo == cx.root() {
         cx.corpus().map_err(|e| e.to_string()).and_then(shipped)
     } else {
-        Corpus::work_tree(repo)
+        cx.tracer()
+            .outside(OTHER_TREE)
+            .work_tree(repo)
             .map_err(|e| e.to_string())
             .and_then(|corpus| shipped(&corpus))
     };

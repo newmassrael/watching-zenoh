@@ -74,7 +74,8 @@ exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and li
 ```
 wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
 wz-verify [--root DIR] run <module>...      several gates (with Gate::check_args) over one corpus
-wz-verify list                              every gate and its script
+wz-verify [--root DIR] trace <module> [ARGS...]  one gate, then what its run read
+wz-verify list                              every gate, its script and what it declares it reads
 bash scripts/wz-verify.sh <module> [ARGS...]  a wired gate, as hooks and lanes run it (builds first)
 ```
 

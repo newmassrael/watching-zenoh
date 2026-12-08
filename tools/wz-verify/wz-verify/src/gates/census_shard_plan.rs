@@ -37,6 +37,8 @@ use crate::text::py_str_list;
 use super::no_heap_ratchet_gate::{os_error, path_str};
 
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
+/// A weights file named on the command line, read from the disk.
+const WEIGHTS_GIVEN: &str = "the weights file --weights names";
 const LEG_WEIGHTS: &str = "scripts/lib/c1bnl_leg_weights.tsv";
 const CASE_WEIGHTS: &str = "scripts/lib/c1cs_case_weights.tsv";
 
@@ -500,7 +502,10 @@ fn run(cx: &Context, args: &Args) -> Report {
     let (shown, text) = match args.value("weights") {
         Some(path) => {
             let shown = path_str(path);
-            let text = std::fs::read(path)
+            let text = cx
+                .tracer()
+                .outside(WEIGHTS_GIVEN)
+                .read(path)
                 .map_err(|e| os_error(&e, &shown))
                 .and_then(|b| String::from_utf8(b).map_err(|e| e.to_string()))
                 .map(|t| py::universal_newlines(&t));

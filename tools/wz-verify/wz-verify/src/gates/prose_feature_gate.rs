@@ -24,6 +24,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{Context, Gate, Report};
@@ -83,7 +84,7 @@ fn metadata(cx: &Context, corpus: &Corpus) -> Result<(Features, Dirs), String> {
     let mut feats = Features::new();
     let mut dirs = Dirs::new();
     let root = cx.root();
-    let canonical = root.canonicalize().ok();
+    let canonical = cx.tracer().outside(LOCATION).canonicalize(root).ok();
     for p in packages {
         let name = p.get("name").and_then(Pj::as_str).unwrap_or("").to_string();
         let features: BTreeSet<String> = p

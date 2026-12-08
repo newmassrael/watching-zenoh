@@ -32,6 +32,7 @@ use std::sync::LazyLock;
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py::{is_alnum, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::Corpus;
 
 use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
@@ -275,10 +276,11 @@ impl Gate for LaneLocalityClaimGate {
             Err(stop) => return stop.into(),
         };
         if let Some(repo) = args.value("repo") {
-            let same = std::path::Path::new(repo)
-                .canonicalize()
+            let location = cx.tracer().outside(LOCATION);
+            let same = location
+                .canonicalize(repo)
                 .ok()
-                .zip(cx.root().canonicalize().ok())
+                .zip(location.canonicalize(cx.root()).ok())
                 .is_some_and(|(a, b)| a == b);
             if !same {
                 let mut report = Report::default();

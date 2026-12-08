@@ -38,6 +38,7 @@ use std::sync::LazyLock;
 
 use wz_corpus::py::{splitlines, J};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{strip, Corpus, Literals};
 
 use crate::gate::{Context, Gate, Report};
@@ -108,7 +109,7 @@ fn workspace_features(corpus: &Corpus) -> Result<Packages, String> {
     let mut roots: Vec<String> = Vec::new();
     if let Some(root) = corpus.root() {
         roots.push(format!("{}/", root.display()));
-        if let Ok(real) = root.canonicalize() {
+        if let Ok(real) = corpus.tracer().outside(LOCATION).canonicalize(root) {
             roots.push(format!("{}/", real.display()));
         }
     }

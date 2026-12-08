@@ -30,20 +30,25 @@ mod tests {
         assert!(names.contains(&"policy_read_gate") && names.contains(&"limit_read_gate"));
     }
 
+    /// A declaration as the plan reads it: the graph, the paths, the variables, what is outside.
+    type Declared = (bool, Vec<String>, Vec<String>, Vec<String>);
+
     /// The declaration of what a run of a gate reads as `lane_digest.gate_reads` and `wz-plan`
-    /// read it from the port's file: whether it asks about the graph, and the paths.
-    fn declared(text: &str) -> Option<(bool, Vec<String>)> {
+    /// read it from the port's file: whether it asks about the graph, the paths, the variables
+    /// of the environment and what it reads outside the tree.
+    fn declared(text: &str) -> Option<Declared> {
         let form = Regex::new(
-            r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
+            r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
         )
         .expect("the declaration's form");
-        let path = Regex::new(r#""([^"\\\n]*)""#).expect("a path's form");
+        let item = Regex::new(r#""([^"\\\n]*)""#).expect("an item's form");
         let found = form.captures(text)?;
-        let paths = path
-            .captures_iter(&found[2])
-            .map(|p| p[1].to_string())
-            .collect();
-        Some((&found[1] == "true", paths))
+        let items = |group: usize| {
+            item.captures_iter(&found[group])
+                .map(|p| p[1].to_string())
+                .collect()
+        };
+        Some((&found[1] == "true", items(2), items(3), items(4)))
     }
 
     #[test]
@@ -52,11 +57,22 @@ mod tests {
         let mut declaring = 0;
         for (gate, file) in ALL.iter().zip(FILES) {
             let path = dir.join(format!("{file}.rs"));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test reads the crate's own sources, in no run of a gate"
+            )]
             let text = std::fs::read_to_string(&path).expect("a gate's file");
             let read = declared(&text);
             let held = gate.reads().map(|reads: Reads| {
-                let paths: Vec<String> = reads.paths.iter().map(|p| p.to_string()).collect();
-                (reads.graph, paths)
+                let list = |items: &[&str]| -> Vec<String> {
+                    items.iter().map(|p| p.to_string()).collect()
+                };
+                (
+                    reads.graph,
+                    list(reads.paths),
+                    list(reads.env),
+                    list(reads.outside),
+                )
             });
             // Red if a port declares READS in a form the plan does not read, or returns another
             // value than its file declares: the plan would key a run by reads it does not have.
@@ -64,13 +80,25 @@ mod tests {
             declaring += usize::from(held.is_some());
         }
         assert!(declaring > 0, "no gate declares what a run of it reads");
-        let rustfmt = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[\n        \"a/b\",\n        \"c\",\n    ],\n};\n";
+        let rustfmt = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[\n        \"a/b\",\n        \"c\",\n    ],\n    env: &[\"WZ_A\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+        let strings = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
             declared(rustfmt),
-            Some((false, vec!["a/b".to_string(), "c".to_string()]))
+            Some((
+                false,
+                strings(&["a/b", "c"]),
+                strings(&["WZ_A"]),
+                strings(&["the upstream checkout"])
+            ))
         );
         assert_eq!(
             declared("const READS: Reads = Reads { paths: &[], graph: true };"),
+            None
+        );
+        // Red when a declaration without the variables or what is outside is read as one that
+        // reads neither.
+        assert_eq!(
+            declared("const READS: Reads = Reads { graph: true, paths: &[] };"),
             None
         );
     }

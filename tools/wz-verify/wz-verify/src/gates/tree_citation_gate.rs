@@ -487,6 +487,9 @@ fn check(corpus: &Corpus) -> Report {
     finish(findings, graded, what, true, Report::default())
 }
 
+/// The prose files a mode names, read from the disk.
+const PROSE: &str = "the prose files the command line names";
+
 fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
     let tree = Tree::of_corpus(corpus);
     let mut texts: Vec<(String, String)> = Vec::new();
@@ -497,7 +500,7 @@ fn prose(corpus: &Corpus, cx: &Context, files: &[String]) -> Report {
         } else {
             cx.root().join(path)
         };
-        match std::fs::read(&path) {
+        match cx.tracer().outside(PROSE).read(&path) {
             Ok(bytes) => texts.push((
                 f.clone(),
                 py::universal_newlines(&py::decode_replace(&bytes)),

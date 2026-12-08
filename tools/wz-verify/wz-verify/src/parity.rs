@@ -34,6 +34,11 @@ pub struct Run {
 }
 
 /// The script `script` (relative to `root`) as the wiring runs it: `python3 <script>` in `root`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the script a port is compared against is the other side of the comparison, not an \
+              input of the port's run"
+)]
 pub fn python(root: &Path, script: &str, args: &[String]) -> Run {
     let done = Command::new("python3")
         .arg(script)
@@ -55,9 +60,10 @@ pub fn python(root: &Path, script: &str, args: &[String]) -> Run {
     }
 }
 
-/// The gate's `main` over `args`, in this process.
+/// The gate's `main` over `args`, in this process, held to what its port declares it reads as
+/// every run of it is (`gate::held_main`).
 pub fn rust(gate: &dyn Gate, cx: &Context, args: &[String]) -> Run {
-    let report = gate.main(cx, args);
+    let report = crate::gate::held_main(gate, cx, args);
     Run {
         stdout: report.stdout.into_bytes(),
         stderr: report.stderr.into_bytes(),

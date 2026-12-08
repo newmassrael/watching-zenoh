@@ -34,7 +34,8 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value};
 use wz_corpus::py;
 use wz_corpus::pyre::{Re, NONE};
-use wz_corpus::{Corpus, SourceFile};
+use wz_corpus::trace::LOCATION;
+use wz_corpus::{Corpus, SourceFile, Tracer};
 
 use crate::gate::{Context, Gate, Report};
 use crate::gates::rust_comments::strip_comments;
@@ -356,9 +357,9 @@ fn is_dir(corpus: &Corpus, dir: &str) -> bool {
 }
 
 /// `os.path.relpath(path, root)` of a path under the root; none for one outside it.
-fn relative_to(root: &Path, path: &str) -> Option<String> {
+fn relative_to(tracer: &Tracer, root: &Path, path: &str) -> Option<String> {
     let path = Path::new(path);
-    let canonical = root.canonicalize().ok();
+    let canonical = tracer.outside(LOCATION).canonicalize(root).ok();
     let roots = std::iter::once(root).chain(canonical.as_deref());
     for base in roots {
         if let Ok(rest) = path.strip_prefix(base) {
@@ -459,7 +460,7 @@ pub fn dep_forwards(cx: &Context) -> Result<(Owned, BTreeMap<String, String>), S
             else {
                 continue;
             };
-            let Some(rel) = relative_to(cx.root(), path) else {
+            let Some(rel) = relative_to(cx.tracer(), cx.root(), path) else {
                 continue;
             };
             if rel.starts_with("crates/") && is_dir(corpus, &rel) {

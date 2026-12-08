@@ -37,6 +37,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 use wz_corpus::py::{rstrip, splitlines, strip};
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::trace::LOCATION;
 use wz_corpus::{Corpus, Literals, SourceFile};
 
 use crate::gate::{Context, Gate, Report};
@@ -1259,7 +1260,7 @@ fn graded(cx: &Context) -> Result<(Vec<String>, String), String> {
     let run = cargo_workspaces::metadata(corpus, "crates")?;
     let meta = run.json()?;
     let mut roots = vec![cx.root().to_string_lossy().into_owned()];
-    if let Ok(canonical) = std::fs::canonicalize(cx.root()) {
+    if let Ok(canonical) = cx.tracer().outside(LOCATION).canonicalize(cx.root()) {
         roots.push(canonical.to_string_lossy().into_owned());
     }
     let tree = Tree { corpus, roots };

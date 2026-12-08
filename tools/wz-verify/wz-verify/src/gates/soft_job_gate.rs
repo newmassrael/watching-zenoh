@@ -53,6 +53,7 @@ use std::sync::LazyLock;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
+use wz_corpus::Tracer;
 
 use crate::gate::{Context, Gate, Report};
 use crate::text::py_str_list;
@@ -210,9 +211,10 @@ fn date_of(value: Option<&J>) -> Option<i64> {
     }
 }
 
-/// Today, in UTC, as days from the epoch.
-fn today_utc() -> i64 {
-    let secs = std::time::SystemTime::now()
+/// Today, in UTC, as days from the epoch, read from the clock through `tracer`.
+fn today_utc(tracer: &Tracer) -> i64 {
+    let secs = tracer
+        .now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     i64::try_from(secs / 86_400).unwrap_or(0)
@@ -3022,7 +3024,7 @@ impl Gate for SoftJobGate {
     }
 
     fn check(&self, cx: &Context) -> Report {
-        run_check(cx, today_utc())
+        run_check(cx, today_utc(cx.tracer()))
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -3033,7 +3035,7 @@ impl Gate for SoftJobGate {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         match argv[..] {
             ["--selftest"] => selftest(),
-            ["--check"] => run_check(cx, today_utc()),
+            ["--check"] => run_check(cx, today_utc(cx.tracer())),
             ["--check", "--today", day] => match date_str(day) {
                 Some(day) => run_check(cx, day),
                 None => usage(),

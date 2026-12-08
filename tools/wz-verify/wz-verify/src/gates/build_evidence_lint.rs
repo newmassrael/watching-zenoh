@@ -45,13 +45,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::scratch::TempDir;
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Read, Tracer};
 
 use crate::gate::{Context, Gate, Report};
 use crate::text::{py_str, py_str_list};
@@ -491,9 +491,19 @@ fn selftest_wrappers() -> Result<(), String> {
 }
 
 /// What `bash -c 'source "$1" && wz_build_evidence - <n>' _ <helper>` prints, fed `input`.
-fn run_helper(helper: &Path, input: &str, lines: &str) -> Result<(i32, String, String), String> {
+/// What runs the helper, read outside the tree.
+const SHELL: &str = "the bash that sources the build-evidence helper";
+
+fn run_helper(
+    tracer: &Tracer,
+    helper: &Path,
+    input: &str,
+    lines: &str,
+) -> Result<(i32, String, String), String> {
     let script = format!("source \"$1\" && wz_build_evidence - {lines}");
-    let mut child = Command::new("bash")
+    let mut child = tracer
+        .outside(SHELL)
+        .command("bash")
         .arg("-c")
         .arg(&script)
         .arg("_")
@@ -519,7 +529,7 @@ fn run_helper(helper: &Path, input: &str, lines: &str) -> Result<(i32, String, S
 
 /// The remedy the third arm names shows a cause a tail would not: a synthetic log puts its error
 /// above a three-line window, the window alone misses it, the tree's helper prints it.
-fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
+fn selftest_helper(tracer: &Tracer, corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     let mut lines = vec![
         "   Compiling x v0.1.0".to_string(),
         "error[E0425]: cannot find value `y` in this scope".to_string(),
@@ -540,9 +550,13 @@ fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
             std::fs::write(&path, text).map_err(|e| format!("OSError: {e}"))?;
             path
         }
-        _ => root.join(HELPER),
+        _ => {
+            // Sourced from the disk, the tree's file is what the run reads.
+            tracer.record(Read::Path(HELPER.to_string()));
+            root.join(HELPER)
+        }
     };
-    let (code, stdout, stderr) = run_helper(&helper, &log, "3")?;
+    let (code, stdout, stderr) = run_helper(tracer, &helper, &log, "3")?;
     holds(code == 0, || {
         format!("selftest: the helper exited {code}: {stderr}")
     })?;
@@ -552,7 +566,7 @@ fn selftest_helper(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     holds(stdout.contains("could not compile"), || {
         "selftest: the helper dropped the tail".to_string()
     })?;
-    let (_, quiet, _) = run_helper(&helper, "a\nb\n", "2")?;
+    let (_, quiet, _) = run_helper(tracer, &helper, "a\nb\n", "2")?;
     holds(
         quiet.contains("no line of the build carries an error marker"),
         || {
@@ -639,11 +653,11 @@ fn selftest_piped() -> Result<(), String> {
 }
 
 /// The detector checked on a fixture before it is trusted on the files, in the script's order.
-fn selftest_checks(corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
+fn selftest_checks(tracer: &Tracer, corpus: Option<&Corpus>, root: &Path) -> Result<(), String> {
     selftest_spellings()?;
     selftest_wrappers()?;
     selftest_tails()?;
-    selftest_helper(corpus, root)?;
+    selftest_helper(tracer, corpus, root)?;
     selftest_piped()
 }
 
@@ -742,7 +756,7 @@ fn judge(texts: &BTreeMap<String, Vec<String>>) -> Report {
 
 /// The script's `main` without `--selftest`: the selftest, then the tree.
 fn check_with(corpus: &Corpus, root: &Path) -> Report {
-    if let Err(raised) = selftest_checks(Some(corpus), root) {
+    if let Err(raised) = selftest_checks(corpus.tracer(), Some(corpus), root) {
         return Report::refused(raised);
     }
     judge(&population(corpus))
@@ -770,7 +784,7 @@ impl Gate for BuildEvidenceLint {
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check_with(corpus, cx.root()),
-            Err(e) => match selftest_checks(None, cx.root()) {
+            Err(e) => match selftest_checks(cx.tracer(), None, cx.root()) {
                 Err(raised) => Report::refused(raised),
                 Ok(()) => Report::refused(format!(
                     "build-evidence: FAIL -- the population of shell scripts is unknown: {e}"
@@ -780,7 +794,7 @@ impl Gate for BuildEvidenceLint {
     }
 
     fn selftest(&self, cx: &Context) -> Report {
-        match selftest_checks(cx.corpus().ok(), cx.root()) {
+        match selftest_checks(cx.tracer(), cx.corpus().ok(), cx.root()) {
             Err(raised) => Report::refused(raised),
             Ok(()) => {
                 let mut report = Report::default();
@@ -861,9 +875,12 @@ mod tests {
     #[test]
     fn the_helper_arm_reads_the_trees_helper() {
         let good = tree(&[(HELPER, GOOD_HELPER)]);
-        assert_eq!(selftest_helper(Some(&good), nowhere()), Ok(()));
+        assert_eq!(
+            selftest_helper(good.tracer(), Some(&good), nowhere()),
+            Ok(())
+        );
         let tail = tree(&[(HELPER, TAIL_HELPER)]);
-        let raised = selftest_helper(Some(&tail), nowhere()).unwrap_err();
+        let raised = selftest_helper(tail.tracer(), Some(&tail), nowhere()).unwrap_err();
         assert!(
             raised.starts_with(
                 "AssertionError: selftest: wz_build_evidence did not print the first error line:\n"
@@ -871,7 +888,7 @@ mod tests {
             "{raised}"
         );
         let none = tree(&[]);
-        let raised = selftest_helper(Some(&none), nowhere()).unwrap_err();
+        let raised = selftest_helper(none.tracer(), Some(&none), nowhere()).unwrap_err();
         assert!(
             raised.starts_with("AssertionError: selftest: the helper exited 1: "),
             "{raised}"

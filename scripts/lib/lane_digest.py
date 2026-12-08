@@ -2839,9 +2839,12 @@ def report() -> str:
 #: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator.
 _GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\s\"';)|&]")
 #: A port's declaration of what a run of its gate reads, in the form rustfmt writes it: whether it
-#: asks cargo about the graph, then the paths it reads (files or directories, from the root).
+#: asks cargo about the graph, the paths it reads (files or directories, from the root), the
+#: variables of the environment it reads and what it reads outside the tree, which no key holds.
 _GATE_READS = re.compile(r'\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*'
-                         r'paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
+                         r'paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+                         r'env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+                         r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
 _GATE_PATH = re.compile(r'"([^"\\\n]*)"')
 
 
@@ -2850,19 +2853,21 @@ def gate_port(gate: str) -> str:
     return f"{GATE_PORTS}/{gate}.rs"
 
 
-def gate_reads(tree, gate: str) -> tuple[bool, list[str]] | str:
-    """What a run of `gate` reads of the tree beside the binary's sources, as its port declares it
-    (`const READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns): whether it
-    asks cargo about the graph, and the files and directories it reads. A string says why there is
-    no declaration: the tree holds no such port, or the port declares none, so no plan keys a run
-    of the gate."""
+def gate_reads(tree, gate: str) -> tuple[bool, list[str], list[str]] | str:
+    """What a run of `gate` reads beside the binary's sources, as its port declares it (`const
+    READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns and every run of the gate
+    is held to): whether it asks cargo about the graph, the files and directories of the tree it
+    reads, and the variables of the environment it reads. What it reads outside the tree is
+    declared beside them for whoever reads the port, and keyed by nothing. A string says why there
+    is no declaration: the tree holds no such port, or the port declares none, so no plan keys a
+    run of the gate."""
     text = tree.text(gate_port(gate))
     if text is None:
         return f"no gate {gate} is in {GATE_PORTS}"
     m = _GATE_READS.search(text)
     if m is None:
         return f"the port of {gate} declares no READS this reader reads"
-    return m.group(1) == "true", _GATE_PATH.findall(m.group(2))
+    return m.group(1) == "true", _GATE_PATH.findall(m.group(2)), _GATE_PATH.findall(m.group(3))
 
 
 class _Reach:
@@ -2907,11 +2912,13 @@ def _reach_gate(tree, gate: str, r: _Reach) -> None:
         r.gates[gate] = declared
         return
     r.gates[gate] = None
-    graph, paths = declared
+    graph, paths, env = declared
     r.reads_graph = r.reads_graph or graph
     r.files.add(gate_port(gate))
     for path in paths:
         (r.files if path in tree.entries else r.named_dirs).add(path)
+    r.environ.extend(f"{gate_port(gate)}: reads {name} of the environment"
+                     for name in env if not _PROGRAM_ENVIRON.match(name))
 
 
 def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None, frozenset[str] | None]],
@@ -5395,9 +5402,13 @@ def selftest() -> int:
         # A gate's run through the wrapper is keyed by the wrapper, the sources of what it builds and
         # what the gate's port declares a run of it reads.
         wrapper = 'cd "$(dirname "$0")/.."\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n'
-        declared = 'pub const READS: Reads = Reads {\n    graph: true,\n    paths: &["docs/notes"],\n};\n'
+        declared = ('pub const READS: Reads = Reads {\n    graph: true,\n    paths: &["docs/notes"],\n'
+                    '    env: &["WZ_NOTES"],\n    outside: &["the upstream checkout"],\n};\n')
+        home = ('pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &["HOME"],\n'
+                '    outside: &[],\n};\n')
         gates5 = fx4.commit({WZ_VERIFY: wrapper, gate_port("g"): "pub struct G;\n\n" + declared,
-                             gate_port("h"): "pub struct H;\n"})
+                             gate_port("h"): "pub struct H;\n", gate_port("e"): "pub struct E;\n\n" + home,
+                             gate_port("o"): "pub struct O;\n\n" + declared.replace("    env: &[\"WZ_NOTES\"],\n", "")})
         gate_run = ["bash", WZ_VERIFY, "g"]
         gate_key = pd(gates5, WZ_VERIFY, gate_run)
         steps5 = [("crates/core/src/inner.rs", "pub fn m() {}\n"), ("docs/notes/a.md", "d\n"),
@@ -5412,14 +5423,17 @@ def selftest() -> int:
                and all(a != b for a, b in zip(gate_keys, gate_keys[1:])), (gate_key, gate_keys))
         expect("a gate run's words are in its key",
                pd(gates5, WZ_VERIFY, [*gate_run, "--x"]) not in (None, gate_key))
-        no_gates = [["bash", WZ_VERIFY, "h"], ["bash", WZ_VERIFY, "none"], ["bash", WZ_VERIFY]]
-        # Red if a gate whose port declares nothing, one with no port, or a wrapper run naming no
-        # gate is keyed, or is not said why: a plan would read back what reads it does not know.
-        expect("a gate run with no declaration has no key, and says why",
-               [pd(gates5, WZ_VERIFY, a) for a in no_gates] == [None] * 3
+        no_gates = [["bash", WZ_VERIFY, "h"], ["bash", WZ_VERIFY, "none"], ["bash", WZ_VERIFY],
+                    ["bash", WZ_VERIFY, "o"], ["bash", WZ_VERIFY, "e"]]
+        # Red if a gate whose port declares nothing, one with no port, a wrapper run naming no gate,
+        # a declaration short of the variables it reads or one reading a variable no program's key
+        # holds is keyed, or is not said why: a plan would read back what reads it does not know.
+        expect("a gate run with no declaration, or one reading what no key holds, has no key, and says why",
+               [pd(gates5, WZ_VERIFY, a) for a in no_gates] == [None] * 5
                and [UNKEYED.get((WZ_VERIFY, tuple(a), "")) for a in no_gates]
                == ["the port of h declares no READS this reader reads", f"no gate none is in {GATE_PORTS}",
-                   f"it names no gate of {GATE_PORTS}"], UNKEYED)
+                   f"it names no gate of {GATE_PORTS}", "the port of o declares no READS this reader reads",
+                   f"{gate_port('e')}: reads HOME of the environment"], UNKEYED)
         ctx5 = context(fx4.root, gates5)
         with contextlib.redirect_stderr(io.StringIO()):
             gate_guard = [_guard_programs(fx4.root, ctx5, programs=(f"{WZ_VERIFY} {g}",), source="crates/core/src/inner.rs",
