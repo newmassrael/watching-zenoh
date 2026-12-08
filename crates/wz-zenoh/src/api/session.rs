@@ -6868,7 +6868,7 @@ mod tests {
         if cfg!(feature = "plugin-dynamic-loading") {
             assert!(opened.is_ok(), "{:?}", opened.err());
         } else {
-            let refused = opened.err().expect("refused").to_string();
+            let refused = opened.expect_err("refused").to_string();
             assert!(refused.contains("plugins_loading/search_dirs"), "{refused}");
         }
     }
@@ -6892,11 +6892,7 @@ mod tests {
                 .expect("a key");
             config
         };
-        let refused = open(stated(true))
-            .wait()
-            .err()
-            .expect("refused")
-            .to_string();
+        let refused = open(stated(true)).wait().expect_err("refused").to_string();
         assert!(
             refused.contains("Plugin load failure")
                 && refused.contains("/nonexistent/wz-no-plugin.so"),
