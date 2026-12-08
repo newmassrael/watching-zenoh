@@ -10,13 +10,15 @@
 //! without `std`, over TCP and from a client, which the pair of
 //! `tests/no_heap_after_open.rs` (two peers over the program's own transport) does not reach.
 //!
-//! The allocator is installed as this executable's own (`#[global_allocator]`), which is why the
-//! file is an executable of its own.
+//! The C library's allocator is stood in front of by this executable's own `malloc` and its kin,
+//! which is why the file is an executable of its own, and why it is one of a host whose C library is
+//! glibc, whose allocator names the entries it stands in front of (`__libc_malloc`).
 
-use std::alloc::{GlobalAlloc, Layout, System};
+#![cfg(all(target_os = "linux", target_env = "gnu"))]
+
 use std::backtrace::Backtrace;
 use std::cell::Cell;
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -70,34 +72,91 @@ fn counted(size: usize) {
     let _ = RECORDING.try_with(|recording| recording.set(false));
 }
 
-/// The system's allocator, each allocation made while `COUNTING` counted.
-struct Counting;
-
-// SAFETY: every call is forwarded to the system allocator unchanged; the record only writes this
-// file's own statics, whose own allocations it does not count.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        counted(layout.size());
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        counted(layout.size());
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(at, layout) }
-    }
-
-    unsafe fn realloc(&self, at: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        counted(new_size);
-        unsafe { System.realloc(at, layout, new_size) }
-    }
+// The C library's own allocator, which the definitions below stand in front of, as the C program
+// of Layer C1nh stands in front of it: every block of the process is counted, the library's Rust
+// ones (the standard library's allocator calls `malloc`) and those of the C code it calls alike.
+extern "C" {
+    fn __libc_malloc(size: usize) -> *mut c_void;
+    fn __libc_calloc(count: usize, size: usize) -> *mut c_void;
+    fn __libc_realloc(at: *mut c_void, size: usize) -> *mut c_void;
+    fn __libc_memalign(alignment: usize, size: usize) -> *mut c_void;
 }
 
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+/// `malloc`, counted.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn malloc(size: usize) -> *mut c_void {
+    counted(size);
+    unsafe { __libc_malloc(size) }
+}
+
+/// `calloc`, counted.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn calloc(count: usize, size: usize) -> *mut c_void {
+    counted(count.saturating_mul(size));
+    unsafe { __libc_calloc(count, size) }
+}
+
+/// `realloc`, counted where it grows or moves a block: a block grown is an allocation after the
+/// open as much as a new one.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn realloc(at: *mut c_void, size: usize) -> *mut c_void {
+    if size > 0 {
+        counted(size);
+    }
+    unsafe { __libc_realloc(at, size) }
+}
+
+/// `memalign`, counted.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn memalign(alignment: usize, size: usize) -> *mut c_void {
+    counted(size);
+    unsafe { __libc_memalign(alignment, size) }
+}
+
+/// `aligned_alloc`, counted.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn aligned_alloc(alignment: usize, size: usize) -> *mut c_void {
+    counted(size);
+    unsafe { __libc_memalign(alignment, size) }
+}
+
+/// `posix_memalign`, counted: an alignment that is not a power of two and a multiple of a word
+/// is refused as the C library refuses it.
+///
+/// # Safety
+/// As the C library's.
+#[no_mangle]
+pub unsafe extern "C" fn posix_memalign(
+    out: *mut *mut c_void,
+    alignment: usize,
+    size: usize,
+) -> c_int {
+    if !alignment.is_power_of_two() || alignment % std::mem::size_of::<usize>() != 0 {
+        return libc::EINVAL;
+    }
+    counted(size);
+    let block = unsafe { __libc_memalign(alignment, size) };
+    if block.is_null() {
+        return libc::ENOMEM;
+    }
+    unsafe { out.write(block) };
+    0
+}
 
 /// The key the client puts on and the subscriber is declared on. Synthetic.
 const KEY: &CStr = c"wz/no-heap/client-put";
