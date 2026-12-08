@@ -1386,7 +1386,7 @@ impl LimitSpec for SerializeQuotaBytes {
     type Value = usize;
     const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "ext-pubsub-serde-codec");
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);

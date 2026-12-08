@@ -105,6 +105,12 @@
 # a build without the feature the generated `caps_generated.rs` does not compile a value the
 # environment states off the limit's default.
 #
+# `read_by_feature` names instead the cargo feature of that crate whose code alone reads a limit
+# read from the `snapshot`, where no capability turns that code on. The snapshot reads it and the
+# build refuses a value off its default without the feature, as for `read_by`; Kconfig has no symbol
+# of the feature for the limit's to depend on, so the build is where a configuration without it is
+# refused.
+#
 # `[limit.upstream]` names what the limit is in upstream zenoh. `zenoh` is the key of zenoh's
 # configuration that states the same number, as a path in its DEFAULT_CONFIG.json5, which
 # `wz_config.py` finds in wz-zenoh's byte copy of that file; `cite` is the upstream code that
@@ -6224,6 +6230,7 @@ scope = "message"
 binding_heap = "open"
 binding_fixed = "none"
 read = "snapshot"
+read_by_feature = "ext-pubsub-serde-codec"
 wire = "none"
 help = '''
 The most bytes the storage of one message's serialized values takes under the
