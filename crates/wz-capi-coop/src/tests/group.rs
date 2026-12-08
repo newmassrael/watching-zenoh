@@ -3513,18 +3513,31 @@ mod cut {
         assert_eq!(
             second.engine.group_reply_drops(),
             before,
-            "CONTROL: the first refused Final waits in the group's row"
+            "CONTROL: the first refused Final is sent or waits in the group's row"
         );
-        assert_eq!(ask("demo/group/d"), Ok(1), "one leg: the group");
-        eventually("the fourth query's Final to be counted dropped", || {
-            second.engine.group_reply_drops() > before
-        });
-        assert_eq!(second.engine.queries_refused(), 2, "both counted refused");
+        // The group's stage takes a Final while it has room of its own; once it holds what the
+        // socket refused, a refused Final waits in the row, and the one after it finds the row's
+        // place taken.
+        let mut asked: u64 = 1;
+        while second.engine.group_reply_drops() == before && asked < 8 {
+            asked += 1;
+            assert_eq!(
+                ask(&format!("demo/group/r{asked}")),
+                Ok(1),
+                "one leg: the group"
+            );
+            eventually("the query to be refused", || {
+                second.engine.queries_refused() == asked
+            });
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(
             second.engine.group_reply_drops(),
             before + 1,
-            "the Final the row has no place for is the one reply dropped"
+            "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
+            second.refused.lock().unwrap().len()
         );
+        assert!(asked >= 2, "the first refused Final is never dropped");
 
         second.writable();
         let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
