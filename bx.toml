@@ -741,6 +741,22 @@ inputs = [
 ]
 outputs = ["out/**"]
 
+# The transport chart's TLA+ modules (docs/formal/transport) written by the sce-codegen of the SCE
+# revision wz pins: `bx --action formal-transport-models`, in the commit that moves the pin, since
+# the judge refuses a module written at another revision. The inputs are the document and what it
+# includes, the pinned SCE the generator is built from and the scripts the run sources; the outputs
+# are the generated modules alone, the configurations beside them being written by hand.
+[actions.formal-transport-models]
+run = "bash scripts/formal/regen-transport-models.sh"
+inputs = [
+    ".gitmodules",
+    "rust-toolchain.toml",
+    "scripts/**",
+    "sources/**",
+    "vendor/**",
+]
+outputs = ["docs/formal/transport/TransportChart*.tla"]
+
 # THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
 # pending records a commit carries are numbered as one revision of each family they name (the pico
 # C ABI, wz-capi-c's), the registers and the files generated from them are written, the token
