@@ -2625,9 +2625,12 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
 /// session as the face-lock form does: its links' due words and its own due are the target's
 /// atomic word, which its wait reads with nothing held. Turned red by a step that
-/// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
-/// takes the session for the groups of a session that joined none (a pass over them beside the
-/// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
+/// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
+/// wakes the reader for a scouting group the session does not answer on
+/// (`CoopEngine::begin_answering`), whose wake the read serves the session's entry for, or a
+/// read that takes the session for the groups of a session that joined none (a pass over them
+/// beside the walk of `CoopEngine::pump`, whose groups' rows move their groups in their own
+/// turns).
 #[test]
 fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
     let router = Router::start(CatchAll::None);

@@ -13284,18 +13284,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
-    /// its open returned. A reader already waiting is woken, so its next wait names the group.
+    /// its open returned. A reader already waiting is woken, so its next wait names the group. A
+    /// session that answers no Scout has no group to name, and its reader is not woken: the wake
+    /// would end the next read's wait at once and serve the session's own entry for nothing.
     #[cfg(feature = "scout-answer")]
     fn begin_answering(&self) {
-        if let Some(mut core) = self.live() {
-            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
-                answer.arm();
+        let armed = self.live().is_some_and(|mut core| {
+            let Some(answer) = core.0.engine.scout_answer.as_mut() else {
+                return false;
+            };
+            answer.arm();
+            true
+        });
+        #[cfg(feature = "threads")]
+        if armed {
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
             }
         }
-        #[cfg(feature = "threads")]
-        if let Some(waker) = &self.reader_wake {
-            waker.wake_by_ref();
-        }
+        #[cfg(not(feature = "threads"))]
+        let _ = armed;
     }
 
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
