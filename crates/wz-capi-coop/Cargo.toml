@@ -299,14 +299,15 @@ host-pages = []
 # starts none leaves it out, so the job table, the cut to a read's wait and the run after a step
 # are not in its text (the capability-cost gate measures it).
 ticker = []
-# The ring the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
+# The memory the advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one
 # span of the session's arena, reserved and zeroed at its open, lent under a lock of its own
-# (`wz_capi_port::CacheBytes`), so a cache's put copies its sample into the session's memory. A
+# (`wz_capi_port::CacheBytes`), in which each cache keeps a queue of its own in fixed chunks, so a
+# cache's put copies its sample into the session's memory. A
 # build with no advanced publisher leaves it out, and its plan has no row for it.
 advanced-cache = []
 # The advanced publishers and subscribers an ABI holds (`MAX_ADVANCED_PUBLISHERS`,
 # `MAX_ADVANCED_SUBSCRIBERS`): a place of the session's arena for each, laid out at its open, and
-# the ring their caches keep their samples in, and the listener rows the session holds for the
+# the memory their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
 # (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on

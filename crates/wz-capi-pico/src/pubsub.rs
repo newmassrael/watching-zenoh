@@ -33,6 +33,7 @@ use core::ffi::{c_int, c_void};
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
+use wz_session_core::byte_run::RunRef;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
 use wz_session_core::locality::Locality;
@@ -592,7 +593,7 @@ impl SampleParts {
     unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let lent: [&[u8]; 5] = [
+        let lent = [
             sample.keyexpr.as_bytes(),
             sample.payload,
             sample.attachment.unwrap_or_default(),
@@ -601,7 +602,8 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
-        ];
+        ]
+        .map(RunRef::Flat);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;

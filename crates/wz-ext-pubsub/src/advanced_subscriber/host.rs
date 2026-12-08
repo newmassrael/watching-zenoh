@@ -1759,9 +1759,7 @@ unsafe fn walk_machine<E: SubscriberHost>(at: *mut c_void, entry: Entry<'_>, now
             // upstream pairs it with. Recovered, not live: the get that produced this reply is the
             // one in flight, so a gap here must not fan another.
             if wz_session_core::keyexpr_match::keyexpr_intersects(shared.base(), reply.keyexpr) {
-                if let Some(sample) = super::plans::recovered_record(reply) {
-                    let _ = state.handle_recovered(&sample, now);
-                }
+                let _ = state.handle_recovered_reply(reply, now);
             }
         }
         Entry::GetEnd { tag } => Finish::of_tag(tag).run(state),
@@ -1788,9 +1786,7 @@ unsafe fn hand_out_one<E: SubscriberHost>(shared: &Shared<E>, out: &ColumnOut) -
     match *out {
         ColumnOut::Held(at) => {
             // SAFETY: the caller's: the record was kept to be handed and stands until it is.
-            if let Some(view) =
-                unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) }
-            {
+            if let Some(view) = unsafe { super::ring::record_view(shared.span(), at) } {
                 // SAFETY: the caller's: hand-outs are made one at a time.
                 unsafe { shared.hand_sample(Delivery::Lent(&view.record())) };
             }
@@ -1835,7 +1831,7 @@ unsafe fn hand_out_one<E: SubscriberHost>(shared: &Shared<E>, out: &ColumnOut) -
                 ),
                 AskOn::Key(at) => {
                     // SAFETY: as the held record's: the key is kept until the get is asked.
-                    match unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) } {
+                    match unsafe { super::ring::record_view(shared.span(), at) } {
                         Some(view) => {
                             self::ask(
                                 shared,

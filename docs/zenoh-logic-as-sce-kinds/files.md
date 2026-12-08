@@ -600,8 +600,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-eth-mac-cyt4bf/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-eth-mac-lan9118/src/lib.rs` | S9 | |
 | `crates/wz-ext-pubsub/src/advanced_cache.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/chunks.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_cache/chunks/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/lent.rs` | S6 | |
-| `crates/wz-ext-pubsub/src/advanced_cache/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
@@ -615,6 +616,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/options.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
@@ -623,6 +625,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/lib.rs` | S6, S10 | |
 | `crates/wz-ext-pubsub/src/pico_time_range.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/sample_head.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
@@ -1078,6 +1081,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/built_tables.rs` | excluded: test | The tables a test makes of its build's policy, reached only by `#[cfg(test)] mod built_tables` (`lib.rs:261`). |
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
+| `crates/wz-session-core/src/byte_run.rs` | S2 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
 | `crates/wz-session-core/src/capacity.rs` | S3 | |
 | `crates/wz-session-core/src/caps.rs` | S3 | |

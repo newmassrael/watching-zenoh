@@ -544,7 +544,7 @@ fn a_recovered_record_reads_the_reply_where_it_lies() {
     assert_eq!(sample.keyexpr, "demo/recovered");
     assert_eq!(
         sample.payload.as_ptr(),
-        record.payload.as_ptr(),
+        record.payload.flat().expect("one slice").as_ptr(),
         "the record reads the reply's bytes where they lie"
     );
     assert_eq!(sample.encoding, Some((0x0B, Some(&b"text"[..]))));
@@ -557,6 +557,70 @@ fn a_recovered_record_reads_the_reply_where_it_lies() {
             schema: Some(b"text".to_vec()),
         }),
         "a sample copied out of the record keeps the encoding the record gives as parts"
+    );
+}
+
+/// A reply whose parts lie walked across their answerer's memory reads as no lent record, which
+/// could lend only one slice of each, and a sample copied out of it holds every part whole, in
+/// order. Turned red by a lent record that reads a walked part's first slice alone, or a copy that
+/// drops a part or a slice of one.
+#[cfg(feature = "advanced-recovery")]
+#[test]
+fn a_walked_reply_is_no_lent_record_and_is_copied_whole() {
+    use wz_session_core::byte_run::{RunRef, RunWalk};
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::sample::EncodingHint;
+
+    struct Two(&'static [u8], &'static [u8]);
+    impl RunWalk for Two {
+        fn len(&self) -> usize {
+            self.0.len() + self.1.len()
+        }
+        fn each(&self, f: &mut dyn FnMut(&[u8])) {
+            f(self.0);
+            f(self.1);
+        }
+    }
+    let (payload, schema, attachment) = (
+        Two(b"PAY", b"LOAD"),
+        Two(b"te", b"xt"),
+        Two(b"ATT", b"ACHED"),
+    );
+    let reply = ReplyRef {
+        payload: RunRef::Walked(&payload),
+        encoding: Some((0x0B, Some(RunRef::Walked(&schema)))),
+        attachment: Some(RunRef::Walked(&attachment)),
+        ..ReplyRef::new(1, "demo/recovered", ReplyKind::Put, &[])
+    };
+    assert!(recovered_record(&reply).is_none(), "no one slice to lend");
+    let sample = recovered_sample_from_reply(&reply).expect("a Put reply recovers");
+    assert_eq!(sample.payload.as_slice(), b"PAYLOAD");
+    assert_eq!(
+        sample.attachment.as_ref().map(|kept| kept.as_slice()),
+        Some(&b"ATTACHED"[..])
+    );
+    assert_eq!(
+        sample.encoding,
+        Some(EncodingHint {
+            packed_id: 0x0B,
+            schema: Some(b"text".to_vec()),
+        })
+    );
+    let walked_payload = ReplyRef {
+        payload: RunRef::Walked(&payload),
+        ..ReplyRef::new(1, "demo/recovered", ReplyKind::Put, &[])
+    };
+    assert!(
+        recovered_record(&walked_payload).is_none(),
+        "a walked payload alone is no lent record either"
+    );
+    let err = ReplyRef {
+        payload: RunRef::Walked(&payload),
+        ..ReplyRef::new(1, "demo/recovered", ReplyKind::Err, &[])
+    };
+    assert!(
+        recovered_sample_from_reply(&err).is_none(),
+        "an error recovers nothing"
     );
 }
 

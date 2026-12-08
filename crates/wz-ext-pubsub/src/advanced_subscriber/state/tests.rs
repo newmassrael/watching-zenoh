@@ -1865,6 +1865,101 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
     unsafe { place.assume_init_drop() };
 }
 
+/// A recovered reply whose parts each lie in one slice is handed on where it lies, taking no room
+/// of the ring, and one whose parts lie walked across its answerer's memory is copied whole into a
+/// record of the ring first and handed on from there: a full ring that refuses new samples admits
+/// the one-slice reply that fills its hole, and refuses a walked one it has no room to copy.
+/// Turned red by a one-slice reply copied into the ring (refused while it is full), or a walked
+/// one read as its first slice alone.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
+    use wz_session_core::byte_run::{RunRef, RunWalk};
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+
+    struct Two(&'static [u8], &'static [u8]);
+    impl RunWalk for Two {
+        fn len(&self) -> usize {
+            self.0.len() + self.1.len()
+        }
+        fn each(&self, f: &mut dyn FnMut(&[u8])) {
+            f(self.0);
+            f(self.1);
+        }
+    }
+    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
+    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let into = Arc::clone(&seen);
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        into.lock()
+            .unwrap()
+            .push((s.source_info.unwrap().sn, s.payload.as_slice().to_vec()))
+    })));
+    let sns = || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .map(|(sn, _)| *sn)
+            .collect::<Vec<_>>()
+    };
+
+    assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
+    assert!(state.ingest(sequenced(2, 2), true, NOW).is_some());
+    assert!(state.ingest(sequenced(3, 3), true, NOW).is_none());
+    assert_eq!(sns(), [0], "sn 2 and 3 fill the ring, waiting for sn 1");
+
+    let one = SourceInfo::new(&[0x02], 7, 1);
+    let walked = Two(b"\x01", b"one");
+    let walked_one = ReplyRef {
+        payload: RunRef::Walked(&walked),
+        source_info: Some(&one),
+        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &[])
+    };
+    let _ = state.handle_recovered_reply(&walked_one, NOW);
+    assert_eq!(
+        sns(),
+        [0],
+        "a walked reply the full ring cannot copy is refused"
+    );
+
+    let flat_one = ReplyRef {
+        source_info: Some(&one),
+        ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &b"\x01one"[..])
+    };
+    let _ = state.handle_recovered_reply(&flat_one, NOW);
+    assert_eq!(
+        sns(),
+        [0, 1, 2, 3],
+        "the one-slice reply needs no room of the ring"
+    );
+
+    let four = SourceInfo::new(&[0x02], 7, 4);
+    let walked = Two(b"\x04", b"four");
+    let walked_four = ReplyRef {
+        payload: RunRef::Walked(&walked),
+        source_info: Some(&four),
+        ..ReplyRef::new(4, "demo/data", ReplyKind::Put, &[])
+    };
+    let _ = state.handle_recovered_reply(&walked_four, NOW);
+    assert_eq!(
+        seen.lock().unwrap().last(),
+        Some(&(4, b"\x04four".to_vec())),
+        "a walked reply with room is copied whole"
+    );
+    assert!(misses.lock().unwrap().is_empty());
+    // SAFETY: as the test above's.
+    unsafe { place.assume_init_drop() };
+}
+
 /// A timestamped sample a full lent ring refuses is neither held nor delivered, and, having no
 /// source a miss listener could be told of, is counted lost on the subscriber; what is held goes
 /// on at the history's end. Turned red by a refusal of no number that is not counted, or one that
@@ -1933,7 +2028,7 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
-    use crate::advanced_cache::ring::most_records;
+    use crate::advanced_subscriber::ring::most_records;
     fn laid_out(span: NonNull<[u8]>) -> Carved {
         let carved = carve(span);
         let records = most_records(carved.ring.len());
@@ -1961,7 +2056,8 @@ fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
         let carved = laid_out(span_of(&mut words, bytes));
         assert!(
             carved.ring.len()
-                >= crate::advanced_cache::lent_span_bytes(samples, sample_bytes).expect("a ring"),
+                >= crate::advanced_subscriber::ring::span_for(samples, sample_bytes)
+                    .expect("a ring"),
             "the ring of {samples} samples of {sample_bytes} bytes"
         );
     }

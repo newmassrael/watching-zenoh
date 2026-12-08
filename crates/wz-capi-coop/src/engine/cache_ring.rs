@@ -5,7 +5,7 @@
 //! as the session's form holds it ([`CacheRing`]): a span of the arena the open claimed, zero as
 //! its table was lent, or, where the session's tables take their memory on use, bytes of its own
 //! taken zeroed of the allocator at the caches' first use and kept for the session's life. Either
-//! is lent to one caller at a time under the engine's lock of the ring
+//! starts on an arena span's alignment and is lent to one caller at a time under the engine's lock of the ring
 //! (`wz_capi_port::CacheBytes`).
 
 #[cfg(not(wz_on_use))]
@@ -99,12 +99,13 @@ impl CacheRing {
         }
     }
 
-    /// The layout the ring's `len` bytes are taken and given back with.
+    /// The layout the ring's `len` bytes are taken and given back with: on an arena span's
+    /// alignment, as the arena lays the ring out, since the caches lay their table at its start.
     #[cfg(wz_on_use)]
     fn layout(len: usize) -> Layout {
-        // SAFETY: an alignment of one is a power of two, and `len` is at most the build's bound,
-        // which lies below `isize::MAX`.
-        unsafe { Layout::from_size_align_unchecked(len, 1) }
+        // SAFETY: the arena's alignment is a power of two, and `len` is at most the build's bound,
+        // which lies below `isize::MAX` less the alignment.
+        unsafe { Layout::from_size_align_unchecked(len, wz_session_core::bounded::ARENA_ALIGN) }
     }
 }
 
@@ -146,7 +147,9 @@ mod tests {
         }
         assert_eq!(seen, (16, true), "the ring's bytes, zeroed");
         let base = ring.bytes;
-        assert!(base.is_some());
+        assert!(base.is_some_and(|bytes| bytes.as_ptr() as usize
+            % wz_session_core::bounded::ARENA_ALIGN
+            == 0));
         let mut first = None;
         // SAFETY: as above.
         unsafe { ring.with_bytes(&mut |bytes| first = bytes.first().copied()) };

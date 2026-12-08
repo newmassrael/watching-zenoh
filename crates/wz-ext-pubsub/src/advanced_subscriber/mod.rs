@@ -27,6 +27,8 @@ type HashSet<T> = hashbrown::HashSet<T, foldhash::fast::FixedState>;
 pub mod host;
 pub mod options;
 pub mod plans;
+#[cfg(feature = "advanced-recovery")]
+pub(crate) mod ring;
 pub mod state;
 
 #[cfg(feature = "engine-host")]
