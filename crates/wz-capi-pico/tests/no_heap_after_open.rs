@@ -122,6 +122,11 @@ const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
 /// The variable that asks for each stage run to be opened and closed that many times with no round
 /// counted, so an open that fails now and then is run until it does.
 const OPENS_VARIABLE: &str = "WZ_NO_HEAP_OPENS";
+
+/// The variable that asks for each stage run to be opened, counted and closed that many times, the
+/// windows of every run of a round read together, so a site that allocates now and then is caught;
+/// with `WZ_NO_HEAP_STAGE` and `WZ_NO_HEAP_SITES` it repeats the one stage and prints its sites.
+const REPEAT_VARIABLE: &str = "WZ_NO_HEAP_REPEAT";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -5786,6 +5791,9 @@ fn allocations_after_open_are_counted_per_operation_family() {
     let opens: Option<u32> = std::env::var(OPENS_VARIABLE)
         .ok()
         .map(|opens| opens.parse().expect("the number of opens is a count"));
+    let repeat: u32 = std::env::var(REPEAT_VARIABLE).ok().map_or(1, |repeat| {
+        repeat.parse().expect("the number of runs is a count")
+    });
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
@@ -5815,24 +5823,32 @@ fn allocations_after_open_are_counted_per_operation_family() {
                 }
                 continue;
             }
-            // A line before and after each step, so a run that stops names the step it stopped in;
-            // none of them carries the reading's prefix.
-            eprintln!("c1nh: {stage:?} opening");
-            let Some(mut open) = stage.open() else {
-                eprintln!("c1nh: {stage:?} not opened");
-                continue;
-            };
-            for round in rounds {
-                eprintln!("c1nh: {stage:?} {round:?} counting");
-                let (windows, grown) = measure(&mut open, round);
-                eprintln!("c1nh: {stage:?} {round:?} counted");
-                seen.push((round, windows, grown));
+            for run in 0..repeat {
+                // A line before and after each step, so a run that stops names the step it stopped
+                // in; none of them carries the reading's prefix.
+                eprintln!("c1nh: {stage:?} opening, run {run} of {repeat}");
+                let Some(mut open) = stage.open() else {
+                    eprintln!("c1nh: {stage:?} not opened");
+                    break;
+                };
+                for round in rounds.iter().copied() {
+                    eprintln!("c1nh: {stage:?} {round:?} counting");
+                    let (windows, grown) = measure(&mut open, round);
+                    eprintln!("c1nh: {stage:?} {round:?} counted");
+                    match seen.iter_mut().find(|(of, _, _)| *of == round) {
+                        Some((_, all, held)) => {
+                            all.extend(windows);
+                            *held += grown;
+                        }
+                        None => seen.push((round, windows, grown)),
+                    }
+                }
+                eprintln!("c1nh: {stage:?} closing");
+                let (closures, transports) = open.close();
+                eprintln!("c1nh: {stage:?} closed");
+                balanced &= closures;
+                dropped &= transports;
             }
-            eprintln!("c1nh: {stage:?} closing");
-            let (closures, transports) = open.close();
-            eprintln!("c1nh: {stage:?} closed");
-            balanced &= closures;
-            dropped &= transports;
         }
         (seen, balanced, dropped)
     };
@@ -5840,7 +5856,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
 
-    if only.is_some() || opens.is_some() {
+    if opens.is_some() || (only.is_some() && !SITES_ON.load(Ordering::SeqCst)) {
         return;
     }
 
@@ -5863,7 +5879,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
             Some((_, windows, grown)) => {
                 let (allocs, bytes, most) = reading_of(windows, part);
                 let least = format!("allocs={allocs} bytes={bytes} rounds={ROUNDS}");
-                let most = format!("windows={WINDOWS} max_allocs={most} grown={grown}");
+                let most = format!("windows={} max_allocs={most} grown={grown}", windows.len());
                 format!("{PREFIX} {name} {least} {most}")
             }
             None => format!("{PREFIX} {name} not-built"),
