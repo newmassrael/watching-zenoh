@@ -2063,6 +2063,16 @@ mod tests {
             .filter(|entry| entry.binding() != Binding::Build)
     }
 
+    /// The origin `profile`'s layer gives `entry`: no profile states a policy only the build
+    /// decides, so it keeps the build default under every profile.
+    fn origin_under_profile(entry: &PolicyEntry, profile: &'static str) -> Origin {
+        if entry.binding() == Binding::Build {
+            Origin::BuildDefault
+        } else {
+            Origin::Profile(profile)
+        }
+    }
+
     /// What the open's reading answers for `config`, before any engine is asked.
     fn read_open_of(config: &Config) -> Result<(), crate::session::OpenRefused> {
         let mut stated = crate::config_limits::Stated::OPENING;
@@ -2548,14 +2558,13 @@ mod tests {
             Z_ERR_CONFIG_INVALID_VALUE
         );
         let resolved = config.resolved();
-        let expected = match standard {
-            Some(_) => Origin::Profile("standard"),
-            None => Origin::BuildDefault,
-        };
-        assert!(resolved
-            .provenance
-            .iter()
-            .all(|(_, origin)| origin == expected));
+        assert!(resolved.provenance.iter().all(|(entry, origin)| {
+            origin
+                == match standard {
+                    Some(_) => origin_under_profile(entry, "standard"),
+                    None => Origin::BuildDefault,
+                }
+        }));
     }
 
     /// Every shape step 4a refuses in a document's `zext` member, and text that is no JSON5 object,
@@ -3330,7 +3339,7 @@ mod tests {
             } else if policy.id() == other.id() {
                 Origin::Document
             } else {
-                Origin::Profile("standard")
+                origin_under_profile(policy, "standard")
             };
             assert_eq!(origin, expected, "{}", policy.id());
         }
@@ -3410,7 +3419,7 @@ mod tests {
             .resolved()
             .provenance
             .iter()
-            .all(|(_, origin)| origin == Origin::Profile("standard")));
+            .all(|(entry, origin)| origin == origin_under_profile(entry, "standard")));
     }
 
     /// One document, through this door and through the reader of the zenoh document over the
