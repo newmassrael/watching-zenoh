@@ -352,3 +352,44 @@ the write), each walk a copy of the lexer's chain in the body. `fc04b92c72` list
 and hands the write the list's iterator; its bytes are the next hosted run's reading. Not read:
 `wz_session_core::group_step`'s `read_one` closure, 9,920 -> 14,165 (+4,245), and app-transport's
 +17,116, which needs the explain of the two kept libraries (the 2026-12-07 run kept none).
+
+**The owner's ruling of 2026-12-08: the x86 doors and both release rows relocked.** The run's x86
+single job (147233381282) ended after this section was first written. Of its failing rows, 27
+hold their lock at the 19.52 reading and were relocked from the row each printed (`a9fd4bf47f`);
+18 doors read over their bound: 16 doors locked at a budget that add more than it at 19.52, and
+the two transfer rows over their ratchets (transfer-receiver 2.4141 over 2.3365, door 23,568 ->
+25,088; transfer-sender 2.4311 over 2.3581, door 29,112 -> 30,508; both set 2026-12-07 at 19.52).
+The two release rows read over their ratchets too: x86 5.4714 over 5.1879, x64 4.6157 over 4.3063
+(both set 2026-12-03 at 19.44). The owner ruled each of these 20 rows relocked at the row the run
+printed for it ("the row this reading sets": job 147233381282 for x86, 147233381186 for x64), with
+no margin added by hand: a door's budget stands, its row a ratchet at its 19.52 reading that
+refuses growth and prints its distance to the budget, as the x64 doors above.
+
+The basis: the x64 attribution of this section, the same run (the end-to-end doors' work of
+2026-12-07 and the IOCP driver, class (a); no (b) is read in a door's row), and the compiler,
+19.44.35216 -> 19.52.37029. The x86 growth cannot be split between the two: every x86 row but the
+transfer pair was last read on 2026-12-03 with 19.44, and the run kept no x86 library of
+2026-12-07 to read against, so the x86 rows take the x64 attribution and nothing below is read on
+x86 by body. The release row's x64 reading includes `apply_document`'s 11,760 B, the (b) above,
+read at `88c2ab6ef5` before its fix (`fc04b92c72`): the next reading after that fix is the one
+that tells whether the row tightens.
+
+| door | door B, 19.52 | budget | over | door B, 2026-12-03 at 19.44 |
+|---|---:|---:|---:|---:|
+| e2e-receiver | 84,868 | 67,814 | +17,054 | 66,160 |
+| e2e-sender | 85,100 | 70,516 | +14,584 | 68,796 |
+| message-catalog | 124,540 | 111,615 | +12,925 | 108,892 |
+| segment-sender | 49,604 | 46,367 | +3,237 | 45,236 |
+| get-options | 4,028 | 1,202 | +2,826 | 1,172 |
+| publication-options | 10,096 | 9,107 | +989 | 8,884 |
+| open-declared | 2,716 | 1,866 | +850 | 1,820 |
+| supervision | 5,224 | 4,416 | +808 | 4,308 |
+| link-event-cause | 1,936 | 1,251 | +685 | 1,220 |
+| declarations-synced-event | 14,964 | 14,437 | +527 | 14,084 |
+| redeclare | 1,620 | 1,276 | +344 | 1,244 |
+| object-pool | 5,320 | 5,068 | +252 | 4,944 |
+| link-settings | 5,524 | 5,294 | +230 | 5,164 |
+| keyexpr-on-links | 648 | 632 | +16 | 616 |
+| encoding-parts | 212 | 197 | +15 | 192 |
+| config-drive | 80 | 78 | +2 | 76 |
+
