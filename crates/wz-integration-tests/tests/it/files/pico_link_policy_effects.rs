@@ -783,7 +783,7 @@ fn stream_run(
     scenario: Scenario,
     retry: Option<Retry>,
 ) -> Result<Vec<(String, Json)>, String> {
-    let sub_port = wz_runtime_tokio_test_support::free_port();
+    let sub_port = wz_host_test_support::free_port();
     let mut sub = Probe::spawn(
         exe,
         &["sub", "peer", "listen", &tcp(sub_port)],
@@ -793,7 +793,7 @@ fn stream_run(
     let mut endpoints = vec![tcp(proxy.port)];
     let mut second = None;
     if scenario == Scenario::S4 {
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         second = Some(Probe::spawn(
             exe,
             &["sub", "peer", "listen", &tcp(port)],
@@ -949,7 +949,7 @@ fn stream_run(
 /// `|| (zn->_tp._type == _Z_TRANSPORT_MULTICAST_TYPE)`, under
 /// `Z_FEATURE_MULTICAST_DECLARATIONS`, which the reference arm leaves off), so it never turns.
 fn group_run(exe: &Path, run: &str, seed: u64) -> Result<Vec<(String, Json)>, String> {
-    let port = wz_runtime_tokio_test_support::free_port;
+    let port = wz_host_test_support::free_port;
     let publisher_group = SocketAddrV4::new(GROUP_OF_PUBLISHER, port());
     let subscriber_group = SocketAddrV4::new(GROUP_OF_SUBSCRIBER, port());
     let relay = GroupRelay::start(publisher_group, subscriber_group, seed);

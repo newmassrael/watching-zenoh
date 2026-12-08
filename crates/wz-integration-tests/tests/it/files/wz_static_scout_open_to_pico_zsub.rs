@@ -96,9 +96,9 @@ fn initiator_params() -> SessionInitParams {
 ///
 /// R2778 (open-debt item 806) — no longer LIFTED: a copy per file is how five
 /// tests came to write the other shape, one of them red on hosted CI for it.
-/// It is the shared `wz_runtime_tokio_test_support::refusing_port`.
-fn refused_locator() -> (wz_runtime_tokio_test_support::RefusingPort, SocketAddr) {
-    let held = wz_runtime_tokio_test_support::refusing_port();
+/// It is the shared `wz_host_test_support::refusing_port`.
+fn refused_locator() -> (wz_host_test_support::RefusingPort, SocketAddr) {
+    let held = wz_host_test_support::refusing_port();
     let addr = held.addr();
     (held, addr)
 }

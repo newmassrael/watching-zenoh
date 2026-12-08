@@ -28,11 +28,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::free_port;
 use wz_integration_tests::common::{
     read_captured, spawn_publishing_zpub, spawn_subscribed_zsub, wait_for_substring,
     zenoh_pico_cli_binary,
 };
-use wz_runtime_tokio_test_support::free_port;
 
 /// How long a foreign exchange gets: generous, because the lane runs under process pressure, and
 /// every wait returns the instant what it waits for is there.
