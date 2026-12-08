@@ -6,10 +6,8 @@ over the host's callback type, and over the link and clock types as well, so tha
 once, in its own crate, whatever the engine is instantiated with. This document is the design that
 decision asked for, written before any code: the boundary, the steps, the size expected, and how
 the lane relates to D3 (`docs/design/d3-one-call-path.md`), U1 (`docs/design/u1-one-session-core.md`)
-and T9 (`docs/design/tokio-engine-exit.md`). No code of the lane lands before the coordinator has
-read it. One exception is allowed now: CP-1 below, which removes the duplication between `told_of`
-and `Told::delta` in `crates/wz-capi-coop/src/engine/replay.rs`, written in the form the boundary
-gives it.
+and T9 (`docs/design/tokio-engine-exit.md`). The coordinator read it on 2026-12-09;
+section 8 holds the decisions taken on it.
 
 ## 1. What this lane is, and what it is not
 
@@ -82,11 +80,14 @@ reaches the control code in a different way:
   (`SubscriberRow<Abi>`, `QueryableRow<Abi>`, `ListenerRow<Abi::Matching>`, `ReplyRow<Abi>`, via
   `CoopRows<Abi>`) carry the callback column beside the row's own facts. A walk over the rows is
   generic because one column is.
-- `L` and `C`, through the link actions: a declaration, an interest or an answer is sent by a
-  closure over `&LinkActions<C, SinkOf<L>>`, handed to the face walk as `&dyn SendTo<C, D>`
-  (`engine/replay.rs`, `pub(super) trait SendTo`). Each site writes its own closure, so each is
-  its own body, specialised to `C` and `D`.
-- `C`, through time: the control code reads the clock where it needs the time.
+- `L` and `C`, through the faces: each face's control facts (`FaceUp`: its replay and what
+  its link said as it came up) lie in the face's record, `Face<C, L, Abi>`, beside its link, so
+  every walk of the faces, and every method that reaches one face's replay, is a method of
+  `EngineState<L, C, Abi>`, whether or not it sends. A change of the declarations is sent by one
+  body already (`Delta`'s `SendTo`, handed to the walk as `&dyn SendTo<C, D>`); the link-state
+  list and the keep-alive are the only control sends written as a closure of their own (read
+  2026-12-09).
+- `C`, through time: the replay reads the clock once, in `redeclare`; the rest takes `now_ms`.
 
 The face's facts are already non-generic (`FaceUp`), and so is the replay's plan
 (`Replay`, `Plan`, `Told`, `Delta`).
@@ -100,7 +101,7 @@ gathers the plain inputs, calls the plane once, and carries out what the plane r
 | parameter | today | after | dyn? |
 |---|---|---|---|
 | `Abi` (host callbacks) | in the row types (`CoopTables<Abi>`) | the rows split into a non-generic head (entity id, kind, key handle, interest state, flags) and the callback column (`Columns<Abi>`), both addressed by the same handle; the plane takes the heads alone; what the plane decides the program is told (a matching status, a token, a hello, a row let go of) it returns as a `HostEvent` value, and the shell hands each to the callback column | no |
-| `L` (links) | each send a closure over `LinkActions<C, SinkOf<L>>` | the plane writes each message as a plain value (`ControlMsg`, the form `Delta` has today) into a non-generic `ControlOut` with the faces it is for; the shell writes each through one generic `write_control(actions, &ControlMsg) -> bool`, one body for every kind, where every site has a closure today | no |
+| `L` (links) | the walks of the faces are methods over the face records, which hold the links | the shell walks the faces and sends; for each face it lends the plane that face's control facts (`FaceUp`) and the plane decides the face's step (whether it is told, where its replay moves) and is handed the link's answer before the next step; every message is one plain value (`ControlMsg`: a change, a link-state list, a keep-alive) written by one generic `write_control(actions, &ControlMsg) -> bool` | no |
 | `C` (clock) | read inside the control code | the shell reads it once and passes `now_ms` (the replay's `plan` and `begin` already take it this way) | no |
 | a dial during the open | generic over `L` | the plane returns the dial it wants (a `Verdict`); where it must reach the platform itself, it uses the link record of P7, R1's `LinkDriver`, which is already a trait object | already dyn |
 
@@ -108,8 +109,10 @@ No new trait object is made. That is P5's third rule, and M1's reason for it (an
 `&dyn` cost +880 bytes). No callback runs inside a walk of the plane: the plane returns each event
 as a `HostEvent` value and the shell calls the callback after the walk. Only an event whose answer
 the walk's result depends on may take a `&mut dyn HostCalls`, for that event alone, and such an
-event is named in this section before the step that adds it lands. None is named yet; CP-5 reads
-the control code for one.
+event is named in this section before the step that adds it lands. None is named yet. A link's
+answer to what it is told is not a callback: the replay's cursor, a refusal's exclusion and an
+aggregate's told mark read it, so the plane takes it as the input of its next step (the shell
+sends one step, then hands the plane the answer), and no trait object carries it.
 
 ### 3.3 Cost, counted in calls
 
@@ -127,7 +130,8 @@ The per-message path takes no call it does not take today, and no table lookup (
 
 ### 3.4 The plane's state
 
-`ControlState`: the row heads, the replay state (`Replay`, `Plan`), the faces' `FaceUp` facts,
+`ControlState`: the row heads, the replay state (`Replay`, `Plan`), the faces' `FaceUp` facts (lent
+one face at a time while the shell walks the records that hold them),
 the key arena's handles, the session's plan of counts (U1 3.6, "the open as a const region plan"),
 all non-generic. The shell lends it to the plane under the session's one lock, as the state is
 lent today (`CoreGuard`); the plane takes no lock of its own (D3 3.7, one critical section per
@@ -155,16 +159,20 @@ Each step lands alone and is judged by section 6's criteria.
 |---|---|---|---|
 | CP-0 | cells CP-M1 (the inlined copies inside the control set, from the image's DWARF) and CP-M2 (a crate's level under `release`) read and written here | none | nothing; decides CP-4's and section 5's estimates |
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
-| CP-2 | `ControlMsg` and `write_control`: the control sites' `SendTo` closures become messages written by one generic writer | CP-1 | one closure body per control site |
-| CP-3 | the clock out: the control code takes `now_ms` | none | the control code's `C` |
-| CP-4 | the row heads: `CoopTables<Abi>` becomes a non-generic head table and `Columns<Abi>` | text.md S2 (T-ROWS), D3-6, the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
-| CP-5 | the replay as plane functions: `Replays<L, C, Abi>`'s methods (`announce`, `reannounce`, `retract`, `end_interest`, `redeclare`, `transfer`, `begin_replay`) take `&mut ControlState` and `&mut ControlOut`; the trait and `Legs<'_, C, L, Abi>` go | CP-2, CP-3, CP-4 | the replay's three parameters |
+| CP-5 | the replay as plane functions, `Abi` left in the rows until CP-4, in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
+| T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
+| CP-4 | the row heads: `CoopTables<Abi>` becomes a non-generic head table and `Columns<Abi>` | T-ROWS, the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
 | CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
 | CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
 
-CP-6 and CP-7 are the rows text.md names T-READ and T-OPEN. No lane holds those now, and this lane
-writes them, so one lane holds the boundary from its first step to its last.
+The order is CP-1, CP-5, T-ROWS, CP-4, then CP-6 to CP-8. CP-2 and CP-3 of the first draft are
+parts (a) and (b) of CP-5: the sends they were to gather were one body already but two, and the
+clock is read once, so neither removes a parameter before the walks do. CP-6 and CP-7 are the rows
+text.md names T-READ and T-OPEN. No lane holds those now, and this lane writes them, so one lane
+holds the boundary from its first step to its last. A body that names none of `L`, `C` and
+`Abi` but reads a cfg the engine's build script decides (`Replay` reads `wz_plans`) moves into
+the crate only once the crate reads the same decision.
 
 ## 5. Size expected
 
@@ -174,10 +182,10 @@ of section 2:
 | part | today | expected change | basis |
 |---|---:|---:|---|
 | open, assembly, close (CP-7) | about 15,200 (text.md S3) | -8 to -10.7 K | text.md S3's estimate, which holds by P5's form alone |
-| replay and its writers (CP-1, CP-2, CP-5) | to be read in CP-0 | -3 to -6 K | the per-site closures become one writer; one walk over the kinds |
+| replay and its writers (CP-1, CP-5) | to be read in CP-0 | 0 to -0.5 K | read 2026-12-09: the change's send is one body already and the replay is instantiated once in this image, so what moves out of the record's type is not copied less here; the two closures and the second walk over the kinds go |
 | control in (CP-6) | part of text.md S4's 11,600 | -2 to -4 K | the control arms out of the generic receive |
 | scouting, admin (CP-8) | to be read in CP-0 | -1 to -3 K | the same form |
-| total on the pico image | 145 K of generic control code | -15 to -25 K | |
+| total on the pico image | 145 K of generic control code | -11 to -18 K | |
 
 Where the engine is instantiated more than once, each further instantiation now copies the whole
 control plane; after the split it copies the shells alone. That is the larger effect, and it is
@@ -191,7 +199,8 @@ CP-4, and this table is rewritten with it.
   nothing in the pico image (D3 4.3, G1). This lane changes nothing above that line: `SessionApi`
   keeps its methods, and the inherent methods it forwards to become the shells of section 3.2. The
   plane is part of L3, below the session's inherent methods, not a third layer between the doors and
-  L3 (D3 3.1). D3-8 and CP-1 to CP-3 are independent; CP-4 lands on D3-6's row layout. D3-9 (the
+  L3 (D3 3.1). D3-8 and CP-1 and CP-5 are independent; CP-4 lands on the row layout of T-ROWS, which this lane
+  opens, D3-6 not being on main. D3-9 (the
   tokio path deleted with P5) is not a precondition: the tokio engine does not reach the cooperative
   session's control code.
 - **U1.** U1 3.6's open as a const region plan is CP-7's input: the plan is the plane's, the placing
@@ -223,3 +232,5 @@ CP-4, and this table is rewritten with it.
    `&mut dyn HostCalls` for itself alone and is named in section 3.2 (coordinator, 2026-12-09).
 2. The crate is `wz-session-control`, made in CP-1 (coordinator, 2026-12-09).
 3. This lane writes CP-6 and CP-7 (coordinator, 2026-12-09).
+4. CP-2 and CP-3 are parts of CP-5; CP-5 goes first with `Abi` left in the rows, then T-ROWS,
+   which this lane opens, then CP-4 (coordinator, 2026-12-09).
