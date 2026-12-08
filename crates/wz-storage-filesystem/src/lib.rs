@@ -97,7 +97,7 @@ use wz_storage::storage_backend::{
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_volume::{Capability, Persistence, Volume, VolumeError};
 
-use crate::datainfo::{self, DataInfo, DataInfoError, DataInfoStore, DB_FILENAME};
+use crate::datainfo::{DataInfo, DataInfoError, DataInfoStore, DB_FILENAME};
 use crate::keypath::{
     is_confinable, is_keyexpr, is_listable_key, relpath_to_zkey, trimmed_key, zkey_to_relpath,
     CONFLICT_SUFFIX, ROOT_KEY, STAGING_DIR,
