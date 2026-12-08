@@ -982,12 +982,24 @@ mod tests {
         assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
     }
 
+    /// The variable that tells [`a_finding_written_and_the_run_held_open`] its parent started it.
+    const HELD_OPEN: &str = "WZ_VERIFY_HOLD_FINDING_CHILD";
+
     /// The run of the test binary that writes a finding and then waits for its standard input to
     /// close, under libtest's capture: [`a_holds_finding_reaches_stderr_while_its_run_goes_on`].
     #[test]
     #[ignore = "run by a_holds_finding_reaches_stderr_while_its_run_goes_on, as a child"]
     fn a_finding_written_and_the_run_held_open() {
         use std::io::Read as _;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test asks whether its parent test started it, in no run of a gate"
+        )]
+        let child = std::env::var_os(HELD_OPEN).is_some();
+        // Run any other way (an `--include-ignored` run of every test), it has nothing to wait on.
+        if !child {
+            return;
+        }
         hold_finding("probe_gate", "a finding\nof two lines");
         #[expect(
             clippy::disallowed_methods,
@@ -1014,6 +1026,7 @@ mod tests {
                 "--exact",
                 "gate::tests::a_finding_written_and_the_run_held_open",
             ])
+            .env(HELD_OPEN, "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
