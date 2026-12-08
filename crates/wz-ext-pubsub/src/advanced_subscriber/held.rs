@@ -5,8 +5,8 @@
 //! ([`super::HoldBack`]): each a chain of chunks of a table, as a cache keeps its samples, written
 //! and read through the bodies the cache's chains are ([`crate::advanced_cache::chunks`]).
 //!
-//! The table lies at the start of the subscriber's span, its chunks after it. A record's first
-//! chunk holds, after the table's link, the link to the next record of its source's chain, the
+//! The chunks are a share the subscriber holds alone ([`ChunkShare`]): of its session's table,
+//! or every chunk of a span its host lent or it keeps. A record's first chunk holds, after the table's link, the link to the next record of its source's chain, the
 //! sample's fixed header and its key's length; its key, encoding schema, payload and attachment
 //! follow as one stream across the chain. A record takes only chunks no other record holds and
 //! gives them back as it goes, so a sample is refused only when the table has too few free.
@@ -19,14 +19,12 @@
 use core::ptr::NonNull;
 
 use wz_session_core::byte_run::RunRef;
-use wz_session_core::chunks::{ChunkId, LINK_BYTES};
+use wz_session_core::chunks::{ChunkId, ChunkShare, LINK_BYTES};
 use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::state::sn_follows;
 use super::walked::WalkedSample;
-use crate::advanced_cache::chunks::{
-    lent_table, CacheTable, ChainRun, Chunks, Stream, ALIGN, CHUNK_BYTES,
-};
+use crate::advanced_cache::chunks::{lent_table, ChainRun, Chunks, Stream, CHUNK_BYTES};
 use crate::sample_head::{read_head, write_head, Head, HeadIn, SampleHead, HEAD_BYTES};
 
 // A record's first chunk, at these offsets.
@@ -45,12 +43,6 @@ const _: () = assert!(RECORD_HEAD_BYTES <= CHUNK_BYTES);
 /// The link that names no record.
 const NONE: u32 = u32::MAX;
 
-/// The bytes before a span's chunks: the table that lends them, on a chunk's alignment.
-const TABLE_BYTES: usize = core::mem::size_of::<CacheTable>().next_multiple_of(ALIGN);
-
-// The table is written at the span's start, which lies on a chunk's alignment.
-const _: () = assert!(core::mem::align_of::<CacheTable>() <= ALIGN);
-
 /// The bytes of a record's stream, its header's included: what its chain holds past the links.
 fn stream_bytes(sample: &WalkedSample<'_>) -> Option<usize> {
     sample
@@ -62,23 +54,38 @@ fn stream_bytes(sample: &WalkedSample<'_>) -> Option<usize> {
 }
 
 /// How many chunks a record whose key, payload, schema and attachment take `sample_bytes` holds.
+#[cfg(feature = "engine-host")]
 fn chunks_of_record(sample_bytes: usize) -> Option<usize> {
     let stream = (RECORD_HEAD_BYTES - LINK_BYTES).checked_add(sample_bytes)?;
     Some(stream.div_ceil(CHUNK_BYTES - LINK_BYTES).max(1))
 }
 
 /// The bytes of a span that holds `samples` records (one at least) whose key, payload, schema and
-/// attachment take `sample_bytes` each, the table included; `None` past the address space.
+/// attachment take `sample_bytes` each: chunks alone, the share that hands them out lying with the
+/// subscriber; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub(crate) fn span_for(samples: usize, sample_bytes: usize) -> Option<usize> {
     let chunks = chunks_of_record(sample_bytes)?.checked_mul(samples.max(1))?;
-    TABLE_BYTES.checked_add(crate::advanced_cache::chunks::span_bytes(chunks)?)
+    crate::advanced_cache::chunks::span_bytes(chunks)
 }
 
 /// The most records a span of `span` bytes holds at once: each takes a chunk at least.
 #[cfg(all(test, feature = "engine-host"))]
 pub(crate) fn most_records(span: usize) -> usize {
-    span.saturating_sub(TABLE_BYTES) / CHUNK_BYTES
+    span / CHUNK_BYTES
+}
+
+/// Every chunk of the zeroed span at `span`, as a share its one holder hands out: `None` for a span
+/// off a chunk's alignment, or too short for one chunk.
+///
+/// # Safety
+/// The span is zero, valid for reads and writes, and reached by nothing but the share and what it
+/// hands out while any of them lives.
+pub(crate) unsafe fn span_share(span: NonNull<[u8]>) -> Option<ChunkShare> {
+    // SAFETY: the caller's.
+    let table = unsafe { lent_table(span) }?;
+    let share = ChunkShare::whole(table);
+    (share.reserved() > 0).then_some(share)
 }
 
 /// The word at `at` of `bytes`; zero where it does not lie in them.
@@ -112,53 +119,50 @@ fn head_of(first: &[u8]) -> Option<&Head> {
     first.get(R_HEAD..)?.first_chunk::<HEAD_BYTES>()
 }
 
-/// The subscriber's hold-back: the table at its span's start, by its address, and where the
-/// table's chunks lie. A handle: every operation reaches the table for itself alone and forms no
-/// reference that outlives it, so a host that reads a kept record with the state let go of reads
-/// it while a walk of the state takes and gives other chunks.
+/// The subscriber's hold-back: its share of chunks, by its address, and where the chunks lie. A
+/// handle: every operation reaches the share for itself alone and forms no reference that outlives
+/// it, so a host that reads a kept record with the state let go of reads it while a walk of the
+/// state takes and gives other chunks.
 #[derive(Clone, Copy)]
 pub(crate) struct Held {
-    table: NonNull<CacheTable>,
+    share: NonNull<ChunkShare>,
     chunks: Chunks<'static>,
 }
 
 impl Held {
-    /// The hold-back the zeroed span at `span` lays: its table at the span's start, every chunk
-    /// after it free. `None` for a span off a chunk's alignment, or too short for the table and
-    /// one chunk.
+    /// The hold-back over the share at `share`: `None` for a share of no chunk.
     ///
     /// # Safety
-    /// The span is zero, valid for reads and writes, and reached by nothing but the hold-back and
-    /// what it hands out while any of them lives.
-    pub(crate) unsafe fn lay(span: NonNull<[u8]>) -> Option<Self> {
-        let base = span.cast::<u8>();
-        let rest = span.len().checked_sub(TABLE_BYTES)?;
-        if base.as_ptr() as usize % ALIGN != 0 {
+    /// The share stays at `share`, its chunks standing, and is reached by nothing but the hold-back
+    /// while any handle of it, or anything it hands out, lives.
+    pub(crate) unsafe fn over(share: NonNull<ChunkShare>) -> Option<Self> {
+        // SAFETY: the caller's.
+        let held = unsafe { share.as_ref() };
+        if held.reserved() == 0 {
             return None;
         }
-        // SAFETY: the chunks lie past the table, inside the span.
-        let chunks = NonNull::slice_from_raw_parts(unsafe { base.add(TABLE_BYTES) }, rest);
-        // SAFETY: the caller's: the bytes past the table are zero and the hold-back's alone.
-        let table = unsafe { lent_table(chunks) }?;
-        let at = base.cast::<CacheTable>();
-        // SAFETY: the span starts on the table's alignment and holds it (`TABLE_BYTES`).
-        unsafe { at.as_ptr().write(table) };
-        // SAFETY: written just above; the table is laid once, and its chunks stand with the span.
-        let chunks = unsafe { Chunks::standing(at.as_ref()) };
-        Some(Self { table: at, chunks })
+        // SAFETY: the caller's: the chunks stand while the hold-back does.
+        let chunks = unsafe { Chunks::standing(held.table()) };
+        Some(Self { share, chunks })
     }
 
-    /// Where the table lies.
+    /// Where the hold-back's first chunk lies.
     #[cfg(all(test, feature = "engine-host"))]
-    pub(crate) fn table_address(&self) -> usize {
-        self.table.as_ptr() as usize
+    pub(crate) fn first_chunk_address(&self) -> usize {
+        self.chunks.bytes(ChunkId::from_index(0)).as_ptr() as usize
     }
 
-    /// The table, for one take or give.
-    fn table(&mut self) -> &mut CacheTable {
-        // SAFETY: the table lies at the span's start (`Self::lay`), and no reference formed by
+    /// Whether `address` lies in the chunks the hold-back's are among.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn holds(&self, address: usize) -> bool {
+        self.chunks.holds(address)
+    }
+
+    /// The share, for one take or give.
+    fn share(&mut self) -> &mut ChunkShare {
+        // SAFETY: the share stays where it was laid (`Self::over`), and no reference formed by
         // another operation outlives that operation.
-        unsafe { self.table.as_mut() }
+        unsafe { self.share.as_mut() }
     }
 
     /// Keep `sample` as a record of no chain: `None` when the table has too few chunks free.
@@ -167,7 +171,7 @@ impl Held {
     #[inline(never)]
     fn place(&mut self, sample: &WalkedSample<'_>) -> Option<ChunkId> {
         let stream = stream_bytes(sample)?;
-        let head = self.table().take_chain(0, stream)?;
+        let head = self.share().take_chain(stream)?;
         let chunks = self.chunks;
         // SAFETY: the chain was taken for this record, its stream whole, and nothing else reaches
         // it until it is linked or its token handed out.
@@ -211,7 +215,7 @@ impl Held {
     /// Let the record `id` go, its chunks given back.
     fn give(&mut self, id: ChunkId) {
         // SAFETY: the record's chain was taken by `Self::place` and is let go of once, here.
-        unsafe { self.table().give_chain(id) };
+        unsafe { self.share().give_chain(id) };
     }
 
     /// The number `order` reads off the record `id`.
@@ -325,8 +329,8 @@ impl Held {
         Kept(id)
     }
 
-    /// Let every record of `chain` go: the source that held them goes.
-    #[cfg(feature = "advanced-retention")]
+    /// Let every record of `chain` go: the source that held them goes, or the subscriber.
+    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
     pub(crate) fn chain_let_go_all(&mut self, chain: &mut Chain) {
         let mut next = linked(chain.first);
         for _ in 0..chain.len {
@@ -506,24 +510,40 @@ mod tests {
     use wz_session_core::sample::{QosLevel, SampleKind};
     use wz_session_core::sink::SampleRef;
 
-    /// Zeroed words for a span of the table and `chunks` chunks, on a chunk's alignment.
-    fn words(chunks: usize) -> Vec<u64> {
-        alloc::vec![0u64; (TABLE_BYTES + chunks * CHUNK_BYTES).div_ceil(8)]
+    /// Zeroed words of `chunks` chunks, on a chunk's alignment, and the share of every one of them.
+    struct Span {
+        _words: Vec<u64>,
+        share: alloc::boxed::Box<ChunkShare>,
     }
 
-    /// The hold-back laid over `words`.
-    fn laid(words: &mut [u64]) -> Held {
-        let len = words.len() * 8;
-        let span = NonNull::slice_from_raw_parts(NonNull::from(words).cast::<u8>(), len);
-        // SAFETY: the words are zero and reached by nothing but the hold-back for the test.
-        unsafe { Held::lay(span) }.expect("a span of the table and its chunks")
+    impl Span {
+        /// A span of `chunks` chunks, shared whole.
+        fn of(chunks: usize) -> Self {
+            let mut words = alloc::vec![0u64; (chunks * CHUNK_BYTES).div_ceil(8)];
+            let len = words.len() * 8;
+            let span =
+                NonNull::slice_from_raw_parts(NonNull::from(&mut words[..]).cast::<u8>(), len);
+            // SAFETY: the words are zero and reached by nothing but the share for the test.
+            let share = unsafe { span_share(span) }.expect("a span of whole chunks");
+            Self {
+                _words: words,
+                share: alloc::boxed::Box::new(share),
+            }
+        }
+
+        /// The hold-back over the span's share.
+        fn held(&mut self) -> Held {
+            // SAFETY: the share stays in its box, reached by nothing but the hold-back, while the
+            // span stands.
+            unsafe { Held::over(NonNull::from(&mut *self.share)) }.expect("a share of chunks")
+        }
     }
 
     impl Held {
-        /// How many chunks of the table no record holds.
+        /// How many chunks of the share no record holds.
         fn free(&self) -> usize {
             // SAFETY: no operation of the hold-back runs meanwhile.
-            unsafe { self.table.as_ref() }.free_in(0)
+            unsafe { self.share.as_ref() }.free()
         }
     }
 
@@ -567,36 +587,25 @@ mod tests {
         sns
     }
 
-    /// A span off a chunk's alignment, or too short for the table and one chunk, lays no
-    /// hold-back. Turned red by a lay that skips either check.
+    /// A span off a chunk's alignment, or too short for one chunk, shares nothing, and a share of
+    /// no chunk makes no hold-back. Turned red by a share that skips either check, or a hold-back
+    /// over a share of nothing.
     #[test]
-    fn a_span_off_its_alignment_or_short_of_a_chunk_lays_nothing() {
-        let mut words = words(2);
-        let len = words.len() * 8;
+    fn a_span_off_its_alignment_or_short_of_a_chunk_shares_nothing() {
+        let mut words = alloc::vec![0u64; (2 * CHUNK_BYTES).div_ceil(8)];
         let base = NonNull::from(&mut words[..]).cast::<u8>();
         // SAFETY: the words are the test's, zero; one byte in is off the alignment.
-        let off = unsafe { Held::lay(NonNull::slice_from_raw_parts(base.add(1), len - 8)) };
+        let off = unsafe { span_share(NonNull::slice_from_raw_parts(base.add(1), CHUNK_BYTES)) };
         assert!(off.is_none(), "off the alignment");
         // SAFETY: as above.
-        let short = unsafe {
-            Held::lay(NonNull::slice_from_raw_parts(
-                base,
-                TABLE_BYTES + CHUNK_BYTES - 1,
-            ))
-        };
+        let short = unsafe { span_share(NonNull::slice_from_raw_parts(base, CHUNK_BYTES - 1)) };
         assert!(short.is_none(), "short of one chunk");
         // SAFETY: as above.
-        let one = unsafe {
-            Held::lay(NonNull::slice_from_raw_parts(
-                base,
-                TABLE_BYTES + CHUNK_BYTES,
-            ))
-        };
-        assert_eq!(
-            one.map(|held| held.free()),
-            Some(1),
-            "the table and one chunk"
-        );
+        let one = unsafe { span_share(NonNull::slice_from_raw_parts(base, CHUNK_BYTES)) };
+        assert_eq!(one.map(|share| share.free()), Some(1), "one chunk");
+        let mut none = ChunkShare::none();
+        // SAFETY: the share is the test's and holds no chunk.
+        assert!(unsafe { Held::over(NonNull::from(&mut none)) }.is_none());
     }
 
     /// A record held across several chunks reads back field by field: its stamps from its header,
@@ -604,8 +613,8 @@ mod tests {
     /// written at one offset and read at another, or a part read at another place of the stream.
     #[test]
     fn a_held_record_reads_back_whole_across_its_chunks() {
-        let mut words = words(8);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(8);
+        let mut held = span.held();
         let zid = [0xA5u8; 16];
         let source = SourceInfo::new(&zid, 9, 41);
         let payload = [0x5Au8; 150];
@@ -648,8 +657,8 @@ mod tests {
     /// Turned red by a hold that takes a part of its chain, or one that frees a record for room.
     #[test]
     fn a_sample_too_long_for_the_free_chunks_is_refused_and_takes_none() {
-        let mut words = words(2);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(2);
+        let mut held = span.held();
         let mut chain = Chain::default();
         assert!(hold(&mut held, &mut chain, &numbered(1)));
         let free = held.free();
@@ -666,8 +675,8 @@ mod tests {
     /// order, or one walked past another source's record.
     #[test]
     fn two_sources_interleaved_are_handed_each_in_its_order() {
-        let mut words = words(8);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(8);
+        let mut held = span.held();
         let (mut a, mut b) = (Chain::default(), Chain::default());
         for (in_a, sn) in [
             (true, 5),
@@ -699,8 +708,8 @@ mod tests {
     #[cfg(feature = "advanced-retention")]
     #[test]
     fn a_source_let_go_of_frees_its_chains_records_once() {
-        let mut words = words(8);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(8);
+        let mut held = span.held();
         let (mut gone, mut stays) = (Chain::default(), Chain::default());
         for sn in [3, 1, 2] {
             assert!(hold(&mut held, &mut gone, &numbered(sn)));
@@ -719,8 +728,8 @@ mod tests {
     /// record in its chain.
     #[test]
     fn a_kept_record_reads_back_unchanged_while_others_are_taken_and_given() {
-        let mut words = words(4);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(4);
+        let mut held = span.held();
         let mut chain = Chain::default();
         assert!(hold(&mut held, &mut chain, &numbered(1)));
         let (_, id) = held
@@ -781,8 +790,8 @@ mod tests {
             attachment: Some(RunRef::Walked(&attachment)),
             ..ReplyRef::new(1, "demo/k", ReplyKind::Put, &[])
         };
-        let mut words = words(4);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(4);
+        let mut held = span.held();
         let sample = WalkedSample::of_reply(&reply).expect("a Put reply");
         let kept = held.keep(&sample).expect("room for the record");
         let (key, payload, attachment, schema) =
@@ -803,8 +812,8 @@ mod tests {
     #[cfg(feature = "engine-host")]
     #[test]
     fn a_token_made_a_word_and_back_holds_its_record() {
-        let mut words = words(4);
-        let mut held = laid(&mut words);
+        let mut span = Span::of(4);
+        let mut held = span.held();
         // The first chunk is taken and given back, so the token below names another than the first.
         let first = held
             .keep(&WalkedSample::of(&numbered(2).record()))

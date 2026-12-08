@@ -1759,6 +1759,8 @@ unsafe fn declare_subscriber_state(
                 // A bound that asks for nothing is the caller's, as upstream's own builder
                 // refuses it.
                 HostError::HistoryBoundZero { .. } => Z_EINVAL,
+                // The session's table has no share free for the subscriber's hold-back.
+                HostError::HoldBackSpent => Z_ERR_SYSTEM_OUT_OF_MEMORY,
                 _ => Z_ERR_GENERIC,
             })
         }

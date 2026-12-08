@@ -20,6 +20,8 @@ use wz_capi_port::{
     FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
     SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
+use wz_session_core::cache_chunk::{plan_of, CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
+use wz_session_core::chunks::{ChunkId, ChunkShare};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link::RxBytes;
@@ -2849,6 +2851,16 @@ fn shared_on_key(
     delivered: &Arc<Mutex<Vec<u8>>>,
     base: &str,
 ) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
+    shared_holding_back_in(script, delivered, base, super::HoldBack::heap())
+}
+
+/// [`shared_on_key`] holding samples back in `hold_back`.
+fn shared_holding_back_in(
+    script: &Arc<Script>,
+    delivered: &Arc<Mutex<Vec<u8>>>,
+    base: &str,
+    hold_back: super::HoldBack,
+) -> &'static super::Shared<Arc<wz_capi_port::PortEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
         d.lock().unwrap().push(first_byte(&s))
@@ -2866,12 +2878,14 @@ fn shared_on_key(
         super::Shared::write_in(
             place,
             handle,
+            hold_back,
             // Written as the host writes it: retransmitting, the startup get in flight, no
             // bound on the samples held back for it.
-            |cell, span| {
+            |cell, held, overflow| {
                 State::write_in(
                     cell,
-                    super::HoldBack::inline(span),
+                    held,
+                    overflow,
                     true,
                     1,
                     usize::MAX,
@@ -3601,10 +3615,10 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     let held = unsafe { &*core.0.as_ptr() }
         .held()
         .expect("a hold-back laid");
-    let (start, base) = (held.table_address(), words.as_ptr() as usize);
-    assert!(
-        start >= base && start < base + bytes,
-        "the hold-back's table is in the lent bytes"
+    assert_eq!(
+        held.first_chunk_address(),
+        words.as_ptr() as usize,
+        "the hold-back's chunks are the lent bytes, from their first"
     );
 
     let mut callback = script.callback(0);
@@ -3622,6 +3636,140 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     drop(callback);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// A session's table of chunks over the test's words, lent under a lock as an engine that keeps
+/// one lends it.
+struct SessionTable {
+    table: Mutex<CacheTable>,
+    _words: Vec<u64>,
+}
+
+impl SessionTable {
+    /// A table of `chunks` chunks, every one free.
+    fn of(chunks: usize) -> Self {
+        let bytes = chunks * CHUNK_BYTES;
+        let mut words = vec![0u64; bytes.div_ceil(8)];
+        let plan = plan_of(bytes).expect("a plan of whole chunks");
+        let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+        // SAFETY: the words are zero, the table's alone, and stand while it does.
+        let table = unsafe { CacheTable::over(base, &plan) }.expect("aligned words");
+        Self {
+            table: Mutex::new(table),
+            _words: words,
+        }
+    }
+
+    /// How many of its chunks are free.
+    fn free(&self) -> usize {
+        self.table.lock().unwrap().free_in(0)
+    }
+
+    /// Give `share` back to the table; how many chunks it took back.
+    fn release(&self, share: ChunkShare) -> usize {
+        let (mut share, mut released) = (Some(share), 0);
+        wz_capi_port::CacheChunks::with_cache_table(self, &mut |table| {
+            if let Some(share) = share.take() {
+                released = table.release(share);
+            }
+        });
+        released
+    }
+}
+
+impl wz_capi_port::CacheChunks for SessionTable {
+    fn with_cache_table(&self, with: &mut dyn FnMut(&mut CacheTable)) {
+        with(&mut self.table.lock().unwrap());
+    }
+}
+
+/// The share of its session's table a hold-back holds.
+fn share_of(hold_back: Result<super::HoldBack, super::HostError>) -> ChunkShare {
+    match hold_back.map(|hold_back| hold_back.from) {
+        Ok(super::super::state::HoldFrom::Session(share)) => share,
+        other => panic!("a share of the session's table, not {other:?}"),
+    }
+}
+
+/// The chunks `share` holds free, by the table's indices, in order: each taken and given back.
+fn ids_of(share: &mut ChunkShare) -> Vec<ChunkId> {
+    let mut ids = Vec::new();
+    while let Some(id) = share.take_chain(1) {
+        ids.push(id);
+    }
+    for id in &ids {
+        // SAFETY: a chain of one chunk taken just above, given up whole.
+        unsafe { share.give_chain(*id) };
+    }
+    ids.sort();
+    ids
+}
+
+/// A subscriber's hold-back is a share of its session's table reserved whole, refused by name
+/// once the table has too few chunks free, and the chunks a share gave back are the ones the next
+/// share takes. Turned red by a reservation that takes part of a share, a spent table that
+/// answers another refusal, or a release that loses a chunk.
+#[test]
+fn a_session_hold_back_is_reserved_whole_refused_once_spent_and_taken_again() {
+    assert!(HOLD_BACK_CHUNKS > 0, "the build holds samples back");
+    let session = SessionTable::of(2 * HOLD_BACK_CHUNKS);
+    let chunks: Option<&dyn wz_capi_port::CacheChunks> = Some(&session);
+    let mut first = share_of(super::hold_back_of(chunks));
+    let second = share_of(super::hold_back_of(chunks));
+    assert_eq!(
+        (first.reserved(), second.reserved(), session.free()),
+        (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS, 0)
+    );
+    assert_eq!(
+        super::hold_back_of(chunks).map(|_| ()),
+        Err(super::HostError::HoldBackSpent),
+        "the table is spent"
+    );
+    let given = ids_of(&mut first);
+    assert_eq!(given.len(), HOLD_BACK_CHUNKS);
+    assert_eq!(session.release(first), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), HOLD_BACK_CHUNKS);
+    let mut again = share_of(super::hold_back_of(chunks));
+    assert_eq!(ids_of(&mut again), given, "the chunks given back, again");
+    assert_eq!(session.release(second), HOLD_BACK_CHUNKS);
+    assert_eq!(session.release(again), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), 2 * HOLD_BACK_CHUNKS);
+}
+
+/// A subscriber over a share of its session's table holds its samples there and, as it goes,
+/// lets go of every record it holds and hands its share back whole, which the table takes back
+/// every chunk of. Turned red by a take-back that leaves a held record's chunks out of the share
+/// (`State::let_go_every_held`).
+#[test]
+fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
+    let session = SessionTable::of(HOLD_BACK_CHUNKS);
+    let share = share_of(super::hold_back_of(Some(&session)));
+    let script = Script::new(1);
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let shared = shared_holding_back_in(
+        &script,
+        &delivered,
+        "demo/data",
+        super::HoldBack::session(share),
+    );
+    for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
+        shared.walk(Entry::Sample(&sample(sn, byte).record()));
+    }
+    assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 wait for sn 1");
+    // SAFETY: no walk runs meanwhile.
+    let free = unsafe { &*shared.share.get() }.free();
+    assert!(
+        free < HOLD_BACK_CHUNKS,
+        "the held samples take chunks of the share"
+    );
+    // SAFETY: no walk of the column runs from here on, as in the part's let-go.
+    let share = unsafe { super::take_share_back(shared) };
+    assert_eq!(
+        (share.free(), share.reserved()),
+        (HOLD_BACK_CHUNKS, HOLD_BACK_CHUNKS)
+    );
+    assert_eq!(session.release(share), HOLD_BACK_CHUNKS);
+    assert_eq!(session.free(), HOLD_BACK_CHUNKS);
 }
 
 /// The first byte of the payload `sample` carries, read where it lies, with no copy of the sample.

@@ -66,6 +66,10 @@ const FIRST_STREAM_BYTES: usize = 16;
 /// less than a chunk.
 pub const CHUNK_BYTES: usize = (SAMPLE_HEAD_BYTES + FIRST_STREAM_BYTES).next_multiple_of(ALIGN);
 
+/// How many chunks of its session's table an advanced subscriber holds samples back in, reserved
+/// whole at its declaration: as many as `ADVANCED_SUBSCRIBER_PENDING_BYTES` holds whole.
+pub const HOLD_BACK_CHUNKS: usize = crate::caps::ADVANCED_SUBSCRIBER_PENDING_BYTES / CHUNK_BYTES;
+
 /// The class of the chunks `bytes` holds whole: as many as fit, the rest of the bytes left out.
 pub const fn class_of(bytes: usize) -> ChunkClass {
     ChunkClass {

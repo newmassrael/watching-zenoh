@@ -26,6 +26,11 @@ use wz_session_core::sample::{timestamp_strictly_newer, TimestampHint};
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
 use wz_session_core::sink::SampleRef;
 
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(test, feature = "callback-outlet", not(feature = "engine-host"))
+))]
+use super::held::span_share;
 #[cfg(feature = "advanced-recovery")]
 use super::held::{Chain, Held, Kept, Order};
 use super::walked::WalkedSample;
@@ -38,7 +43,7 @@ use crate::sync::{lock_or_panic, CalledGuard, Mutex};
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 #[cfg(feature = "advanced-recovery")]
-use wz_session_core::chunks::ChunkId;
+use wz_session_core::chunks::{ChunkId, ChunkShare};
 
 mod sources;
 
@@ -815,9 +820,9 @@ impl SourceRow {
         }
     }
 
-    /// The samples this source holds back, for a sweep that lets it go: none for a timestamped
-    /// source of a build without history, which holds none back.
-    #[cfg(feature = "advanced-retention")]
+    /// The samples this source holds back, for a sweep that lets it go or the subscriber's
+    /// teardown: none for a timestamped source of a build without history, which holds none back.
+    #[cfg(any(feature = "advanced-retention", feature = "engine-host"))]
     fn held_mut(&mut self) -> Option<&mut Chain> {
         match self {
             Self::Sequenced(state) => Some(&mut state.held),
@@ -851,44 +856,87 @@ const fn span_aligned(n: usize) -> Option<usize> {
     }
 }
 
-/// The bytes of the span a subscriber holds samples back in when its host lends none:
-/// `ADVANCED_SUBSCRIBER_PENDING_BYTES`, its table's included.
-#[cfg(feature = "advanced-recovery")]
+/// The bytes of the span a subscriber holds samples back in when neither its host nor its session
+/// lends it chunks: `ADVANCED_SUBSCRIBER_PENDING_BYTES`.
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
 const INLINE_SPAN_BYTES: usize = match span_aligned(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES) {
     Some(bytes) => bytes,
     None => panic!("the build's hold-back span fits the address space"),
 };
 
-/// The bytes the samples a subscriber's sources hold back lie in when its host lends none, as
-/// chains of the chunks of one table (`advanced_subscriber::held`) sized at build
-/// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), kept with the subscriber, so holding a sample takes no
-/// memory. Zeroed, it is laid as a table every chunk of which is free.
-#[cfg(feature = "advanced-recovery")]
+/// The bytes the samples a subscriber's sources hold back lie in when neither its host nor its
+/// session lends it chunks, as chains of the chunks of one share (`advanced_subscriber::held`)
+/// sized at build (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), made once with the subscriber, so holding
+/// a sample takes no memory. Zeroed, it is shared whole, every chunk free.
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
 #[repr(C, align(8))]
 pub(crate) struct PendingSpan([u8; INLINE_SPAN_BYTES]);
 
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
 const _: () = assert!(
     core::mem::align_of::<PendingSpan>() == SPAN_ALIGN,
     "the build's hold-back span lies on a span's alignment"
 );
 
-#[cfg(feature = "advanced-recovery")]
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(
+        test,
+        feature = "callback-outlet",
+        feature = "cache-heap",
+        not(feature = "engine-host")
+    )
+))]
 impl PendingSpan {
-    #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
-    const fn empty() -> Self {
+    pub(crate) const fn empty() -> Self {
         Self([0; INLINE_SPAN_BYTES])
     }
 
-    /// The span at `at`, as its address: what a state lays its table over.
+    /// The span at `at`, as its address: what a share of its chunks is made over.
     pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
         NonNull::slice_from_raw_parts(at.cast::<u8>(), INLINE_SPAN_BYTES)
     }
 }
 
-/// The bytes a subscriber holds samples back in, and what it does with a sample it has no
-/// room for: the span its own part keeps (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or one its host
-/// lends it, sized for that subscriber.
+#[cfg(all(
+    feature = "advanced-recovery",
+    any(test, feature = "callback-outlet", not(feature = "engine-host"))
+))]
+/// The share of chunks a state made for itself holds samples back in, and the span they lie in
+/// (`State::delivering_to`): kept in one box, so the share stays where its hold-back names it.
+struct OwnHold {
+    share: ChunkShare,
+    span: PendingSpan,
+}
+
+/// The chunks a subscriber holds samples back in, and what it does with a sample it has none
+/// free for: a span its host lends it, sized for that subscriber, or a share of its session's
+/// table reserved at its declaration (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), or, for an engine
+/// whose sessions keep no table, a span of that size its part keeps.
 ///
 /// Under [`Overflow::EvictOldest`] a sample it has no chunks free for gives up the wait: what its
 /// source holds goes on first, in order, with a [`Miss`] for each hole given up, and then it.
@@ -896,18 +944,40 @@ impl PendingSpan {
 /// a sequenced source's sample is then a hole its recovery asks for again, a timestamped one's is
 /// gone.
 #[cfg(feature = "engine-host")]
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct HoldBack {
-    span: NonNull<[u8]>,
-    overflow: Overflow,
+    pub(crate) from: HoldFrom,
+    pub(crate) overflow: Overflow,
+}
+
+/// Where a subscriber's hold-back chunks come from ([`HoldBack`]).
+#[cfg(feature = "engine-host")]
+#[derive(Debug)]
+pub(crate) enum HoldFrom {
+    /// Bytes its host lent, shared whole.
+    Lent(NonNull<[u8]>),
+    /// A share of its session's table, given back to it as the subscriber goes.
+    Session(ChunkShare),
+    /// A span of [`PendingSpan`]'s size its part keeps, shared whole.
+    #[cfg(any(test, feature = "cache-heap"))]
+    Heap,
 }
 
 #[cfg(feature = "engine-host")]
 impl HoldBack {
-    /// The span a subscriber's own part keeps, which gives up the wait once it has no chunk free.
-    pub(crate) fn inline(at: NonNull<PendingSpan>) -> Self {
+    /// A share of its session's table, which gives up the wait once it has no chunk free.
+    pub(crate) fn session(share: ChunkShare) -> Self {
         Self {
-            span: PendingSpan::at(at),
+            from: HoldFrom::Session(share),
+            overflow: Overflow::EvictOldest,
+        }
+    }
+
+    /// A span its part keeps, which gives up the wait once it has no chunk free.
+    #[cfg(any(test, feature = "cache-heap"))]
+    pub(crate) fn heap() -> Self {
+        Self {
+            from: HoldFrom::Heap,
             overflow: Overflow::EvictOldest,
         }
     }
@@ -921,8 +991,12 @@ impl HoldBack {
     /// it until that subscriber's core is given back (`LentCore::new`).
     pub unsafe fn lent(span: NonNull<[u8]>, overflow: Overflow) -> Option<Self> {
         let least = hold_back_bytes(1, 0)?;
-        (span.cast::<u8>().as_ptr() as usize % SPAN_ALIGN == 0 && span.len() >= least)
-            .then_some(Self { span, overflow })
+        (span.cast::<u8>().as_ptr() as usize % SPAN_ALIGN == 0 && span.len() >= least).then_some(
+            Self {
+                from: HoldFrom::Lent(span),
+                overflow,
+            },
+        )
     }
 }
 
@@ -1508,25 +1582,24 @@ pub struct State {
     /// vacuously true — a condition that can never be false reads as coverage
     /// while grading nothing.
     sources: Sources<SourceKey, SourceRow>,
-    /// The bytes the sources hold samples back in, by their address: what [`Self::held`] is laid
-    /// over.
-    #[cfg(feature = "advanced-recovery")]
-    pending: NonNull<[u8]>,
-    /// The samples the sources hold back until they may go on: chains of the chunks of one table
-    /// in the subscriber's own bytes, each source's chain headed in its row. A sequenced source's
+    /// The samples the sources hold back until they may go on: chains of the chunks of the
+    /// subscriber's own share, each source's chain headed in its row. A sequenced source's
     /// are found by their sequence number and a timestamped source's by their time alone, since
     /// every sample of one timestamped row carries that row's timestamp id.
     ///
     /// A handle and not the table, so a host that hands on a record kept apart from every chain
     /// reads it by its token with no lock held while a walk of the state takes and gives other
-    /// chunks (`held::Kept`): a borrow of the state claims none of the span. `None` for a span too
-    /// short for a table of one chunk.
+    /// chunks (`held::Kept`): a borrow of the state claims none of the chunks. `None` for a share
+    /// of no chunk.
     #[cfg(feature = "advanced-recovery")]
     held: Option<Held>,
-    /// The span [`Self::new`] made for the state, which [`Self::pending`] names; none where the
-    /// host lends the span (`Self::write_in`).
-    #[cfg(feature = "advanced-recovery")]
-    _own_span: Option<Box<PendingSpan>>,
+    /// The share and the span [`Self::new`] made for the state, which [`Self::held`] names; none
+    /// where the host keeps the share (`Self::write_in`).
+    #[cfg(all(
+        feature = "advanced-recovery",
+        any(test, feature = "callback-outlet", not(feature = "engine-host"))
+    ))]
+    _own_hold: Option<Box<OwnHold>>,
     /// What the hold-back does with a sample it has no chunks free for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
@@ -1603,8 +1676,8 @@ pub struct State {
     contract: AdvancedContract,
 }
 
-// SAFETY: the span the state names by its address is its own (`State::_own_span`) or one its host
-// lends it for its life (`State::write_in`), reached through the state alone but for the records
+// SAFETY: the share the state names by its address is its own (`State::_own_hold`) or one its
+// host keeps for its life (`State::write_in`), reached through the state alone but for the records
 // the state keeps for its host; every other field is `Send` and `Sync` as the state was before
 // it named the span by address.
 unsafe impl Send for State {}
@@ -1626,20 +1699,25 @@ impl State {
     /// [`Self::new`] over a sample callback in either of its forms.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
+        // The box stays where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
-        let mut span = Box::new(PendingSpan::empty());
-        // The box's bytes stay where they are as the box moves into the state.
+        let mut own = Box::new(OwnHold {
+            share: ChunkShare::none(),
+            span: PendingSpan::empty(),
+        });
+        // SAFETY: the span was just made zero, and is the share's alone while the state lives.
         #[cfg(feature = "advanced-recovery")]
-        let pending = PendingSpan::at(NonNull::from(&mut *span));
+        let held = unsafe {
+            own.share = span_share(PendingSpan::at(NonNull::from(&mut own.span)))
+                .unwrap_or_else(ChunkShare::none);
+            Held::over(NonNull::from(&mut own.share))
+        };
         Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
-            pending,
-            // SAFETY: the span was just made zero, and is the state's alone while it lives.
+            held,
             #[cfg(feature = "advanced-recovery")]
-            held: unsafe { Held::lay(pending) },
-            #[cfg(feature = "advanced-recovery")]
-            _own_span: Some(span),
+            _own_hold: Some(own),
             #[cfg(feature = "advanced-recovery")]
             overflow: Overflow::EvictOldest,
             #[cfg(feature = "engine-host")]
@@ -1703,18 +1781,19 @@ impl State {
     /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`, so a
     /// host that keeps it in a place of its own writes it there rather than moving it there.
     ///
-    /// The span the sources hold samples back in is the host's, `hold_back`'s, written as zeroes and
-    /// laid as a table every chunk of which is free, as `PendingSpan::empty` is. It does with a
-    /// sample it has no chunks free for what `hold_back` says. With `source_jobs` the machine asks for a job of each sequenced
-    /// source it meets ([`Self::stage_periodic`]); `contract` is [`Self::with_contract`]'s.
+    /// The sources hold samples back in `held`, the host's, and do with a sample it has no chunks
+    /// free for what `overflow` says. With `source_jobs` the machine asks for a job of each
+    /// sequenced source it meets ([`Self::stage_periodic`]); `contract` is
+    /// [`Self::with_contract`]'s.
     ///
     /// # Safety
-    /// `hold_back`'s span is valid for reads and writes, stands while the state does, and nothing
-    /// but the state reaches it but a host reading a record the state keeps for it.
+    /// `held`'s share and chunks stand while the state does, and nothing but the state reaches them
+    /// but a host reading a record the state keeps for it.
     #[cfg(feature = "engine-host")]
     pub(crate) unsafe fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
-        hold_back: HoldBack,
+        held: Option<Held>,
+        overflow: Overflow,
         retransmission: bool,
         global_pending_queries: usize,
         max_history_depth: usize,
@@ -1722,16 +1801,13 @@ impl State {
         contract: AdvancedContract,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
-        let ring = hold_back.span;
-        // SAFETY: each field is written once through a pointer to it, inside the place; the span
-        // is the caller's, zeroed whole once and then laid, the state's alone.
+        // SAFETY: each field is written once through a pointer to it, inside the place.
         unsafe {
-            ring.cast::<u8>().as_ptr().write_bytes(0, ring.len());
             core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).pending).write(ring);
-            core::ptr::addr_of_mut!((*at).held).write(Held::lay(ring));
-            core::ptr::addr_of_mut!((*at)._own_span).write(None);
-            core::ptr::addr_of_mut!((*at).overflow).write(hold_back.overflow);
+            core::ptr::addr_of_mut!((*at).held).write(held);
+            #[cfg(any(test, feature = "callback-outlet"))]
+            core::ptr::addr_of_mut!((*at)._own_hold).write(None);
+            core::ptr::addr_of_mut!((*at).overflow).write(overflow);
             core::ptr::addr_of_mut!((*at).host).write(None);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());
@@ -1751,9 +1827,9 @@ impl State {
         let _every_field_written = |state: &Self| {
             let Self {
                 sources: _,
-                pending: _,
                 held: _,
-                _own_span: _,
+                #[cfg(any(test, feature = "callback-outlet"))]
+                    _own_hold: _,
                 overflow: _,
                 host: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -1774,19 +1850,25 @@ impl State {
         unsafe { place.assume_init_mut() }
     }
 
-    /// The hold-back the sources hold samples back in: where a host reads a record the state kept
-    /// apart for it by its token, with no lock held.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn held(&self) -> Option<Held> {
-        self.held
-    }
-
-    /// Whether `address` lies in the bytes the sources hold samples back in: the span the state
-    /// made or its host lent, apart from the state's own place.
+    /// Whether `address` lies in the chunks the sources hold samples back in: the span the state
+    /// made or its host lent, or its session's table, apart from the state's own place.
     #[cfg(feature = "advanced-recovery")]
     pub fn holds_at(&self, address: usize) -> bool {
-        let start = self.pending.cast::<u8>().as_ptr() as usize;
-        (start..start.saturating_add(self.pending.len())).contains(&address)
+        self.held.is_some_and(|held| held.holds(address))
+    }
+
+    /// Let go of every record the sources hold back: the subscriber goes, and its chunks go back
+    /// whole to the table that lent them.
+    #[cfg(feature = "engine-host")]
+    pub(crate) fn let_go_every_held(&mut self) {
+        let Some(mut held) = self.held else {
+            return;
+        };
+        for (_, _, row) in self.sources.iter_mut() {
+            if let Some(chain) = row.held_mut() {
+                held.chain_let_go_all(chain);
+            }
+        }
     }
 
     /// The listener registry, for declaring and retracting a listener.

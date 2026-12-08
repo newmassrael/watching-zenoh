@@ -257,8 +257,12 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
     let d = Arc::clone(&delivered);
-    // Declared before the state's place, so it stands until the state is dropped.
+    // Declared before the state's place, so they stand until the state is dropped.
     let mut span = Box::new(PendingSpan::empty());
+    let mut share = Box::new(ChunkShare::none());
+    // SAFETY: the span is the test's box, zero, reached by nothing but the share, and both stand
+    // while the state does.
+    let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut *span)), &mut share) };
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the place is the box's, valid for writes of a `State`, and holds no state yet.
     unsafe {
@@ -267,12 +271,13 @@ fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
             .cast::<u8>()
             .write_bytes(0xFF, core::mem::size_of::<State>());
     }
-    // SAFETY: the span is the test's box, reached by nothing but the state, and stands while it
+    // SAFETY: the hold-back is the test's, reached by nothing but the state, and stands while it
     // does.
     let state = unsafe {
         State::write_in(
             &mut place,
-            HoldBack::inline(NonNull::from(&mut *span)),
+            held,
+            Overflow::EvictOldest,
             true,
             1,
             usize::MAX,
@@ -1598,6 +1603,7 @@ fn both_kinds_of_source_share_one_table_each_row_of_its_own_kind() {
 #[test]
 fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut span = PendingSpan::empty();
+    let mut share = ChunkShare::none();
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let d = Arc::clone(&delivered);
     let mut on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
@@ -1609,8 +1615,9 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     let mut on_job: OnJob = None;
     // The outlet borrows the callback for this block alone, which then reads what it was handed.
     {
-        // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back.
-        let held = unsafe { Held::lay(PendingSpan::at(NonNull::from(&mut span))) };
+        // SAFETY: the test's span, zero, reached by nothing but the outlet's hold-back, which the
+        // share and the span outlive.
+        let held = unsafe { held_over(PendingSpan::at(NonNull::from(&mut span)), &mut share) };
         let mut out = Outlet {
             held,
             overflow: Overflow::EvictOldest,
@@ -1726,6 +1733,21 @@ fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instan
     );
 }
 
+/// The hold-back over every chunk of the zeroed `span`, its share kept in `share`, as a host keeps
+/// it beside the state.
+///
+/// # Safety
+/// The span is zero; it and `share` stand where they are, reached by nothing but the hold-back,
+/// while it does.
+#[cfg(feature = "advanced-recovery")]
+unsafe fn held_over(span: NonNull<[u8]>, share: &mut ChunkShare) -> Option<Held> {
+    // SAFETY: the caller's.
+    unsafe {
+        *share = span_share(span).unwrap_or_else(ChunkShare::none);
+        Held::over(NonNull::from(share))
+    }
+}
+
 /// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
 #[cfg(feature = "engine-host")]
 fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
@@ -1733,28 +1755,34 @@ fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
     NonNull::slice_from_raw_parts(NonNull::from(words).cast::<u8>(), bytes)
 }
 
-/// A recovering machine with no history get written in `place` over the lent `span`, whose
-/// full ring does what `overflow` says: the numbers it delivers go to `delivered`, its holes to
-/// `misses`.
+/// A recovering machine with no history get written in `place` over the lent `span`, shared whole
+/// in `share`, as a host shares it, whose full ring does what `overflow` says: the numbers it
+/// delivers go to `delivered`, its holes to `misses`.
 ///
 /// # Safety
-/// `span` is valid for reads and writes, and reached by nothing else, while the state stands.
+/// `span` is valid for reads and writes, and reached by nothing else, and `share` stands where it
+/// is, while the state stands.
 #[cfg(feature = "engine-host")]
 unsafe fn over_lent<'p>(
     place: &'p mut core::mem::MaybeUninit<State>,
+    share: &mut ChunkShare,
     span: NonNull<[u8]>,
     overflow: Overflow,
     delivered: &Arc<Mutex<Vec<u32>>>,
     misses: &Arc<Mutex<Vec<Miss>>>,
 ) -> &'p mut State {
     let d = Arc::clone(delivered);
-    // SAFETY: the caller's.
-    let hold_back = unsafe { HoldBack::lent(span, overflow) }.expect("an aligned span of room");
+    // SAFETY: the caller's: the span is zeroed whole once, then shared, as a host does.
+    let held = unsafe {
+        span.cast::<u8>().as_ptr().write_bytes(0, span.len());
+        held_over(span, share)
+    };
     // SAFETY: as above.
     let state = unsafe {
         State::write_in(
             place,
-            hold_back,
+            held,
+            overflow,
             true,
             0,
             usize::MAX,
@@ -1783,14 +1811,23 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = ChunkShare::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: the test's words, reached by nothing but the state, which is dropped before them.
-    let state = unsafe { over_lent(&mut place, span, Overflow::EvictOldest, &delivered, &misses) };
-    assert!(
-        state
-            .held
-            .is_some_and(|held| state.holds_at(held.table_address())),
-        "the hold-back's table is in the lent bytes"
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::EvictOldest,
+            &delivered,
+            &misses,
+        )
+    };
+    assert_eq!(
+        state.held.map(|held| held.first_chunk_address()),
+        Some(words.as_ptr() as usize),
+        "the hold-back's chunks are the lent bytes, from their first"
     );
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
@@ -1824,9 +1861,19 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = ChunkShare::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as the test above's.
-    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
 
     assert!(state.ingest(sequenced(0, 0), true, NOW).is_none());
     let request = state
@@ -1884,9 +1931,19 @@ fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = ChunkShare::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as `a_lent_hold_back_that_evicts_gives_up_the_wait_when_full`'s.
-    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
     let seen = Arc::new(Mutex::new(Vec::new()));
     let into = Arc::clone(&seen);
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
@@ -1964,9 +2021,19 @@ fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
     );
+    let mut share = ChunkShare::none();
     let mut place = Box::<State>::new_uninit();
     // SAFETY: as the test above's.
-    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let state = unsafe {
+        over_lent(
+            &mut place,
+            &mut share,
+            span,
+            Overflow::RefuseNew,
+            &delivered,
+            &misses,
+        )
+    };
     let times = Arc::new(Mutex::new(Vec::new()));
     let t = Arc::clone(&times);
     state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
@@ -2011,12 +2078,17 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is its table and its chunks, whole: the build's span is the build's bytes on
-/// the span's alignment, and a span sized for some samples is the table and the chunks those
-/// samples take. Turned red by a span that sets bytes aside beside them, or one sized short.
+/// A hold-back span is its chunks, whole: the build's span is the build's bytes on the span's
+/// alignment, a span sized for some samples is the chunks those samples take, and one record of
+/// no sample takes one chunk, no table beside it. Turned red by a span that sets bytes aside
+/// beside the chunks, or one sized short.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_table_alone() {
+fn a_hold_back_span_is_its_chunks_alone() {
+    assert_eq!(
+        hold_back_bytes(1, 0),
+        Some(crate::advanced_cache::chunks::CHUNK_BYTES)
+    );
     let mut inline = Box::new(PendingSpan::empty());
     let span = PendingSpan::at(NonNull::from(&mut *inline));
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;

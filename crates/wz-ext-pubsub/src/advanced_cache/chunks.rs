@@ -180,6 +180,13 @@ impl<'t> Chunks<'t> {
         }
     }
 
+    /// Whether `address` lies in the chunks.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) fn holds(&self, address: usize) -> bool {
+        let start = self.first.as_ptr() as usize;
+        (start..start.saturating_add(self.count.saturating_mul(self.size))).contains(&address)
+    }
+
     /// The first byte of chunk `id`; `None` for an index of no chunk.
     fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
         // SAFETY: the index is below the count, so the chunk lies in the table's span.
