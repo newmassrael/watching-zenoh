@@ -174,10 +174,47 @@ and 41,877 B over zenoh-pico. At the share the steps read so far (section 3, poi
 that. P1, P2 and P5 change the port's contract (`wz_capi_port::EntityOrder` is named in about 100
 files of ten crates), so each is its lane's, with the C ABI's surface unchanged.
 
+### 4a. For the U lane: P1, P2 and P5
+
+The three change the port's contract, so they are taken by the lane that changes it (U, after its
+S3 A and B). Each is a lane's work in the order below, and each lands at a net decrease of the
+four cases' Windows rows and the client's, read on the run that lands it; the C ABI's surface does
+not change in any of them. Bytes are the client's (`pico-client-coop-nostd`) and the api twin's,
+estimates over the bodies named in section 2.
+
+1. **P2, the put's way in the publisher's row** (-3,000 to -4,300 client; -4,600 to -6,000 api).
+   Scope: `wz-capi-coop/src/engine.rs` (`decide_put`, `put_legs`, the `Asked` of the put and
+   the plan's epoch check, `epoch_reads`/`epoch_parts`), `wz-session-core`'s publisher row
+   (`session_tables.rs`) with a word the put reads, and the four places that change it: a
+   declaration, a peer's declaration a write filter counts (`pubsub.rs`), a link up or down
+   (`link_life.rs`), a group joined. Contract: none of the port's types changes; the put's
+   order (`EntityOrder`) is untouched. It is first because it changes one crate pair and no
+   port type, and P1's row layout reads the word it adds.
+2. **P1, a declaration in two layers** (-3,700 to -6,000 client; -5,500 to -8,800 api). Scope:
+   `wz_capi_port::EntityOrder` (`wz-capi-port/src/declare_request.rs`) carries the
+   `EntityAsk` the row keeps (`wz-session-core/src/session_tables.rs`, `EntityAsk` and
+   `declare_entity_on`), so `CoopEngine::declare_row`'s per-kind match and the second match in
+   `declare_entity_on` go; `declare_entity_on_wire`/`_link_set` in `wz-capi-port/src/engine.rs`,
+   `wz-capi-core/src/engine_port.rs` and `drive/router_node/engine.rs` take the one order. The
+   type is named in 99 files of ten crates (`wz-capi-coop` 68, `wz-capi-c` 8, `wz-capi-pico`
+   6, `wz-capi-core`, `wz-capi-port` and `wz-ext-pubsub` 4 each, `wz-zenoh` 2, one each in
+   `wz-fuzz`, `wz-session-core` and `wz-tls-mbedtls`); most are its constructors at the doors,
+   which a constructor of the ask keeps as they are. Supersedes A1c', A1c and A1e'.
+3. **P5, the open as a plan of the build** (-3,000 to -4,500 client; -13,000 to -19,000 api).
+   Scope: `wz-open-plan` (`open_plan.rs`, `open_facilities.rs`, `node_role.rs`) as the one
+   plan, the build's, that `wz-capi-coop/src/open_plan.rs`, `wz-capi-core/src/open_plan.rs` and
+   `wz-zenoh`'s `coop_engine` read in place of their own walks; the close a Close per face under
+   the one lock; the endpoint kept in one form (H7's residue). It is last because its api share
+   rests on A5 and S3c, which are U's own S3 steps, and its client share is the smallest per file.
+
+P8's later steps (the walks of `face_table` and `row_pool` as one body) and P4, P6, P7 stay
+this lane's, in the order of section 5.
+
 ## 5. Order, and the first step
 
-By client bytes over effort: P8's first step (one file, no contract), then P4 and P2 in the
-session core, then P1 with the port, then P5 and P6 with their lanes, P3 when T9 lands.
+By client bytes over effort: P8's first step (one file, no contract), then P4 in the session
+core; P2, P1 and P5 in the U lane, in that order (section 4a); P6 and P7 with their lanes, P3
+when T9 lands.
 
 **P8a, the on-use table's growth one body.** In `pico-client-coop-nostd-on-use` the slot map's
 `add_free_slot` is three bodies of 374, 374 and 370 B, one per row type (`KeyexprRow`,
