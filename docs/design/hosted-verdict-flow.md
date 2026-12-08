@@ -1,4 +1,4 @@
-# The hosted verdict of main: what holds it, and three changes
+# The hosted verdict of main: what holds it, and the changes
 
 Status: design, 2026-12-08, on `origin/main` `d345eaa3e5`, branch `ciflow-1208`. Every figure
 below was read with the Actions API between 07:38Z and 07:52Z that day; nothing here was built.
@@ -89,21 +89,130 @@ What moves it, in order:
    a measurement (rule 3).
 2. At most 300 s: its entry declares `tier = "presubmit"`. Over: it is parted by profile, each
    part a unit of its own, and each part is measured again.
-3. Its interpreter is the pinned kconfiglib bx's tool store provides (`[tools.kconfiglib]`, the
-   copy the landing's `abi-file` action already uses), so its reason line goes with the move.
+3. The machine it is placed on can make the venv its provisioner installs the pinned kconfiglib
+   into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
+   for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
+   C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
+   before they built. The planner now reads it off the lane's function
+   (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
+   that starts provisioning.
+
+   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
+   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   teaching the provisioner to reuse it would make every machine's entry stale and leave the
+   landing's action no machine until each is provisioned again; and the lane's verdict is the
+   same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
+   and the provisioner are among the files its analysis reads). The lane's `reason` stays: the
+   installed copy is the machine's.
 
 The landing then pays nothing for it, and a branch that moves nothing the library reads pays
 nothing either.
+
+### 2.4 The night is started by main's runs, not by a schedule
+
+Measured 2026-12-08 09:00Z over the runs on `main` since 2026-12-04 00:00Z (4.4 days):
+
+| stream | asked | given |
+|---|---|---|
+| `nightly.yml`, `13 0 * * *` | 5 | 1 (47775651872, 2026-12-07 07:54Z, 7 h 41 min late) |
+| `ci.yml`'s night, `13 12 * * *` | 4 | 1 (47966963280, 2026-12-08 01:58Z, 13 h 45 min late) |
+| `platform.yml`, `43 2 * * *` | 4 | 1 (47816658022, 2026-12-07 12:06Z) |
+| `ci.yml`'s record run, `47 */3 * * *`, since 2026-12-07 14:14Z | 6 | 2 |
+| `stalled-run-watch.yml`, `*/15 * * * *` | about 420 | 12 |
+| `cache-prune.yml`, twice a day | 9 | 8 |
+
+A night that is not given leaves every nightly lane's red unjudged for another day, and nothing
+says so. The given fraction is not a rate to plan by: it ran from 3 % to 89 % in the same days.
+
+The night is started by an event GitHub does not drop: a run of `ci.yml` on `main` that ended
+(`workflow_run` `completed`), the moment `main` has moved. A small workflow,
+`night-dispatch.yml`, asks `scripts/lib/night_dispatch.py` whether the night is due and
+dispatches `nightly.yml` on `main` when it is (`workflow_dispatch`, which a run's
+`GITHUB_TOKEN` may start: docs.github.com, "Triggering a workflow from a workflow"). The night is
+due when all three hold:
+
+1. no run of `nightly.yml` on `main` is in flight (queued, waiting, pending or in progress), so a
+   dispatch never queues a second night behind the first;
+2. the newest night that ran (a run with a job; a pending run replaced with none ran nothing) did
+   not judge the commit `main` is at now: a night of the same tree says nothing new;
+3. that night was created at least 24 hours ago, the period the schedule asked for.
+
+The rule reads the runs, not the event that made them, so a manual dispatch counts as a night as a
+scheduled one does. `nightly.yml` loses its schedule: with two starters a night could run twice
+in a day, and the rule is the one place that says when it runs. A day with no landing runs no
+night, which judges nothing new; a run of `ci.yml` that ended cancelled does not start the
+dispatcher's job (its `if`), so it takes a runner for under a minute about 13 times a day (59
+runs of `ci.yml` on `main` started in the 4.4 days above), not on each of the 531 replaced ones.
+
+The dispatcher also has an hourly schedule, as the net, not the trigger: a landing whose `ci.yml`
+run ended while a night was in flight, or under a day after one, is asked about by no later event
+when no landing follows it. A schedule given one hour in thirty still starts that night within a
+day and a half; one that is not given costs nothing, and the next landing asks again.
+
+Two readers read the night by its event and would miss a dispatched one: `ci.yml`'s
+`nightly-verdict` job (`event=schedule`) and `soft_job_gate.py --hosted` (`MAIN_EVENTS`). Every
+run of `nightly.yml` is a whole night (its dispatch takes no input), so the job reads its runs by
+no event; the gate reads the dispatched runs of every workflow whose dispatch takes no input
+(`main_events`), and a dispatch that takes inputs, which may narrow its run, stays unread.
+
+**Cost against the pool.** The account has 20 concurrent hosted jobs, 28,800 job-minutes a day.
+The other repository held at least 15 of them at 07:41Z and 10, with 5 more runs queued, at 09:00Z;
+what is left to this tree is about 5 runners, 7,200 job-minutes a day. Measured runs:
+
+| run | jobs | job-minutes | wall, from creation |
+|---|---|---|---|
+| `nightly.yml` 47775651872 | 49 | 860 | 417 min |
+| `ci.yml` night 47966963280 | 46 | 374 | 245 min |
+| `platform.yml` 47816658022 | 24 | 160 | 128 min |
+| `ci.yml` record run 47988135513 / 47839459083 | 36 (6 run) | 69 / 90 | 114 / 72 min |
+| `ci.yml` push run 47990191600 | 36 (6 run) | 70 | 170 min |
+
+One night of `nightly.yml` a day is 860 job-minutes, 12 % of the 7,200 left, and at 5 runners it
+takes at least 172 minutes of wall time. The dispatcher moves no cost: it runs the night the
+schedule asked for, once a day at most, and only when `main` moved.
+
+**`ci.yml`'s night** moved the same way, as a second step. Its dispatch takes one input,
+`night`; a job's `if` names its run in the words `lanes_gate.py` holds (`PUSH_RUN`
+`(github.event_name != 'workflow_dispatch' || !inputs.night)`, `NIGHTLY_RUN`
+`(github.event_name == 'workflow_dispatch' && inputs.night)`), and `soft_job_gate.py` and its
+port count a push's jobs by the same words. The night is named "CI night" (`run-name`), which is
+how the dispatcher and `nightly-verdict` tell it from a push run, and the concurrency group is
+keyed by `night` too, so a manual dispatch of the push run's jobs does not replace a waiting
+night. A schedule beside the push is now a CADENCE finding: its run would be neither.
+
+**One night at a time.** The two schedules sat twelve hours apart so that the nights of a day
+queued for the pool one after the other. The dispatcher keeps that by rule, not by clock: while
+a night of any workflow is in flight it dispatches none, and of the nights due the one whose last
+night is oldest goes first (`night_dispatch.py`, `choose`).
+
+**`platform.yml`'s night** moved as a third step. Its dispatch takes inputs that narrow a run
+(`host`, `only`); a run over both hosts and every target is the night, named "Platform night",
+and the concurrency group is keyed by that too. The trigger-paths gate held that the workflow
+kept its schedule; its reason is that the lane judges every change to a crate it builds, which a
+push path list over the lane's dependency closure did until 2026-12-07 and a run over the whole
+tree does once a night. A schedule promised that night and gave it 1 time of 4, so the gate now
+holds the workflow to a whole night of the dispatcher's table instead.
+
+**The table.** Which workflows have nights, the inputs that dispatch each and the name it is read
+by are data, `scripts/lib/nights.json`, read by the dispatcher and by the trigger-paths gate.
+`night_dispatch.py --check` holds each workflow to it: the workflow takes the dispatch with the
+inputs named, its `run-name` names the night, and no schedule starts it beside the dispatcher.
 
 ## 3. What this leaves
 
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
   the other repository holds; the lever is in that repository (latest-only groups and a push tier
   of its own), and this tree can only ask for it.
-- **The record run.** It is a schedule, so a best effort, and when it is given a run it takes the
-  same six runners as a push run, on nearly the same commit. With 2.1 the push group's run ends at
-  its verdict and the newest landing's run starts then. Whether the record run stays is the owner's
-  (2026-12-07).
+- **The record run is removed (owner, 2026-12-08).** It was added because `main` had no
+  successful push run in 60 (2026-12-07); section 1 shows why: every push run that started ran to
+  its end (59 of 59) and each found a content red, and none was cut. A record run judged the push
+  tier on the commit `main` is at, which the next push run judges too: the push run in flight is
+  never cancelled and the newest landing's run starts when it ends (2.1). It cost what a push run
+  costs, 69 to 90 job-minutes on six runners for 72 to 114 minutes, eight times a day asked (550 to
+  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It added no
+  verdict a push run does not give and took runners from the push runs that do. With it went its
+  cron and `run-name` in `ci.yml`, the cron in the concurrency group's key, and `RECORD_CRON` in
+  `lanes_gate.py` and `soft_job_gate.py`; a push job's `if` is `(github.event_name != 'schedule')`.
 - **One run per landing.** At the landing rate measured in `docs/verdicts-in-the-fleet.md` (Hosted
   runs on main) a group per commit needs more runners than the pool has; the group judges the
   newest landing each time its run ends, and that run answers for every landing it contains.

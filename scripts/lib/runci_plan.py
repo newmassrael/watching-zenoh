@@ -289,6 +289,12 @@ RO_TREE_SANDBOX = "scripts/lib/read-only-tree.sh"
 # The offline build of Layer C1ob (`offline_build.py --build`): a bwrap user, network and pid
 # namespace with no sudo fallback, which is what the netns sandbox capability tests.
 OFFLINE_BUILD_SANDBOX = "scripts/lib/offline_build.py --build"
+# The pinned Kconfig interpreter's provisioner, and what a lane that runs it asks: the venv it
+# installs kconfiglib into, which Ubuntu's python3 lacks (`ensurepip is not available`, measured
+# on a build machine 2026-10-30). Read off the lane's function, a line that runs it and is no
+# comment, so a lane that starts provisioning asks for the package in the same edit.
+KCONFIG_PROVISIONER = re.compile(r"^[ \t]*[^#\s].*\bscripts/provision-kconfiglib\.sh\b", re.M)
+KCONFIG_PACKAGES = ("python3-venv",)
 
 # Programs a lane fails without because its HOSTED JOB arms it, so no arming in run-ci.sh says so
 # and the census cannot (see the docstring). Each entry quotes the lane's failure sentence.
@@ -356,21 +362,16 @@ LANE_COMMANDS: dict[str, list[str]] = {
     "C1bnl": ["c++", "cmake", "curl"],
 }
 
-# Packages a lane refuses to run without that are no program: `python3-venv`, the venv the pinned
-# Kconfig interpreter is installed into (`scripts/provision-kconfiglib.sh`), which E, C1st and Qz
-# provision for themselves and which Ubuntu's python3 lacks (`ensurepip is not available`,
-# measured on a build machine 2026-10-30).
+# Packages a lane refuses to run without that are no program and that its function does not say:
+# a lane whose function runs the Kconfig provisioner asks its venv by `KCONFIG_PROVISIONER`, and
+# the lanes below that provision it by another way name the package here.
 LANE_PACKAGES: dict[str, list[str]] = {
     # C1ob: bindgen loads libclang while librocksdb-sys's build script runs, and the bundle
     # `ap-demo` fails there without it (`deploy/offline-build.json`, tool `libclang`).
     "C1ob": ["libclang-dev"],
     # C1p32: `cc -m32` builds and links the i686 target only with the compiler's 32-bit mode and
-    # C library, and its profile leg resolves the profile with the Kconfig interpreter it
-    # provisions, as C1st does.
-    "C1p32": ["gcc-multilib", "python3-venv"],
-    "C1st": ["python3-venv"],
-    "E": ["python3-venv"],
-    "Qz": ["python3-venv"],
+    # C library.
+    "C1p32": ["gcc-multilib"],
     # Vcov, Vtsan, Vasan: the C library's feature set is the profile the pinned Kconfig interpreter
     # resolves (`scripts/lib/verify_plan.py`), which they provision as E does; the C programs of
     # Vtsan and Vasan build the pico headers through zenoh-pico-sys, whose bindgen loads libclang.
@@ -487,6 +488,8 @@ def lane_asks(text: str, commands: dict[str, list[str]],
         # The read-only checkout of Layer Ero (`RO_TREE_SANDBOX`) is a bwrap user namespace on
         # a machine without sudo, a subset of what the netns sandbox capability tests, so a
         # machine that passes that test can mount it.
+        if KCONFIG_PROVISIONER.search(body):
+            packages.update(KCONFIG_PACKAGES)
         sandboxed = SANDBOX in body or RO_TREE_SANDBOX in body or OFFLINE_BUILD_SANDBOX in body
         caps = [SANDBOX_CAPABILITY] if sandboxed else []
         out[lane] = Asks(sorted(needs), sorted(packages), caps)
@@ -942,6 +945,19 @@ def selftest() -> int:
     # one without `gcc-multilib` fails the lane's own probe, so the unit has to ask for it.
     assert merged["C1p32"] == ["cc"] and "gcc-multilib" in LANE_PACKAGES["C1p32"], (
         merged.get("C1p32"), LANE_PACKAGES.get("C1p32"))
+    cases += 1
+    # Red if a lane that provisions the Kconfig interpreter is placed on a machine without its
+    # venv, or a lane that only names the provisioner in a comment is held to one.
+    kc_table = ("layer_k() {\n    bash scripts/provision-kconfiglib.sh || return 1\n}\n"
+                "layer_l() {\n    _runci_leg kconfig -- bash scripts/provision-kconfiglib.sh\n}\n"
+                "layer_m() {\n    # scripts/provision-kconfiglib.sh is not run here\n    true\n}\n"
+                "run_layer K layer_k || overall=1\nrun_layer L layer_l || overall=1\n"
+                "run_layer M layer_m || overall=1\n")
+    kc = lane_asks(kc_table, {}, {"M": ["zlib1g-dev"]})
+    assert kc["K"].packages == ["python3-venv"] and kc["L"].packages == ["python3-venv"], (
+        f"a lane that runs the provisioner asks {kc['K'].packages} and {kc['L'].packages}")
+    assert kc["M"].packages == ["zlib1g-dev"], (
+        f"a lane that names the provisioner in a comment asks {kc['M'].packages}")
     cases += 1
 
     def lister(source: str) -> dict[str, tuple[str, list[str]]]:

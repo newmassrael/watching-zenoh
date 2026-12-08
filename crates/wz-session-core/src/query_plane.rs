@@ -326,6 +326,12 @@ impl<C: PlaneCalls> QueryPlane<C> {
         left
     }
 
+    /// Whether a Final may wait in its row to be sent again, the note left as it stands: what a
+    /// read asks before it looks for a Final its place owes ([`FinalHolds::owes_at`]).
+    pub fn unsent_noted(&self) -> bool {
+        self.unsent.load(Ordering::Acquire)
+    }
+
     /// A Final was left in its row to be sent again ([`FinalHolds::final_left`]).
     pub fn note_unsent(&self) {
         self.unsent.store(true, Ordering::Release);

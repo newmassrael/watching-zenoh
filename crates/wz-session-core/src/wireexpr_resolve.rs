@@ -350,8 +350,10 @@ impl<P: Storage, O: Storage> Copy for MappingSpaces<'_, P, O> {}
 ///
 /// Closed, as [`PeerSpace`] is: a session that keeps its declarations in its own table set is
 /// read with no call through a vtable, and only a host's handle is one. The policy is a type
-/// parameter and not an arm, so the table is read by the one policy the space was built over.
-pub struct OwnSpace<'a, P: Storage>(OwnSpaceRepr<'a, P>);
+/// parameter and not an arm, so the table is read by the one policy the space was built over;
+/// what is read of it is its row alone, so the policies that keep one row (the lent and the
+/// region policies') are read by one body.
+pub struct OwnSpace<'a, P: Storage>(OwnSpaceRepr<'a, P::Key, P::KeyLen>);
 
 impl<P: Storage> Clone for OwnSpace<'_, P> {
     fn clone(&self) -> Self {
@@ -361,21 +363,54 @@ impl<P: Storage> Clone for OwnSpace<'_, P> {
 
 impl<P: Storage> Copy for OwnSpace<'_, P> {}
 
-enum OwnSpaceRepr<'a, P: Storage> {
+/// An [`OwnSpace`] apart from its policy: the row type of its table, `Key` and `Len` the policy's
+/// key and the integer its length is kept in.
+enum OwnSpaceRepr<'a, Key, Len> {
     /// A space a host keeps behind a handle (a link's table, a test's map).
     Handle(&'a dyn OwnMappingSpace),
     /// The session's table of its declarations; under the lent policy its keys lie in the
     /// session's key arena.
-    Table(crate::session_tables::KeyexprsRef<'a, P>),
+    Table(
+        crate::slot_map::SlotsRef<
+            'a,
+            crate::session_tables::kind::Keyexpr,
+            crate::session_tables::KeyexprRow<Key, Len>,
+        >,
+    ),
 }
 
-impl<P: Storage> Clone for OwnSpaceRepr<'_, P> {
+impl<Key, Len> Clone for OwnSpaceRepr<'_, Key, Len> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P: Storage> Copy for OwnSpaceRepr<'_, P> {}
+impl<Key, Len> Copy for OwnSpaceRepr<'_, Key, Len> {}
+
+impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength> OwnSpaceRepr<'a, Key, Len> {
+    /// The literal a table of the session's declarations holds for `id`, read where it lies;
+    /// `None` for a handle, which is asked through its own methods.
+    fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
+        match *self {
+            Self::Handle(_) => None,
+            Self::Table(table) => {
+                crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
+            }
+        }
+    }
+
+    /// Our own literal for `id` appended to `out`, as [`OwnMappingSpace::append_own_mapping`].
+    fn append(
+        &self,
+        id: crate::wire_id::ExprId,
+        out: &mut dyn KeyexprOut,
+    ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
+        match *self {
+            Self::Handle(own) => own.append_own_mapping(id, out),
+            Self::Table(_) => self.literal(id).map(|literal| out.push_str(literal)),
+        }
+    }
+}
 
 impl<'a, P: Storage> OwnSpace<'a, P> {
     /// A space a host keeps behind a handle.
@@ -388,17 +423,6 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
     pub(crate) fn of_keyexprs(table: crate::session_tables::KeyexprsRef<'a, P>) -> Self {
         Self(OwnSpaceRepr::Table(table))
     }
-
-    /// The literal a table of the session's declarations holds for `id`, read where it lies;
-    /// `None` for a handle, which is asked through its own methods.
-    fn literal(&self, id: crate::wire_id::ExprId) -> Option<&'a str> {
-        match self.0 {
-            OwnSpaceRepr::Handle(_) => None,
-            OwnSpaceRepr::Table(table) => {
-                crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
-            }
-        }
-    }
 }
 
 impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
@@ -406,7 +430,7 @@ impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
     fn resolve_own_mapping(&self, id: crate::wire_id::ExprId) -> Option<String> {
         match self.0 {
             OwnSpaceRepr::Handle(own) => own.resolve_own_mapping(id),
-            OwnSpaceRepr::Table(_) => self.literal(id).map(String::from),
+            OwnSpaceRepr::Table(_) => self.0.literal(id).map(String::from),
         }
     }
 
@@ -415,10 +439,7 @@ impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
         id: crate::wire_id::ExprId,
         out: &mut dyn KeyexprOut,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
-        match self.0 {
-            OwnSpaceRepr::Handle(own) => own.append_own_mapping(id, out),
-            OwnSpaceRepr::Table(_) => self.literal(id).map(|literal| out.push_str(literal)),
-        }
+        self.0.append(id, out)
     }
 }
 
@@ -1485,14 +1506,46 @@ fn resolve_parts_lent<'k, P: Storage, O: Storage, T: Storage>(
     own: Option<OwnSpace<'_, T>>,
     out: &mut dyn KeyexprOut,
 ) -> Result<Resolved<'k>, KeyexprPastBound> {
+    resolve_rows_lent(
+        arm,
+        id,
+        suffix_opt,
+        spaces.peer_half(),
+        spaces.own.map(|own| own.0),
+        own.map(|own| own.0),
+        out,
+    )
+}
+
+/// [`resolve_parts_lent`] over the rows of our own spaces and not their policies: `installed`,
+/// the one the pair holds, first, then `apart`, the session's tables apart from it. Callers whose
+/// own spaces are of policies that keep one row (a lent and a region table) share this body.
+fn resolve_rows_lent<'k, P: Storage, IK, IL, AK, AL>(
+    arm: Space,
+    id: crate::wire_id::ExprId,
+    suffix_opt: Option<&str>,
+    peer: MappingSpaces<'k, P>,
+    installed: Option<OwnSpaceRepr<'_, IK, IL>>,
+    apart: Option<OwnSpaceRepr<'_, AK, AL>>,
+    out: &mut dyn KeyexprOut,
+) -> Result<Resolved<'k>, KeyexprPastBound>
+where
+    IK: KeyBacking,
+    IL: crate::bounded::KeyLength,
+    AK: KeyBacking,
+    AL: crate::bounded::KeyLength,
+{
     out.clear();
     // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
-    // the own spaces' policies.
+    // the own spaces.
     let ours = match arm {
         Space::Peer => None,
-        Space::Own | Space::Declared => own_append(spaces, own, id, out),
+        Space::Own | Space::Declared => match installed {
+            Some(installed) => installed.append(id, out),
+            None => apart.and_then(|apart| apart.append(id, out)),
+        },
     };
-    settle_parts(arm, id, suffix_opt, spaces.peer_half(), ours, out)
+    settle_parts(arm, id, suffix_opt, peer, ours, out)
 }
 
 /// [`resolve_parts_lent`] once our own literal for `id` was appended to `out` (`ours`, `None` where
@@ -1720,21 +1773,6 @@ pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, 
         V::WireexprNonlocal(arm) => WireexprVariantIn::WireexprNonlocal(arm.clone()),
     };
     resolve_declared_keyexpr_view_over(&body, spaces, own, out)
-}
-
-/// Our own literal for `id` appended to `out`: read from the space the pair holds, and when it holds
-/// none, from `own`, the session's table set apart from the pair. A host that installs a space of
-/// its own keeps reading it; a session that installs none reads its tables.
-fn own_append<P: Storage, O: Storage, T: Storage>(
-    spaces: MappingSpaces<'_, P, O>,
-    own: Option<OwnSpace<'_, T>>,
-    id: crate::wire_id::ExprId,
-    out: &mut dyn KeyexprOut,
-) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
-    match spaces.own {
-        Some(installed) => installed.append_own_mapping(id, out),
-        None => own.and_then(|own| own.append_own_mapping(id, out)),
-    }
 }
 
 /// Which space an arm names. Local to the resolver — the public surface says

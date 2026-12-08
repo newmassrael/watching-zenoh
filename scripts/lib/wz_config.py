@@ -3558,6 +3558,18 @@ def resolved_features(decl: dict, abi: str, kconf) -> list[str]:
     table = manifest_features(MANIFESTS["pico"]) if abi == "pico" else {}
     feats = engine_features(abi, decl["base"][abi],
                             features_for(decl, abi, resolved_caps(decl, kconf)), table)
+    return _with_axis_features(decl, abi, kconf, feats)
+
+
+def configured_features(decl: dict, abi: str, kconf) -> list[str]:
+    """`resolved_features` without the crate's refusals (`refuse_by_crate`), read from the
+    declaration and `kconf` alone: what a configuration turns on, for a reader that judges that and
+    not whether the crate compiles it, so it asks cargo for no manifest."""
+    feats = features_for(decl, abi, resolved_caps(decl, kconf))
+    return _with_axis_features(decl, abi, kconf, coop_features(feats) if abi == "pico" else feats)
+
+
+def _with_axis_features(decl: dict, abi: str, kconf, feats: list[str]) -> list[str]:
     if abi == "pico":
         feats += [f for f in axis_option_features(decl, kconf) if f not in feats]
     return feats

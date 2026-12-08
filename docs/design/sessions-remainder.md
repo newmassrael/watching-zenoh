@@ -1,0 +1,248 @@
+# The sessions remainder: what the coop cases carry over zenoh-pico, by body and by step
+
+Status: design, 2026-12-08, on the coordinator's reading of main at `dda08e6d88` (size ledger
+`--explain`, the four cases of `size-closure-ledger.md` section 5). Size lane. Nothing here was
+built or measured by this note: every byte is a body of that reading, and every range an estimate.
+
+## 1. The reading, by job
+
+Each case's sessions bodies (wz) and zenoh-pico's (pico) of the same build, split by the job the
+body does, read off its name first and its owner second (`put`, `send`, `write` ... is the send;
+`declare`, `register`, `resource`, `interest`, `keyexpr` ... the declarations; `open`,
+`endpoint`, `locator`, `close` ... the open; `look`, `turn`, `pump`, `handle`, `trigger` ... the
+receive; `filter`, `verdict`, `matching` the write filter; the rest is "other"). The split is a
+reading aid, not an owner rule: the ledger's areas and jobs are unchanged. wz / pico:
+
+| case | declare | send | open | receive | filter | other | sessions |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| client-nostd | 22,298 / 9,192 | 16,735 / 4,554 | 10,557 / 5,487 | 7,417 / 3,925 | 4,728 / 3,040 | 7,650 / 1,310 | 69,385 / 27,508 |
+| client-nostd-on-use | 23,464 / 9,192 | 16,590 / 4,554 | 10,548 / 5,487 | 7,502 / 3,925 | 5,006 / 3,040 | 12,846 / 1,310 | 75,956 / 27,508 |
+| peer | 22,945 / 9,192 | 15,847 / 4,693 | 17,584 / 5,809 | 15,727 / 3,925 | 4,700 / 3,040 | 19,782 / 3,733 | 96,585 / 30,392 |
+| api-nostd | 54,599 / 18,050 | 33,233 / 8,383 | 29,467 / 6,644 | 44,604 / 9,608 | 5,227 / 3,426 | 91,820 / 10,306 | 258,950 / 56,417 |
+
+The client carries 41,877 B over zenoh-pico in sessions, and its other areas make most of that back
+(section 5.1 of the ledger). zenoh-pico's send is two rows of its sessions (`_z_write` 328,
+`_z_send_declare` 76) and the rest is its transport's; wz's send place and transmit ring are
+sessions owners, so the send's gap is partly an owner line, not code zenoh-pico does not have.
+
+## 2. The largest bodies
+
+### 2.1 The client, 30 bodies (35,663 B of 69,385)
+
+The step column names the written step whose "deletes" names the body (`api-one-body-per-job.md`
+section 3: A1 to A7, SP1 to SP3, H3 to H7, K1x, E2x; `link-tx-ring.md` LK2-U S5;
+`d4r-group-receive.md` D4r); "none" is a body no step names. pico is zenoh-pico's body of the same
+work in the same build.
+
+| # | body | B | job | step | pico |
+|---:|---|---:|---|---|---|
+| 1 | `declare_row` | 4,641 | declare | A1 (H5, H6) | `_z_register_subscriber` 657, `_z_register_subscription` 623, `_z_declare_subscriber` 178 |
+| 2 | `engine::lend_session` | 2,238 | open | A5 | `_z_session_init` 369 |
+| 3 | `put_legs::{closure}` | 2,233 | send | A3 | `_z_write` 328 (the three rows of the put) |
+| 4 | `assemble` | 1,995 | open | A5 | `_z_open` 353, `_z_open_locators` 427 |
+| 5 | `undeclare_row` | 1,879 | declare | A1 (H5, H6) | `_z_undeclare_subscriber` 473 |
+| 6 | `put_on_links` | 1,781 | send | A3 | as row 3 |
+| 7 | `decide_put` | 1,532 | send | A3 | as row 3 |
+| 8 | `hand_lent_push_held` | 1,354 | send | A2 | `_z_trigger_subscriptions_impl` 1,527, shared with the receive |
+| 9 | `write` | 1,187 | send | LK2-U S5 | - (transport area: `_z_send_n_msg`) |
+| 10 | `look` | 1,058 | receive | E2x, A2 | `_z_handle_network_message` 635 |
+| 11 | `declare_filter_matching_listener` | 995 | filter | A1 (H5, H6) | `_z_write_filter_create` 895 |
+| 12 | `declare_keyexpr_on` | 983 | declare | K1x | `_z_declare_resource` 273, `_z_register_resource_inner` 621 |
+| 13 | `admit_listener` | 940 | declare | A1 (H5, H6) | inside `_z_register_subscription` |
+| 14 | `unwatch_filter` | 870 | filter | A1 (H5, H6) | `_z_write_filter_session_unregister` 311, `_z_write_filter_clear` 241 |
+| 15 | `send_on_links` | 855 | send | LK2-U S5 | - (transport area) |
+| 16 | `send_as` | 848 | send | LK2-U S5 | - (transport area) |
+| 17 | `place_link_session` | 834 | open | A5 | `_z_open_connect_locator` 1,138 |
+| 18 | `look` | 824 | receive | E2x, A2 | as row 10 |
+| 19 | `dispatch_declare_record` | 798 | declare | K1x | `_z_interest_process_declares` 693 |
+| 20 | `session_tables::admit_key` | 783 | declare | K1x | inside `_z_register_resource_inner` |
+| 21 | `chain_from` | 773 | send | LK2-U S5 | - (transport area: fragmentation) |
+| 22 | `row_turn` | 761 | receive | E2x, A2 | `_z_handle_request` 538 |
+| 23 | `declare_entity` | 748 | declare | A1 (H5, H6) | `_z_declare_subscriber` 178 |
+| 24 | `open_links` | 737 | open | A5 | `_z_open_locators` 427 |
+| 25 | `close` | 688 | open | A5 (S3c) | `_z_session_close` 62, `_z_session_clear` 98 |
+| 26 | `drive::fragment_in_face` | 682 | receive | D4r | - (transport area: defragmentation) |
+| 27 | `call_pinned::{closure}` | 677 | other | A2 | - (a callback called in place) |
+| 28 | `replay::declared_value` | 671 | declare | A6 | `_z_interest_replay_declare` 324 |
+| 29 | `declare_filtered` | 656 | filter | A1 (H5, H6) | `_z_declare_publisher` 266 |
+| 30 | `publish_verdicts` | 642 | filter | H5 | `_z_write_filter_callback` 487 |
+
+### 2.2 The api twin, 30 bodies (106,619 B of 258,950)
+
+| # | body | B | job | step |
+|---:|---|---:|---|---|
+| 1 | `get_on` | 7,496 | other | A4, H3 |
+| 2 | `declare_row` | 7,068 | declare | A1 (H5, H6) |
+| 3 | `open_links` | 6,645 | open | A5 |
+| 4 | `put_on_faces` | 5,903 | send | A3 |
+| 5 | `session_turn` | 4,988 | receive | E2x |
+| 6 | `group_look` | 4,949 | receive | E2x |
+| 7 | `assemble` | 4,397 | open | A5 |
+| 8 | `read_one::{closure}` | 4,391 | other | D1, D2, D5 |
+| 9 | `look` | 4,354 | receive | E2x, A2 |
+| 10 | `pump` | 4,340 | receive | E2x |
+| 11 | `tell_faces` | 4,009 | other | A6 |
+| 12 | `engine::lend_session` | 3,871 | open | A5 |
+| 13 | `write_leg` | 3,864 | receive | SP1-SP3 |
+| 14 | `replay::told_of` | 3,471 | declare | A6 |
+| 15 | `look` | 3,175 | receive | E2x, A2 |
+| 16 | `hold_leg` | 3,102 | declare | SP1-SP3 |
+| 17 | `declare_entity` | 2,799 | declare | A1 (H5, H6) |
+| 18 | `close` | 2,745 | open | A5 (S3c) |
+| 19 | `response` | 2,533 | send | A4 |
+| 20 | `delta` | 2,375 | declare | A6 |
+| 21 | `call_pinned` | 2,348 | other | A2 |
+| 22 | `hand_ended_gets` | 2,237 | other | A4, H3 |
+| 23 | `undeclare_row` | 2,158 | declare | A1 (H5, H6) |
+| 24 | `hand_lent_push_held` | 2,122 | send | A2 |
+| 25 | `join_group` | 2,097 | other | D1, D2, D5 |
+| 26 | `request` | 1,971 | send | A4 |
+| 27 | `write_plan` | 1,950 | receive | SP1-SP3 |
+| 28 | `step_group` | 1,941 | other | D1, D2, D5 |
+| 29 | `direct::build_answered_join` | 1,673 | other | D1, D2, D5 |
+| 30 | `decide_put` | 1,647 | send | A3 |
+
+## 3. What the written steps name, and what is named by none
+
+The bodies each written step names, by case (B; a step returns a part of these, section 4):
+
+| step | client | on use | peer | api |
+|---|---:|---:|---:|---:|
+| A1 (H5, H6) | 15,000 | 16,381 | 14,810 | 21,997 |
+| A3 | 5,803 | 5,789 | 4,603 | 8,211 |
+| A5 | 6,757 | 6,623 | 11,592 | 17,844 |
+| A5 (S3c) | 699 | 872 | 739 | 2,853 |
+| A5 (H7 residue) | 3,391 | 3,208 | 4,554 | 5,128 |
+| K1x | 8,564 | 8,167 | 9,526 | 9,896 |
+| LK2-U S5 | 6,825 | 6,683 | 6,681 | 9,239 |
+| A2 | 2,537 | 2,143 | 2,531 | 6,079 |
+| E2x, A2 | 4,707 | 4,371 | 8,641 | 12,728 |
+| E2x | 410 | 400 | 3,228 | 14,277 |
+| A6 | 2,713 | 3,487 | 4,600 | 24,446 |
+| A4, H3 | 175 | 167 | 343 | 20,270 |
+| A4 | 0 | 0 | 0 | 4,505 |
+| SP1-SP3 | 0 | 0 | 0 | 8,916 |
+| D1, D2, D5 | 164 | 164 | 1,626 | 27,325 |
+| D4r | 685 | 685 | 685 | 637 |
+| H5 | 642 | 701 | 642 | 912 |
+
+What no step names, and its largest owners:
+
+| case | named by a step | named by none | largest owners of the none |
+|---|---:|---:|---|
+| client-nostd | 59,072 | 10,313 | `capi_coop::engine` 2,568, `session_core::slot_map` 2,072, `capi_coop::engine::direct` 817, `session_core::face_table` 634, `session_core::publish_options` 529 |
+| client-nostd-on-use | 59,841 | 16,115 | `session_core::on_use` 5,087, `capi_coop::engine` 2,569, `session_core::slot_map` 1,515, `capi_coop::engine::direct` 1,220, `session_core::session_tables` 583 |
+| peer | 74,801 | 21,784 | `capi_coop::engine` 5,359, `session_core::slot_map` 2,522, `session_core::row_pool` 1,785, `capi_coop::engine::direct` 1,757, `session_core::scouting_host::window` 1,562 |
+| api-nostd | 195,263 | 63,687 | `capi_coop::engine` 13,715, `capi_coop::engine::direct` 7,798, `session_core::slot_map` 3,953, `session_core::face` 2,988, `session_core::row_pool` 2,737 |
+
+So the remainder of `size-closure-ledger.md` 5.5, which subtracted only S1g, S3, T7 and T9, is not
+unowned work: 85 % of the client's sessions (59,072 of 69,385 B) and 75 % of the api twin's lie in
+bodies a written step names. Three things keep it from coming back:
+
+1. **Owners.** A6 (the tell and the replay), E1 and E2 are unowned in
+   `api-one-body-per-job.md` section 3; A3, A5 and K1x name a lane that has not taken them.
+2. **The steps work inside the layers.** The steps read so far took a part of their estimate:
+   H7 read -1,369 B against -1,500 to -2,500; A1d read +733 B and was withdrawn; A1f read +148 B on
+   the client and was withdrawn; B2 read +233 and +1,313 B and was refused; H3's second step is held
+   at about -100 B. Each moved code between the three layers a call crosses (the port's
+   `SessionApi`, `CoopEngine` and its `Core`, `SessionTables` and the slot map), where the
+   layers themselves are what costs: A1's line reading of `declare_row` found 3,697 of its 8,401 B
+   (44 %) to be the order taken apart and made again between them.
+3. **Order.** LK2-U S5 (the send place over the link's ring, 6,825 B named on the client) waits on
+   T9; T9 itself returns 0 B (`size-closure-ledger.md` 5.4).
+
+## 4. The structure that takes it
+
+Each proposal removes a layer or a second copy of one fact, and supersedes the diets of the written
+step it names. The estimates are the bodies named, less what zenoh-pico's body of the same work
+costs as a floor, at the share A1's line reading found to be the layers' (25 to 45 %) where no
+better reading exists; the client first, the api twin's from the cited notes.
+
+| | change | supersedes | client B named | est. client | est. api twin |
+|---|---|---|---:|---:|---:|
+| P1 | a declaration crosses two layers: the door hands the ask the row keeps (`EntityAsk` as the port's order), the tables admit it in place under the one take; `CoopEngine::declare_row`'s per-kind match and `declare_entity_on`'s second one go | A1c', A1c, A1e' | 15,000 | -3,700 to -6,000 | -5,500 to -8,800 |
+| P2 | the put's way a fact of its publisher's row, decided where it changes (a declaration, a peer's declaration the filter counts, a link up or down, a group joined) and read by the put as one word; the per-put decision, its `Asked` protocol and the plan's epoch check go | A3 | 5,803 | -3,000 to -4,300 | -4,600 to -6,000 |
+| P3 | the send place is the link's ring: one record of the open batch | LK2-U S5 (after T9) | 6,825 | -2,000 to -3,000 | -2,500 to -4,000 |
+| P4 | one table of declared keys with an id column and one resolve body | K1x | 8,564 | -2,500 to -3,500 | -3,500 to -5,000 |
+| P5 | the open a plan of the build (D5), the close a Close per face under the one lock, the endpoint kept in one form | A5, S3c, H7's residue | 10,847 | -3,000 to -4,500 | -13,000 to -19,000 |
+| P6 | the tell and the replay one walk over the face rows | A6 | 2,713 | -800 to -1,200 | -10,000 to -14,000 |
+| P7 | one read turn: the session's own work due rows of the tasks job | E2x, A2 | 5,117 | -1,500 to -2,500 | -6,000 to -10,000 |
+| P8 | the table core's growth and walks one body per job, generic over no row type (the residue named by none: `slot_map`, `face_table`, `row_pool`) | B2 (refused as diets) | 2,706 | -300 to -800 | -1,500 to -3,000; on use -700 to -1,100 |
+
+The client's range sums to -16,800 to -25,300 B against its sessions 19,026 B over the reading
+and 41,877 B over zenoh-pico. At the share the steps read so far (section 3, point 2), about half
+that. P1, P2 and P5 change the port's contract (`wz_capi_port::EntityOrder` is named in about 100
+files of ten crates), so each is its lane's, with the C ABI's surface unchanged.
+
+### 4b. P4, P6 and P7 read against the bodies (2026-12-08)
+
+Read before any of the three was written, on the client's and the peer's line readings of this
+note's section 1 (`1fbc65f32f`, `d271cf3f1d`) and on the Windows x64 library `host-peer-admin`
+of run 47994178989 (`88c2ab6ef5`, its PDB, the api form the release ships). Section 4's ranges
+for the three are above what their bodies hold:
+
+| | bodies read | client | peer | api x64 | what is left to take |
+|---|---|---:|---:|---:|---|
+| P4 | `resolve_parts` (one copy in every image), `settle_parts`, `resolve_parts_lent`, `_apart`, `admit_key`, `declare_keyexpr_on`/`_where`, `keyexpr_row_by_id`, `keyexpr_row_at`, `acquire_keyexpr` | 2,927 | 3,318 | 4,692 | -300 to -800 api, -200 to -500 client: the resolver's three bodies one, the own table's id search once. `read_declare` (4,042 B in the api) is the Declare's decode, not a holder's walk, and is not P4's |
+| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8): not takeable before them |
+| P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`e2-one-read-turn.md` 5) |
+
+So the client's sum of section 4 falls by 4,600 to 6,300 B, and P6 is the one large share of
+the three, behind the U lane's K4.
+
+### 4a. For the U lane: P1, P2 and P5
+
+The three change the port's contract, so they are taken by the lane that changes it (U, after its
+S3 A and B). Each is a lane's work in the order below, and each lands at a net decrease of the
+four cases' Windows rows and the client's, read on the run that lands it; the C ABI's surface does
+not change in any of them. Bytes are the client's (`pico-client-coop-nostd`) and the api twin's,
+estimates over the bodies named in section 2.
+
+1. **P2, the put's way in the publisher's row** (-3,000 to -4,300 client; -4,600 to -6,000 api).
+   Scope: `wz-capi-coop/src/engine.rs` (`decide_put`, `put_legs`, the `Asked` of the put and
+   the plan's epoch check, `epoch_reads`/`epoch_parts`), `wz-session-core`'s publisher row
+   (`session_tables.rs`) with a word the put reads, and the four places that change it: a
+   declaration, a peer's declaration a write filter counts (`pubsub.rs`), a link up or down
+   (`link_life.rs`), a group joined. Contract: none of the port's types changes; the put's
+   order (`EntityOrder`) is untouched. It is first because it changes one crate pair and no
+   port type, and P1's row layout reads the word it adds.
+2. **P1, a declaration in two layers** (-3,700 to -6,000 client; -5,500 to -8,800 api). Scope:
+   `wz_capi_port::EntityOrder` (`wz-capi-port/src/declare_request.rs`) carries the
+   `EntityAsk` the row keeps (`wz-session-core/src/session_tables.rs`, `EntityAsk` and
+   `declare_entity_on`), so `CoopEngine::declare_row`'s per-kind match and the second match in
+   `declare_entity_on` go; `declare_entity_on_wire`/`_link_set` in `wz-capi-port/src/engine.rs`,
+   `wz-capi-core/src/engine_port.rs` and `drive/router_node/engine.rs` take the one order. The
+   type is named in 99 files of ten crates (`wz-capi-coop` 68, `wz-capi-c` 8, `wz-capi-pico`
+   6, `wz-capi-core`, `wz-capi-port` and `wz-ext-pubsub` 4 each, `wz-zenoh` 2, one each in
+   `wz-fuzz`, `wz-session-core` and `wz-tls-mbedtls`); most are its constructors at the doors,
+   which a constructor of the ask keeps as they are. Supersedes A1c', A1c and A1e'.
+3. **P5, the open as a plan of the build** (-3,000 to -4,500 client; -13,000 to -19,000 api).
+   Scope: `wz-open-plan` (`open_plan.rs`, `open_facilities.rs`, `node_role.rs`) as the one
+   plan, the build's, that `wz-capi-coop/src/open_plan.rs`, `wz-capi-core/src/open_plan.rs` and
+   `wz-zenoh`'s `coop_engine` read in place of their own walks; the close a Close per face under
+   the one lock; the endpoint kept in one form (H7's residue). It is last because its api share
+   rests on A5 and S3c, which are U's own S3 steps, and its client share is the smallest per file.
+
+P8's later steps (the walks of `face_table` and `row_pool` as one body) and P4, P6, P7 stay
+this lane's, in the order of section 5.
+
+## 5. Order, and the first step
+
+By client bytes over effort: P8's first step (one file, no contract), then P4 in the session
+core; P2, P1 and P5 in the U lane, in that order (section 4a); P6 and P7 with their lanes, P3
+when T9 lands.
+
+**P8a, the on-use table's growth one body.** In `pico-client-coop-nostd-on-use` the slot map's
+`add_free_slot` is three bodies of 374, 374 and 370 B, one per row type (`KeyexprRow`,
+`SubscriberRow`, `WriteFilterRow` over `on_use::HeapKey`), where the client's, whose set lends
+the rows, is one body (`add_free_span_slot`, 137 B) and three calls of 27 B. The columns a table
+of the growable policies keeps itself (`OwnSlots`) grow by their row type's push. P8a grows them
+through the row's size and the `None` writer, as `add_free_span_slot` does for the lent ones, so
+one body serves every row type. Estimate: on use -700 to -750 B; 0 in the other three cases, which
+lend their rows. Read on the four cases at the landing; it lands at a net decrease of every one.
+
+## 6. What this note does not claim
+
+No range here is a reading. Section 1's split by name is approximate by a few hundred bytes a
+job. The pico column pairs a body with zenoh-pico's body of the same work where one exists; where
+zenoh-pico does the work in its transport, the row says so.

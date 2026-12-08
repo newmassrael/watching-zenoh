@@ -329,11 +329,11 @@ impl QueryPeer {
         let RequestViewVariant::CodecZenohQuery(query) = &request.body else {
             return Ok(None);
         };
-        let Some(arrival) = Arrival::of(&mut *pending_final_rids, request.rid) else {
-            return Ok(None);
-        };
         let (target, carried) = read_envelope_extensions(exts);
         let qos = record.effective_qos().unwrap_or(carried);
+        let Some(arrival) = Arrival::answering(&mut *pending_final_rids, request.rid, qos) else {
+            return Ok(None);
+        };
         if has_sliced_value(exts) {
             return lent_form_refused(qos, arrival);
         }

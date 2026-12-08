@@ -135,7 +135,7 @@ impl ReplyPromotion {
 
     /// The promotion of a queryable of the engine `engine` holds, which asks the engine whether
     /// some peer could read a reply in shared memory; held weakly, as the queryable lives in it.
-    #[cfg(wz_engine_coop)]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     pub(super) fn of_held<H: EngineHolder>(
         promoter: Arc<crate::api::shm::transport::Promoter>,
         engine: &H,

@@ -6498,10 +6498,13 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
 
 /// A linked peer's Interest in subscribers that asks the CURRENT ones alone is answered and kept by
 /// no row, so the admin space lists no publisher of it, as upstream's: zenoh refuses such an
-/// Interest outright (`zenoh/src/net/routing/dispatcher/interests.rs:230-235`) and so never
-/// registers it among a face's remote interests (`zenoh/src/net/routing/hat/peer/interests.rs:681`),
+/// Interest outright (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `if msg.mode == InterestMode::Current`) and so never
+/// registers it among a face's remote interests (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `self.face_hat_mut(ctx.src_face).remote_interests.insert(`),
 /// which are what its admin space lists. It is still answered: a zenoh-pico peer that reaches no
-/// router asks its write filter's subscribers by one (`vendor/zenoh-pico/src/net/filtering.c:231`),
+/// router asks its write filter's subscribers by one (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`),
 /// and a zenoh-pico peer answers it. One that asks the FUTURE too is listed by its key. Turned red
 /// by a row kept of a CURRENT-only Interest, or a CURRENT-only one left unanswered.
 #[cfg(all(

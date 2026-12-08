@@ -194,7 +194,7 @@ impl<'t> Reader<'t> {
         found
     }
 
-    fn expect(&mut self, c: char) -> Result<(), RuntimeVariableRefused> {
+    fn eat_required(&mut self, c: char) -> Result<(), RuntimeVariableRefused> {
         if self.eat(c) {
             Ok(())
         } else {
@@ -278,7 +278,7 @@ impl<'t> Reader<'t> {
             }
             self.skip_blank()?;
         }
-        self.expect('(')
+        self.eat_required('(')
     }
 
     /// The name of a struct's next field and its colon, or `None` at the struct's end.
@@ -289,7 +289,7 @@ impl<'t> Reader<'t> {
         }
         let name = self.name().ok_or_else(|| self.syntax())?;
         self.skip_blank()?;
-        self.expect(':')?;
+        self.eat_required(':')?;
         self.skip_blank()?;
         Ok(Some(name))
     }
@@ -300,7 +300,7 @@ impl<'t> Reader<'t> {
         if self.eat(',') {
             return Ok(true);
         }
-        self.expect(')')?;
+        self.eat_required(')')?;
         Ok(false)
     }
 
@@ -373,7 +373,7 @@ impl<'t> Reader<'t> {
             (false, "None") => Ok(None),
             (false, "Some") => {
                 self.skip_blank()?;
-                self.expect('(')?;
+                self.eat_required('(')?;
                 self.skip_blank()?;
                 let inner = self.name().ok_or_else(|| self.syntax())?;
                 let role = Role::named(inner.text)
@@ -382,7 +382,7 @@ impl<'t> Reader<'t> {
                 if self.eat(',') {
                     self.skip_blank()?;
                 }
-                self.expect(')')?;
+                self.eat_required(')')?;
                 Ok(Some(role))
             }
             (_, text) => Role::named(text)

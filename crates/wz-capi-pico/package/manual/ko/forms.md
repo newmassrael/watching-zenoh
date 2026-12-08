@@ -10,7 +10,7 @@
   코어(zenoh-pico 의 API, 엔진, 코어의 확장 함수, 확장 인터페이스 `zext_interface_*`)이고, `zext_pico.dll` 은
   추가 기능의 확장 함수(`zext_e2e_*`, `zext_stream_supervisor_*`, 인스턴스 키, 재생 캐시, 메시지 카탈로그와
   페이로드, `zext_additional_interface`)을 담습니다. 추가 라이브러리는 코어가 필요하며 코어의 C API 로만
-  코어를 부릅니다. `release\lib\` 와 `debug\lib\` 에 두 가져오기 라이브러리가 모두 있고, 프로그램은 코어를
+  코어를 부릅니다. `release\lib\` 에 두 가져오기 라이브러리가 모두 있고, 프로그램은 코어를
   먼저 두어 둘 다 링크합니다:
 
   ```

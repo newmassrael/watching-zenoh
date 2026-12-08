@@ -51,10 +51,10 @@ path = "src/lib.rs"
 libc = "0.2"
 # `common::PortReservation` draws the number it reserves for a child from outside
 # the kernel's autoselect range (`bind_unautoselected`), the one picker the
-# in-process legs share, so the lib needs the crate that holds it. Default
-# features only: the dev-dependency below adds the TLS fixtures for the tests,
-# and cargo unifies the two. Test-only crates on both sides, no footprint lane.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+# in-process legs share, so the lib needs the crate that holds it, which names
+# no engine. Default features only: the TLS tests' fixtures come through the
+# dev-dependencies. Test-only crates on both sides, no footprint lane.
+wz-host-test-support = { path = "../wz-host-test-support" }
 # tests/link_emitter_b6.rs spawns the vendored sce-codegen binary directly, so
 # it needs the same provenance verdict every other consumer of that binary
 # uses. Depending on the helper crate rather than re-deriving the token here is
@@ -236,8 +236,16 @@ wz = { path = "../wz", features = ["rest-http-bridge", "rest-sse-subscribe"] }
 # are opened from, named here with its engine rather than reached through the facade, so the
 # engine these legs judge is this line's and the client crates', not a facade feature's. It is the
 # cooperative engine, and a build that turned the tokio one on beside it would run that one
-# instead: Layer E7m reads `zenoh::FEATURES` to hold it.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
+# instead: Layer E7m reads `zenoh::FEATURES` to hold it. The legs whose wz end is a peer of it state
+# a put's source info (`unstable`) with an id of their choosing (`internal`), and those whose wz
+# end is a member of a multicast group join it over the udp link (`transport_udp`).
+zenoh = { path = "../wz-zenoh", default-features = false, features = [
+    "engine-coop",
+    "transport_tcp",
+    "transport_udp",
+    "unstable",
+    "internal",
+] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
 # `wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does.rs` runs the wz client of SCE

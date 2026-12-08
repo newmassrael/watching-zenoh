@@ -42,10 +42,6 @@ mod grown;
 #[cfg(not(wz_gossip_rows))]
 use grown::{Carried, OwedSpace, Store};
 
-/// The dials a session's gossip can have under way at once: a dial is a face, and the session
-/// admits each one `MAX_FACES` admits beside the dial role's.
-const DIAL_ROWS: usize = caps::MAX_FACES + 1;
-
 /// What the handshake of a face said of its far end, as the session's gossip reads a face: its
 /// zid, its role in the 2-bit wire form and the region bound it announced, a value of its own
 /// that takes nothing of the heap.
@@ -78,8 +74,10 @@ pub(crate) struct SessionGossip {
     table: GossipTable<Store>,
     owed: OwedSpace,
     /// The node each dial still under way reaches, with the face it was dialled as: a node the
-    /// table names again while its face has not come up is not dialled a second time.
-    dialling: BoundedVec<(SessionZid, FaceId), DIAL_ROWS, Static>,
+    /// table names again while its face has not come up is not dialled a second time. As many as
+    /// can be under way at once: a dial is a face, and the session admits each one `MAX_FACES`
+    /// admits beside the dial role's.
+    dialling: BoundedVec<(SessionZid, FaceId), { caps::MAX_FACES + 1 }, Static>,
 }
 
 impl SessionGossip {

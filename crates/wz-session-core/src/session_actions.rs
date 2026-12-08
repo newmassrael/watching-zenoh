@@ -1977,7 +1977,8 @@ pub struct LinkState<R: SessionRuntime> {
 /// R311y217 (transport-multilink + transport-qos) — the inclusive QoS-priority
 /// band a physical link carries, so `TxRoute::select_link` can pin one
 /// `(priority, reliability)` conduit to one link (the wz mirror of zenoh's
-/// per-link `PriorityRange`, `commons/zenoh-protocol/src/core/mod.rs:315`).
+/// per-link `PriorityRange`, `commons/zenoh-protocol/src/core/mod.rs` @
+/// `pub struct PriorityRange(RangeInclusive<Priority>);`).
 /// Inclusive on both ends over the wire-order [`Priority`]
 /// scale (0 = Control = highest ... 7 = Background = lowest); a link with band
 /// `[start..=end]` covers priority `p` iff `start <= p <= end`. [`Self::width`]
@@ -2051,7 +2052,8 @@ impl LinkPriorityRange {
     }
 
     /// `true` iff `self` is a SUPERSET of `other` — zenoh
-    /// `PriorityRange::includes` (`commons/zenoh-protocol/src/core/mod.rs:331`,
+    /// `PriorityRange::includes` (`commons/zenoh-protocol/src/core/mod.rs` @
+    /// `pub fn includes(&self, other: &PriorityRange) -> bool {`,
     /// `self.start() <= other.start() && other.end() <= self.end()`). This is the
     /// containment the `QoSLink` negotiation applies in BOTH directions: the
     /// acceptor requires its own band to include the initiator's
@@ -2872,6 +2874,20 @@ pub enum RoomAsk {
     /// held and spent the message's wait: a message that finds none is its congestion past its
     /// wait, a drop or a blocking message's expiry, as under [`Self::Waits`].
     Spent,
+}
+
+/// A reply written for a later send ([`SessionLinkActions::write_reply_parts`]): how many bytes it
+/// is, the QoS of its query and the class its link's statistics count it under, which the send
+/// reads as the first send would have ([`SessionLinkActions::send_written_reply`]).
+#[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenReply {
+    /// The bytes of the network message written.
+    pub len: usize,
+    /// The QoS of the query the reply answers.
+    pub qos: crate::sample::QosLevel,
+    /// What the link's statistics count it as.
+    pub class: crate::stats::NetworkStatsClass,
 }
 
 /// What a Push is written from ([`SessionLinkActions::send_push_qos`]): its kind, its payload,
@@ -4732,8 +4748,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // The batches the send places keep for the link are offered to it once more before it
             // closes, behind what it owes and ahead of its Close, as upstream's transmit task,
             // cancelled, drains its pipeline and writes every batch left
-            // (`io/zenoh-transport/src/unicast/universal/link.rs:370-371`, `// Drain the
-            // transmission pipeline and write remaining bytes on the wire`). The link takes what
+            // (`io/zenoh-transport/src/unicast/universal/link.rs` @
+            // `// Drain the transmission pipeline and write remaining bytes on the wire`). The link
+            // takes what
             // its stream takes without waiting, as it writes what it owes.
             #[cfg(wz_link_keeps)]
             if matches!(intent, crate::link_intent::LinkIntent::Close) {
@@ -6724,6 +6741,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         refused
     }
 
+    /// Tell the owner a message of its own was left unsent for want of room, as a send refused under
+    /// [`RoomAsk::Tries`] tells it ([`Self::take_room_refused`]): what a sender says of a message
+    /// it does not send behind others its link had no room for, so the owner waits for room and
+    /// comes back with it.
+    #[cfg(feature = "alloc")]
+    pub fn note_room_refused(&self) {
+        crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+    }
+
     /// Name the sender that makes each send of the caller's own on this session from now on, and
     /// answer the one named before; zero names none, as a session starts. A sender that asks its
     /// link for room once ([`RoomAsk::Tries`], or a probe of its own, `probe_push_qos`), and once
@@ -8097,7 +8123,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the action beside it: wz told the peer to delete the whole transport and
     /// then went on sending over the links it still held. zenoh's receiver acts on
     /// the difference (`delete()` vs `del_link(link)`,
-    /// `io/zenoh-transport/src/unicast/universal/rx.rs:60-73`).
+    /// `io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `let _ = c_transport.del_link(c_link).await;`).
     ///
     /// The count is read BEFORE `release_link` runs, so this link is still in the
     /// set: `>= 2` means others survive it. `link_count()` is `0` for a session
@@ -8569,7 +8596,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Ok(min(PatchType::CURRENT, state.patch))
     /// ```
     ///
-    /// (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs:180-186`,
+    /// (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs` @
+    /// `Ok(min(PatchType::CURRENT, state.patch))`,
     /// over the level `recv_init_syn` stored unexamined at :167-175, starting
     /// from `PatchType::NONE` when the InitSyn carried no entry), and
     ///
@@ -8958,7 +8986,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// convention. `set_qos_offer` and `Self::set_lowlatency_offer` each
     /// refuse when the other is already staged, so the both-on input resolves to
     /// "first-staged wins" — ORDER-DEPENDENT, where zenoh's check
-    /// (`io/zenoh-transport/src/unicast/manager.rs:264-265`,
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `bail!("'qos' and 'lowlatency' options are incompatible");`,
     /// `'qos' and 'lowlatency' options are incompatible`) is symmetric and
     /// total. Taking the exclusive choice as ONE
     /// [`TransportMode`](crate::transport_mode::TransportMode) removes the
@@ -10581,10 +10610,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.stop_keepalives();
         // Every profile tells the peer, the lend-only one included: the Close is the link's last
         // write, which the session lends nothing for. Upstream's close pushes a Close on every link of the
-        // transport (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`, `async fn
-        // close(&self, reason: u8)`); a transport it takes down as unresponsive gets none
-        // (`io/zenoh-transport/src/unicast/universal/tx.rs:106`), as its push could wait for a
-        // batch without end, which this one never does.
+        // transport (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+        // `async fn close(&self, reason: u8) -> ZResult<()> {`); a transport it takes down as
+        // unresponsive gets none
+        // (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+        // `// Do not enqueue a Close frame on an unresponsive pipeline:`), as its push could wait
+        // for a batch without end, which this one never does.
         #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
         {
             #[cfg(feature = "transport-batching")]
@@ -10779,7 +10810,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// The session's transport is closed whole: by this side, by the peer's Close of the
     /// session, or by a sender that found no room. Upstream closes such a transport without
-    /// deleting its links (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`),
+    /// deleting its links (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `pub(super) async fn delete(&self) -> ZResult<()> {`),
     /// where a link that is lost is deleted before the transport its loss ends (`:185-219`).
     /// A build that does not tell the two ends apart (`transport-closed-whole` off) keeps
     /// nothing.
@@ -11598,7 +11630,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// R311y835 — the walk is ASCENDING BY PRIORITY, and that ordering is the
     /// whole of wz's temporal priority. zenoh's transmission pipeline pulls
     /// `for prio in 0..NUM_PRIO` and returns the first conduit holding bytes
-    /// (`io/zenoh-transport/src/common/pipeline.rs`), so a RealTime batch
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `for (prio, s_out) in self.stage_out.iter_mut().enumerate() {`), so a RealTime batch
     /// staged after a Background one still leaves the link first. Before this
     /// round wz held ONE frame and flushed it on every priority change, which
     /// made the wire order the ARRIVAL order: the ext_qos band was carried
@@ -17105,6 +17138,79 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let keys = &mut facts.link_keys;
             keys.forget_request(request_id)
         });
+    }
+
+    /// The reply of `parts` written into `out` as the network message
+    /// [`ResponseSink::send_reply_parts`] hands the link, its key named as that send names it, for
+    /// a sender that holds a reply its link had no room for and sends it once the link has
+    /// ([`Self::send_written_reply`]): what was written, `None` where it does not fit `out` or the
+    /// session writes its replies as owned messages (it judges or rewrites them). Nothing is
+    /// dispatched, and nothing is counted as sent.
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn write_reply_parts(
+        &self,
+        parts: crate::reply_stage::ReplyParts<'_>,
+        out: &mut [u8],
+    ) -> Option<WrittenReply> {
+        #[cfg(feature = "alloc")]
+        if !self.reply_can_be_written_from_parts() {
+            return None;
+        }
+        let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+        #[cfg(feature = "shared-key-ids")]
+        let writer = writer.naming(self.with_facts(|facts| {
+            let keys = &mut facts.link_keys;
+            keys.reply_key(parts.rid, parts.keyexpr)
+        }));
+        #[cfg(feature = "transport-stats")]
+        let class = self.stats_keys_of(
+            crate::network_message::reply_parts_stats_class(&parts),
+            || Some(parts.keyexpr),
+        );
+        #[cfg(not(feature = "transport-stats"))]
+        let class = crate::stats::NetworkStatsClass::unread();
+        let mut buf = crate::tx_buf::SliceTxBuf::new(out);
+        writer
+            .encode_tx(&mut crate::tx_buf::TxSink::over(&mut buf))
+            .ok()?;
+        Some(WrittenReply {
+            len: crate::tx_buf::TxBuf::len(&buf),
+            qos: parts.qos,
+            class,
+        })
+    }
+
+    /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
+    /// [`ResponseSink::send_reply_parts`] sends one: on the band of its query's QoS, under the way
+    /// the caller asks for room ([`Self::set_room_ask`]).
+    ///
+    /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
+    #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+    pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
+        let qos = written.qos;
+        let size = crate::transport_tx::size_hint(|| bytes.len());
+        let write = |sink: &mut crate::tx_buf::TxSink<'_>| {
+            sce_forge_runtime::codec::SceSink::write_bytes(sink, bytes)
+        };
+        let _ = self
+            .dispatch_network_message_at(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::reply(
+                    qos,
+                    true,
+                    size,
+                    written.class,
+                    as_encoder(&write),
+                )
+                .on(self.reply_conduit(qos.priority(), true)),
+            )
+            .map(|_| ());
+        #[cfg(feature = "transport-batching")]
+        if qos.is_express() {
+            self.flush_express(qos.priority());
+        }
     }
 
     /// R121j-5c-e2e — encode + dispatch an already-constructed

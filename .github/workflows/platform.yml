@@ -25,12 +25,13 @@
 # decision 2026-12-05). That is the intended coupling: a host that does not run
 # wz is a red, not a note.
 #
-# Triggers. A nightly schedule over the whole tree, and a manual dispatch for a
-# narrowed or repeated run (see `on:` below). Until 2026-12-07 a push to main that
-# touched what the leg builds started it, under a path list
-# `scripts/lib/platform_trigger_paths_gate.py` derived from the leg's dependency
-# closure; a scheduled run builds the whole tree, so that gate now holds only that
-# the workflow keeps its schedule.
+# Triggers. A dispatch alone: its night, over the whole tree, is dispatched by
+# night-dispatch.yml once main has moved and the last night is a day old, and a
+# manual dispatch makes a narrowed or repeated run (see `on:` below). Until
+# 2026-12-07 a push to main that touched what the leg builds started it, under a
+# path list derived from the leg's dependency closure; a night builds the whole
+# tree, so the trigger-paths gate (platform_trigger_paths_gate) now holds that this
+# workflow is a whole night of scripts/lib/nights.json instead.
 
 name: Platform
 
@@ -38,11 +39,11 @@ on:
   # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
-  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
-  # off the hour every schedule asks for and apart from nightly.yml's 00:13 run. A red is printed
-  # on the push runs that follow it by ci.yml's `nightly-verdict` job.
-  schedule:
-    - cron: "43 2 * * *"
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
+  # night-dispatch.yml's (one night of any workflow at a time), not a schedule's: the schedule
+  # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
+  # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
+  # by ci.yml's `nightly-verdict` job.
   workflow_dispatch:
     inputs:
       host:
@@ -55,19 +56,24 @@ on:
         type: string
         default: ""
 
+# A run over both hosts and every target of their legs is a night, and says so in its name, which
+# night-dispatch.yml and ci.yml's `nightly-verdict` job read to tell it from a narrowed run; a
+# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it.
+run-name: ${{ inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ' }}
+
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read. The group is one per event, as
-# ci.yml's is: a waiting run is replaced only by a newer run of its own kind, so
-# a manual dispatch never takes the place of the night's run, nor the night's of
-# a dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# running one is left to finish and be read. The group is one per event and per
+# whole run, as ci.yml's is per event and night: a waiting run is replaced only by
+# a newer run of its own kind, so a narrowed dispatch never takes the place of a
+# night, nor a night of a narrowed dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
 # 88 runs ended `cancelled` and every one of them had run no job: a waiting run
 # replaced by a newer push. The six that started all finished; a run in flight
 # was never cancelled, but a push lands more often than this workflow ends. A push
 # starts no run of it now; the one Windows question a push asks, whether the
 # pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}
   cancel-in-progress: false
 
 permissions:
@@ -1451,7 +1457,8 @@ jobs:
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
   # runner runs as Windows runs any).
-  # Each is the DLL in a debug and a release build with its import library and symbols, zenoh-pico's
+  # Each is the DLL of the release build with its import library (no debug build ships, owner
+  # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
@@ -1463,9 +1470,9 @@ jobs:
   # (crates/wz-capi-pico/csrc/pico_layout_pins.c) are compiled against its headers, and every
   # example and a check program are compiled against the package's own headers and import library
   # with MSVC's cl of the package's width (`vcvarsall.bat x64` or `x86`, chosen by the manifest's
-  # target) and run, for both builds. The upload follows only a passing test, so a package this
+  # target) and run, in Visual Studio's Release and Debug configurations alike. The upload follows only a passing test, so a package this
   # job publishes is one that passed it, and precedes the size readings of the rows `nostd`, so the
-  # package a release ships is uploaded with the symbols of both builds (the PDB beside each DLL)
+  # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
   # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
@@ -1490,7 +1497,7 @@ jobs:
   # verdict rather than observing a form the release already judges. The one step that is not a gate
   # is the programs under AddressSanitizer, observed until its first runs are read.
   #
-  # No Rust cache: the package is built with full debug information in both profiles, which no
+  # No Rust cache: the package is built with full debug information in its profile, which no
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
@@ -1581,40 +1588,14 @@ jobs:
         run: python scripts/lib/pico_windows_package.py --measure --arch "$WZ_PACKAGE_ARCH"
 
       # The release DLL's text against zenoh-pico's, both built on this runner in this job, held to the
-      # width's row of the ceiling (docs/upstream-parity.md D9), which only refuses growth: the
-      # release DLL carries wz's own doors and has no win target (D9 rule 10). The plan derives the reference from the
-      # package's own manifest; the reference is built from an archive of the pinned submodule, as a
-      # Windows host given the same plan by hand builds it, and linked by the pinned Rust toolchain's
-      # lld-link, the linker the release DLL is linked with; the judge reads both DLLs and grades the
-      # ratio. A finding, an unfilled row or a ratio over its ratchet fails the step.
+      # width's row of the ceiling by the action `package-windows-pinned-library` runs too, so a
+      # package of another library name is graded by the same step and row (its header says how).
       - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
-        shell: bash
-        env:
-          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
-          WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
-        run: |
-          out="$(cygpath -u "$WZ_PACKAGE_OUT")"
-          set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
-          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          zip="$(cygpath -w "$1")"
-          work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
-          rm -rf "$work"
-          mkdir -p "$work"
-          python scripts/lib/pico_windows_package.py --size-plan "$zip" "$(cygpath -w "$work/plan.json")"
-          git -C vendor/zenoh-pico archive --format=zip --prefix=zenoh-pico/ -o "$(cygpath -w "$work/zenoh-pico.zip")" HEAD
-          sysroot="$(cygpath -u "$(rustc --print sysroot)")"
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          linker="$sysroot/lib/rustlib/$host/bin/gcc-ld/lld-link.exe"
-          if [ ! -f "$linker" ]; then
-            echo "pico-size-ceiling on Windows $WZ_PACKAGE_ARCH: the Rust toolchain ships no $linker: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/host-bench/windows/size_ceiling.ps1 -Plan "$(cygpath -w "$work/plan.json")" -PicoSource "$(cygpath -w "$work/zenoh-pico.zip")" -Linker "$(cygpath -w "$linker")" -Work "$(cygpath -w "$work/build")" -Out "$(cygpath -w "$work/reading")"
-          python scripts/lib/pico_windows_package.py --size-judge "$zip" "$(cygpath -w "$work/reading")"
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: ${{ matrix.arch }}
+          directory: ${{ steps.package.outputs.directory }}
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
@@ -1654,7 +1635,7 @@ jobs:
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # check program, each in Visual Studio's Release and Debug configurations. A gate, as `package-windows` is: a red row fails the run. It was
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
   # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
@@ -1804,7 +1785,10 @@ jobs:
   # --manifest-path examples/pinned-library/Cargo.toml`), and tested as every package is: the proof
   # that a repository which pins wz ships the same checked package under its own name, by reference
   # to wz's build alone (docs/design/capi-library-shipping.md, sections 4 and 5.6). x64, in the one
-  # form a release ships; no release carries it. No Rust cache, as for `package-windows`.
+  # form a release ships; no release carries it. Its release DLL is held to the ceiling row of wz's
+  # own x64 package by the same action, so the plan and the judge are shown to read a package of
+  # another name; a red row is the release row's, as `package-windows` reads it. No Rust cache, as
+  # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
     runs-on: windows-latest
@@ -1842,6 +1826,14 @@ jobs:
             ${{ steps.package.outputs.directory }}/*.zip.sha256
           if-no-files-found: error
           retention-days: 7
+
+      # After the upload, as in `package-windows`, so a size red never keeps the package from it.
+      - name: the release DLL against zenoh-pico built as the same build, held to its ceiling row (gated)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: x64
+          directory: ${{ steps.package.outputs.directory }}
 
   # zenoh-pico's own API tests and example programs on the DLL a release ships
   # (scripts/lib/pico_upstream_programs.py; docs/release-proof-pico-windows.md, item W03): the

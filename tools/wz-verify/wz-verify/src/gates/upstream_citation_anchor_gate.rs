@@ -1803,21 +1803,20 @@ pub struct Budgets {
 
 /// `ROOTLESS_RESIDUE_BY_SEGMENT`: the undeclared root-less occurrences each candidate segment may
 /// hold.
-const RESIDUE_ROWS: [(&str, usize); 28] = [
-    ("auth", 5),
+const RESIDUE_ROWS: [(&str, usize); 27] = [
+    ("auth", 4),
     ("codec", 3),
-    ("dispatcher", 46),
+    ("dispatcher", 44),
     ("establishment", 32),
     ("ext", 13),
     ("lowlatency", 3),
     ("memory_backend", 11),
     ("protocol", 7),
-    ("replication", 2),
     ("routing", 1),
     ("runtime", 1),
     ("storages_mgt", 23),
     ("unicast", 73),
-    ("universal", 6),
+    ("universal", 5),
     ("zenoh-backend-traits", 8),
     ("zenoh-codec", 40),
     ("zenoh-config", 12),
@@ -1839,19 +1838,19 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 280,
-            bare: 51,
+            line: 272,
+            bare: 46,
             rootless_line: 74,
-            rootless_bare: 22,
+            rootless_bare: 21,
             rootless_stale_line: 0,
             residue: RESIDUE_ROWS
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 450,
-            pico_line: 302,
-            pico_bare: 119,
-            basename_line: 1124,
+            rootless_total: 443,
+            pico_line: 297,
+            pico_bare: 118,
+            basename_line: 1092,
         }
     }
 
