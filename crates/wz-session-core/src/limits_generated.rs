@@ -1546,6 +1546,29 @@ const _: LimitDomain = MessageCatalogEntries::DOMAIN;
 pub type MessageCatalogEntriesHeld =
     Limited<MessageCatalogEntries, { MessageCatalogEntries::HELD }>;
 
+/// `CATALOG_REPLAY_DEPTH_MAX`: The deepest replay one message of a message catalog may
+/// state, when the message-catalog capability is on: a catalog whose message states a
+/// deeper one, or a depth of 0, is refused when it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CatalogReplayDepthMax;
+
+impl LimitSpec for CatalogReplayDepthMax {
+    type Value = Quota;
+    const LIMIT: &'static str = "CATALOG_REPLAY_DEPTH_MAX";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = None;
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::from_build(caps::CATALOG_REPLAY_DEPTH_MAX, false);
+}
+
+const _: LimitDomain = CatalogReplayDepthMax::DOMAIN;
+
+/// How `CATALOG_REPLAY_DEPTH_MAX` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type CatalogReplayDepthMaxHeld =
+    Limited<CatalogReplayDepthMax, { CatalogReplayDepthMax::HELD }>;
+
 /// `INSTANCE_KEY_FIELDS`: How many fields of a payload one message's instance key names,
 /// when the instance-key capability is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4072,6 +4095,7 @@ impl RuntimeLimits {
         limits.keep(&ClockSourcesHeld::build_default());
         limits.keep(&E2eSenderSlotsHeld::build_default());
         limits.keep(&MessageCatalogEntriesHeld::build_default());
+        limits.keep(&CatalogReplayDepthMaxHeld::build_default());
         limits.keep(&InstanceKeyFieldsHeld::build_default());
         limits.keep(&InstancesPerMessageHeld::build_default());
         limits.keep(&ClockMaxForwardStepMsHeld::build_default());
@@ -4334,6 +4358,26 @@ impl RuntimeLimits {
         Ok(())
     }
 
+    /// `CATALOG_REPLAY_DEPTH_MAX` as this snapshot holds it.
+    pub const fn catalog_replay_depth_max(&self) -> Quota {
+        self.catalog_replay_depth_max_held().get()
+    }
+
+    /// `CATALOG_REPLAY_DEPTH_MAX` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn catalog_replay_depth_max_held(&self) -> CatalogReplayDepthMaxHeld {
+        self.limit()
+    }
+
+    /// Selects `CATALOG_REPLAY_DEPTH_MAX`, when the build's domain holds `value`.
+    pub fn select_catalog_replay_depth_max(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&CatalogReplayDepthMaxHeld::select(value)?);
+        Ok(())
+    }
+
     /// `INSTANCE_KEY_FIELDS` as this snapshot holds it.
     pub const fn instance_key_fields(&self) -> Quota {
         self.instance_key_fields_held().get()
@@ -4482,8 +4526,14 @@ unsafe impl LimitField<RuntimeLimits> for MessageCatalogEntries {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for InstanceKeyFields {
+unsafe impl LimitField<RuntimeLimits> for CatalogReplayDepthMax {
     const WORD: usize = word_after::<MessageCatalogEntries, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for InstanceKeyFields {
+    const WORD: usize = word_after::<CatalogReplayDepthMax, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
@@ -4499,7 +4549,7 @@ unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
 }
 
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
-pub const RUNTIME_LIMIT_COUNT: usize = 16;
+pub const RUNTIME_LIMIT_COUNT: usize = 17;
 
 /// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4518,6 +4568,7 @@ pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
     "CLOCK_SOURCES",
     "E2E_SENDER_SLOTS",
     "MESSAGE_CATALOG_ENTRIES",
+    "CATALOG_REPLAY_DEPTH_MAX",
     "INSTANCE_KEY_FIELDS",
     "INSTANCES_PER_MESSAGE",
     "CLOCK_MAX_FORWARD_STEP_MS",
@@ -4539,6 +4590,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
     LimitEntry::of::<ClockSources>(),
     LimitEntry::of::<E2eSenderSlots>(),
     LimitEntry::of::<MessageCatalogEntries>(),
+    LimitEntry::of::<CatalogReplayDepthMax>(),
     LimitEntry::of::<InstanceKeyFields>(),
     LimitEntry::of::<InstancesPerMessage>(),
     LimitEntry::of::<ClockMaxForwardStepMs>(),

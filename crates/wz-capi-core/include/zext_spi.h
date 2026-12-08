@@ -66,7 +66,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 7
+#define ZEXT_INTERFACE_MINOR 8
 
 /* ================================================ types */
 
@@ -112,12 +112,15 @@ typedef struct zext_session_facts_t {
  * each machine a door of the additional features makes, how many messages
  * one message catalog may declare (MESSAGE_CATALOG_ENTRIES), how many
  * streams one reception supervisor may hold (E2E_SUPERVISED_STREAMS), how
- * many sender slots one receiving judge may keep (E2E_SENDER_SLOTS) and how
+ * many sender slots one receiving judge may keep (E2E_SENDER_SLOTS), how
  * many key fields and instances one instance keyer may name and tell apart
- * (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE). Added in minor version 2; the
- * last three in minor version 7, written only into a struct whose
- * struct_size holds them, so a caller of minor version 6 is still answered
- * its first three words. 48 bytes on a 64-bit target, 24 on a 32-bit one. */
+ * (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE) and the deepest replay one
+ * message of a message catalog may state (CATALOG_REPLAY_DEPTH_MAX). Added
+ * in minor version 2; the judges' and the keyers' three in minor version 7
+ * and the catalog's depth in minor version 8, each written only into a
+ * struct whose struct_size holds it, so a caller of an earlier minor version
+ * is still answered the words of its own struct. 56 bytes on a 64-bit
+ * target, 28 on a 32-bit one. */
 typedef struct zext_runtime_facts_t {
     size_t struct_size;
     size_t message_catalog_entries;
@@ -125,6 +128,7 @@ typedef struct zext_runtime_facts_t {
     size_t e2e_sender_slots;
     size_t instance_key_fields;
     size_t instances_per_message;
+    size_t catalog_replay_depth_max;
 } zext_runtime_facts_t;
 
 /* ================================================ doors */

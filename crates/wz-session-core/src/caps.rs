@@ -851,8 +851,8 @@ pub const E2E_SENDER_SLOTS: usize = generated::E2E_SENDER_SLOTS;
 
 /// The deepest replay one message, or one instance of it, keeps: how many of the frames it last
 /// sent a publisher holds for a subscriber that arrives later. Each message states its own depth,
-/// from `1` to this, and the message catalog's reader refuses one above
-/// it. At least `1`.
+/// from `1` to this, and the replay cache made on a session refuses one above that session's
+/// value. At least `1`.
 pub const REPLAY_DEPTH_MAX: usize = generated::REPLAY_DEPTH_MAX;
 
 const _: () = assert!(
@@ -868,6 +868,17 @@ pub const MESSAGE_CATALOG_ENTRIES: usize = generated::MESSAGE_CATALOG_ENTRIES;
 const _: () = assert!(
     MESSAGE_CATALOG_ENTRIES >= 1,
     "a message catalog holds at least one message"
+);
+
+/// The deepest replay one message of a message catalog states, when the `message-catalog`
+/// capability is on: a catalog whose message states a deeper one is refused when it is read, and
+/// the replay cache made on a session judges the depth again against [`REPLAY_DEPTH_MAX`] as
+/// that session holds it. At least `1`.
+pub const CATALOG_REPLAY_DEPTH_MAX: usize = generated::CATALOG_REPLAY_DEPTH_MAX;
+
+const _: () = assert!(
+    CATALOG_REPLAY_DEPTH_MAX >= 1,
+    "a message of a catalog that keeps a replay keeps at least one frame"
 );
 
 /// How many payload fields one message's instance key names, when `instance-key` is on. A keyer

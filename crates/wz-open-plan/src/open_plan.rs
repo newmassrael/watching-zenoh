@@ -783,9 +783,9 @@ pub enum OpenRefusal {
     /// fewer peers does not open on a part of the list.
     ConnectPastLimit,
     /// `zext/limits` states a limit of the process's machines (`SUPERVISION_CHECKPOINTS`,
-    /// `MESSAGE_CATALOG_ENTRIES`, `E2E_SUPERVISED_STREAMS`, `E2E_SENDER_SLOTS`,
-    /// `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) over the build's value, which a stage after
-    /// the build may only lower.
+    /// `MESSAGE_CATALOG_ENTRIES`, `CATALOG_REPLAY_DEPTH_MAX`, `E2E_SUPERVISED_STREAMS`,
+    /// `E2E_SENDER_SLOTS`, `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`) over the build's
+    /// value, which a stage after the build may only lower.
     ProcessLimitOverBuild {
         /// The limit's id.
         limit: &'static str,
@@ -849,6 +849,7 @@ impl OpenRefusal {
             Self::ProcessLimitOverBuild { limit } => match limit.as_bytes() {
                 b"SUPERVISION_CHECKPOINTS" => ext_member!("limits/SUPERVISION_CHECKPOINTS"),
                 b"MESSAGE_CATALOG_ENTRIES" => ext_member!("limits/MESSAGE_CATALOG_ENTRIES"),
+                b"CATALOG_REPLAY_DEPTH_MAX" => ext_member!("limits/CATALOG_REPLAY_DEPTH_MAX"),
                 b"E2E_SUPERVISED_STREAMS" => ext_member!("limits/E2E_SUPERVISED_STREAMS"),
                 b"E2E_SENDER_SLOTS" => ext_member!("limits/E2E_SENDER_SLOTS"),
                 b"INSTANCE_KEY_FIELDS" => ext_member!("limits/INSTANCE_KEY_FIELDS"),
@@ -859,6 +860,8 @@ impl OpenRefusal {
                 ext_member!("limits/SUPERVISION_CHECKPOINTS"),
                 ", ",
                 ext_member!("limits/MESSAGE_CATALOG_ENTRIES"),
+                ", ",
+                ext_member!("limits/CATALOG_REPLAY_DEPTH_MAX"),
                 ", ",
                 ext_member!("limits/E2E_SUPERVISED_STREAMS"),
                 ", ",

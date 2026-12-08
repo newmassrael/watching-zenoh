@@ -6552,6 +6552,35 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: the message catalog is a wz capability."
 
 [[limit]]
+id = "CATALOG_REPLAY_DEPTH_MAX"
+kconfig = "WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX"
+kind = "bound"
+driven = "local"
+default = 32
+# A catalog keeps each message's depth as a number and sizes nothing by it: the replay cache made on
+# a session sizes its rings, under that session's REPLAY_DEPTH_MAX.
+storage = "quota"
+scope = "runtime"
+binding_heap = "open"
+binding_fixed = "open"
+# `zext_message_catalog_new` reads a catalog with no session in reach, so it judges each message's
+# depth against what the process's runtime limits lend a catalog (the snapshot of wz-session-core's
+# process_limits, ProcessRows).
+read = "snapshot"
+wire = "none"
+help = '''
+The deepest replay one message of a message catalog may state, when the
+message-catalog capability is on: a catalog whose message states a deeper one,
+or a depth of 0, is refused when it is read. A session's replay cache judges the
+depth again against that session's REPLAY_DEPTH_MAX when it is made. At least 1.
+A run-time document may only lower the build's value.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the message catalog is a wz capability."
+
+[[limit]]
 id = "INSTANCE_KEY_FIELDS"
 kconfig = "WZ_LIMIT_INSTANCE_KEY_FIELDS"
 kind = "bound"

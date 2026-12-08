@@ -1240,6 +1240,16 @@ config WZ_LIMIT_MESSAGE_CATALOG_ENTRIES
 	  the generator of a fixed-memory image refuses to write its tables. At least 1.
 	  A run-time document may only lower the build's value.
 
+config WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX
+	int "CATALOG_REPLAY_DEPTH_MAX"
+	default 32
+	help
+	  The deepest replay one message of a message catalog may state, when the
+	  message-catalog capability is on: a catalog whose message states a deeper one,
+	  or a depth of 0, is refused when it is read. A session's replay cache judges the
+	  depth again against that session's REPLAY_DEPTH_MAX when it is made. At least 1.
+	  A run-time document may only lower the build's value.
+
 config WZ_LIMIT_INSTANCE_KEY_FIELDS
 	int "INSTANCE_KEY_FIELDS"
 	depends on WZ_CAP_INSTANCE_KEY

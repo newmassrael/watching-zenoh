@@ -533,6 +533,7 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         e2e_sender_slots,
         instance_key_fields,
         instances_per_message,
+        catalog_replay_depth_max,
     );
 }
 

@@ -244,6 +244,8 @@ const _: () = assert!(
 pub(super) const REPLAY_DEPTH_MAX: usize = limit(option_env!("WZ_LIMIT_REPLAY_DEPTH_MAX"), 32);
 pub(super) const MESSAGE_CATALOG_ENTRIES: usize =
     limit(option_env!("WZ_LIMIT_MESSAGE_CATALOG_ENTRIES"), 64);
+pub(super) const CATALOG_REPLAY_DEPTH_MAX: usize =
+    limit(option_env!("WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX"), 32);
 pub(super) const INSTANCE_KEY_FIELDS: usize = limit(option_env!("WZ_LIMIT_INSTANCE_KEY_FIELDS"), 2);
 // Read by instance-key alone: a build without it states no value but the default.
 #[cfg(not(feature = "instance-key"))]

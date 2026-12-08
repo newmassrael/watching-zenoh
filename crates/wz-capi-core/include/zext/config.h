@@ -206,8 +206,9 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
 /* The limits of the process's runtime, from a zenoh JSON5 document of which
  * only the zext member's zext/limits is read: the limits of the machines the
  * process makes apart from any session, its supervisor
- * (SUPERVISION_CHECKPOINTS), its message catalogs (MESSAGE_CATALOG_ENTRIES),
- * its reception supervisors (E2E_SUPERVISED_STREAMS), its receiving judges'
+ * (SUPERVISION_CHECKPOINTS), its message catalogs (MESSAGE_CATALOG_ENTRIES)
+ * and the replay depth of their messages (CATALOG_REPLAY_DEPTH_MAX), its
+ * reception supervisors (E2E_SUPERVISED_STREAMS), its receiving judges'
  * sender slots (E2E_SENDER_SLOTS), its instance keyers' fields and
  * instances (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE), the slots of its
  * event log (EVENT_RING_SLOTS, with the event-ring capability) and the places

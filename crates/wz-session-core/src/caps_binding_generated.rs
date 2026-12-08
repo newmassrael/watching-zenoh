@@ -1390,6 +1390,18 @@ pub const MESSAGE_CATALOG_ENTRIES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::CATALOG_REPLAY_DEPTH_MAX`] is bound.
+pub const CATALOG_REPLAY_DEPTH_MAX: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Quota,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::INSTANCE_KEY_FIELDS`] is bound.
 pub const INSTANCE_KEY_FIELDS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

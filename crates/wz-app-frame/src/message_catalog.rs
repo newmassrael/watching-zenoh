@@ -616,6 +616,8 @@ pub struct LentRows {
     pub key_fields: usize,
     /// The instances one keyer tells apart (`INSTANCES_PER_MESSAGE`).
     pub instances: usize,
+    /// The deepest replay one message states (`CATALOG_REPLAY_DEPTH_MAX`).
+    pub replay_depth: usize,
 }
 
 impl LentRows {
@@ -626,6 +628,7 @@ impl LentRows {
             sender_slots: rows.e2e_sender_slots(),
             key_fields: rows.instance_key_fields(),
             instances: rows.instances_per_message(),
+            replay_depth: rows.catalog_replay_depth_max,
         }
     }
 }
@@ -638,15 +641,14 @@ pub fn build_limits() -> Limits {
     ))
 }
 
-/// The bounds a catalog is read against: what the process's runtime lends (`lent`), and the
-/// build's `REPLAY_DEPTH_MAX` for a message's replay depth. A replay depth is a session's bound, and
-/// a catalog is read before any session holds its messages, so it is judged against the build's
-/// ceiling, which no session's value passes; the replay cache made on a session judges it again
-/// against that session's.
+/// The bounds a catalog is read against: what the process's runtime lends (`lent`). A catalog is
+/// read before any session holds its messages, so a message's replay depth is judged against the
+/// process's `CATALOG_REPLAY_DEPTH_MAX`, and the replay cache made on a session judges it again
+/// against that session's `REPLAY_DEPTH_MAX`.
 pub fn limits_lent(lent: LentRows) -> Limits {
     Limits {
         messages: lent.messages,
-        replay_depth_max: wz_session_core::caps::REPLAY_DEPTH_MAX,
+        replay_depth_max: lent.replay_depth,
         sender_slots: lent.sender_slots,
         key_fields: lent.key_fields,
         instances: lent.instances,

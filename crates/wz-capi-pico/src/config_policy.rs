@@ -1950,7 +1950,8 @@ fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
 /// States the limits of the process's runtime from a zenoh JSON5 document, of which the
 /// `zext/limits` member is read: the limits of the machines the process makes apart from any
 /// session, its supervisor of checkpoints (`SUPERVISION_CHECKPOINTS`), its message catalogs
-/// (`MESSAGE_CATALOG_ENTRIES`), its reception supervisors (`E2E_SUPERVISED_STREAMS`), its
+/// (`MESSAGE_CATALOG_ENTRIES`) and the replay depth of their messages (`CATALOG_REPLAY_DEPTH_MAX`),
+/// its reception supervisors (`E2E_SUPERVISED_STREAMS`), its
 /// receiving judges' sender slots (`E2E_SENDER_SLOTS`), its keyers' fields and instances
 /// (`INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`), the slots of its event log
 /// (`EVENT_RING_SLOTS`, `event-ring`) and the places of its clock registry (`CLOCK_SOURCES`,
@@ -3669,6 +3670,7 @@ mod tests {
         for (limit, build) in [
             ("SUPERVISION_CHECKPOINTS", caps::SUPERVISION_CHECKPOINTS),
             ("MESSAGE_CATALOG_ENTRIES", caps::MESSAGE_CATALOG_ENTRIES),
+            ("CATALOG_REPLAY_DEPTH_MAX", caps::CATALOG_REPLAY_DEPTH_MAX),
             ("E2E_SUPERVISED_STREAMS", caps::E2E_SUPERVISED_STREAMS),
             ("E2E_SENDER_SLOTS", caps::E2E_SENDER_SLOTS),
             ("INSTANCE_KEY_FIELDS", caps::INSTANCE_KEY_FIELDS),
@@ -3701,8 +3703,8 @@ mod tests {
     fn a_runtime_document_that_lowers_each_limit_is_honoured_by_its_machines() {
         use wz_session_core::limit_binding::LimitSpec;
         use wz_session_core::limits::{
-            E2eSenderSlots, E2eSupervisedStreams, InstanceKeyFields, InstancesPerMessage,
-            MessageCatalogEntries, SupervisionCheckpoints,
+            CatalogReplayDepthMax, E2eSenderSlots, E2eSupervisedStreams, InstanceKeyFields,
+            InstancesPerMessage, MessageCatalogEntries, SupervisionCheckpoints,
         };
         use wz_session_core::process_limits::ProcessRows;
 
@@ -3722,6 +3724,7 @@ mod tests {
         // A build whose domain keeps the build's value alone of a limit refuses any other.
         if SupervisionCheckpoints::DOMAIN.is_singleton()
             || MessageCatalogEntries::DOMAIN.is_singleton()
+            || CatalogReplayDepthMax::DOMAIN.is_singleton()
             || E2eSupervisedStreams::DOMAIN.is_singleton()
             || (judges && E2eSenderSlots::DOMAIN.is_singleton())
             || (keyers
@@ -3732,7 +3735,7 @@ mod tests {
         }
         let mut text = alloc::string::String::from(
             "{ zext: { limits: { SUPERVISION_CHECKPOINTS: 1, MESSAGE_CATALOG_ENTRIES: 1, \
-             E2E_SUPERVISED_STREAMS: 1",
+             CATALOG_REPLAY_DEPTH_MAX: 1, E2E_SUPERVISED_STREAMS: 1",
         );
         if judges {
             text.push_str(", E2E_SENDER_SLOTS: 1");
@@ -3748,6 +3751,7 @@ mod tests {
             ProcessRows {
                 supervision_checkpoints: 1,
                 message_catalog_entries: 1,
+                catalog_replay_depth_max: 1,
                 e2e_supervised_streams: 1,
                 #[cfg(feature = "e2e-sender-demux")]
                 e2e_sender_slots: 1,
@@ -3795,6 +3799,13 @@ mod tests {
             match Catalog::parse(two, limits_lent(LentRows::of(&rows))) {
                 Ok(_) => panic!("two messages are read where one is lent"),
                 Err(refused) => assert_eq!(refused.kind, RefusalKind::TooManyMessages),
+            }
+            let deep = "{nodes: [{name: 'a'}], messages: [\
+                        {key_expr: 'k/one', id: 1, publishers: ['a'], subscribers: [], \
+                        replay_depth: 2}]}";
+            match Catalog::parse(deep, limits_lent(LentRows::of(&rows))) {
+                Ok(_) => panic!("a replay of two frames is read where one is lent"),
+                Err(refused) => assert_eq!(refused.kind, RefusalKind::ReplayDepthOutOfRange),
             }
         }
     }

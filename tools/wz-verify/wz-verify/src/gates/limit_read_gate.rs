@@ -66,11 +66,6 @@ pub const ALLOWED: &[Site] = &[
         "a build-time assertion on the storage the constant sizes: the plan room's slots, each one bit of the room's u64 word of free slots",
     ),
     Site::new(
-        "crates/wz-app-frame/src/message_catalog.rs",
-        "limits_lent",
-        "the catalog's door reads a deployment's catalog with no session in reach, so it judges a message's replay depth against the build's REPLAY_DEPTH_MAX; the replay cache made on a session judges it again against that session's",
-    ),
-    Site::new(
         "crates/wz-session-core/src/reply_stage.rs",
         "payload_most",
         "the payload a reply is admitted with on a policy that enforces its capacity: what that policy holds a reply in (a held reply's row, a batch it is encoded into) is sized for the build's MAX_REPLY_PAYLOAD_BYTES, so it keeps the build's value beside the stated one where the profile grows and a statement could raise the bound past it",

@@ -77,7 +77,7 @@ pub enum RefusalKind {
     DeadlineOutOfRange,
     /// A supervised message that states no period.
     SupervisionWithoutPeriod,
-    /// A replay depth of 0 or above the build's `REPLAY_DEPTH_MAX`.
+    /// A replay depth of 0 or above the catalog's `CATALOG_REPLAY_DEPTH_MAX`.
     ReplayDepthOutOfRange,
     /// More messages than the `MESSAGE_CATALOG_ENTRIES` it is read under.
     TooManyMessages,

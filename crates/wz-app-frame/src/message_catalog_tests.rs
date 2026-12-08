@@ -546,9 +546,9 @@ fn the_messages_a_catalog_is_read_under_are_the_ones_it_is_lent() {
     assert!(format!("{refusal}").contains("MESSAGE_CATALOG_ENTRIES"));
 }
 
-/// The bounds a catalog is read under are what the runtime lends, the replay depth alone being the
-/// build's ceiling: a runtime that lends one sender slot, one key field and two instances refuses
-/// a catalog past each. Turned red by bounds that read any of the three from the build.
+/// The bounds a catalog is read under are what the runtime lends, each from its own row: a
+/// runtime that lends one sender slot, one key field, two instances and a replay depth of three
+/// gives a catalog those bounds. Turned red by bounds that read any of them from the build.
 #[test]
 fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent() {
     use crate::message_catalog::{limits_lent, LentRows};
@@ -557,6 +557,7 @@ fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent
         sender_slots: 1,
         key_fields: 1,
         instances: 2,
+        replay_depth: 3,
     };
     let limits = limits_lent(lent);
     assert_eq!(
@@ -564,13 +565,10 @@ fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent
             limits.messages,
             limits.sender_slots,
             limits.key_fields,
-            limits.instances
+            limits.instances,
+            limits.replay_depth_max
         ),
-        (4, 1, 1, 2)
-    );
-    assert_eq!(
-        limits.replay_depth_max,
-        wz_session_core::caps::REPLAY_DEPTH_MAX
+        (4, 1, 1, 2, 3)
     );
     let rows = wz_session_core::process_limits::ProcessRows::BUILD;
     assert_eq!(
@@ -580,8 +578,37 @@ fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent
             sender_slots: rows.e2e_sender_slots(),
             key_fields: rows.instance_key_fields(),
             instances: rows.instances_per_message(),
+            replay_depth: rows.catalog_replay_depth_max,
         }
     );
+    assert_eq!(
+        crate::message_catalog::build_limits().replay_depth_max,
+        wz_session_core::caps::CATALOG_REPLAY_DEPTH_MAX
+    );
+}
+
+/// A message's replay depth is judged against the depth the runtime lends a catalog: a catalog
+/// whose message keeps six frames is read where six are lent, and refused by the rule's name at
+/// that message's depth where five are. Turned red by a reader that judges the depth against
+/// anything but the lent row.
+#[test]
+fn a_replay_depth_past_the_one_lent_is_refused_at_its_message() {
+    use crate::message_catalog::{limits_lent, LentRows};
+    let lent = |replay_depth| {
+        limits_lent(LentRows {
+            replay_depth,
+            ..LentRows::of(&wz_session_core::process_limits::ProcessRows::BUILD)
+        })
+    };
+    let read = Catalog::parse(SYNTHETIC, lent(6)).expect("six frames are lent");
+    let deep = read
+        .messages()
+        .iter()
+        .position(|message| message.replay_depth == Some(6))
+        .expect("the synthetic catalog keeps six frames of one message");
+    let refusal = Catalog::parse(SYNTHETIC, lent(5)).unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::ReplayDepthOutOfRange);
+    assert_eq!(refusal.path, format!("/messages/{deep}/replay_depth"));
 }
 
 /// The build's own bounds are the build's limits of the same names.

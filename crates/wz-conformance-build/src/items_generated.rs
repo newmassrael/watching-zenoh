@@ -470,6 +470,11 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_MESSAGE_CATALOG_ENTRIES",
         64,
     ),
+    (
+        "CATALOG_REPLAY_DEPTH_MAX",
+        "WZ_LIMIT_CATALOG_REPLAY_DEPTH_MAX",
+        32,
+    ),
     ("INSTANCE_KEY_FIELDS", "WZ_LIMIT_INSTANCE_KEY_FIELDS", 2),
     (
         "INSTANCES_PER_MESSAGE",

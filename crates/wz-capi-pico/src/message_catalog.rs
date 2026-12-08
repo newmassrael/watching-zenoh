@@ -196,9 +196,10 @@ unsafe fn utf8_arg<'a>(text: *const c_char) -> Option<&'a str> {
     CStr::from_ptr(text).to_str().ok()
 }
 
-/// Read and judge the catalog `text` (JSON5), against the messages the process's
-/// `MESSAGE_CATALOG_ENTRIES` lends a catalog and this build's `REPLAY_DEPTH_MAX` and
-/// `E2E_SENDER_SLOTS`.
+/// Read and judge the catalog `text` (JSON5), against what the process's runtime lends a catalog:
+/// its messages (`MESSAGE_CATALOG_ENTRIES`), their replay depth (`CATALOG_REPLAY_DEPTH_MAX`), and
+/// the sender slots, key fields and instances of their judges and keyers (`E2E_SENDER_SLOTS`,
+/// `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`).
 ///
 /// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
 /// gravestone on success and, on `_Z_ERR_CONFIG_INVALID_VALUE`, why: the refusal's word (the
@@ -234,6 +235,7 @@ pub unsafe extern "C" fn zext_message_catalog_new(
                 sender_slots: facts.e2e_sender_slots,
                 key_fields: facts.instance_key_fields,
                 instances: facts.instances_per_message,
+                replay_depth: facts.catalog_replay_depth_max,
             },
             Err(code) => return code,
         };

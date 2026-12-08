@@ -2097,6 +2097,25 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "CATALOG_REPLAY_DEPTH_MAX": {
+              "description": "The deepest replay one message of a message catalog may state, when the message-catalog capability is on: a catalog whose message states a deeper one, or a depth of 0, is refused when it is read.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "quota",
+              "x-zext-scope": "runtime",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "INSTANCE_KEY_FIELDS": {
               "description": "How many fields of a payload one message's instance key names, when the instance-key capability is on.",
               "oneOf": [

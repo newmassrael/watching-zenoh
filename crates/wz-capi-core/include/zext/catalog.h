@@ -86,9 +86,10 @@ typedef struct zext_message_entry_t {
 } zext_message_entry_t;
 
 /* Read and judge the catalog text, against the process's
- * MESSAGE_CATALOG_ENTRIES, E2E_SENDER_SLOTS, INSTANCE_KEY_FIELDS and
- * INSTANCES_PER_MESSAGE (zext_runtime_limits_apply_document) and the build's
- * REPLAY_DEPTH_MAX, which no session's passes. this_ holds
+ * MESSAGE_CATALOG_ENTRIES, CATALOG_REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS,
+ * INSTANCE_KEY_FIELDS and INSTANCES_PER_MESSAGE
+ * (zext_runtime_limits_apply_document); a session's replay cache judges a
+ * message's depth again against its REPLAY_DEPTH_MAX. this_ holds
  * the null state on every error; refusal may be NULL and, on
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89), holds why: the refusal's word (the
  * schema's `x-zext-refusals`, such as duplicate_id or replay_depth_out_of_range),

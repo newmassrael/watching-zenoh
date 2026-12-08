@@ -45,6 +45,10 @@ pub struct ProcessRows {
     pub supervision_checkpoints: usize,
     /// The messages one message catalog declares at most (`MESSAGE_CATALOG_ENTRIES`).
     pub message_catalog_entries: usize,
+    /// The deepest replay one message of a message catalog states at most
+    /// (`CATALOG_REPLAY_DEPTH_MAX`): a catalog is read with no session in reach, so it is judged
+    /// against the process's value, and a session's replay cache against that session's.
+    pub catalog_replay_depth_max: usize,
     /// The streams one reception supervisor holds at most (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: usize,
     /// The bytes one serializer's storage takes at most, `0` for no quota
@@ -104,6 +108,7 @@ impl ProcessRows {
         Err(_) => Self {
             supervision_checkpoints: 0,
             message_catalog_entries: 0,
+            catalog_replay_depth_max: 0,
             e2e_supervised_streams: 0,
             #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: 0,
@@ -181,6 +186,13 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        let catalog_replay_depth_max = match lent::<{ caps::CATALOG_REPLAY_DEPTH_MAX }>(
+            "CATALOG_REPLAY_DEPTH_MAX",
+            limits.catalog_replay_depth_max(),
+        ) {
+            Ok(rows) => rows,
+            Err(refused) => return Err(refused),
+        };
         let e2e_supervised_streams = match lent::<{ caps::E2E_SUPERVISED_STREAMS }>(
             "E2E_SUPERVISED_STREAMS",
             limits.e2e_supervised_streams(),
@@ -240,6 +252,7 @@ impl ProcessRows {
         Ok(Self {
             supervision_checkpoints,
             message_catalog_entries,
+            catalog_replay_depth_max,
             e2e_supervised_streams,
             #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: limits.serialize_quota_bytes(),
@@ -268,6 +281,8 @@ pub struct ProcessStatement {
     pub supervision_checkpoints: Option<usize>,
     /// The messages of one catalog, where stated (`MESSAGE_CATALOG_ENTRIES`).
     pub message_catalog_entries: Option<usize>,
+    /// The deepest replay of a catalog's message, where stated (`CATALOG_REPLAY_DEPTH_MAX`).
+    pub catalog_replay_depth_max: Option<usize>,
     /// The streams of one reception supervisor, where stated (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: Option<usize>,
     /// The quota of one serializer's storage, where stated (`SERIALIZE_QUOTA_BYTES`).
@@ -310,6 +325,8 @@ impl ProcessStatement {
                 .then_some(rows.supervision_checkpoints),
             message_catalog_entries: stated("MESSAGE_CATALOG_ENTRIES")
                 .then_some(rows.message_catalog_entries),
+            catalog_replay_depth_max: stated("CATALOG_REPLAY_DEPTH_MAX")
+                .then_some(rows.catalog_replay_depth_max),
             e2e_supervised_streams: stated("E2E_SUPERVISED_STREAMS")
                 .then_some(rows.e2e_supervised_streams),
             #[cfg(feature = "serialize-quota")]
@@ -336,6 +353,7 @@ impl ProcessStatement {
     pub const fn is_empty(&self) -> bool {
         self.supervision_checkpoints.is_none()
             && self.message_catalog_entries.is_none()
+            && self.catalog_replay_depth_max.is_none()
             && self.e2e_supervised_streams.is_none()
             && self.link_interfaces.is_none()
             && self.link_interface_name_bytes.is_none()
@@ -457,6 +475,7 @@ impl ProcessStatement {
         };
         agrees(self.supervision_checkpoints, rows.supervision_checkpoints)
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
+            && agrees(self.catalog_replay_depth_max, rows.catalog_replay_depth_max)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
             && agrees(self.link_interfaces, rows.link_interfaces)
             && agrees(
@@ -479,6 +498,9 @@ impl ProcessStatement {
             message_catalog_entries: self
                 .message_catalog_entries
                 .unwrap_or(rows.message_catalog_entries),
+            catalog_replay_depth_max: self
+                .catalog_replay_depth_max
+                .unwrap_or(rows.catalog_replay_depth_max),
             e2e_supervised_streams: self
                 .e2e_supervised_streams
                 .unwrap_or(rows.e2e_supervised_streams),
@@ -534,6 +556,7 @@ mod tests {
             ProcessRows {
                 supervision_checkpoints: caps::SUPERVISION_CHECKPOINTS,
                 message_catalog_entries: caps::MESSAGE_CATALOG_ENTRIES,
+                catalog_replay_depth_max: caps::CATALOG_REPLAY_DEPTH_MAX,
                 e2e_supervised_streams: caps::E2E_SUPERVISED_STREAMS,
                 #[cfg(feature = "serialize-quota")]
                 serialize_quota_bytes: caps::SERIALIZE_QUOTA_BYTES,
@@ -682,7 +705,7 @@ mod tests {
             ),
             (quota, judges, keyers, keyers, log, clocks)
         );
-        let words = 5
+        let words = 6
             + usize::from(quota)
             + usize::from(judges)
             + 2 * usize::from(keyers)
@@ -961,6 +984,51 @@ mod tests {
                 ProcessRows::of(&over).map_err(|refused| refused.limit),
                 Err("CLOCK_SOURCES")
             );
+        }
+    }
+    /// A catalog's replay depth is the runtime's value lent under the build's: one lowered is the
+    /// depth a catalog is read against, stated and held to as any row is, and one over the build's
+    /// is refused by the limit's name, or by the domain where the build's leaves it out. Turned red
+    /// by rows that keep the build's value, or a depth lent under no ceiling.
+    #[test]
+    fn a_catalogs_replay_depth_is_lent_under_the_builds() {
+        use crate::limits::CatalogReplayDepthMax;
+        let mut lowered = RuntimeLimits::defaults();
+        if !CatalogReplayDepthMax::DOMAIN.is_singleton() && caps::CATALOG_REPLAY_DEPTH_MAX > 1 {
+            lowered
+                .select_catalog_replay_depth_max(Quota::at_most(1))
+                .expect("one is inside the domain");
+            let rows = ProcessRows::of(&lowered).expect("one is under the build's value");
+            assert_eq!(
+                (rows.catalog_replay_depth_max, rows.message_catalog_entries),
+                (1, caps::MESSAGE_CATALOG_ENTRIES)
+            );
+            let statement = ProcessStatement {
+                catalog_replay_depth_max: Some(1),
+                ..ProcessStatement::default()
+            };
+            assert!(!statement.is_empty());
+            assert!(!statement.agrees_with(&ProcessRows::BUILD));
+            assert!(statement.agrees_with(&rows));
+            assert_eq!(statement.over(ProcessRows::BUILD), rows);
+        }
+        let mut over = RuntimeLimits::defaults();
+        match over
+            .select_catalog_replay_depth_max(Quota::at_most(caps::CATALOG_REPLAY_DEPTH_MAX + 1))
+        {
+            Ok(()) => assert_eq!(
+                ProcessRows::of(&over),
+                Err(ProcessRefused {
+                    limit: "CATALOG_REPLAY_DEPTH_MAX",
+                    why: UnlentRows::OverCeiling {
+                        value: caps::CATALOG_REPLAY_DEPTH_MAX + 1,
+                        ceiling: caps::CATALOG_REPLAY_DEPTH_MAX,
+                    },
+                })
+            ),
+            Err(_) => assert!(!CatalogReplayDepthMax::DOMAIN.contains(
+                crate::limit_binding::LimitValue::Integer(caps::CATALOG_REPLAY_DEPTH_MAX + 1)
+            )),
         }
     }
 }
