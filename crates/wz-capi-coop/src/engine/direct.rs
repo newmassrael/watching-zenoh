@@ -1260,7 +1260,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(feature = "liveliness-get")]
         let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
         let mut news = wz_session_core::declare::liveliness_subscriber::TokenNews::default();
-        let lent = held.0.hand().lend_token(
+        let lent = held.0.hand().control().lend_token(
             face,
             record,
             #[cfg(feature = "liveliness-get")]

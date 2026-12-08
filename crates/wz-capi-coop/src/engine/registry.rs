@@ -474,7 +474,7 @@ type FaceAsks = NoRequesters;
 /// hands it out (`pinned`).
 pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
 
-/// What [`Dispatch::lend_token`] read a peer's Declare as, under the session's lock, for the read
+/// What [`ControlParts::lend_token`] read a peer's Declare as, under the session's lock, for the read
 /// that hands it out with the lock let go of.
 #[cfg(feature = "liveliness")]
 pub(super) enum TokenLent {
@@ -1438,6 +1438,89 @@ impl<Abi: EngineCallbacks> ControlParts<'_, Abi> {
             Err(wz_session_core::session_tables::NotPending::NotOurs) => {}
         }
     }
+
+    /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
+    /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
+    /// whose token it may bind: an alive token answering a pending liveliness get is that get's,
+    /// its key written into `key` (`TokenLent::Token`), and any other token bound or unbound is
+    /// news for the liveliness subscribers, written into `news` (`TokenLent::News`). Nothing for a
+    /// declaration of another kind, a token whose interest a pending get names, and a face the
+    /// face table no longer holds.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn lend_token(
+        &mut self,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, '_>,
+        #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
+        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
+    ) -> TokenLent {
+        #[cfg(feature = "liveliness-get")]
+        let at = face.at();
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.delivery.counts,
+            self.matching,
+            &mut *self.faces,
+            face,
+            true,
+        );
+        let app = &*self.app;
+        let Some(face) = looked else {
+            return TokenLent::Nothing;
+        };
+        let Some(declare) = record.declare() else {
+            return TokenLent::Nothing;
+        };
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
+        // The aliases are read and the tokens written in one lend of the peer's tables.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            remote,
+            ..
+        } = face.peer.views_mut();
+        let mut tokens = remote.into_tokens();
+        let spaces = subscribers
+            .into_shared()
+            .mapping_spaces_over(own)
+            .from_sender(record.sender());
+        // An alive token answering a pending liveliness get is that get's alone; a token whose
+        // interest a pending get names is left to the get's legs.
+        #[cfg(feature = "liveliness-get")]
+        {
+            // A snapshot is the face's while its column holds the face's place.
+            let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
+            // The engine reads no count of keys past the room; the claim needs one to write to.
+            let mut oversize = 0;
+            let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
+                declare,
+                pending,
+                spaces,
+                key,
+                &mut oversize,
+            );
+            if let Some(interest_id) = claimed {
+                return TokenLent::Token(interest_id);
+            }
+            if declare
+                .interest_id
+                .as_option()
+                .copied()
+                .is_some_and(pending)
+            {
+                return TokenLent::Nothing;
+            }
+        }
+        // A peer's declarations of the initial interest are news to every row, as a live one is.
+        let historical = wz_session_core::extbound::answers_current_interest(
+            declare.interest_id.as_option().copied(),
+        );
+        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
+        if told {
+            TokenLent::News
+        } else {
+            TokenLent::Nothing
+        }
+    }
 }
 
 /// The node each face's peer is, as the face's link said when it came up: what the faces of a
@@ -2179,89 +2262,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
             facts,
             looked.peer.subscribers().mapping_spaces_over(own),
         )
-    }
-
-    /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
-    /// the face's peer under one lookup of the face, which counts as a write of the face's tables,
-    /// whose token it may bind: an alive token answering a pending liveliness get is that get's,
-    /// its key written into `key` (`TokenLent::Token`), and any other token bound or unbound is
-    /// news for the liveliness subscribers, written into `news` (`TokenLent::News`). Nothing for a
-    /// declaration of another kind, a token whose interest a pending get names, and a face the
-    /// face table no longer holds.
-    #[cfg(feature = "liveliness")]
-    pub(super) fn lend_token(
-        &mut self,
-        face: HeldFace,
-        record: &InPlaceRecord<'_, '_>,
-        #[cfg(feature = "liveliness-get")] key: &mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        news: &mut wz_session_core::declare::liveliness_subscriber::TokenNews,
-    ) -> TokenLent {
-        #[cfg(feature = "liveliness-get")]
-        let at = face.at();
-        let looked = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut self.state.delivery.counts,
-            &self.state.matching,
-            &mut self.state.faces,
-            face,
-            true,
-        );
-        let app = &*self.state.app;
-        let Some(face) = looked else {
-            return TokenLent::Nothing;
-        };
-        let Some(declare) = record.declare() else {
-            return TokenLent::Nothing;
-        };
-        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        // The aliases are read and the tokens written in one lend of the peer's tables.
-        let wz_session_core::peer_tables::PeerTablesMut {
-            subscribers,
-            remote,
-            ..
-        } = face.peer.views_mut();
-        let mut tokens = remote.into_tokens();
-        let spaces = subscribers
-            .into_shared()
-            .mapping_spaces_over(own)
-            .from_sender(record.sender());
-        // An alive token answering a pending liveliness get is that get's alone; a token whose
-        // interest a pending get names is left to the get's legs.
-        #[cfg(feature = "liveliness-get")]
-        {
-            // A snapshot is the face's while its column holds the face's place.
-            let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
-            // The engine reads no count of keys past the room; the claim needs one to write to.
-            let mut oversize = 0;
-            let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
-                declare,
-                pending,
-                spaces,
-                key,
-                &mut oversize,
-            );
-            if let Some(interest_id) = claimed {
-                return TokenLent::Token(interest_id);
-            }
-            if declare
-                .interest_id
-                .as_option()
-                .copied()
-                .is_some_and(pending)
-            {
-                return TokenLent::Nothing;
-            }
-        }
-        // A peer's declarations of the initial interest are news to every row, as a live one is.
-        let historical = wz_session_core::extbound::answers_current_interest(
-            declare.interest_id.as_option().copied(),
-        );
-        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
-        if told {
-            TokenLent::News
-        } else {
-            TokenLent::Nothing
-        }
     }
 
     /// The owned projection of the Push of face `face` that `record` lends, which the lent form
@@ -4145,6 +4145,88 @@ mod tests {
             held.state.matching.written(),
             written + 1,
             "the write is marked where the state reads its matching listeners"
+        );
+    }
+
+    /// A peer's token read through the control parts is bound in the peer table of the face it came
+    /// by and is news for the liveliness subscribers; the same Declare of a face the table does not
+    /// hold binds nothing and is nothing, though its lookup is counted. The CONTROL is the dial
+    /// role's face, whose peer holds no token before. Turned red by `ControlParts::lend_token`
+    /// binding the token in another face's set, or answering news for a face it did not find.
+    #[cfg(all(feature = "std", feature = "liveliness", feature = "listen"))]
+    #[test]
+    fn a_peer_token_read_through_the_control_parts_is_its_faces_news_alone() {
+        use sce_forge_runtime::codec::SceCursor;
+        use wz_session_core::declare::liveliness_subscriber::TokenNews;
+        use wz_session_core::declare_build::build_declare_token;
+
+        let mut held = held(2);
+        put_in(&mut held.state, 0, DIAL_FACE);
+        let dial = held.state.faces.held(DIAL_FACE);
+        let absent = held.state.faces.held(9);
+        let wire = build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            4,
+            0,
+            Some("demo/a"),
+        )
+        .expect("a declaration")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
+        let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+            .expect("it decodes");
+        let record = wz_session_core::driver_loop::InPlaceRecord::of_frame(
+            wz_session_core::driver_loop::RecordView::Declare(&declare),
+            true,
+            0,
+            wz_session_core::qos::Priority::DEFAULT,
+        );
+        assert_eq!(
+            row_in(&mut held.state.faces, DIAL_FACE)
+                .peer
+                .tokens()
+                .count(),
+            0,
+            "CONTROL: the dial role's peer holds no token"
+        );
+        let mut lend = |held: &mut Held, face| {
+            #[cfg(feature = "liveliness-get")]
+            let mut key = wz_session_core::wireexpr_resolve::KeyexprRow::new_static();
+            let mut news = TokenNews::default();
+            Dispatch::over(&mut held.state).control().lend_token(
+                face,
+                &record,
+                #[cfg(feature = "liveliness-get")]
+                &mut key,
+                &mut news,
+            )
+        };
+        let looked = held.state.delivery.counts.face_lookups;
+        assert!(
+            matches!(lend(&mut held, absent), TokenLent::Nothing),
+            "a face the table does not hold reads no token"
+        );
+        assert_eq!(held.state.delivery.counts.face_lookups, looked + 1);
+        assert_eq!(
+            row_in(&mut held.state.faces, DIAL_FACE)
+                .peer
+                .tokens()
+                .count(),
+            0,
+            "nothing bound for a face not found"
+        );
+        assert!(
+            matches!(lend(&mut held, dial), TokenLent::News),
+            "the dial role's peer's token is news"
+        );
+        assert_eq!(
+            row_in(&mut held.state.faces, DIAL_FACE)
+                .peer
+                .tokens()
+                .count(),
+            1,
+            "bound in the face it came by"
         );
     }
 
