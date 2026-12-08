@@ -5,12 +5,14 @@
 Upstream's UDP multicast link makes two sockets a group: a unicast one it sends from, and one it
 reads every member's datagrams on. The second is bound on the family's unspecified address and
 the group's port, "so we can join and read from multiple multicast groups"
-(`io/zenoh-links/zenoh-link-udp/src/multicast.rs:305-313`), with `SO_REUSEADDR` everywhere and
+(`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+`// Bind the socket: let's bind to the unspecified address so we can join and read`), with `SO_REUSEADDR` everywhere and
 `SO_REUSEPORT` on unix (`multicast.rs:295-303`). The bind is the same on every platform: no
 branch binds a group's socket on the group's address. So a host hands each socket bound on a port
 the datagrams of every group joined on that port, and upstream refuses no second group on a port
 another group is on: each of its group transports then reads the other group's datagrams.
-Upstream's multicast manager makes no check either (`io/zenoh-transport/src/multicast/manager.rs:247-292`).
+Upstream's multicast manager makes no check either (`io/zenoh-transport/src/multicast/manager.rs` @
+`pub async fn open_transport_multicast(`).
 
 A group's `#join=` key joins more groups on the same socket (`multicast.rs:315` and the joins
 after it), which is why

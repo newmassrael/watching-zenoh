@@ -163,7 +163,7 @@ codec-response-final = ["wz-session-core?/codec-response-final"]
 
 # The standard library, which the router needs (its threads and its clock), and the host's locks
 # as a router's engine (`host_router`); no preset without an operating system names it.
-std = ["dep:parking_lot"]
+std = ["dep:parking_lot", "dep:wz-host-sync"]
 # The router: its tables, its routes and its egress (`router_forward`), over a face and locks an
 # engine names. It needs `std`.
 router = [
@@ -238,6 +238,9 @@ tracing = { version = "0.1.41", optional = true }
 # The reader-writer lock of the host's router family (`std`, `host_router`), whose read is
 # taken again while a writer waits.
 parking_lot = { version = "0.12", default-features = false, optional = true }
+# The mutex and condition of the host's router family (`std`, `host_router`): the host's own,
+# which take no memory when first taken on any host.
+wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
 # The shared-memory chunks the router's tests relay.

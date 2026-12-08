@@ -9,12 +9,7 @@
 //! without the feature, with nothing made. A retry of a publish, the all-or-none form and a
 //! query's one node are refused by name in every build, the engine carrying none of them out.
 
-#[cfg(any(
-    feature = "set-reads",
-    feature = "filter-links",
-    feature = "link-sets",
-    feature = "liveliness-get"
-))]
+#[cfg(feature = "link-sets")]
 use wz_capi_port::SessionApi;
 use wz_capi_port::{FanoutError, Refusal, StatementNotHonoured, SubscriberSink, WireKey};
 use wz_session_core::admission_retry::AdmissionRetry;
@@ -502,8 +497,8 @@ fn a_build_without_set_reads_reads_no_set_back() {
         .declare_filtered(publisher_on_set("demo/reads/pub", slots([0])))
         .expect("declared on its set")
         .filter;
-    assert_eq!(engine.entity_link_set(limited), None);
-    assert_eq!(engine.write_filter_link_set(publisher), None);
+    assert_eq!(SessionApi::entity_link_set(&*engine, limited), None);
+    assert_eq!(SessionApi::write_filter_link_set(&*engine, publisher), None);
 }
 
 /// A write filter is answered link by link: once the router declares a subscriber on the dial
@@ -626,7 +621,7 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
         .declare_filtered(publisher_on_set("demo/pub/here", slots([0])))
         .expect("declared on its set")
         .filter;
-    assert_eq!(engine.write_filter_links(publisher), None);
+    assert_eq!(SessionApi::write_filter_links(&*engine, publisher), None);
 }
 
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is

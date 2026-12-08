@@ -343,7 +343,8 @@ mod tests {
     /// THE GC ARM: an upstream that never answers is abandoned at its deadline —
     /// not before — and the client is finalized anyway. Without this the client
     /// waits forever, because zenoh-pico's CURRENT interest carries no timeout of
-    /// its own (`vendor/zenoh-pico/src/net/liveliness.c:348`).
+    /// its own (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `// Current interest in pico don't support timeout`).
     #[test]
     fn a_silent_upstream_is_abandoned_at_its_deadline_and_the_client_finalized() {
         let mut t = table();

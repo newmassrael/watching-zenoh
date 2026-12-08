@@ -314,12 +314,12 @@ pub mod common {
         ///
         /// The number is claimed against every other picker and checked against the
         /// kernel's socket table
-        /// (`wz_runtime_tokio_test_support::unbound_unautoselected`), and it is NOT
+        /// (`wz_host_test_support::unbound_unautoselected`), and it is NOT
         /// one the kernel autoselects from: a wz session opened as a peer by another
         /// test of the same binary binds a `bind(:0)` listener of its own in the
         /// meantime, and a number from the autoselect pool is in its reach.
         fn unbound_port() -> u16 {
-            wz_runtime_tokio_test_support::unbound_unautoselected()
+            wz_host_test_support::unbound_unautoselected()
         }
     }
 
@@ -8877,12 +8877,12 @@ mod tests {
     /// R2778 (open-debt item 806) — this file had that shape right and five
     /// other tests in the tree had it wrong, one of them red on hosted CI for
     /// it. The socket is now the SHARED
-    /// `wz_runtime_tokio_test_support::refusing_port`, and the discriminating
+    /// `wz_host_test_support::refusing_port`, and the discriminating
     /// test that guarded this copy — reserved against a concurrent bind AND
     /// refusing a connect — moved there with it, where it guards every user.
     /// The caller MUST hold the guard for the whole test.
-    fn closed_port() -> (wz_runtime_tokio_test_support::RefusingPort, u16) {
-        let held = wz_runtime_tokio_test_support::refusing_port();
+    fn closed_port() -> (wz_host_test_support::RefusingPort, u16) {
+        let held = wz_host_test_support::refusing_port();
         let port = held.addr().port();
         (held, port)
     }
@@ -9074,7 +9074,7 @@ mod tests {
     /// holder.
     #[cfg(target_os = "linux")]
     fn released_port() -> u16 {
-        wz_runtime_tokio_test_support::unbound_unautoselected()
+        wz_host_test_support::unbound_unautoselected()
     }
 
     /// The success path: once the SPAWNED PROCESS is listening on the port, the

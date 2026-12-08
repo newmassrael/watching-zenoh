@@ -1916,7 +1916,8 @@ fn deliver_link_event(
     snapshot: &FaceSnapshot,
 ) {
     // A transport closed whole tells no link of its going: upstream's `delete` calls the peer
-    // handler's `closed` alone (`io/zenoh-transport/src/unicast/universal/transport.rs:154-176`),
+    // handler's `closed` alone (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    // `pub(super) async fn delete(&self) -> ZResult<()> {`),
     // where a transport lost with its last link tells that link first (`:185-221`).
     if kind == FaceEventKind::Down && snapshot.closed_whole {
         return;

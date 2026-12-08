@@ -177,9 +177,9 @@ pico ABI 의 기능 하나로, 기본 빌드와 zenoh-pico 프리셋에서 꺼�
 
 [[entry]]
 id = "revision-26"
-source = "776df020e5f46e2a"
+source = "9ad212240f1fb468"
 text = '''
-pico ABI 의 세션은 그룹 배치를 zenoh-pico 의 CMake 기본값인 2048, 또는 빌드의 값이 그보다 작으면 빌드의 값으로 그룹을 열며, config 는 빌드의 값까지 다른 값을 밝힐 수 있습니다(`ZEXT_CONFIG_LIMITS_KEY` 아래의 `PICO_MULTICAST_BATCH_BYTES`). 이제 빌드의 값은 그룹 배치의 용량입니다. 릴리스 라이브러리(host-peer-ext-admin, host-peer-ext-admin-st)는 make 의 8192 를 유지하고, config.h 는 아무것도 밝히지 않았을 때 세션의 Join 이 밝히는 배치인 2048 을 `Z_BATCH_MULTICAST_SIZE` 로 밝힙니다. 그룹의 모든 멤버는 같은 배치를 밝히고 zenoh-pico 는 다른 배치의 Join 을 거부하므로, 릴리스 세션은 기본값의 CMake 로 빌드한 zenoh-pico 의 그룹에 참여하고, config 가 8192 를 밝힌 세션은 make 로 빌드한 zenoh-pico 와 zenohd 의 그룹에 참여합니다. 호환이 깨지는 변경으로, 소유자 위임에 따라 조정자가 2026-12-05 에 승인했습니다(프리셋 동등성, 멀티캐스트 그룹 배치). 그룹 배치는 그룹의 모든 멤버가 똑같이 밝히는 조건입니다. 세션은 CMake 로 빌드한 zenoh-pico 의 배치로 열고, config 가 빌드의 용량까지 올릴 수 있습니다.
+pico ABI 의 세션은 그룹 배치를 zenoh-pico 의 CMake 기본값인 2048, 또는 빌드의 값이 그보다 작으면 빌드의 값으로 그룹을 열며, config 는 빌드의 값까지 다른 값을 밝힐 수 있습니다(`ZEXT_CONFIG_LIMITS_KEY` 아래의 `PICO_MULTICAST_BATCH_BYTES`). 이제 빌드의 값은 그룹 배치의 용량입니다. 릴리스 라이브러리(host-peer-ext-admin, host-peer-ext-admin-st)는 make 의 8192 를 유지하고, config.h 는 아무것도 밝히지 않았을 때 세션의 Join 이 밝히는 배치인 2048 을 `Z_BATCH_MULTICAST_SIZE` 로 밝힙니다. 그룹의 모든 멤버는 같은 배치를 밝히고 zenoh-pico 는 다른 배치의 Join 을 거부하므로, 릴리스 세션은 기본값의 CMake 로 빌드한 zenoh-pico 의 그룹에 참여하고, config 가 8192 를 밝힌 세션은 make 로 빌드한 zenoh-pico 와 zenohd 의 그룹에 참여합니다. 호환을 깨는 변경이며, 소유자 위임에 따라 조정자가 2026-12-05 에 승인했습니다(프리셋 동등성, 멀티캐스트 그룹 배치). 그룹 배치는 그룹의 모든 멤버가 똑같이 밝히는 조건입니다. 세션은 CMake 로 빌드한 zenoh-pico 의 배치로 열고, config 가 빌드의 용량까지 올릴 수 있습니다.
 '''
 
 [[entry]]
@@ -207,9 +207,9 @@ text = '''
 
 [[entry]]
 id = "revision-30"
-source = "ba940ab19179bb79"
+source = "5ab5b425bd6ab26a"
 text = '''
-호스트 프로그램이 자기 확장 함수와 함께 링크하는 pico C ABI 라이브러리(`host-peer-ext`)와, 그 위에서 zenoh-pico 의 두 스레드 빌드로 만든 Windows 릴리스 라이브러리(`host-peer-ext-admin`, `host-peer-ext-admin-st`)는 세션의 정책이 open 시에 선택하는 자체 동작을 모두 갖추므로, `config.h` 가 각 `ZEXT_FEATURE_*` 매크로를 0 대신 1 로 밝힙니다. 각 동작은 세션의 문서나 정책이 켤 때까지 꺼져 있고 정책의 기본값은 zenoh-pico 세션의 동작이므로, 정책을 밝히지 않는 프로그램에는 아무 변화가 없습니다. `zext_capability_present` 로 그런 기능을 묻거나 매크로를 읽는 프로그램은 이제 기능이 있다는 답을 받습니다. `concurrent-reads` 는 그 기능이 전제하는 다중 스레드 빌드에만 있습니다. 시그니처, 타입, 배치는 바뀌지 않습니다. 호환이 깨지는 변경으로, 소유자 위임에 따라 조정자가 2026-12-07 에 승인했습니다(소유자 결정 2026-12-03, 2026-12-06). 릴리스 빌드는 세션의 정책이 켤 때까지 꺼져 있는 각 동작 기능을 갖추므로, config.h 가 각 ZEXT_FEATURE_ 매크로를 1 로 밝힙니다.
+호스트 프로그램이 자기 확장 함수와 함께 링크하는 pico C ABI 라이브러리(`host-peer-ext`)와, 그 위에서 zenoh-pico 의 두 스레드 빌드로 만든 Windows 릴리스 라이브러리(`host-peer-ext-admin`, `host-peer-ext-admin-st`)는 세션의 정책이 open 시에 선택하는 자체 동작을 모두 갖추므로, `config.h` 가 각 `ZEXT_FEATURE_*` 매크로를 0 대신 1 로 밝힙니다. 각 동작은 세션의 문서나 정책이 켤 때까지 꺼져 있고 정책의 기본값은 zenoh-pico 세션의 동작이므로, 정책을 밝히지 않는 프로그램에는 아무 변화가 없습니다. `zext_capability_present` 로 그런 기능을 묻거나 매크로를 읽는 프로그램은 이제 기능이 있다는 답을 받습니다. `concurrent-reads` 는 그 기능이 전제하는 다중 스레드 빌드에만 있습니다. 시그니처, 타입, 배치는 바뀌지 않습니다. 호환을 깨는 변경이며, 소유자 위임에 따라 조정자가 2026-12-07 에 승인했습니다(소유자 결정 2026-12-03, 2026-12-06). 릴리스 빌드는 세션의 정책이 켤 때까지 꺼져 있는 각 동작 기능을 갖추므로, config.h 가 각 ZEXT_FEATURE_ 매크로를 1 로 밝힙니다.
 '''
 
 [[entry]]
@@ -221,9 +221,9 @@ text = '''
 
 [[entry]]
 id = "revision-32"
-source = "d965a3d7e3c08fd5"
+source = "427ab233948cd2d6"
 text = '''
-zenoh-pico 의 로컬 배달 스위치가 배치하는 옵션 필드가 필드가 적용되는 배달과 별개로 자체 기능을 갖게 되었습니다. `locality-options-sub`(구독자 옵션의 `allowed_origin`, 발행자, put, delete 옵션의 `allowed_destination`)와 `locality-options-query`(queryable 옵션의 `allowed_origin`, get 과 querier 옵션의 `allowed_destination`)이며, 각각 `ZEXT_CAP_*` 상수로 번호가 매겨지고 `Z_FEATURE_LOCAL_SUBSCRIBER` 와 `Z_FEATURE_LOCAL_QUERYABLE` 이 밝히며, 이 두 매크로는 더 이상 `local-subscriber` 와 `local-queryable` 을 밝히지 않습니다. 이 둘은 이제 같은 이름의 세션 정책이 켜는 배달 자체입니다. 빌드는 업스트림의 기본 배치로 배달 기능을 갖출 수 있으며, 이때 엔티티는 모든 locality 를 받고, `config.h` 는 각각을 `ZEXT_FEATURE_*` 매크로로 밝힙니다. 세션의 정책이 켜는 동작인 `multicast-declarations` 도 마찬가지입니다. `config.h` 는 아무것도 밝히지 않은 세션의 동작대로 `Z_FEATURE_MULTICAST_DECLARATIONS` 를 0 으로 밝히며, 이전에는 이 기능을 갖춘 빌드가 1 로 밝혔습니다. 어떤 빌드에서도 옵션 구조체는 바뀌지 않습니다. 필드가 있던 빌드는 배치 기능을 갖춥니다. 호환이 깨지는 변경으로, 소유자 위임에 따라 조정자가 2026-12-07 에 승인했습니다(소유자 결정 2026-12-03; 배치 분리 승인 2026-12-07). config.h 는 이 기능을 갖춘 빌드에서 Z_FEATURE_MULTICAST_DECLARATIONS 를 0 으로 밝히고 세션의 정책이 켜며, local-subscriber, local-queryable, multicast-declarations 는 ZEXT_FEATURE_* 매크로로 밝힙니다.
+zenoh-pico 의 로컬 배달 스위치가 배치하는 옵션 필드가 필드가 적용되는 배달과 별개로 자체 기능을 갖게 되었습니다. `locality-options-sub`(구독자 옵션의 `allowed_origin`, 발행자, put, delete 옵션의 `allowed_destination`)와 `locality-options-query`(queryable 옵션의 `allowed_origin`, get 과 querier 옵션의 `allowed_destination`)이며, 각각 `ZEXT_CAP_*` 상수로 번호가 매겨지고 `Z_FEATURE_LOCAL_SUBSCRIBER` 와 `Z_FEATURE_LOCAL_QUERYABLE` 이 밝히며, 이 두 매크로는 더 이상 `local-subscriber` 와 `local-queryable` 을 밝히지 않습니다. 이 둘은 이제 같은 이름의 세션 정책이 켜는 배달 자체입니다. 빌드는 업스트림의 기본 배치로 배달 기능을 갖출 수 있으며, 이때 엔티티는 모든 locality 를 받고, `config.h` 는 각각을 `ZEXT_FEATURE_*` 매크로로 밝힙니다. 세션의 정책이 켜는 동작인 `multicast-declarations` 도 마찬가지입니다. `config.h` 는 아무것도 밝히지 않은 세션의 동작대로 `Z_FEATURE_MULTICAST_DECLARATIONS` 를 0 으로 밝히며, 이전에는 이 기능을 갖춘 빌드가 1 로 밝혔습니다. 어떤 빌드에서도 옵션 구조체는 바뀌지 않습니다. 필드가 있던 빌드는 배치 기능을 갖춥니다. 호환을 깨는 변경이며, 소유자 위임에 따라 조정자가 2026-12-07 에 승인했습니다(소유자 결정 2026-12-03; 배치 분리 승인 2026-12-07). config.h 는 이 기능을 갖춘 빌드에서 Z_FEATURE_MULTICAST_DECLARATIONS 를 0 으로 밝히고 세션의 정책이 켜며, local-subscriber, local-queryable, multicast-declarations 는 ZEXT_FEATURE_* 매크로로 밝힙니다.
 '''
 
 [[entry]]
@@ -265,9 +265,9 @@ coop 엔진의 링크는 각각 링크가 열릴 때 확보하고 닫힐 때 반
 
 [[entry]]
 id = "revision-38"
-source = "e819e3290121944e"
+source = "01ff0d5e54ad84c5"
 text = '''
-pico C ABI 라이브러리의 호스트 프로그램용 빌드(`host-peer-all` 과 `host-peer-all-st`, 각각 여덟 대상)는 MCU 기본값을 유지하던 용량 대신, 그 대상에서 zenoh-pico 의 프로그램을 실행하는 zenoh-pico 자체 make 빌드의 용량을 밝힙니다. 이 빌드의 config.h 는 4096 이던 Z_FRAG_MAX_SIZE 를 300000 으로, 2048 이던 Z_BATCH_UNICAST_SIZE 를 65535 로 밝힙니다. 이 빌드의 세션은 300,000 바이트까지의 메시지를 조각에서 다시 합치고, 65,535 바이트까지의 배치를 알리고 읽습니다. 시그니처, 타입, 구조체 배치는 바뀌지 않으며, 다른 빌드는 자기 값을 유지합니다. 호환이 깨지는 변경으로, 조정자가 2026-12-08 에 승인했습니다. 6605fe6922 는 host-peer-all 과 host-peer-all-st 에 호스트 프로그램의 용량을 의도적으로 밝힙니다: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535.
+pico C ABI 라이브러리의 호스트 프로그램용 빌드(`host-peer-all` 과 `host-peer-all-st`, 각각 여덟 대상)는 MCU 기본값을 유지하던 용량 대신, 그 대상에서 zenoh-pico 의 프로그램을 실행하는 zenoh-pico 자체 make 빌드의 용량을 밝힙니다. 이 빌드의 config.h 는 4096 이던 Z_FRAG_MAX_SIZE 를 300000 으로, 2048 이던 Z_BATCH_UNICAST_SIZE 를 65535 로 밝힙니다. 이 빌드의 세션은 300,000 바이트까지의 메시지를 조각에서 다시 합치고, 65,535 바이트까지의 배치를 알리고 읽습니다. 시그니처, 타입, 구조체 배치는 바뀌지 않으며, 다른 빌드는 자기 값을 유지합니다. 호환을 깨는 변경이며, 조정자가 2026-12-08 에 승인했습니다. 6605fe6922 는 host-peer-all 과 host-peer-all-st 에 호스트 프로그램의 용량을 의도적으로 밝힙니다: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535.
 
 프로그램의 전송 표 zext_transport_t 는 datagram_facts 뒤의 멤버 uint32_t reserved(0)로 끝납니다. 이 멤버는 64비트 대상이 표 끝에 패딩으로 남기던 4 바이트를 차지하므로, 표의 모든 바이트가 멤버입니다(64비트 대상에서는 이전과 같이 64 바이트, 32비트 대상에서는 32 바이트에서 36 바이트가 됨). zext_transport_new 는 이 라이브러리의 표 너머에 설정된 바이트가 있는 표를 거부하듯, reserved 가 0 이 아닌 표를 ZEXT_ERR_UNSUPPORTED 로 거부합니다. 구조체 zext_datagram_meta_t 는 zext/transport.h 의 다른 모든 타입처럼 app-transport 가드 밖에서 선언됩니다. 프로그램은 모든 빌드에서 이 타입을 보며, 이 타입을 받는 확장 함수는 계속 가드 안에서만 선언됩니다.
 '''

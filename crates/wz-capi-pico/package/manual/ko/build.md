@@ -26,7 +26,7 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 
 ## 프로그램 실행
 
-`wz_capi_pico-1.dll` 을 프로그램 실행 파일 옆이나 `PATH` 에 둡니다. 각 빌드의 심볼(`.pdb`)은 패키지에
+`wz_capi_pico-1.dll` 을 프로그램 실행 파일 옆이나 `PATH` 에 둡니다. 라이브러리의 심볼(`.pdb`)은 패키지에
 없습니다. 그것을 만든 빌드와 함께 보관되며, 크래시 덤프는 거기서 그 심볼로 읽습니다. 단일 라이브러리는
 시스템 자체 DLL 과 Universal C 런타임의 API 세트만 가져오며(Windows 10 부터 Windows 에 포함), Visual Studio
 의 DLL(`vcruntime140.dll`)은 가져오지 않으므로 Visual C++ 재배포 패키지 없이 적재됩니다. x86 패키지의

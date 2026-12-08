@@ -5,7 +5,7 @@
 //! as the C program sees it, the union (`wz_ext_pubsub::group::GroupAggregate`, whose module doc
 //! says why there is one and how its events read across faces) over the wz groups the face
 //! registry joins, one on each face and one on its local plane (`FaceGroup`). A router node
-//! joins one copy over its own engine ([`NodeGroup`]).
+//! joins one copy over its own engine (`NodeGroup`).
 
 use wz_ext_pubsub::group::Via;
 use wz_runtime_tokio::group::Group;

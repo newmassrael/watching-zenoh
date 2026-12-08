@@ -174,6 +174,22 @@ and 41,877 B over zenoh-pico. At the share the steps read so far (section 3, poi
 that. P1, P2 and P5 change the port's contract (`wz_capi_port::EntityOrder` is named in about 100
 files of ten crates), so each is its lane's, with the C ABI's surface unchanged.
 
+### 4b. P4, P6 and P7 read against the bodies (2026-12-08)
+
+Read before any of the three was written, on the client's and the peer's line readings of this
+note's section 1 (`1fbc65f32f`, `d271cf3f1d`) and on the Windows x64 library `host-peer-admin`
+of run 47994178989 (`88c2ab6ef5`, its PDB, the api form the release ships). Section 4's ranges
+for the three are above what their bodies hold:
+
+| | bodies read | client | peer | api x64 | what is left to take |
+|---|---|---:|---:|---:|---|
+| P4 | `resolve_parts` (one copy in every image), `settle_parts`, `resolve_parts_lent`, `_apart`, `admit_key`, `declare_keyexpr_on`/`_where`, `keyexpr_row_by_id`, `keyexpr_row_at`, `acquire_keyexpr` | 2,927 | 3,318 | 4,692 | -300 to -800 api, -200 to -500 client: the resolver's three bodies one, the own table's id search once. `read_declare` (4,042 B in the api) is the Declare's decode, not a holder's walk, and is not P4's |
+| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8): not takeable before them |
+| P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`e2-one-read-turn.md` 5) |
+
+So the client's sum of section 4 falls by 4,600 to 6,300 B, and P6 is the one large share of
+the three, behind the U lane's K4.
+
 ### 4a. For the U lane: P1, P2 and P5
 
 The three change the port's contract, so they are taken by the lane that changes it (U, after its

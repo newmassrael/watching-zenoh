@@ -232,14 +232,15 @@
 # touching the row; the `cfg(not(..))` twin it replaces runs in the default build.
 "wz-capi-c:--test=session_roles:3bd2a72b" = "wz-capi-c|hook|--test=session_roles|"
 "wz-capi-c:--test=session_roles:3bd2a72b router-node" = ""
-"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|admin_space|"
+"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:admin_space:abcec67a -default" = ""
 "wz-capi-c:admin_space:abcec67a os-host" = ""
 
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
-# nothing beside a queryable that does, and a build without the queryable refuses one.
-"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|admin_space|"
+# nothing beside a queryable that does, and a build without the queryable refuses one. The
+# filter is the tests' module, so a test added to it is claimed whatever it is called.
+"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
 "wz-capi-c:admin_space:d065ffef -default" = ""
 "wz-capi-c:admin_space:d065ffef os-host" = ""
 "wz-capi-c:admin_space:d065ffef peer" = ""
@@ -257,6 +258,14 @@
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 -default" = ""
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 os-host" = ""
 "wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 router-node" = ""
+
+# The router on the tokio engine with nothing but `router-node`, the form the router pair's
+# engine arm U is built in: a router document that states nothing of the clock opens, which it
+# does only while the node carries the clock a router stamps with by default.
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe" = "wz-capi-c|hook|files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients|"
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe -default" = ""
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe engine-tokio" = ""
+"wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:4e6bc6fe router-node" = ""
 
 # The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
 # between the clients that dial it.
@@ -1228,6 +1237,17 @@
 "wz-capi-coop:tests::atomic_tx:::dcea87c0" = "wz-capi-coop|hook|tests::atomic_tx::|"
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
+
+# The publish through the gate of the next leg, in the one-lock form (`WZ_COOP_VALUE_LOCKS=off`),
+# where every face is sent under the session's lock and the all-or-none promise is made under it:
+# the next leg builds each face's own send place, so without these rows no build compiles this one.
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6" = "wz-capi-coop|hook|tests::atomic_tx::through_the_gate::|"
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 access-qos-overwrite" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 access-quota" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 connectivity" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::4ba637b6 listen" = ""
 
 # The same publish on a build whose links carry an egress gate (`interceptors`, here under
 # `access-qos-overwrite`): a face the access rules refuse takes no part and the others are sent

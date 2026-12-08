@@ -80,8 +80,8 @@ use std::time::{Duration, Instant};
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    read_captured, wait_for_substring, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
-    PortReservation,
+    assert_demo_binary_newer_than_sources, read_captured, wait_for_substring, wz_ap_demo_binary,
+    zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
 /// The host's per-client terminator. Not unique — every client produces one —
@@ -284,7 +284,9 @@ fn spawn_storage_host_with(
     let writer = stderr.try_clone().expect("dup storage-host stderr handle");
     let mut reader = stderr;
 
-    let mut cmd = Command::new(wz_ap_demo_binary());
+    let demo = wz_ap_demo_binary();
+    assert_demo_binary_newer_than_sources(&demo);
+    let mut cmd = Command::new(&demo);
     cmd.args(engine.argv());
     cmd.arg("--storage-host").arg(addr);
     // R2374 — this host's config-WRITE subscriber now consults
