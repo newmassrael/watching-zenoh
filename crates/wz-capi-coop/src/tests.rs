@@ -4142,6 +4142,10 @@ impl LinkWaits for WatchedWaits {
         }
         self.0.attach(on);
     }
+
+    fn hold_links(&self, links: usize) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
+        self.0.hold_links(links)
+    }
 }
 
 /// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came

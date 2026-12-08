@@ -13283,6 +13283,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // them, and its rooms wait with them, so a stack whose waits are made anew at each ask
         // (a port of the session's own) wakes the waits the reader waits on.
         let waits = links.waits();
+        // What the stack's waits keep for each handle the session's links may hold at once, kept
+        // now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+        // wait.
+        waits
+            .hold_links(crate::arena::handles_of(&config).ok_or(ArenaRefused::TooLarge)?)
+            .map_err(
+                |wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes }| {
+                    ArenaRefused::NoMemory { bytes }
+                },
+            )?;
         // The session's one wake (`Core::wake`), the one its reader's seat waits on, made with the
         // session's other holds wherever another thread can cause the session work: a get asked
         // from another thread wakes its wait through the ledger, and a clock the program moves
