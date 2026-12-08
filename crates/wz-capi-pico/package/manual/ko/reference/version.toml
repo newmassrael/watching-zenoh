@@ -1,0 +1,124 @@
+[[entry]]
+id = "intro"
+source = "5ebb45ca514da57b"
+text = '''
+zext/version.h 는 프로그램이 어느 라이브러리 위에서 실행되는지 알려 줍니다: ABI 주 버전, 리비전, 프로그램이 할당하는 구조체의 배치, 엔진, 빌드에 들어간 기능, 그리고 빌드의 적합성 다이제스트입니다. 라이브러리의 코어와 추가 기능 라이브러리 사이의 인터페이스는 zext_spi.h 에 있으며, 프로그램은 그 헤더를 포함하지 않습니다(규칙 H3).
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "c93dc5c2aa12787b"
+title = '''상수'''
+text = '''
+버전(THE VERSION, 규칙 V1, V2, V5). 프로그램이 보는 이 라이브러리의 숫자는 두 개이며, 다른 숫자는 없습니다.
+
+ZEXT_ABI_MAJOR 는 라이브러리의 파일 이름을 정합니다. Windows 에서는 <name>-1.dll, 다른 플랫폼에서는 SONAME lib<name>.so.1 입니다. 이 숫자는 이전 주 버전으로 빌드한 프로그램이 견딜 수 없게 확장 함수나 구조체가 바뀔 때만 움직이며, 새 주 버전의 라이브러리는 새 파일이므로 이전 것 옆에 설치할 수 있습니다. 한 주 버전 안에서 어떤 기능의 빌드가 내보내는 확장 함수는 줄어들지 않습니다. 한 번 내보낸 확장 함수는 그 기능의 이후 모든 리비전 빌드가 계속 내보냅니다.
+
+ZEXT_ABI_REVISION 은 zext 표면에 무언가 추가되거나 바뀔 때마다 움직이고 결코 되돌아가지 않는 정수 하나입니다. 주 버전이 움직여도 처음부터 다시 세지 않습니다. 확장 함수, 멤버, 상수는 자기가 들어온 리비전("since revision N")을 밝히므로, 그것이 필요한 프로그램은 숫자 하나를 검사합니다. 컴파일 시에는 #if ZEXT_ABI_REVISION >= N, 실행 시에는 info.revision >= N 입니다.
+
+두 숫자 모두 프로그램이 컴파일된 대상의 값입니다. 프로그램이 실제로 실행되는 라이브러리는 아래의 zext_version_info 가 알려 주며, 그 설명에 프로그램이 시작할 때 하는 검사가 있습니다.
+
+이 헤더가 포함하는 zext/revision.h 는 두 숫자를 ABI 등록부가 밝힌 대로 정의합니다. 각 변경은 착지할 때 번호를 받으므로, 어떤 변경도 번호를 손으로 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_layout_t"
+source = "ef100e75472ef5d7"
+text = '''
+배치(THE LAYOUT). 프로그램이 할당하는 구조체의 크기를 바꾸는 zenoh-pico 의 스위치가 있으면, 라이브러리는 헤더의 여러 빌드 중 하나가 되고, 프로그램은 자기가 컴파일된 빌드의 라이브러리 위에서만 실행됩니다. zext_version_info_t 의 layout 은 라이브러리가 빌드될 때 켜진 그런 스위치마다 비트 하나, 그리고 64비트 포인터에 비트 하나를 담습니다. 리비전 11 부터.
+'''
+
+[[entry]]
+id = "ZEXT_LAYOUT_HEADER_MULTI_THREAD"
+source = "5e197d14d5debfc5"
+text = '''
+이 프로그램이 컴파일된 헤더의 배치입니다. 위의 비트들을, 프로그램이 포함하는 zenoh-pico config.h 와 포인터의 폭에서 읽습니다. ZEXT_LAYOUT 은 같은 빌드의 라이브러리가 알려 주는 값입니다. ZEXT_LAYOUT_HEADER_* 부분은 그 값을 만들기 위해서만 있습니다. 리비전 11 부터.
+'''
+
+[[entry]]
+id = "zext_engine_t"
+source = "db57d42cfd0fa171"
+text = '''
+라이브러리가 세션을 돌리는 엔진(THE ENGINE)입니다: 모든 C ABI 프리셋이 빌드하는 협력형 엔진, 또는 tokio 엔진. 리비전 11 부터.
+'''
+
+[[entry]]
+id = "zext_capability_t"
+source = "b1b677c485198967"
+text = '''
+기능(THE CAPABILITIES, 규칙 D1). 라이브러리의 각 기능에는 고정 id 가 있으며, 빌드에 무엇이 있든 모든 빌드에 선언됩니다. id 는 상수이므로 라이브러리에 아무 비용도 들지 않습니다. id 는 다시 쓰이거나 번호가 바뀌지 않으며, 새 기능은 다음 번호를 받습니다. 0 은 어떤 기능도 아닙니다. zext_capability_present 는 프로그램이 실행되는 라이브러리가 어떤 기능과 함께 빌드되었는지 알려 줍니다. 리비전 11 부터.
+
+모든 빌드가 그 동작을 갖추게 된 기능은 폐기됩니다. 기능의 상수는 사라지고, 그 id 는 다시 주어지지 않으며, zext_capability_present 는 모르는 id 에 대해서처럼 그 id 에도 false 를 돌려줍니다. zext/revision.h 가 모든 id 를 정의하고, 폐기된 id 를 각각 폐기한 리비전과 함께 나열합니다.
+'''
+
+[[entry]]
+id = "section:types"
+source = "71090c51ce9c64ed"
+title = '''타입'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_version_info_t"
+source = "1f94ac598d262bbd"
+text = '''
+zext_version_info 가 쓰는, 이 라이브러리가 무엇인지에 대한 정보입니다. 64비트 대상에서 24 바이트, 32비트 대상에서 20 바이트입니다. 리비전 11 부터.
+
+  abi_major  라이브러리의 ABI 주 버전(그 헤더의 ZEXT_ABI_MAJOR)
+  revision   라이브러리의 리비전(그 헤더의 ZEXT_ABI_REVISION)
+  layout     라이브러리가 속한 빌드의 ZEXT_LAYOUT_* 비트
+  engine     ZEXT_ENGINE_* 중 하나
+'''
+
+[[entry]]
+id = "section:doors"
+source = "7b9b9cf636c7ca5f"
+title = '''확장 함수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_version_info"
+source = "2b1df6ffacc84563"
+text = '''
+프로그램이 실행되는 라이브러리를 out 에 씁니다. 프로그램은 out 의 struct_size 를 설정해 둡니다(zext.h, SIZED STRUCTS). 기능과 상관없이 라이브러리의 모든 빌드가 내보내므로 프로그램은 언제나 물을 수 있습니다. 리비전 11 부터.
+
+프로그램이 시작할 때, 이 라이브러리의 다른 어떤 호출보다 먼저 하는 검사입니다:
+
+    zext_version_info_t info = {.struct_size = sizeof info};
+    if (zext_version_info(&info) != Z_OK
+        || info.abi_major != ZEXT_ABI_MAJOR
+        || info.revision < ZEXT_ABI_REVISION
+        || info.layout != ZEXT_LAYOUT) {
+        ... 이 프로그램이 빌드된 대상 라이브러리가 아님: 멈춤 ...
+    }
+
+헤더는 프로그램이 무엇에 맞춰 컴파일되었는지 말하고, 프로그램이 실제로 무엇 위에서 실행되는지는 이 호출만 알려 줍니다. 더 오래된 리비전의 라이브러리에는 헤더가 선언한 확장 함수나 멤버가 없을 수 있고, 다른 빌드의 라이브러리는 프로그램의 구조체를 다르게 배치하므로 크기를 밝힌 첫 호출이 오류가 아니라 크래시가 됩니다. 헤더보다 나중 리비전의 라이브러리는 헤더가 선언한 모든 확장 함수와 멤버를 헤더가 선언한 그대로 제공합니다.
+
+Z_OK; out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 쓰지 않습니다.
+'''
+
+[[entry]]
+id = "zext_capability_present"
+source = "9263cc68a8d2ce9d"
+text = '''
+라이브러리가 기능 cap(ZEXT_CAP_* 중 하나)과 함께 빌드되었는지 알려 줍니다. 이 라이브러리가 모르는 id 는 0 을 포함해 false 입니다. 여러 빌드의 라이브러리 중 어느 것 위에서 돌지 모르는 프로그램은 어떤 기능의 확장 함수를 부르기 전에 이것으로 묻고, 알려진 한 빌드를 링크하는 프로그램은 대신 컴파일 시에 그 기능의 ZEXT_FEATURE_* 매크로를 이름으로 댑니다. capability-query 기능이 있는 빌드에 있습니다(MCU 프리셋에서는 꺼져 있고, 확장 함수을 담는 호스트 프로필에서는 켜져 있습니다). 리비전 11 부터.
+'''
+
+[[entry]]
+id = "zext_conformance_digest"
+source = "ff495cc94dd5ef78"
+text = '''
+이 빌드의 적합성 다이제스트로, 빌드할 때의 구성에서 읽은 값입니다. "sha256:" 과 소문자 16진수 64자리이며, NUL 로 끝나는 정적 문자열입니다. 라이브러리를 빌드한 구성의 적합성 명세(패키지의 build-statement.json: ABI 의 모든 기능과 빌드에 그것이 있는지, 모든 한도와 정책 값)의 다이제스트이므로, 명세를 가진 시험자는 이 라이브러리가 그 빌드인지 알 수 있습니다. conformance-digest 기능이 있는 빌드에 있습니다(아무것도 이름으로 대지 않은 빌드에서는 켜져 있고, zenoh-pico 프리셋에서는 꺼져 있습니다).
+'''
+
+[[entry]]
+id = "zext_pfn_version_info_t"
+source = "0dd1a6539d2633d0"
+text = '''
+위 각 확장 함수의 타입으로, 직접 적재한 라이브러리에서 확장 함수를 찾는(GetProcAddress, dlsym) 프로그램을 위한 것입니다. 타입이므로 모든 빌드에 선언됩니다. 리비전 11 부터.
+'''
