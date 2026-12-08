@@ -155,7 +155,7 @@ mod app {
 
     use super::*;
     use crate::tests::app_links;
-    use crate::CoopEngine;
+    use crate::Session;
 
     /// The program's table of links, behind a lock of the test's own.
     struct Table(Mutex<AppLinkTable>);
@@ -203,7 +203,7 @@ mod app {
             Box::new(Holding(Arc::clone(&held))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        let engine = CoopEngine::<_, _>::open_with_key_ids(
+        let engine = Session::<_, _>::open_with_key_ids(
             links,
             sim.clock(),
             sim.entropy(),

@@ -7,7 +7,7 @@
 //! `async fn autoconnect_all(`). The scout is the survey's (`super::survey_until`), asking again
 //! with the period doubling to its most; whom to connect to is the caller's to say (an ABI reads it
 //! from its plan); the face is the engine's own beside the dial role's
-//! (`CoopEngine::attach_face`), so the node is reached as one the session dialled. The answering
+//! (`Session::attach_face`), so the node is reached as one the session dialled. The answering
 //! end is the session's own read (`crate::scout_answer`). zenoh-pico connects to no node it
 //! scouts, so its ABI leaves this off.
 
@@ -26,7 +26,7 @@ use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::ScoutedHello;
 
 use super::{survey_until, AskSockets, DATAGRAM_BYTES};
-use crate::{CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopLinks, EngineHold, Session};
 
 /// How often, in milliseconds, a dial under way is looked at for its peer having come up.
 const DIAL_LOOK_MS: u32 = 10;
@@ -69,7 +69,7 @@ impl Connecting {
         sockets: AutoconnectSockets,
         admit: impl Fn(&ScoutedHello) -> bool + Send + 'static,
         open_wait: Duration,
-        engine: EngineHold<CoopEngine<L, C, Abi>>,
+        engine: EngineHold<Session<L, C, Abi>>,
     ) -> std::io::Result<Self>
     where
         S: MulticastSocket + ReadableAmong + 'static,
@@ -77,7 +77,7 @@ impl Connecting {
         L: CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
-        EngineHold<CoopEngine<L, C, Abi>>: Send,
+        EngineHold<Session<L, C, Abi>>: Send,
     {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
@@ -170,7 +170,7 @@ where
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    pub(super) engine: &'a CoopEngine<L, C, Abi>,
+    pub(super) engine: &'a Session<L, C, Abi>,
     pub(super) clock: &'a K,
 }
 

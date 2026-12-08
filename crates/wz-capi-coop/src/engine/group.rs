@@ -171,7 +171,7 @@ pub(super) struct GroupSlot<
     /// as it does the place.
     rejoin: core::cell::UnsafeCell<MemberRejoin>,
     /// The send place of the group's row in the face table, which the read's turn that seats a
-    /// join names (`CoopEngine::group_look`): what the group's replies are tried through
+    /// join names (`Session::group_look`): what the group's replies are tried through
     /// (`RowReplies`), and a member's answer is written under, the place waited for
     /// (`GroupNotes::hold_row`). `None` before the group's first join is seated. Held as
     /// the trait's object: the face table's row is `direct::DirectFace<L, C>`, of the stack `L`,
@@ -321,7 +321,7 @@ type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX
 type GroupSlots<K, C, G, Abi> = BoundedVec<GroupSlot<K, C, G, Abi>, { usize::MAX }, OnUse>;
 
 impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    super::CoopEngine<L, C, Abi>
+    super::Session<L, C, Abi>
 {
     /// The bytes of one group's row of the session's table of groups, a row of the table the open
     /// lays out where the arena holds it (`crate::arena::ArenaPlan::lay_group_rows`).
@@ -1372,7 +1372,7 @@ pub(super) trait GroupFaces<
     /// and the join's own part and send part are given the row's pump `column`, lent by the holder
     /// of the row's read slot, which opens the session where it lies once the stack said whether it
     /// joined (`GroupPump::seat`). Its first step is the read's, which tells a link that did not
-    /// open (`CoopEngine::first_group_steps`).
+    /// open (`Session::first_group_steps`).
     ///
     /// [`OpenError::Group`](super::OpenError::Group) when the stack joins no such group;
     /// `OpenError::NoTask` when the group has no row, or its place still holds a session, which a
@@ -1494,7 +1494,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         #[cfg(feature = "queryable")]
         let generation = self.plane.next_generation();
         // SAFETY: the plane is read by the group's session in its row of the read slots' table,
-        // which the session's close leaves (`CoopEngine::leave_group_rows`), a read that holds the
+        // which the session's close leaves (`Session::leave_group_rows`), a read that holds the
         // row leaves once it finds the session closed, and the engine's drop leaves first
         // (`DirectFace::let_go_owned`), before the session's state, which owns the plane, is
         // dropped.
@@ -1701,7 +1701,7 @@ impl<
     > GroupFace<K, C, G, Abi>
 {
     /// Whether this join waits with `pace`, the session's one pace: read where the engine's reader
-    /// of it is compiled (`CoopEngine::groups_wait_with_the_sessions_pace`).
+    /// of it is compiled (`Session::groups_wait_with_the_sessions_pace`).
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
     pub(super) fn waits_with(&self, pace: &dyn Pace) -> bool {
         core::ptr::addr_eq(&*self.pace, pace)
@@ -1719,14 +1719,14 @@ impl<
     }
 
     /// How many messages of `priority` the session put on the group were dropped for want of room.
-    /// Read only by `CoopEngine::group_congestion_drops`, and compiled where it is.
+    /// Read only by `Session::group_congestion_drops`, and compiled where it is.
     #[cfg(all(test, feature = "std", feature = "app-transport"))]
     pub(super) fn congestion_drops(&self, priority: Priority) -> u32 {
         self.counts().drops(priority)
     }
 
     /// How many replies the group dropped, for want of a slot or of room, or of a place in its
-    /// row. Read only by `CoopEngine::group_reply_drops`, and compiled where it is.
+    /// row. Read only by `Session::group_reply_drops`, and compiled where it is.
     #[cfg(all(
         test,
         feature = "std",
@@ -1771,7 +1771,7 @@ impl<
 
     /// Name the send place of the group's row in the face table, `row`, which the group's replies
     /// are written through: by the read's turn that seats a join of the group, under the session's
-    /// lock (`CoopEngine::group_look`). The row stands until the engine's drop.
+    /// lock (`Session::group_look`). The row stands until the engine's drop.
     pub(super) fn seat_row(&self, row: &(dyn GroupRowPlace<K, C, G> + 'static)) {
         self.slot
             .slot()
@@ -1809,7 +1809,7 @@ impl<
 
     /// What the group's dispatch stages a reply through where the read steps the session itself:
     /// the row's send place, tried, a reply it refuses dropped and counted. Read only by
-    /// `CoopEngine::stage_group_replies`, and compiled where it is.
+    /// `Session::stage_group_replies`, and compiled where it is.
     #[cfg(all(
         test,
         feature = "std",
@@ -1999,7 +1999,7 @@ impl<
     /// Whether the read's turn of the group's row at `now_us` changes what the row's send place
     /// reaches: a join the stack answered, whose session the row's column builds and which opens
     /// the group's link, or an end to read or a join again, which places the next join's transport
-    /// in the row (`CoopEngine::group_look`).
+    /// in the row (`Session::group_look`).
     pub(super) fn changes_send_half(&self, now_us: u64) -> bool {
         (self.waiting.is_some() && !self.join_under_way())
             || self.finished() == Some(true)
@@ -2161,7 +2161,7 @@ impl<
     }
 
     /// When the group is to be joined again, while it waits to be: read where the engine's reader
-    /// of it is compiled (`CoopEngine::group_row_and_rejoin_due_us`).
+    /// of it is compiled (`Session::group_row_and_rejoin_due_us`).
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
     pub(super) fn rejoin_at_us(&self) -> Option<u64> {
         self.rejoin_at_us
@@ -2554,7 +2554,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
     /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
-    /// no room for (`CoopEngine::keep_refused_final`).
+    /// no room for (`Session::keep_refused_final`).
     pub(super) fn count_reply_drop(&self) {
         self.stage.counts().count_reply_drop();
     }
@@ -2562,7 +2562,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Offer the Final of `rid`, of `qos`, at once: whether it left its query's row, taken by the
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in that row, as a link's Final its link had no room for does
-    /// (`CoopEngine::send_answers_owed`), and is counted nowhere.
+    /// (`Session::send_answers_owed`), and is counted nowhere.
     #[cfg(wz_finals_kept)]
     pub(super) fn offer_final(
         &self,
@@ -2577,7 +2577,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// Tell the group `change` in its own words ([`tell_group`]), as its declarations say: what a
     /// plan's leg to the group's row writes, under the row's send place
-    /// (`CoopEngine::write_group_leg`).
+    /// (`Session::write_group_leg`).
     #[cfg(wz_plans)]
     pub(super) fn tell(&self, change: &Delta<'_>) {
         tell_group(self.declarations, self, change);
@@ -3588,7 +3588,7 @@ impl<
 /// it with the session let go of while each record it read is handed out, and takes the session's
 /// lock for each record it dispatches. Its values are one thread's, shared with the group's face:
 /// where other threads reach the session (`threads`) the rest of a step is made under the
-/// session's lock (`CoopEngine::group_step`), and so is its making and its leave; its receive
+/// session's lock (`Session::group_step`), and so is its making and its leave; its receive
 /// half alone, which no face shares, is waited in with that lock let go of.
 /// It lies in the row of the group's place in the read slots' table, held by the holder of that
 /// row's slot, and never moves: the group's first join gives it the row (`GroupFaces::join_group`), its
@@ -3800,7 +3800,7 @@ impl<
     /// Whether a step at the reading `now_us` of the session's clock makes a send of its own, the
     /// session's beacon (its first one or one an interval after the last) or the end of its
     /// keep-alive tick: the step whose own sends the read holds
-    /// the group's row's send place for (`CoopEngine::step_group`). A due a member's JOIN re-armed
+    /// the group's row's send place for (`Session::step_group`). A due a member's JOIN re-armed
     /// owes no send, so the read waits behind no holder of the place for each beacon of a member.
     /// Read off the session the slot alone reaches.
     pub(super) fn owes_sends(&self, now_us: u64) -> bool {
@@ -3834,7 +3834,7 @@ impl<
     }
 
     /// What the group's events are noted against, borrowed apart from a step: what the read's turn
-    /// sends the replies the session queued through once a step is made (`CoopEngine::group_step`).
+    /// sends the replies the session queued through once a step is made (`Session::group_step`).
     pub(super) fn notes(&self) -> GroupNotes<'_, K, C, G, Abi> {
         GroupNotes {
             reads: &self.join.reads,
@@ -3843,7 +3843,7 @@ impl<
 
     /// The step of the group's session, the notes its events are noted against, and the records
     /// they are handed out with, lent apart for one step: the read's sink holds the notes and the
-    /// records while the step runs (`CoopEngine::step_group`).
+    /// records while the step runs (`Session::step_group`).
     pub(super) fn lend(&mut self) -> GroupLent<'_, K, C, G, Abi> {
         let Self {
             row: GroupRowPart { clock, place, .. },
@@ -4075,7 +4075,7 @@ pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
 /// steps it itself, which may not wait for the group's row's send place: tried through that
 /// place, and dropped and counted as the replies' drop while another holder has it. A Final the
 /// build keeps in its query's row (`wz_finals_kept`) and a member's answer wait for the place
-/// instead, with the session's lock not held (`CoopEngine::send_answers_owed`,
+/// instead, with the session's lock not held (`Session::send_answers_owed`,
 /// `GroupNotes::answer_member`).
 pub(super) struct RowReplies<
     K: ?Sized + DynSink,

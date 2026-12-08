@@ -1787,7 +1787,7 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
     /// each leg on it ended on its get's row (`SessionTables::lose_face_legs`) as its peer can send
     /// no Final now, the last leg of a get ending it answered, which the delivery after the hold hands
     /// out; and its peer's tokens, retracted as the session hands each out
-    /// (`CoopEngine::hand_lost_tokens`), the rest owed.
+    /// (`Session::hand_lost_tokens`), the rest owed.
     /// The face's tables keep their rows for the link that comes up next.
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);

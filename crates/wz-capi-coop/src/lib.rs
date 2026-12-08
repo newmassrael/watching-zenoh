@@ -4,7 +4,7 @@
 //! The cooperative engine behind a wz C ABI.
 //!
 //! A C session here is ONE session-core session over one link, stepped by the program's own
-//! calls: [`CoopEngine::read`](wz_capi_port::SessionDrive::read) runs the session's task until it
+//! calls: [`Session::read`](wz_capi_port::SessionDrive::read) runs the session's task until it
 //! has nothing more to do, which is what zenoh-pico's `zp_read` does in its single-threaded arm,
 //! and a read task, when the program starts one, is a thread that makes the same call in a loop
 //! (`docs/capi-pico-on-coop-engine.md`, decisions D2 and D8). There is no runtime thread and no
@@ -373,7 +373,7 @@ pub mod look_up;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 pub mod tls;
 /// The session shell's links over a transport the program supplies, which an ABI opens this
-/// engine with in place of its host's sockets (`CoopEngine::open_with_policy` over
+/// engine with in place of its host's sockets (`Session::open_with_policy` over
 /// `app_link::AppLinks`).
 #[cfg(feature = "app-transport")]
 pub use wz_runtime_coop::app_link;
@@ -430,12 +430,12 @@ pub use engine::ProgramTaskRefused;
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
 pub use engine::{
-    BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks,
-    DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
+    BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom,
+    DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
-    OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, SessionCompression,
-    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge, SessionShm,
-    SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
+    OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
+    SessionCompression, SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge,
+    SessionShm, SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane

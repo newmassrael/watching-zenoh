@@ -1311,7 +1311,7 @@
 "wz-capi-coop:tests::direct_runtime:::65bc6508 group" = ""
 
 # A listening session read turn by turn by a driver of the program's executor (`driven-reader`,
-# `CoopEngine::arm_driven_reader`), whose module only that feature and `listen` compile
+# `Session::arm_driven_reader`), whose module only that feature and `listen` compile
 # (`tests::driven_host::`): the arm, the turn and the end and their refusals, a put heard through
 # the turns, and the closes that wait for the driver or, from a callback of a turn, for nothing;
 # with the read team (`read-team`), a driven read whose faces go to owners a driver turns, and
@@ -1624,12 +1624,12 @@
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
 
 # The closed key set a session asks its declarations of (`key-set-closed`,
-# `CoopEngine::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
+# `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
 "wz-capi-coop:tests::key_set:::86cab9f8" = "wz-capi-coop|hook|tests::key_set::|"
 "wz-capi-coop:tests::key_set:::86cab9f8 key-set-closed" = ""
 
 # The keep-alives of a session sent beside its read (`lease-beside-read`,
-# `CoopEngine::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
+# `Session::lease_turn`), whose module only that feature compiles (`tests::lease_turn::`):
 # a turn with no read sends each silent tick's KeepAlive, and a session that leaves them to
 # its read refuses the turn.
 "wz-capi-coop:tests::lease_turn:::9baef017" = "wz-capi-coop|hook|tests::lease_turn::|"
@@ -1984,7 +1984,7 @@
 "wz-capi-coop:tests::shared_memory::a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it:58d13d28 transport-shm" = ""
 
 # The session's node clock the open builds from its config's ask and keeps in the engine's place
-# (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
+# (`node-clock`, which gates `NodeClockAsk` and `Session::node_clock`): an ask stamps over
 # the session's zid and one clock, a config that asks for none leaves a clock that stamps
 # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
 "wz-capi-coop:tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid:d6a3fc7b" = "wz-capi-coop|hook|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid|"

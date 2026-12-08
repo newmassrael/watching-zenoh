@@ -618,7 +618,7 @@ unsafe fn hand_seen(at: *mut core::ffi::c_void, _lent: Option<&SampleRef<'_>>) {
 /// neither, hands out inside its own session's delivery alone, and the other session's column
 /// walked from inside that hand-out hands out inside both. Each session stands on a router of its
 /// own. Both end with the hand-out. Turned red
-/// by a hand-out made outside the session's deliveries (`CoopEngine::walk_kept`), whose miss
+/// by a hand-out made outside the session's deliveries (`Session::walk_kept`), whose miss
 /// callbacks an undeclaration of that session would then wait for from inside one of them.
 #[test]
 fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {

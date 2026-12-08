@@ -668,7 +668,7 @@ def cmd_selftest() -> int:
             lines = ["events: Ir", f"summary: {own + body + turn_cost}", f"fn=(1) {root}", f"0 {own}"]
             if body or turns:
                 lines += ["cfn=(2) reader_run", "calls=1 0", f"0 {body + turn_cost}", "fn=(2)", f"0 {body}",
-                          "cfn=(3) <wz_capi_coop::engine::CoopEngine<L, C>>::face_turn", f"calls={turns} 0",
+                          "cfn=(3) <wz_capi_coop::engine::Session<L, C>>::face_turn", f"calls={turns} 0",
                           f"0 {turn_cost}", "fn=(3)", f"0 {turn_cost}"]
             return "\n".join(lines) + "\n"
 
@@ -679,7 +679,7 @@ def cmd_selftest() -> int:
         (run / "open-W-120.callgrind-03").write_text(thread_text("start_thread", 300, 0, 0, 0))
         (run / "open-W-20.op").write_text("op_probe op=open done=20\n")
         (run / "open-W-120.op").write_text("op_probe op=open done=120\n")
-        turn = "*CoopEngine*>::face_turn"
+        turn = "*engine::Session<*>::face_turn"
         ops, rows = read_threads(run, "open", "W", 20, 120, turn)
         expect("by thread: the operations the larger run did past the smaller", ops, 100)
         expect("by thread: each thread of either run, by its number", [r[0] for r in rows], ["01", "02", "03"])
@@ -740,7 +740,7 @@ def cmd_selftest() -> int:
            "unclassified" in stage_order(committed, "get") and len(stage_order(committed, "get")) > 2, True)
     on_wz = Classifier(committed, "get", "W")
     expect("the committed rules: a face's turn on the read is the get's executor stage",
-           on_wz.stage("<wz_capi_coop::engine::CoopEngine<L, C>>::face_turn"), "executor")
+           on_wz.stage("<wz_capi_coop::engine::Session<L, C>>::face_turn"), "executor")
     expect("the committed rules: the Request handed to its link is request, ahead of the reply's rows",
            on_wz.stage("<wz_session_core::session_actions::SessionLinkActions<R, T>>"
                        "::dispatch_network_message_in::<false>"), "request")

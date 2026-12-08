@@ -38,7 +38,7 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Tra
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    CoopEngine<L, C, Abi>
+    Session<L, C, Abi>
 {
     /// The bytes of one place of the session's table of faces: the face's row, its told column and
     /// this engine's record of the face beside them, as the open lays the places out in the

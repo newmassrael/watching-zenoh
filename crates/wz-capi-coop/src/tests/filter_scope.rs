@@ -151,7 +151,7 @@ fn under_link_a_put_reaches_only_the_face_whose_peer_subscribed() {
 
 /// The plain lane of a write through its filter leaves out the same face under `link` as the
 /// general publish does, and under `session`, the CONTROL, sends to both. Turned red by a plain
-/// put sent from a plan, which reaches every face (`CoopEngine::decide_put` planning under
+/// put sent from a plan, which reaches every face (`Session::decide_put` planning under
 /// `link`).
 #[test]
 fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
@@ -179,8 +179,8 @@ fn under_link_a_plain_put_reaches_only_the_face_whose_peer_subscribed() {
 /// Under `off` a write filter asks its face's peer nothing and holds no put back: a peer that
 /// declares nothing is sent the put, and the filter's own answer, which a matching status reports,
 /// still says nothing matches. Under `session`, the CONTROL, the face is asked an Interest and
-/// the put is held back. Turned red by an `off` that still asks (`CoopEngine::declare_row`) or
-/// still holds back (`CoopEngine::holds_back_in`, `CoopEngine::decide_put`).
+/// the put is held back. Turned red by an `off` that still asks (`Session::declare_row`) or
+/// still holds back (`Session::holds_back_in`, `Session::decide_put`).
 #[test]
 fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
     for (scope, sent, interests) in [
@@ -287,7 +287,7 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
 
 /// A querier's get under `link` is asked of the one of two faces whose peer declared a queryable
 /// on its key; under `session`, the CONTROL, of both. Turned red by a walk of the get's faces that
-/// reads no filter (`CoopEngine::get_through_filter`, `FaceWires::next_face_on`). The stand-in declares
+/// reads no filter (`Session::get_through_filter`, `FaceWires::next_face_on`). The stand-in declares
 /// a queryable in the builds whose tests match a peer's queryables (`key-matching-listener`).
 #[cfg(all(feature = "query", feature = "key-matching-listener"))]
 #[test]

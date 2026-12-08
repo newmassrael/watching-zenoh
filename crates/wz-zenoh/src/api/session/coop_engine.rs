@@ -33,7 +33,7 @@ use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen
 use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
-use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError, OpenKeyIds};
+use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
 
@@ -253,7 +253,7 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
 /// run returns.
 #[cfg(feature = "program-driver")]
 pub(super) struct Driver {
-    engine: wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>,
+    engine: wz_capi_coop::EngineHold<Session<links::Links, host::Clock>>,
     run: wz_capi_port::DrivenRun,
 }
 
@@ -293,7 +293,7 @@ impl Drop for Driver {
 
 /// What holds this engine, as a host of zenoh-ext's entities keeps it (`advanced_host`).
 #[cfg(feature = "advanced-host")]
-pub(super) type Hold = EngineHold<CoopEngine<links::Links, host::Clock>>;
+pub(super) type Hold = EngineHold<Session<links::Links, host::Clock>>;
 
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// turns that send its keep-alives beside its read.
@@ -436,7 +436,7 @@ impl CoopSession {
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
         // session writes it (docs/design/coop-open-memory.md).
-        let engine = CoopEngine::open_in(
+        let engine = Session::open_in(
             session_links,
             host::clock(),
             host::entropy(),
@@ -446,7 +446,7 @@ impl CoopSession {
             &wz_capi_coop::arena::HostPages,
         )
         .map_err(|error| open_error(error, scope))?;
-        let drive = CoopEngine::into_drive(engine);
+        let drive = Session::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's
         // aggregates, as upstream's session reads `aggregation/*` at its open, before the
         // application can declare anything.
@@ -559,7 +559,7 @@ impl CoopSession {
         let Some(space) = self.admin_space.clone() else {
             return;
         };
-        type Held = wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>;
+        type Held = wz_capi_coop::EngineHold<Session<links::Links, host::Clock>>;
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
         let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
@@ -1142,7 +1142,7 @@ impl CoopSession {
 /// reads nothing once the engine is gone.
 #[cfg(any(feature = "internal", feature = "unstable"))]
 #[derive(Clone)]
-pub(super) struct CoopClock(EngineHandle<CoopEngine<links::Links, host::Clock>>);
+pub(super) struct CoopClock(EngineHandle<Session<links::Links, host::Clock>>);
 
 #[cfg(any(feature = "internal", feature = "unstable"))]
 impl CoopClock {

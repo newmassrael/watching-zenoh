@@ -19,17 +19,14 @@ use wz_session_core::query_sink::{QueryRef, ReplyError};
 use super::entity_tables::{lowered, open_under};
 use super::sim::{each_seed, SetClock, Sim, SimEngine, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
-use crate::{CoopConfig, CoopEngine, CoopLinks, EngineHold};
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
 /// queryable reaches without holding it, the query and its row.
 fn declare<L: CoopLinks + 'static>(
-    engine: &EngineHold<CoopEngine<L, SetClock>>,
+    engine: &EngineHold<Session<L, SetClock>>,
     keyexpr: &str,
-    answer: impl Fn(&EngineHold<CoopEngine<L, SetClock>>, &QueryRef<'_>, QueryRow)
-        + Send
-        + Sync
-        + 'static,
+    answer: impl Fn(&EngineHold<Session<L, SetClock>>, &QueryRef<'_>, QueryRow) + Send + Sync + 'static,
 ) {
     let session = EngineHold::downgrade(engine);
     engine
@@ -52,7 +49,7 @@ fn declare<L: CoopLinks + 'static>(
 
 /// Answer the query `row` names, `query`, with `payload` under its own key.
 fn reply_own<L: CoopLinks + 'static>(
-    engine: &CoopEngine<L, SetClock>,
+    engine: &Session<L, SetClock>,
     query: &QueryRef<'_>,
     row: QueryRow,
     payload: &[u8],
