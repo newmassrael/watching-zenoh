@@ -61,6 +61,7 @@ approved_by = "..."             # required for "meaning" and "break", refused fo
 adds    = ["reassembly-router"] # optional: capabilities to number, catalog ids
 retires = ["tx-probe"]          # optional: capabilities to retire, catalog ids
 release = false                 # optional: the current major has shipped (section 4.4)
+korean  = "..."                 # the Korean of what the revision says of this record (below)
 ```
 
 - `summary` becomes the revision's line of history (what `revision.rs` prose says today).
@@ -76,6 +77,13 @@ release = false                 # optional: the current major has shipped (secti
 - `adds`: each id is a `[[capability]]` of `deploy/wz-config.toml` whose `abis` hold `"pico"`
   and which has no id in the register.
 - `retires`: each id has an id in the register and is not retired.
+- `korean`: the Korean of what the revision says of this record, its summary and a meaning's or
+  a break's approval line. The package's manual translates the pico ABI's history
+  (`capi_manual.py`), and its catalog's entry of a revision is named by the revision's number,
+  which only the landing knows: so the lane writes the Korean with the English, in its record, and
+  the filer writes the entry (section 4.3). Required of a pico record that makes a revision,
+  refused of a correction (whose Korean is the catalog's entry of the revision it corrects, edited
+  in its commit) and of a capi-c record (no manual translates that history).
 - A header comment that says when a door arrived writes the token `@abi-revision` where the
   number goes ("Since revision @abi-revision."); the filer replaces it (section 4.3). Code never
   names a revision or an id as a literal; it names the constant.
@@ -131,9 +139,14 @@ All the pending records of one candidate are one landing and make one revision:
    replaced by the revision;
 4. the baselines: `capi_abi_baseline_gate.py --write`, with the records' break reasons as
    `--reason`, judged against the tip's baselines (section 6.2);
-5. deletes the pending records.
+5. the entry of the new revision in the Korean catalog of the pico history
+   (`crates/wz-capi-pico/package/manual/ko/reference/revisions.toml`): `revision-<n>`, the
+   manual's key of the English it was filed with, and the records' `korean`, joined as their
+   summaries are;
+6. deletes the pending records.
 
-A refusal of any step (a record that does not parse, an id the catalog lacks, a baseline write
+A refusal of any step (a record that does not parse, an id the catalog lacks, a pico record with
+no `korean`, a baseline write
 the gate refuses, a missing pinned compiler) returns the item with the filer's own sentence; the
 files it wrote before the refusal are put back as they were, so the candidate's tree is unchanged.
 
