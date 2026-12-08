@@ -707,6 +707,11 @@ impl<L: crate::declare::liveliness_subscriber::LocalLivelinessSubscribers>
             .fire_matching(keyexpr, from.historical, admits, deliver)
     }
 
+    fn token_id_told(&self, token_id: u64) -> u64 {
+        let _ = token_id;
+        0
+    }
+
     fn row_of(
         &mut self,
         interest_id: u64,

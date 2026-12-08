@@ -629,8 +629,8 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
 /// Frame) has no record to hand, so a test of a table that is handed frames needs one.
 // Its callers are the tests of the tables, each under the features of its own table: the limits'
 // (a queryable), the observer's (a Push it routes, a subscriber's interest, a liveliness get), and
-// the group reply sink's. The table tests of `pubsub` and `slot_observer` need a Push and a
-// `pubsub-put`, which the observer's clause holds.
+// the group reply sink's, and the faces' tokens over one shared half. The table tests of `pubsub`
+// and `slot_observer` need a Push and a `pubsub-put`, which the observer's clause holds.
 #[cfg(all(
     test,
     feature = "alloc",
@@ -657,6 +657,11 @@ pub const RX_LENT_ONLY: bool = cfg!(feature = "rx-lent-only");
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
+        ),
+        all(
+            feature = "shared-application-half",
+            feature = "liveliness-subscriber",
+            feature = "liveliness-token"
         )
     )
 ))]
@@ -697,6 +702,11 @@ pub(crate) fn deliver_frame(
             feature = "declare-final",
             feature = "storage-profile",
             any(feature = "liveliness-token", feature = "declare-subscriber")
+        ),
+        all(
+            feature = "shared-application-half",
+            feature = "liveliness-subscriber",
+            feature = "liveliness-token"
         )
     )
 ))]
@@ -790,6 +800,11 @@ mod lent_delivery {
                     feature = "declare-final",
                     feature = "storage-profile",
                     any(feature = "liveliness-token", feature = "declare-subscriber")
+                ),
+                all(
+                    feature = "shared-application-half",
+                    feature = "liveliness-subscriber",
+                    feature = "liveliness-token"
                 )
             )
         ),
