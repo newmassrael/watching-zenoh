@@ -678,6 +678,17 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
         None
     }
 
+    /// This pair's peer half and dictionary, its own space set apart: what a reader that reads its
+    /// own space apart from the pair reads on, over the peer's policy alone.
+    fn peer_half(self) -> MappingSpaces<'a, P> {
+        MappingSpaces {
+            peer: self.peer,
+            own: None,
+            #[cfg(feature = "shared-key-ids")]
+            shared: self.shared,
+        }
+    }
+
     /// This pair with `own` as its own space, the peer's half unchanged: what a
     /// caller that holds the peer's table through a pair and has an own space of
     /// its own to put beside it needs, without a table type to name.
@@ -1432,9 +1443,7 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
 /// `home` says where the caller lets the key lie: [`KeyHome::Lent`] answers a peer's or the
 /// dictionary's literal with nothing after it where its table keeps it, [`KeyHome::Out`] writes
 /// every key into `out`.
-// The one body every form of a wireexpr and every home of its key is resolved by, out of line:
-// its entries hand it what they hold and read nothing of the spaces themselves.
-#[inline(never)]
+#[inline(always)]
 fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     arm: Space,
     id: crate::wire_id::ExprId,
@@ -1444,18 +1453,69 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     out: &'k mut dyn KeyexprOut,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
+    let ours = OwnRows {
+        installed: spaces.own.map(|own| own.0),
+        apart: own.map(|own| own.0),
+    };
+    resolve_rows(arm, id, suffix_opt, spaces.peer_half(), ours, out, home)
+}
+
+/// Our own spaces as [`resolve_rows`] reads them, apart from their policies: `installed`, the one
+/// the pair holds, first, then `apart`, the session's tables apart from it.
+struct OwnRows<'a, IK, IL, AK, AL> {
+    installed: Option<OwnSpaceRepr<'a, IK, IL>>,
+    apart: Option<OwnSpaceRepr<'a, AK, AL>>,
+}
+
+impl<IK, IL, AK, AL> OwnRows<'_, IK, IL, AK, AL>
+where
+    IK: KeyBacking,
+    IL: crate::bounded::KeyLength,
+    AK: KeyBacking,
+    AL: crate::bounded::KeyLength,
+{
+    /// Our own literal for `id` appended to `out`, as [`OwnMappingSpace::append_own_mapping`].
+    fn append(
+        &self,
+        id: crate::wire_id::ExprId,
+        out: &mut dyn KeyexprOut,
+    ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
+        match self.installed {
+            Some(installed) => installed.append(id, out),
+            None => self.apart.and_then(|apart| apart.append(id, out)),
+        }
+    }
+}
+
+/// [`resolve_parts`] over the rows of our own spaces and the peer's half of the pair.
+// The one body every form of a wireexpr and every home of its key is resolved by, out of line and
+// over the rows of our own spaces and not their policies: the policies that keep one row (a lent
+// and a region table) share it.
+#[inline(never)]
+fn resolve_rows<'k, P: Storage, IK, IL, AK, AL>(
+    arm: Space,
+    id: crate::wire_id::ExprId,
+    suffix_opt: Option<&'k str>,
+    spaces: MappingSpaces<'k, P>,
+    own: OwnRows<'_, IK, IL, AK, AL>,
+    out: &'k mut dyn KeyexprOut,
+    home: KeyHome,
+) -> Result<Option<&'k str>, KeyexprPastBound>
+where
+    IK: KeyBacking,
+    IL: crate::bounded::KeyLength,
+    AK: KeyBacking,
+    AL: crate::bounded::KeyLength,
+{
     if id == 0 {
         return Ok(suffix_opt);
     }
     out.clear();
-    // Ours, which lives behind the session's lock: copied out of it into `out`, the pair's own
-    // space first and then the one given apart from it. The one read of the own spaces.
+    // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
+    // the own spaces.
     let ours = match arm {
         Space::Peer => None,
-        Space::Own | Space::Declared => match spaces.own {
-            Some(installed) => installed.0.append(id, out),
-            None => own.and_then(|apart| apart.0.append(id, out)),
-        },
+        Space::Own | Space::Declared => own.append(id, out),
     };
     let ours = match ours {
         None => false,
@@ -2087,7 +2147,7 @@ mod bounded_space_tests {
     /// what the buffer held before let go: a peer's alias with and without a suffix and our own
     /// space's; the frame's literal is the frame's, and an id no space holds is nothing. Red on a
     /// resolver that lends a peer's literal where its table keeps it to a caller that holds the key
-    /// in its buffer (`resolve_parts`'s `KeyHome::Lent` test).
+    /// in its buffer (`resolve_rows`'s `KeyHome::Lent` test).
     #[cfg(any(
         feature = "codec-request",
         feature = "codec-response",
