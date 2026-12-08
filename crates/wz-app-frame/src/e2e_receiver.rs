@@ -228,6 +228,98 @@ struct ExpectedBits {
     value: u64,
 }
 
+/// The streams a receiver keeps, as its keying asks and its build allows.
+enum Table {
+    /// Streams the caller names by index.
+    Indexed(usize),
+    /// Slots senders take in arrival order.
+    Free(usize),
+    /// One slot per listed sender identity, in the list's order.
+    Bound(Vec<u64>),
+}
+
+/// What a receiver is made from, read and refused before any judge is built.
+struct Plan {
+    expected_ident: Option<u64>,
+    expected_fields: Vec<ExpectedBits>,
+    /// The `max_gap` given in place of the profile's, within its limit.
+    max_gap: Option<u64>,
+    table: Table,
+}
+
+/// Read what a receiver of `profile` expects and keeps, refused in the order [`Receiver::new`]
+/// refuses: the identifier, the listed fields, the `max_gap`, then the keying.
+fn plan(
+    profile: &Profile,
+    expected: &Values,
+    keying: Keying,
+    max_gap: Option<u64>,
+    slot_limit: usize,
+) -> Result<Plan, NewError> {
+    let expected_ident = match profile.rules().ident {
+        Some(index) => Some(logical_value(profile, index, expected).map_err(NewError::Expected)?),
+        None => None,
+    };
+    let expected_fields = profile
+        .expected_fields()
+        .iter()
+        .map(|judged| expected_bits(profile, judged, expected))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(NewError::Expected)?;
+    let limit = profile.max_gap_limit();
+    if let Some(given) = max_gap {
+        if given == 0 || given > limit {
+            return Err(NewError::MaxGap { given, limit });
+        }
+    }
+    let table = match keying {
+        Keying::Indexed { streams } => {
+            if streams == 0 {
+                return Err(NewError::NoStreams);
+            }
+            Table::Indexed(streams)
+        }
+        Keying::Senders { slots, bound } => {
+            if slots == 0 {
+                return Err(NewError::NoStreams);
+            }
+            if slots > slot_limit {
+                return Err(NewError::TooManySlots {
+                    slots,
+                    limit: slot_limit,
+                });
+            }
+            let Some(cell) = profile.cell() else {
+                return Err(NewError::NoSenderInCell);
+            };
+            let Some(sender_part) = cell.sender else {
+                return Err(NewError::NoSenderInCell);
+            };
+            let largest = profile.fields()[cell.field].parts[sender_part].largest();
+            match bound {
+                Some(list) => {
+                    let fits = !list.is_empty() && list.len() <= slots;
+                    let each_once = list
+                        .iter()
+                        .enumerate()
+                        .all(|(i, identity)| !list[..i].contains(identity));
+                    if !fits || !each_once || list.iter().any(|&identity| identity > largest) {
+                        return Err(NewError::BadBoundList);
+                    }
+                    Table::Bound(list)
+                }
+                None => Table::Free(slots),
+            }
+        }
+    };
+    Ok(Plan {
+        expected_ident,
+        expected_fields,
+        max_gap,
+        table,
+    })
+}
+
 /// The receiving judge of one message.
 #[derive(Debug, Clone)]
 pub struct Receiver {
@@ -272,26 +364,11 @@ impl Receiver {
         max_gap: Option<u64>,
         slot_limit: usize,
     ) -> Result<Self, NewError> {
-        let expected_ident = match profile.rules().ident {
-            Some(index) => {
-                Some(logical_value(&profile, index, expected).map_err(NewError::Expected)?)
-            }
-            None => None,
-        };
-        let expected_fields = profile
-            .expected_fields()
-            .iter()
-            .map(|judged| expected_bits(&profile, judged, expected))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(NewError::Expected)?;
-        let limit = profile.max_gap_limit();
-        let config = match max_gap {
+        let plan = plan(&profile, expected, keying, max_gap, slot_limit)?;
+        let config = match plan.max_gap {
             None => profile.judge_config(),
-            Some(given) if given == 0 || given > limit => {
-                return Err(NewError::MaxGap { given, limit })
-            }
-            Some(given) => JudgeConfig {
-                max_gap: given,
+            Some(max_gap) => JudgeConfig {
+                max_gap,
                 ..profile.judge_config()
             },
         };
@@ -301,56 +378,36 @@ impl Receiver {
             #[cfg(feature = "replay")]
             baseline_crc: None,
         };
-        let (streams, bound, by_sender): (Vec<Stream>, bool, bool) = match keying {
-            Keying::Indexed { streams } => {
-                if streams == 0 {
-                    return Err(NewError::NoStreams);
-                }
-                ((0..streams).map(|_| fresh(None)).collect(), false, false)
-            }
-            Keying::Senders { slots, bound } => {
-                if slots == 0 {
-                    return Err(NewError::NoStreams);
-                }
-                if slots > slot_limit {
-                    return Err(NewError::TooManySlots {
-                        slots,
-                        limit: slot_limit,
-                    });
-                }
-                let Some(cell) = profile.cell() else {
-                    return Err(NewError::NoSenderInCell);
-                };
-                let Some(sender_part) = cell.sender else {
-                    return Err(NewError::NoSenderInCell);
-                };
-                let largest = profile.fields()[cell.field].parts[sender_part].largest();
-                let table: Vec<Stream> = match &bound {
-                    Some(list) => {
-                        let fits = !list.is_empty() && list.len() <= slots;
-                        let each_once = list
-                            .iter()
-                            .enumerate()
-                            .all(|(i, identity)| !list[..i].contains(identity));
-                        if !fits || !each_once || list.iter().any(|&identity| identity > largest) {
-                            return Err(NewError::BadBoundList);
-                        }
-                        list.iter().map(|&identity| fresh(Some(identity))).collect()
-                    }
-                    None => (0..slots).map(|_| fresh(None)).collect(),
-                };
-                (table, bound.is_some(), true)
-            }
+        let (streams, bound, by_sender): (Vec<Stream>, bool, bool) = match plan.table {
+            Table::Indexed(streams) => ((0..streams).map(|_| fresh(None)).collect(), false, false),
+            Table::Free(slots) => ((0..slots).map(|_| fresh(None)).collect(), false, true),
+            Table::Bound(list) => (
+                list.iter().map(|&identity| fresh(Some(identity))).collect(),
+                true,
+                true,
+            ),
         };
         Ok(Self {
             profile,
-            expected_ident,
-            expected_fields,
+            expected_ident: plan.expected_ident,
+            expected_fields: plan.expected_fields,
             bound,
             by_sender,
             streams,
             counts: Counts::default(),
         })
+    }
+
+    /// What [`Self::new`] refuses, judged without making the receiver: a catalog judges every
+    /// subscribing node's receiver this way, and builds no judge.
+    pub(crate) fn check(
+        profile: &Profile,
+        expected: &Values,
+        keying: Keying,
+        max_gap: Option<u64>,
+        slot_limit: usize,
+    ) -> Result<(), NewError> {
+        plan(profile, expected, keying, max_gap, slot_limit).map(|_| ())
     }
 
     /// The profile the receiver judges under.

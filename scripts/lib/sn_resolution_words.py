@@ -84,8 +84,9 @@ import pathlib
 import re
 import sys
 
-import test_sources
-import upstream_citation_anchor_gate as anchor
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
+import upstream_citation_anchor_gate as anchor  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 

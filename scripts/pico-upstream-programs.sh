@@ -14,11 +14,12 @@
 # scripts/lib/pico_upstream_programs.py (`--sets tests,c11`, `--sets scripts` for zenoh-pico's
 # test scripts alone, `--only c11/z_sub`, `--no-control`).
 #
-# The router is the stock zenohd at the pin: WZ_ZENOHD_BIN when it is set, else the one
-# scripts/build-zenohd.sh installs under the artifact root. zenoh-pico itself is built from the
-# pinned submodule as the same build, by the runner, with cmake; when that build has the tls/ link,
-# over the Mbed TLS 3 scripts/install-mbedtls.sh installs (WZ_MBEDTLS_PREFIX, else its default
-# prefix under the artifact root), which the runner refuses to go without.
+# The runner provides what the run builds over, each by the script that owns its pin, so a slot
+# that holds none of them gives the verdict a provisioned one gives: the pinned kconfiglib
+# (scripts/provision-kconfiglib.sh), the stock zenohd at the pin (scripts/build-zenohd.sh), unless
+# WZ_ZENOHD_BIN names one, and, where zenoh-pico built as the same build has the tls/ link, the
+# Mbed TLS 3 (scripts/install-mbedtls.sh) in WZ_MBEDTLS_PREFIX, else under the artifact root.
+# zenoh-pico itself is built from the pinned submodule as the same build, by the runner, with cmake.
 #
 # Exit status: the runner's (0 every scenario passed, 1 one failed or was not measured, 2 a
 # refusal).
@@ -36,20 +37,10 @@ if [ "$#" -gt 0 ] && [ "$1" = "--" ]; then
     shift
 fi
 
-# shellcheck source=scripts/lib/artifact-root.sh
-source "$root/scripts/lib/artifact-root.sh"
-wz_artifact_root_init "$root" || exit 2
-zenohd="${WZ_ZENOHD_BIN:-$WZ_ARTIFACTS/target/zenohd/zenohd}"
-if [ ! -x "$zenohd" ]; then
-    echo "pico-upstream-programs: no zenohd at $zenohd; set WZ_ZENOHD_BIN or run scripts/build-zenohd.sh" >&2
-    exit 2
-fi
 if [ ! -f vendor/zenoh-pico/CMakeLists.txt ]; then
     echo "pico-upstream-programs: vendor/zenoh-pico is empty; run git submodule update --init vendor/zenoh-pico" >&2
     exit 2
 fi
 
-mbedtls="${WZ_MBEDTLS_PREFIX:-$WZ_ARTIFACTS/target/mbedtls}"
-
-exec python3 scripts/lib/pico_upstream_programs.py --host-library "$profile" --zenohd "$zenohd" \
-    --mbedtls "$mbedtls" "$@"
+exec python3 scripts/lib/pico_upstream_programs.py --host-library "$profile" \
+    ${WZ_ZENOHD_BIN:+--zenohd "$WZ_ZENOHD_BIN"} ${WZ_MBEDTLS_PREFIX:+--mbedtls "$WZ_MBEDTLS_PREFIX"} "$@"

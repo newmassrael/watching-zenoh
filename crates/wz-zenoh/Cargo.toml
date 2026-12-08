@@ -118,6 +118,10 @@ engine-coop = [
     "wz-capi-coop/access-downsampling",
     "wz-capi-coop/access-quota",
     "wz-capi-coop/access-qos-overwrite",
+    # More than one link to a peer (`transport/unicast/max_links` above one), each later link
+    # joining the transport the first brought up, as upstream's default build and the tokio
+    # engine run it.
+    "wz-capi-coop/transport-multilink",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",

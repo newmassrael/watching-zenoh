@@ -127,7 +127,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # module", read from the AST — and a function-local import is a weaker thing to
 # read. This module is its own seed twice over (it names `scripts/run-ci.sh` and
 # globs under `crates/`), but the import should still say what it is.
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import crossimpl_corpus  # noqa: E402
 import feature_closure  # noqa: E402
 import retarget_test_refs  # noqa: E402
@@ -201,7 +201,6 @@ def workspace_packages(crates=CRATES):
     ⛔ Not a second parser, and not `tomllib`: the python floor is (3, 10) and
     `python_floor_lint` bans it by name.
     """
-    sys.path.insert(0, str(ROOT / "scripts/lib"))
     import guarded_count_gate
     return guarded_count_gate.package_manifest_names(Path(crates))
 

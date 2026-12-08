@@ -147,9 +147,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-import cargo_activation
-import cargo_workspaces
-from runci_plan import HOSTED_WORKFLOWS
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cargo_activation  # noqa: E402
+import cargo_workspaces  # noqa: E402
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 # The workflows whose jobs run the lanes: the push run, the nightly run and the mutation run. The

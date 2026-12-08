@@ -7928,9 +7928,13 @@ aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
 asks no aggregated answer counts them, so a peer that declares a wider key and
 answers no Interest opens it; an answer a router aggregated for another filter
 of the session whose key meets this one's opens it too. `equals`, as
-zenoh-pico: only a declaration on the filter's own key, which is the key a
-router's aggregated answer names. A filter that asks no aggregated answer is
-counted the same under either value.
+zenoh-pico reads a router's answer: of a peer that answers the session's
+Interests, only a declaration on the filter's own key, which is the key a
+router's aggregated answer names; a peer that answers no Interest aggregates
+nothing, so each declaration it pushes opens the filter where its key meets
+the filter's, where zenoh-pico's filter stays closed and holds every write
+back. A filter that asks no aggregated answer is counted the same under
+either value.
 '''
 
 [policy.original_default]
@@ -7968,6 +7972,11 @@ kind = "bool"
 kconfig = "WZ_POLICY_LOCAL_SUBSCRIBER"
 default = "off"
 capability = "local-subscriber"
+# zenoh-pico built with its local subscriber switch delivers a session's own put to its own
+# subscribers in every session (`vendor/zenoh-pico/src/net/primitives.c` @
+# `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), and a build whose header states that switch is
+# `locality-options-sub`'s, so a session of that build opens with the delivery on.
+brought_by = ["locality-options-sub"]
 upstream = "zenoh-pico's default build delivers a session's own put and delete to no subscriber of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_SUBSCRIBER 0`)."
 scope = "session"
 binding = "open"
@@ -7981,7 +7990,9 @@ filter and matching status count no subscriber of the session's own. On, they
 also reach the session's own subscribers whose origin admits them, inside the
 call and on the caller's thread, and the write filter and matching status count
 those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
-local-subscriber capability has only off.
+local-subscriber capability has only off. A build with locality-options-sub
+states zenoh-pico's local subscriber switch in its header, so its sessions open
+with it on, as zenoh-pico's built with that switch.
 '''
 
 [policy.original_default]
@@ -7998,6 +8009,10 @@ kind = "bool"
 kconfig = "WZ_POLICY_LOCAL_QUERYABLE"
 default = "off"
 capability = "local-queryable"
+# zenoh-pico built with its local queryable switch asks a session's own queryables of its get in
+# every session, and a build whose header states that switch is `locality-options-query`'s, so a
+# session of that build opens with the delivery on.
+brought_by = ["locality-options-query"]
 upstream = "zenoh-pico's default build asks a session's own get of no queryable of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_FEATURE_LOCAL_QUERYABLE 0`)."
 scope = "session"
 binding = "open"
@@ -8011,7 +8026,9 @@ write filter and matching status count no queryable of the session's own. On, a
 get is also answered by the session's own queryables whose origin admits it,
 inside the call and on the caller's thread, and the write filter and matching
 status count those queryables, as zenoh's and zenoh-c's sessions do. A build
-without the local-queryable capability has only off.
+without the local-queryable capability has only off. A build with
+locality-options-query states zenoh-pico's local queryable switch in its
+header, so its sessions open with it on, as zenoh-pico's built with that switch.
 '''
 
 [policy.original_default]

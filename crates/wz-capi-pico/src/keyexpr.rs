@@ -632,7 +632,7 @@ const _: () = assert!(
         && core::mem::align_of::<DeclaredKeyexpr>() == core::mem::align_of::<z_owned_keyexpr_t>()
         && core::mem::offset_of!(DeclaredKeyexpr, text)
             == core::mem::offset_of!(z_owned_keyexpr_t, _start)
-        && core::mem::size_of::<HeldKey>() == 2 * core::mem::size_of::<usize>()
+        && core::mem::size_of::<HeldKey>() == core::mem::size_of::<[usize; 2]>()
         && core::mem::offset_of!(DeclaredKeyexpr, marks)
             == core::mem::offset_of!(z_owned_keyexpr_t, _handle)
         && core::mem::offset_of!(DeclaredKeyexpr, engine)
