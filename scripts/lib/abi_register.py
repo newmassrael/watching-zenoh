@@ -166,7 +166,9 @@ For each family:
    The merge base's corrections are the first rows of the register's, as its revisions are;
 8. for each family a package ships (SHIPPED_ABI_FAMILIES of pico_windows_package.py), what every
    revision says to a reader, its pending records numbered and corrections applied, holds no name
-   of the core by the package's own judge of a shipped text (shipped_core_names).
+   of the core by the package's own judge of a shipped text (shipped_core_names); nor, where the
+   package's manual translates that history, does the Korean a reader is told: each revision's
+   entry of the catalog and each pending record's korean (korean_core_name_findings).
 9. for the family whose revision history the package's manual translates (capi_manual.py REGISTER),
    what every filed revision says to a reader, its pending corrections applied, is what the Korean
    catalog of that history translates (translation_findings): its entry names the English by the
@@ -857,6 +859,35 @@ def core_name_findings(register: dict, family: Family, judge: Callable[[str], li
     return out
 
 
+def korean_core_name_findings(catalog_text: str | None, where: str, records: list[dict],
+                              judge: Callable[[str], list[str]]) -> list[str]:
+    """The Korean of the revision history that holds a name of the core by 'judge', as the English
+    of a family a package ships is held (core_name_findings): each revision's entry of the catalog
+    of that history, 'catalog_text' at 'where', and the korean of each pending record in 'records',
+    which the filing writes as its revision's entry. A catalog that does not read is
+    translation_findings' to report."""
+    out = []
+    try:
+        entries = _toml(catalog_text, where).get("entry", []) if catalog_text is not None else []
+    except Refusal:
+        entries = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not str(entry.get("id", "")).startswith("revision-"):
+            continue
+        names = judge(str(entry.get("text", "")))
+        if names:
+            out.append(f"{where}: {entry['id']} says {', '.join(map(repr, names))} to a reader in Korean, a "
+                       "name of the core no package ships: the entry is written again without it, with a "
+                       'record of change = "correction" in the same commit where the English says it too')
+    for record in records:
+        names = judge(record["korean"]) if record["korean"] is not None else []
+        if names:
+            out.append(f"{(PENDING / (record['name'] + '.toml')).as_posix()}: its korean says "
+                       f"{', '.join(map(repr, names))} to a reader, a name of the core no package ships: "
+                       "a pending one is written without it")
+    return out
+
+
 def translation_judge() -> tuple[Path, Path, Callable[[str], str]]:
     """The register whose revision history the package's manual translates, the catalog of that
     history's Korean, and the key an entry of it names the English it translates by, all the
@@ -1005,6 +1036,8 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
                          for path in tokens.get(family.name, [])]
         if family.name in shipped_families:
             findings += core_name_findings(assign(register, mine, family), family, judge)
+            if family.register == translated_register:
+                findings += korean_core_name_findings(read(translation), translation.as_posix(), mine, judge)
         findings += korean_findings(mine, family.register == translated_register)
         if family.register == translated_register:
             fixes = [record for record in mine if record["change"] == CORRECTION]
@@ -1604,9 +1637,13 @@ def korean_arms(arm, base: dict, text: str) -> None:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(content, encoding="utf-8")
 
-        def findings(judged: tuple[Path, Path, Callable[[str], str]] = translated) -> list[str]:
+        def core(words: str) -> list[str]:
+            return ["core"] if "core" in words else []
+
+        def findings(judged: tuple[Path, Path, Callable[[str], str]] = translated,
+                     shipped: tuple[str, ...] = ()) -> list[str]:
             return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
-                         ((), str), judged)
+                         (shipped, core), judged)
 
         def tree() -> dict:
             return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
@@ -1620,6 +1657,18 @@ def korean_arms(arm, base: dict, text: str) -> None:
         found = findings(UNTRANSLATED)
         arm("korean: check refuses korean on a record of a family no manual translates",
             len(found) == 1 and "no manual translates capi-pico's" in found[0], found)
+        arm("korean: Korean of no core name passes a shipped family's judge",
+            findings(shipped=(PICO.name,)) == [], findings(shipped=(PICO.name,)))
+        lay(("lane", record_text(adds=["delta"], korean="core 의 함수를 더합니다.")))
+        found = findings(shipped=(PICO.name,))
+        arm("korean: a pending record whose korean names the core is refused, as its English would be",
+            len(found) == 1 and "lane.toml: its korean says 'core'" in found[0], found)
+        arm("korean: a family no package ships is not judged", findings() == [], findings())
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")))
+        (root / translated[1]).write_text(history.replace("Second.\n'''", "core 의 두 번째.\n'''"), encoding="utf-8")
+        found = findings(shipped=(PICO.name,))
+        arm("korean: a filed revision's entry that names the core is refused, its English apart",
+            len(found) == 1 and "revision-2 says 'core' to a reader in Korean" in found[0], found)
 
         lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")),
             ("fix", record_text("break", reason="why", approved_by="the coordinator",
