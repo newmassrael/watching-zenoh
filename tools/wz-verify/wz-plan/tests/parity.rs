@@ -29,6 +29,7 @@ fn this_repository() -> PathBuf {
 #[ignore = "reads every lane of this repository with both planners; run by name"]
 fn the_port_lists_and_digests_this_repositorys_units_as_the_python_does() {
     let root = this_repository();
+    let mut differ: Vec<String> = Vec::new();
     for run in DEFAULT_RUNS {
         let label = run.join(" ");
         let (root, args) = (root.clone(), run.to_vec());
@@ -62,13 +63,12 @@ fn the_port_lists_and_digests_this_repositorys_units_as_the_python_does() {
             out.status.code(),
             took.as_secs_f64()
         ));
-        // Red if the port lists another unit, or keys one by another digest, than the Python.
         if !out.status.success() {
-            wz_corpus::hold::failed(
-                "wz-plan",
-                "parity",
-                &format!("{said}{}", String::from_utf8_lossy(&out.stderr)),
-            );
+            let found = format!("{said}{}", String::from_utf8_lossy(&out.stderr));
+            wz_corpus::hold::finding("wz-plan", "parity", &found);
+            differ.push(found);
         }
     }
+    // Red if the port lists another unit, or keys one by another digest, than the Python.
+    assert!(differ.is_empty(), "{}", differ.join(""));
 }

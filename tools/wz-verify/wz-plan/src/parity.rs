@@ -82,10 +82,46 @@ fn stderr_tail(side: &str, stderr: &[u8], n: usize) -> String {
         .collect()
 }
 
+/// How many of the stdout lines that differ a verdict numbers.
+const LINES_NUMBERED: usize = 20;
+
+/// The stdout lines at which `a` and `b` differ, each side's n-th line against the other's, and
+/// how many lines the longer has: a listing of units or digests in the order of the units differs
+/// at the units the two read apart.
+fn differing_lines(a: &[u8], b: &[u8]) -> (Vec<usize>, usize) {
+    let left: Vec<&[u8]> = a.split_inclusive(|&byte| byte == b'\n').collect();
+    let right: Vec<&[u8]> = b.split_inclusive(|&byte| byte == b'\n').collect();
+    let lines = left.len().max(right.len());
+    let differ = (0..lines)
+        .filter(|&n| left.get(n) != right.get(n))
+        .map(|n| n + 1)
+        .collect();
+    (differ, lines)
+}
+
 /// The verdict on one run as `parity` prints it: whether the sides agree, and what says where
-/// they do not, with the end of the stderr of a side that failed.
+/// they do not: the first difference, the numbers of the lines that differ, and the end of the
+/// stderr of a side that failed.
 pub fn verdict(label: &str, python: &Run, rust: &Run) -> (bool, String) {
     let (equal, mut text) = compare(label, python, rust, false);
+    let (differ, lines) = differing_lines(&python.stdout, &rust.stdout);
+    if differ.len() > 1 {
+        let shown: Vec<String> = differ
+            .iter()
+            .take(LINES_NUMBERED)
+            .map(usize::to_string)
+            .collect();
+        text.push_str(&format!(
+            "  {} of {lines} stdout line(s) differ: {}{}\n",
+            differ.len(),
+            shown.join(", "),
+            if differ.len() > LINES_NUMBERED {
+                ", ..."
+            } else {
+                ""
+            }
+        ));
+    }
     if !equal {
         for (side, run) in [("python", python), ("rust", rust)] {
             if run.code != Some(0) {
@@ -225,5 +261,24 @@ mod tests {
             text.contains("  rust stderr: line 29\n") && text.contains("  rust stderr: line 10\n")
         );
         assert!(!text.contains(": line 9\n") && !text.contains("python stderr"));
+    }
+
+    #[test]
+    fn a_difference_numbers_the_lines_that_differ() {
+        let (equal, text) = verdict(
+            "--digests",
+            &run("a\nb\nc\nd\n", "", 0),
+            &run("a\nx\nc\ny\ne\n", "", 0),
+        );
+        // Red if only the first difference is said: a run that reads many units apart would
+        // show one at a time.
+        assert!(!equal);
+        assert!(
+            text.ends_with("  3 of 5 stdout line(s) differ: 2, 4, 5\n"),
+            "{text}"
+        );
+        let (_, one) = verdict("--lanes", &run("a\n", "", 0), &run("b\n", "", 0));
+        // Red if a single difference is numbered again below its own lines.
+        assert!(!one.contains("line(s) differ"), "{one}");
     }
 }
