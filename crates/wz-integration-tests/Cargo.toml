@@ -177,20 +177,6 @@ wz-storage-host = { path = "../wz-storage-host", features = [
 ] }
 # The wall clock a replica's own entry is stamped with (`wz_zenohd_storage_replication.rs`).
 wz-node-time = { path = "../wz-node-time", features = ["pubsub-timestamp"] }
-# The router core under the cooperative engine's router role takes the features another crate of
-# the graph turns on (`wz-capi-coop`'s build script reads them as `wz_router_*`). These are the
-# ones the legs ran with while the tokio engine was in the graph.
-wz-router-core = { path = "../wz-router-core", features = [
-    "codec-close",
-    "codec-response-final",
-    "pubsub-timestamp",
-    "session-extauth",
-    "transport-batching",
-    "transport-fragmentation",
-    "transport-keepalive",
-    "transport-qos",
-    "transport-stats",
-] }
 # A multicast locator's `#iface=` pins the socket to that interface
 # (`wz_multicast_extra_join_pico_netns_interop.rs`): without it the selector only warns.
 wz-host-net = { path = "../wz-host-net", features = ["locator-iface"] }
