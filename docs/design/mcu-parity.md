@@ -340,7 +340,7 @@ those figures is a reading.
 
 ## 4. The measurement batch
 
-Run once on the next integration branch, after the prerequisites build. The machine for each part is
+Run once on main after the prerequisites land (no integration branch is made, owner 2026-12-10). The machine for each part is
 chosen when it runs (`bx` for the builds and the emulated matrix; the kit lane on the host the kit is
 cabled to). Every reading becomes a row only from the tool's own output.
 
