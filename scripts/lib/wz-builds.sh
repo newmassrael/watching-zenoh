@@ -143,7 +143,7 @@ pico_build_default() {
 # the ABI crate (`--no-default-features --features a,b`, as `wz_config.py --features pico`
 # prints them): each feature named through the library's dependency on the ABI crate (`abi/`).
 pico_lib_args() {
-    local word next="" out=()
+    local word next="" lib_words=()
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     for word in $1; do
         if [[ "$next" == features ]]; then
@@ -152,9 +152,9 @@ pico_lib_args() {
         elif [[ "$word" == --features ]]; then
             next=features
         fi
-        out+=("$word")
+        lib_words+=("$word")
     done
-    echo "${out[*]}"
+    echo "${lib_words[*]}"
 }
 
 # The cargo words that build the cooperative engine's pico C library, which has no `std` form
