@@ -1,0 +1,8 @@
+summary = '''
+A close that can be finished (the open-declared capability): `zext_close_options_t` appends
+`on_failure` (`ZEXT_CLOSE_CONTINUE`, `ZEXT_CLOSE_KEEP_OPEN`) and `pending`
+(`ZEXT_CLOSE_PENDING_END`, `ZEXT_CLOSE_PENDING_REFUSE`), and `zext.h` names
+`ZEXT_ERR_CLOSE_PENDING`, the refusal of a close while a get waits for its end or a query for
+its Final. A program sized before the members has `z_close`'s behaviour.
+'''
+change = "addition"
