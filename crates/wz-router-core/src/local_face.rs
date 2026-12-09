@@ -25,7 +25,6 @@ use wz_session_core::wire_id::RequestId;
 
 use crate::router_forward::{LocalFaceEvent, MatchPlane};
 
-#[cfg(feature = "routing-token-tables")]
 pub use tokens::{HeardTokens, RoutedTokens, TokenSample};
 
 /// How a query the router handed a hosted queryable is answered: each call writes one reply into
@@ -49,11 +48,11 @@ pub struct LocalFace<H> {
     /// What the router told the session of its gets and of the tokens of other nodes, oldest
     /// first.
     told: Mutex<VecDeque<LocalFaceEvent>>,
-    #[cfg(feature = "routing-token-tables")]
+    /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
+    /// told it: empty in a build whose session keeps no tokens.
     tokens: Mutex<RoutedTokens>,
     /// The id the next interest the session asks the router for tokens under takes: one numbering
     /// for its liveliness subscribers and its liveliness gets, apart from the entities' ids.
-    #[cfg(feature = "routing-token-tables")]
     next_interest: std::sync::atomic::AtomicU64,
     /// How a reply the router routed to the session is read, as a face's are.
     replies: Mutex<ReplyReceive>,
@@ -68,9 +67,7 @@ impl<H> Default for LocalFace<H> {
             answering: Mutex::new(Vec::new()),
             next_rid: AtomicU32::new(0),
             told: Mutex::new(VecDeque::new()),
-            #[cfg(feature = "routing-token-tables")]
             tokens: Mutex::new(RoutedTokens::default()),
-            #[cfg(feature = "routing-token-tables")]
             next_interest: std::sync::atomic::AtomicU64::new(0),
             replies: Mutex::new(ReplyReceive::default()),
         }
@@ -228,13 +225,11 @@ impl<H> LocalFace<H> {
 
     /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
     /// told it.
-    #[cfg(feature = "routing-token-tables")]
     pub fn tokens(&self) -> MutexGuard<'_, RoutedTokens> {
         self.tokens.lock()
     }
 
     /// The id of an interest the session asks the router for tokens under: never zero.
-    #[cfg(feature = "routing-token-tables")]
     pub fn interest(&self) -> u64 {
         self.next_interest
             .fetch_add(1, Ordering::Relaxed)
@@ -393,7 +388,6 @@ impl MatchAnswers {
     }
 }
 
-#[cfg(feature = "routing-token-tables")]
 mod tokens {
     use std::collections::{HashMap, HashSet};
 
