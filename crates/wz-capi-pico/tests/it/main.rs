@@ -49,3 +49,12 @@ mod link_roundtrip;
 ))]
 #[path = "../support/program_transports.rs"]
 mod program_transports;
+
+// The simulated world the files that play a program step their sessions in, on the program's
+// time; loaded here once, as `program_transports` is.
+#[cfg(all(
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+mod world;
