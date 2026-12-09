@@ -13466,14 +13466,16 @@ layer_c1l_reassembly() {
 # where it surfaced.
 #
 layer_c1p_multicast() {
+    _c1p_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1p || return 1
     # R2859 — both +1: `multicast_dispatch`'s member-view test, ungated.
-    _runci_guarded_test "C1p multicast" cargo test -p wz-session-core --features session-multicast --lib multicast --quiet \
-        || return 1
+    _runci_leg multicast -- _runci_guarded_test "C1p multicast" cargo test -p wz-session-core --features session-multicast --lib multicast --quiet
     # This arm names `storage-profile`, `codec-frame` and `codec-close` beside `reassembly` and
     # `codec-push` because `fragment_pipeline` is gated on all of them; no other arm reaches that
     # module.
-    _runci_guarded_test "C1p multicast +reassembly+codec-push+codec-join+storage-profile+codec-frame+codec-close" cargo test -p wz-session-core --features session-multicast,reassembly,codec-push,codec-join,storage-profile,codec-frame,codec-close --lib multicast --quiet \
-        || return 1
+    _runci_leg multicast-reassembly-codec-push-codec-join-storage-profile-codec-frame-codec-close -- _runci_guarded_test "C1p multicast +reassembly+codec-push+codec-join+storage-profile+codec-frame+codec-close" cargo test -p wz-session-core --features session-multicast,reassembly,codec-push,codec-join,storage-profile,codec-frame,codec-close --lib multicast --quiet
     # R311y633 (§17.6 / §11.2) — the arm that BUILDS `multicast_rx` and RUNS it.
     # The two arms above omit `codec-close`, and `pub mod multicast_rx` is gated
     # on session-multicast + codec-join + codec-frame + codec-close + alloc, so
@@ -13482,15 +13484,14 @@ layer_c1p_multicast() {
     # all four filters on `--lib namespace`, which compiles these tests and runs
     # none of them. Without this arm the batch walk over a multicast datagram
     # is gated by clippy alone.
-    _runci_guarded_test "C1p multicast_rx" cargo test -p wz-session-core \
+    _runci_leg multicast-rx -- _runci_guarded_test "C1p multicast_rx" cargo test -p wz-session-core \
         --features session-multicast,codec-join,codec-frame,codec-close,reassembly \
-        --lib multicast_rx --quiet \
-        || return 1
-    (cd crates \
-        && cargo test -p wz-session-core --features session-multicast --quiet) \
-        && (cd crates \
-            && cargo test -p wz-session-core \
-                --features session-multicast,reassembly,codec-push,codec-join --quiet)
+        --lib multicast_rx --quiet
+    _runci_leg test-session-core.session-multicast -- \
+        _c1p_cargo test -p wz-session-core --features session-multicast --no-fail-fast --quiet
+    _runci_leg test-session-core.session-multicast.reassembly.codec-push.codec-join -- \
+        _c1p_cargo test -p wz-session-core --features session-multicast,reassembly,codec-push,codec-join --no-fail-fast --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1q — multicast transport drive loop (Round C) ────────────
