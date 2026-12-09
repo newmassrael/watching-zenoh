@@ -26154,10 +26154,15 @@ layer_e8_router_hat_pico() {
         _pico_cli_unavailable "Layer E8" || return 1
         return 0
     fi
-    (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
+    _e8_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E8 || return 1
+    _runci_leg demo -- _e8_cargo build -p wz-ap-demo --features router-hat-router --quiet
     wz_test_args wz-integration-tests wz_router_hat_pico_interop
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg pico-interop --after demo -- _e8_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E8t — time-hlc FORWARD-PATH STAMP cross-impl vs zenoh-pico ───
