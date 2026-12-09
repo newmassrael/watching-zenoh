@@ -163,7 +163,7 @@ build at all.
 
 | switch | what it builds | in the zenoh-pico preset | who names it |
 |---|---|---|---|
-| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the face's locks (`UnderFaceLocks`), the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the Finals kept in their rows and the answers owed to a link with no room (`wz_finals_kept`: `engine/owed.rs`, `send_answers_owed`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, the one-lock form (`wz_one_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
+| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the Finals kept in their rows and the answers owed to a link with no room (`wz_finals_kept`: `engine/owed.rs`, `send_answers_owed`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
 | `concurrent-reads` | reads of one session from several threads at once | off | `host-peer-ext`, `host-peer-ext-admin` |
 | `read-team` | the read task as a team of threads | off | none of the release profiles |
 | the `declaration-sync-pacing` policy's `on` | a replay told in paced turns (`ReplayPacing::REACHABLE`) | off (the domain leaves it out) | a document that states it, where the build reaches it |
@@ -173,7 +173,7 @@ that adds it, with its row here.
 
 A release profile names a switch where the performance lane measures it winning a cell the preset
 form loses; until then it builds the preset form. `host-peer-ext-admin` names none of the four
-today, so the release library and its twin (`host-peer-admin`) both take the one-lock form after
+today, so the release library and its twin (`host-peer-admin`) both take the send-lock form after
 stage 1. Naming `face-send-places` there makes it a behaviour held apart (`RELEASE_BEHAVIOURS` of
 `scripts/lib/pico_windows_package.py`), with a ratchet row of its own.
 
@@ -182,24 +182,39 @@ stage 1. Naming `face-send-places` there makes it a behaviour held apart (`RELEA
 Each stage is a commit or a short series, checked by the compiler in the forms it moves; the
 coordinator reads the ledger after each, and its reading replaces the stage's estimate here.
 
-### Stage 1: the preset's sends under one lock (this branch)
+### Stage 1: zenoh-pico's three locks (this branch)
 
 `face-send-places` decides the multi-threaded library too. Before it, a `threads` build kept each
-face's send place whatever was named, and with it the face's locks, the plans and the kept Finals.
-After it, a `threads` build of a target with the host's locks takes the face's locks only where the
-switch is named or the session takes no face past the dial role's; otherwise it takes the one-lock
-form (`wz_one_lock`, `crates/wz-capi-coop/build.rs`), the form a `threads` image without a host's
-lock already builds and the crate's whole suite already runs in (`WZ_COOP_VALUE_LOCKS=off`).
+face's send place whatever was named, and with it the plans and the kept Finals. After it, a
+`threads` build of a target with the host's locks that takes faces past the dial role's keeps each
+face's own place only where the switch is named; otherwise it takes zenoh-pico's locks, the
+send-lock form (`wz_send_lock`, `crates/wz-capi-coop/build.rs`). A first cut of this stage put
+those builds in the one-lock form (`wz_one_lock`), one lock for session and transmit; it is not
+zenoh-pico's structure and the form above replaces it. The one-lock form stays what it was: the
+form of a `threads` image whose target gives no host's lock.
 
-The one-lock form is zenoh-pico's transmit lock and session lock as one lock. An operation decides
-and writes under the session's lock, a put is one leg that reaches every face, and the read steps
-each link under it and lets it go while it hands a record out, so a callback finds the session
-free. A send that waits for room waits with nothing held (`engine/room_wait.rs`), so a put never
-holds the lock across a wait. It is coarser than zenoh-pico's three locks (session, transmit,
-receive): a read's step of a link waits for a send in progress, where zenoh-pico's receive takes
-only its own lock. If the performance lane reads a cell this costs, the measured follow-up is the
-transmit lock apart from the session's (`docs/c-abi-migration/feat-peer.md`, W6, the `threads`
-arm), not the per-face form.
+The send-lock form's locks, each against the zenoh-pico lock it stands for (`vendor/zenoh-pico`,
+1.10.2):
+
+| zenoh-pico | where | wz, send-lock form | where |
+|---|---|---|---|
+| the session's lock `_mutex_inner`, taken by `_z_session_mutex_lock` | `include/zenoh-pico/net/session.h:123`, `include/zenoh-pico/session/utils.h:45` | the session's lock (`Session::lock`, rank `Session`) | `crates/wz-capi-coop/src/engine.rs` |
+| the transport's transmit lock `_mutex_tx`, taken by `_z_transport_tx_mutex_lock(ztc, block)`: a lock, or a try where the message may be dropped | `include/zenoh-pico/transport/transport.h:179`, `:332-338`; `src/transport/common/tx.c:274` (session messages, blocking), `:294-297` (a dropped message on a failed try) | the session's send lock (`Session::send_lock`, rank `SendPlace`), one per session as zenoh-pico's session has one transport, taken before the session's lock by every send made under it (`Session::live_to_send`) and before every wait on a face's or a group row's send place; a droppable put tries it and is dropped for every face on a failed try | `crates/wz-capi-coop/src/engine.rs` (`SendHeld`, `send_held`, `try_send_held`, `group_row_place`) |
+| the receive side's lock `_mutex_peer` (recursive), held by the read task over the peers it reads and let go across a callback | `include/zenoh-pico/transport/transport.h:180`, `:340-343`; `src/transport/unicast/read.c:301`, `:361-364`, `:374` | each face's read slot (`UnderFaceLocks`, rank `ReadSlot`), under which the read steps its face with neither of the others held, taking the session's lock for what a record changes and letting it go while it hands a record out | `crates/wz-capi-coop/src/engine/direct.rs` |
+
+The order is the read slot, then the send lock, then a face's place, then the session's lock. Each
+face keeps a send place, which every send tries under the send lock: with the send lock held no
+other sender holds a place, so the try finds it free and the place carries only what lends the
+link (`wz_one_send_place`). An operation and a put run in their caller as in the one-lock form: a
+put is one leg that reaches every face, and a send that waits for room waits with nothing held
+(`engine/room_wait.rs`).
+
+What is coarser than zenoh-pico, stated rather than hidden: a send holds the session's lock and the
+send lock together while it writes, where zenoh-pico decides under the session's lock and writes
+under the transmit lock after it (`src/net/primitives.c:583-621`, the query: `_z_session_mutex_unlock`
+before `_z_send_n_msg`). A read's step that needs the session's lock waits for a write in progress
+in wz and not in zenoh-pico. The follow-up is a send written after the session's lock is let go,
+one leg under the send lock alone, sized by the performance lane; not the per-face form.
 
 The dial role's face alone (a client) keeps its form: its send place apart from the session's lock
 is already zenoh-pico's one transport with one transmit lock, and `pico-client-coop-nostd` does not
@@ -210,17 +225,19 @@ job they lie in, 24,669 B [measured]): `write_leg` 4,875, `send_answers_owed` 3,
 `write_plan` 3,041, `Told::delta` 2,375, `OwedAnswers` and `Held::release` 2,052, `send_owed` 1,163,
 `legs_unheld` 915, `send_owed_before` 833, `group_leg_held` 547, `try_leg` 500, `begin_plan` 426,
 `lap_on_its_place` 417 and the plan's own 211, beside the plan region the open reserves. With them
-go the face's locks (`UnderFaceLocks`) and the parts of the plan form inlined into the bodies that
-stay (`declare_row`, `put_on_faces`, `get_on`). The one-lock form compiles parts of its own: the
-publishes a droppable leg kept for the faces it found no room on (`HandedTable`, `DroppedOn` of
-`src/arena.rs`) and their walk. Expected: the session job -18,000 to -28,000, the whole case
+go the parts of the plan form inlined into the bodies that
+stay (`declare_row`, `put_on_faces`, `get_on`). The send-lock form compiles parts of its own: the
+session's send lock and the holds that carry it (`SendHeld`, `Session::live_to_send`,
+`Session::group_row_place`), and the publishes a droppable leg kept for the faces it found no
+room on (`HandedTable`, `DroppedOn` of `src/arena.rs`) and their walk. Expected: the session job -18,000 to -28,000, the whole case
 -20,000 to -32,000 [estimate].
 
-Held by `tests::the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks`
-(the rule above, every build), the crate's `tests::one_lock::` and its whole suite in the one-lock
-form (the leg of `scripts/lib/nondefault_test_legs.toml` that withholds the locks, which a build
-without the switch now reaches by its features too), and the pico ABI's own suites, whose default
-build is the preset's and now runs in the one-lock form.
+Held by `tests::the_send_lock_form_is_kept_by_exactly_the_threads_builds_whose_faces_share_one_place`
+and `tests::the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks` (the
+rules above, every build), `tests::send_lock::an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free`
+(an operation waits for the send lock and the session's lock is free beside it), and the crate's
+whole suite and the pico ABI's suites in the send-lock form, which a build without the switch
+reaches by its features.
 
 ### Stage 2: one push of the declarations to a face
 
