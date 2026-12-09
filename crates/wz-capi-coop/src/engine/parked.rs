@@ -40,17 +40,20 @@ const LENT: u8 = 2;
 /// The flag of a Request let go of, whose bytes a move down takes back.
 const FREE: u8 = 4;
 
-/// Every priority, by its wire byte.
-const PRIORITIES: [Priority; Priority::NUM] = [
-    Priority::Control,
-    Priority::RealTime,
-    Priority::InteractiveHigh,
-    Priority::InteractiveLow,
-    Priority::DataHigh,
-    Priority::Data,
-    Priority::DataLow,
-    Priority::Background,
-];
+/// The priority whose wire byte is `byte`, as a kept Request's head holds it
+/// (`Priority::wire_byte`).
+fn priority_of(byte: u8) -> Priority {
+    match byte {
+        0 => Priority::Control,
+        1 => Priority::RealTime,
+        2 => Priority::InteractiveHigh,
+        3 => Priority::InteractiveLow,
+        4 => Priority::DataHigh,
+        5 => Priority::Data,
+        6 => Priority::DataLow,
+        _ => Priority::Background,
+    }
+}
 
 /// A kept Request's head, as its bytes hold it.
 #[derive(Clone, Copy)]
@@ -66,7 +69,8 @@ struct Head {
 impl Head {
     /// The bytes the Request takes with its head.
     fn len(&self) -> usize {
-        HEAD + usize::from(self.key) + usize::from(self.wire)
+        HEAD.saturating_add(usize::from(self.key))
+            .saturating_add(usize::from(self.wire))
     }
 
     fn of(bytes: &[u8; HEAD]) -> Self {
@@ -200,14 +204,14 @@ impl KeptRequests {
     /// The Requests under the lock, each with where it starts, in the order they came.
     fn heads(&self, kept: &Kept) -> impl Iterator<Item = (usize, Head)> + '_ {
         let used = kept.used;
-        let mut at = 0;
+        let mut at = 0usize;
         core::iter::from_fn(move || {
-            if at + HEAD > used {
+            if at.saturating_add(HEAD) > used {
                 return None;
             }
             let head = self.head(at);
             let this = at;
-            at += head.len();
+            at = at.saturating_add(head.len());
             Some((this, head))
         })
     }
@@ -250,7 +254,8 @@ impl KeptRequests {
             u16::try_from(key.len()),
             u16::try_from(wire.len()),
         ) else {
-            self.kept.lock().refused += 1;
+            let mut kept = self.kept.lock();
+            kept.refused = kept.refused.saturating_add(1);
             return false;
         };
         let head = Head {
@@ -263,11 +268,11 @@ impl KeptRequests {
         };
         let len = head.len();
         let mut kept = self.kept.lock();
-        if kept.used + len > KEPT_BYTES && kept.lent == 0 {
+        if kept.used.saturating_add(len) > KEPT_BYTES && kept.lent == 0 {
             self.move_down(&mut kept, &live);
         }
-        if kept.used + len > KEPT_BYTES {
-            kept.refused += 1;
+        if kept.used.saturating_add(len) > KEPT_BYTES {
+            kept.refused = kept.refused.saturating_add(1);
             return false;
         }
         let start = kept.used;
@@ -275,11 +280,11 @@ impl KeptRequests {
         // SAFETY: the bytes from `start` on hold no Request (`used` ends the last), and lie inside
         // the store (checked above); they are written under the lock.
         unsafe {
-            let body = self.base().add(start + HEAD);
+            let body = self.base().add(start.saturating_add(HEAD));
             core::ptr::copy_nonoverlapping(key.as_ptr(), body, key.len());
             core::ptr::copy_nonoverlapping(wire.as_ptr(), body.add(key.len()), wire.len());
         }
-        kept.used = start + len;
+        kept.used = start.saturating_add(len);
         self.count.fetch_add(1, Ordering::AcqRel);
         true
     }
@@ -293,14 +298,14 @@ impl KeptRequests {
         }
         let mut kept = self.kept.lock();
         let mut first = None;
-        let mut stale = 0;
+        let mut stale = 0usize;
         for (start, head) in self.heads(&kept) {
             if head.flags & FREE != 0 || usize::from(head.place) != at {
                 continue;
             }
             if head.link != link {
                 if head.flags & LENT == 0 {
-                    stale += 1;
+                    stale = stale.saturating_add(1);
                     self.set_head(
                         start,
                         &Head {
@@ -315,8 +320,10 @@ impl KeptRequests {
             break;
         }
         if stale > 0 {
-            kept.stale += stale;
-            self.count.fetch_sub(stale as usize, Ordering::AcqRel);
+            kept.stale = kept
+                .stale
+                .saturating_add(u64::try_from(stale).unwrap_or(u64::MAX));
+            self.count.fetch_sub(stale, Ordering::AcqRel);
         }
         let (start, head) = first?;
         if head.flags & LENT != 0 {
@@ -329,12 +336,12 @@ impl KeptRequests {
                 ..head
             },
         );
-        kept.lent += 1;
+        kept.lent = kept.lent.saturating_add(1);
         let (key_len, wire_len) = (usize::from(head.key), usize::from(head.wire));
         // SAFETY: the Request lies inside the bytes, written under the lock, and is lent now: no
         // one writes its key and wire, nor moves them, until the lend is dropped.
         let (key, wire) = unsafe {
-            let body = self.base().add(start + HEAD).cast_const();
+            let body = self.base().add(start.saturating_add(HEAD)).cast_const();
             (
                 core::slice::from_raw_parts(body, key_len),
                 core::slice::from_raw_parts(body.add(key_len), wire_len),
@@ -346,7 +353,7 @@ impl KeptRequests {
             key: core::str::from_utf8(key).unwrap_or_default(),
             wire,
             reliable: head.flags & RELIABLE != 0,
-            priority: PRIORITIES[usize::from(head.priority) % Priority::NUM],
+            priority: priority_of(head.priority),
         })
     }
 
@@ -362,7 +369,7 @@ impl KeptRequests {
             },
         );
         self.count.fetch_sub(1, Ordering::AcqRel);
-        if start + head.len() == kept.used {
+        if start.saturating_add(head.len()) == kept.used {
             kept.used = start;
         }
         if self.count.load(Ordering::Acquire) == 0 {
@@ -373,14 +380,14 @@ impl KeptRequests {
     /// Move the Requests still kept down over those let go of and those of a link `live` names no
     /// more, the second counted stale, under the lock while none is lent.
     fn move_down(&self, kept: &mut Kept, live: &impl Fn(usize, u16) -> bool) {
-        let (mut from, mut to) = (0, 0);
-        while from + HEAD <= kept.used {
+        let (mut from, mut to) = (0usize, 0usize);
+        while from.saturating_add(HEAD) <= kept.used {
             let head = self.head(from);
             let len = head.len();
             let gone = head.flags & FREE != 0;
             let stale = !gone && !live(usize::from(head.place), head.link);
             if stale {
-                kept.stale += 1;
+                kept.stale = kept.stale.saturating_add(1);
                 self.count.fetch_sub(1, Ordering::AcqRel);
             }
             if !gone && !stale {
@@ -388,9 +395,9 @@ impl KeptRequests {
                     // SAFETY: both ranges lie inside the bytes, under the lock, with nothing lent.
                     unsafe { core::ptr::copy(self.base().add(from), self.base().add(to), len) };
                 }
-                to += len;
+                to = to.saturating_add(len);
             }
-            from += len;
+            from = from.saturating_add(len);
         }
         kept.used = to;
     }
