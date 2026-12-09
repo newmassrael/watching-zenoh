@@ -410,6 +410,34 @@ send waits. Two: the word, its writers and its readers.
 face fewer. **Decided by** the opprofile of the step's tip against C1's tip, 3,618.1 a put: not lower, and the
 step goes back.
 
+### 3.7 The two publishers' lost puts: a datagram socket's drops, judged over a stream
+
+The prepared puts' arrival tests (`tests::send_lock::prepared`) stalled short under load: of 3,000 puts,
+2,551, 2,934, 2,403 reached the router stand-in. Every put was answered sent, a put after the stall added
+exactly one, the stand-in rejected no number and parsed every frame, and the numbers missing on its reliable
+channel were as many as the puts lost. The stand-in's end is `udp/127.0.0.1`; the session's frames left by
+the link's out-of-turn send (`TxRegion::send_now`), none published, aborted or discarded. The loopback
+socket's row of `/proc/net/udp` counted the loss whole: 449 drops for 2,551 heard, 66 for 2,934. Alone the
+test passed in 0.13 s; under load the stand-in's reader was starved and its socket's receive buffer filled.
+The control (`f421b090ca`, before the prepared puts) lost the same way. No write of the session overwrote
+a ring's record or a batch: the loss is the host's, on a link that loses what its receiver has no room for.
+
+The reliable channel retransmits nothing, as upstream's does not
+(`io/zenoh-transport/src/common/seq_num.rs` @ `once reliability is implemented`): its receiver takes any
+number ahead of the last (@ `if (gap != 0) && ((gap & !(self.mask >> 1)) == 0) {`), and zenoh-pico's
+ensures only rising numbers (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+`monotonic SNs are ensured`). Upstream states the UDP link unreliable
+(`io/zenoh-links/zenoh-link-udp/src/lib.rs` @ `const IS_RELIABLE: bool = false;`) and still sends a
+reliable message over it where it has no other link (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+`match_.full.or(match_.partial).or(match_.any)`); wz's link kind states the same (`LinkKind::Udp`), and
+its receiver admits a gap unless `reliable-gap-reconnect` says to end the link.
+
+So a test that judges whether the session loses nothing runs over a link that loses nothing: the two
+arrival tests dial a peer listening on TCP loopback and count what its subscriber hears. The UDP side has a
+test of its own (`tests::udp_loss`): with the stand-in held, a burst larger than the host's default receive
+buffer is answered sent, what was heard and what the socket dropped add up to what was sent, the numbers
+missing equal the drops, and a put after the loss arrives on the same link.
+
 ## 4. The designs of C1k and C3
 
 Both are bound by the owner's rulings of 2026-12-01 (each face its own send lock, not one send lock for the
