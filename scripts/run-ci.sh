@@ -7737,9 +7737,9 @@ layer_c1t_cargo_test_serial() {
     }
     _runci_legs_open C1t || return 1
     _runci_leg test-session-core.transport-link-serial -- \
-        _c1t_cargo test -p wz-session-core --features transport-link-serial --quiet
+        _c1t_cargo test -p wz-session-core --features transport-link-serial --no-fail-fast --quiet
     _runci_leg test-session-core-nodefault.transport-link-serial -- \
-        _c1t_cargo test -p wz-session-core --no-default-features --features transport-link-serial --quiet
+        _c1t_cargo test -p wz-session-core --no-default-features --features transport-link-serial --no-fail-fast --quiet
     _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
     _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
@@ -13321,15 +13321,15 @@ layer_c1l_reassembly() {
     # and the R311y215 `Fragment.priority` addition both rotted the fixture
     # undetected. `test`, not `build`, is the load-bearing verb here.
     _runci_leg test-session-core.reassembly -- \
-        _c1l_cargo test -p wz-session-core --features reassembly --quiet
+        _c1l_cargo test -p wz-session-core --features reassembly --no-fail-fast --quiet
     _runci_leg test-runtime-tokio.reassembly -- \
-        _c1l_cargo test -p wz-runtime-tokio --features reassembly --quiet
+        _c1l_cargo test -p wz-runtime-tokio --features reassembly --no-fail-fast --quiet
     _runci_leg test-runtime-coop.reassembly -- \
-        _c1l_cargo test -p wz-runtime-coop --features reassembly --quiet
+        _c1l_cargo test -p wz-runtime-coop --features reassembly --no-fail-fast --quiet
     _runci_leg test-session-core.transport-fragmentation -- \
-        _c1l_cargo test -p wz-session-core --features transport-fragmentation --quiet
+        _c1l_cargo test -p wz-session-core --features transport-fragmentation --no-fail-fast --quiet
     _runci_leg test-runtime-tokio.transport-fragmentation -- \
-        _c1l_cargo test -p wz-runtime-tokio --features transport-fragmentation --quiet
+        _c1l_cargo test -p wz-runtime-tokio --features transport-fragmentation --no-fail-fast --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-fragmentation -- \
         _c1l_cargo clippy -p wz-runtime-tokio --all-targets --features transport-fragmentation --quiet -- -D warnings
     _runci_legs_close
@@ -14215,11 +14215,11 @@ layer_c1n_mcu_session_acceptor() {
     # R311y419 — the three whole-crate runs stay BARE, and the six
     # TARGET-SCOPED runs below are what makes this lane able to go red, which
     # is the precondition for hosting it.
-    _runci_leg test-mcu-session-acceptor -- _c1n_cargo test -p wz-mcu-session-acceptor --quiet
+    _runci_leg test-mcu-session-acceptor -- _c1n_cargo test -p wz-mcu-session-acceptor --no-fail-fast --quiet
     _runci_leg test-mcu-session-acceptor.reassembly -- \
-        _c1n_cargo test -p wz-mcu-session-acceptor --features reassembly --quiet
+        _c1n_cargo test -p wz-mcu-session-acceptor --features reassembly --no-fail-fast --quiet
     _runci_leg test-mcu-session-acceptor.buffer-pool-session-rx-slim -- \
-        _c1n_cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim --quiet
+        _c1n_cargo test -p wz-mcu-session-acceptor --features buffer-pool-session-rx-slim --no-fail-fast --quiet
     wz_test_args wz-mcu-session-acceptor host_acceptor_e2e
     _runci_leg default-e2e -- _runci_guarded_test "C1n default e2e" \
         cargo test -p wz-mcu-session-acceptor "${WZ_TEST_ARGS[@]}" --quiet
