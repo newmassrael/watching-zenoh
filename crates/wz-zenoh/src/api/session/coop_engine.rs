@@ -130,6 +130,28 @@ mod host {
     }
 }
 
+/// The clock a session runs on: the time base the program supplies where its configuration hands
+/// one (`Config::set_time_base`), and the host's otherwise.
+#[cfg(feature = "time-base")]
+type SessionClock = wz_capi_coop::time_base::TimeBaseClock<host::Clock>;
+#[cfg(not(feature = "time-base"))]
+type SessionClock = host::Clock;
+
+/// The clock of a session opened with `config` ([`SessionClock`]).
+#[cfg(feature = "time-base")]
+fn session_clock(config: &Config) -> SessionClock {
+    SessionClock::of(
+        config
+            .time_base()
+            .map(crate::api::time_base::TimeBase::hold),
+        host::clock(),
+    )
+}
+#[cfg(not(feature = "time-base"))]
+fn session_clock(_: &Config) -> SessionClock {
+    host::clock()
+}
+
 mod group;
 mod links;
 
@@ -192,7 +214,7 @@ fn team_on_the_receive_runtime() {
 /// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
 /// links run at once on two of its workers as upstream's receive tasks do.
 #[cfg(unix)]
-fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
     team_on_the_receive_runtime();
     let run = drive
         .engine_ref()
@@ -215,7 +237,7 @@ fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTur
 /// Read the session `drive` holds by a read task of the engine's and send its keep-alives by a
 /// thread beside it: Windows, where the reactor cannot wait on the stack's handles.
 #[cfg(not(unix))]
-fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+fn start_turns(drive: &CoopDrive<links::Links, SessionClock>) -> ZResult<LeaseTurns> {
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
     drive
@@ -253,7 +275,7 @@ pub(super) const SESSION_REACH: SessionReach = SessionReach {
 /// run returns.
 #[cfg(feature = "program-driver")]
 pub(super) struct Driver {
-    engine: wz_capi_coop::EngineHold<Session<links::Links, host::Clock>>,
+    engine: wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>,
     run: wz_capi_port::DrivenRun,
 }
 
@@ -293,7 +315,7 @@ impl Drop for Driver {
 
 /// What holds this engine, as a host of zenoh-ext's entities keeps it (`advanced_host`).
 #[cfg(feature = "advanced-host")]
-pub(super) type Hold = EngineHold<Session<links::Links, host::Clock>>;
+pub(super) type Hold = EngineHold<Session<links::Links, SessionClock>>;
 
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// turns that send its keep-alives beside its read.
@@ -307,7 +329,7 @@ pub(super) struct CoopSession {
     /// for a session opened for a driver of the program's, whose driver makes the keep-alives'
     /// turns.
     lease: Option<LeaseTurns>,
-    drive: CoopDrive<links::Links, host::Clock>,
+    drive: CoopDrive<links::Links, SessionClock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
     /// The rules of `qos/publication`, as the open compiled them (`PlannedOpen::session`).
@@ -386,6 +408,19 @@ impl CoopSession {
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
         let scouting = ScoutedPlan::of(&plan);
+        let clock = session_clock(config);
+        // The program's word that its time moved on, which ends a wait of the session's reads
+        // beside its links; none for a session on the host's clock, which moves by itself. Its
+        // room is set aside here, so a heap that refuses it refuses the open.
+        #[cfg(feature = "time-base")]
+        let clock_moves = wz_capi_coop::time_base::clock_moves(
+            config
+                .time_base()
+                .map(crate::api::time_base::TimeBase::hold),
+        )
+        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?;
+        #[cfg(not(feature = "time-base"))]
+        let clock_moves = None;
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -397,7 +432,7 @@ impl CoopSession {
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them, as the tokio engine's does.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
-            clock_moves: None,
+            clock_moves,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
@@ -406,9 +441,11 @@ impl CoopSession {
         // not carry: material that cannot make a channel refuses the open here.
         let session_links = links::made(
             &plan,
-            &host::clock(),
+            &clock,
             #[cfg(feature = "app-transport")]
             config.transport(),
+            #[cfg(all(feature = "app-transport", feature = "time-base"))]
+            config.time_base(),
         )?;
         // A session its driver turns over the program's transport is opened only as far as its
         // first dial is begun: the program's stack moves only while the program runs, so the
@@ -474,7 +511,7 @@ impl CoopSession {
         #[cfg(not(feature = "app-transport"))]
         let engine = Session::open_in(
             session_links,
-            host::clock(),
+            clock,
             host::entropy(),
             config,
             policy,
@@ -493,7 +530,7 @@ impl CoopSession {
                 .open_with(|input| {
                     Session::assemble(
                         session_links,
-                        host::clock(),
+                        clock,
                         host::entropy(),
                         input,
                         policy,
@@ -533,7 +570,7 @@ impl CoopSession {
         } else {
             Some(
                 wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
-                    host::clock(),
+                    clock,
                     scouting,
                     &policy,
                     drive.engine_hold(),
@@ -667,7 +704,7 @@ impl CoopSession {
         let Some(space) = self.admin_space.clone() else {
             return;
         };
-        type Held = wz_capi_coop::EngineHold<Session<links::Links, host::Clock>>;
+        type Held = wz_capi_coop::EngineHold<Session<links::Links, SessionClock>>;
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
         let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
@@ -1250,7 +1287,7 @@ impl CoopSession {
 /// reads nothing once the engine is gone.
 #[cfg(any(feature = "internal", feature = "unstable"))]
 #[derive(Clone)]
-pub(super) struct CoopClock(EngineHandle<Session<links::Links, host::Clock>>);
+pub(super) struct CoopClock(EngineHandle<Session<links::Links, SessionClock>>);
 
 #[cfg(any(feature = "internal", feature = "unstable"))]
 impl CoopClock {
@@ -1514,20 +1551,27 @@ mod tests {
 
     mod auth;
     mod compression;
-    // These meet in the simulated world, over the program's transport and turned by its driver.
-    #[cfg(all(feature = "app-transport", feature = "program-driver"))]
+    // These meet in the simulated world, over the program's transport, on its time and turned by
+    // its driver.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod gossip;
     #[cfg(all(
         feature = "internal",
         feature = "app-transport",
-        feature = "program-driver"
+        feature = "program-driver",
+        feature = "time-base"
     ))]
     mod handshake;
     mod interceptors;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
-        feature = "program-driver"
+        feature = "program-driver",
+        feature = "time-base"
     ))]
     mod links;
     #[cfg(feature = "unstable")]
@@ -1535,7 +1579,8 @@ mod tests {
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
-        feature = "program-driver"
+        feature = "program-driver",
+        feature = "time-base"
     ))]
     mod multilink;
 

@@ -817,6 +817,14 @@ impl Engine {
                  and this build runs the tokio engine"
             );
         }
+        // Refused for the same reason: its timers would read the system's clock all the same.
+        #[cfg(feature = "time-base")]
+        if config.time_base().is_some() {
+            bail!(
+                "`Config::set_time_base`: the program's time is the cooperative engine's, and \
+                 this build runs the tokio engine"
+            );
+        }
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();
@@ -6411,7 +6419,11 @@ mod tests {
     // simulated world and the tokio engine's over the host.
     #[cfg(any(
         feature = "engine-tokio",
-        all(feature = "app-transport", feature = "program-driver")
+        all(
+            feature = "app-transport",
+            feature = "program-driver",
+            feature = "time-base"
+        )
     ))]
     mod admin_bytes;
     #[cfg(feature = "engine-tokio")]

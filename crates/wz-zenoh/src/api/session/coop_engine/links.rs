@@ -58,7 +58,8 @@ use wz_runtime_posix::ws::{PosixWsLinks as HostWs, PosixWsOpen as HostWsOpen};
 /// The secure channel of the host's `tls/` links: rustls's, whose refusals of the material say
 /// which PEM made nothing and why, as upstream's words of them need.
 #[cfg(feature = "transport_tls")]
-type SecureChannel = wz_capi_coop::tls::HostTls<TcpDial, host::Clock, wz_capi_coop::tls::RustlsTls>;
+type SecureChannel =
+    wz_capi_coop::tls::HostTls<TcpDial, super::SessionClock, wz_capi_coop::tls::RustlsTls>;
 
 /// The host's links, whose `tls/` links run over the secure channel where the build has it.
 #[cfg(feature = "transport_tls")]
@@ -242,13 +243,16 @@ pub(super) type Links = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLi
 pub(super) type Links = HostLinks;
 
 /// The links a session of `plan` opens over: the program's transport where its configuration
-/// hands one (`app-transport`), each link held to the session's bound, and otherwise the host's
-/// ([`host_made`]).
+/// hands one (`app-transport`), each link held to the session's bound and its opens waiting on
+/// `time_base` where it hands one too, and otherwise the host's ([`host_made`]).
 pub(super) fn made(
     plan: &OpenPlan,
-    clock: &host::Clock,
+    clock: &super::SessionClock,
     #[cfg(feature = "app-transport")] transport: Option<
         &crate::api::program_transport::ProgramTransport,
+    >,
+    #[cfg(all(feature = "app-transport", feature = "time-base"))] time_base: Option<
+        &crate::api::time_base::TimeBase,
     >,
 ) -> ZResult<Links> {
     #[cfg(feature = "app-transport")]
@@ -261,6 +265,17 @@ pub(super) fn made(
         )
         .counted_by::<wz_capi_coop::LinkCount>()
         .waited_by_owner();
+        // An open over the program's transport waits on the session's clock: the program's time
+        // where the configuration hands a time base, which the host's clock does not move.
+        #[cfg(feature = "time-base")]
+        let app = match wz_capi_coop::time_base::open_bound(
+            time_base.map(crate::api::time_base::TimeBase::hold),
+        )
+        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
+        {
+            Some(bound) => app.with_open_bound(bound),
+            None => app,
+        };
         return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
     }
     let links = host_made(plan, clock)?;
@@ -284,7 +299,7 @@ pub(super) fn made(
 ///
 /// A `ws/` listener answers as many opening requests at once as the session admits handshakes
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
-fn host_made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<HostLinks> {
+fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks> {
     let links = host::links(&plan.session_policy, plan.link_socket_buffers.tcp());
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
@@ -1090,12 +1105,16 @@ mod tests {
             root_ca_pem: Some(root),
             ..CapiTlsConfig::default()
         };
+        #[cfg(feature = "time-base")]
+        let host_clock = wz_capi_coop::time_base::TimeBaseClock::Host(super::host::clock());
+        #[cfg(not(feature = "time-base"))]
+        let host_clock = super::host::clock();
         let channel = |tls: &CapiTlsConfig, dials: bool| {
             super::SecureChannel::from_config_at_link(
                 super::TcpDial::DEFAULT,
                 tls,
                 1_000,
-                &super::host::clock(),
+                &host_clock,
                 dials,
             )
             .expect("no listener to refuse")

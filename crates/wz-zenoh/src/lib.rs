@@ -938,6 +938,10 @@ pub mod config {
         AppLinkKind, AppPort, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
         ProgramTransport,
     };
+    // A wz-only door: the time a program supplies in place of the system's clock
+    // (`Config::set_time_base`), and the read it is made of.
+    #[cfg(feature = "time-base")]
+    pub use crate::api::time_base::{ProgramTime, TimeBase};
 }
 
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they

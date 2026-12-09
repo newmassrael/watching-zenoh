@@ -261,6 +261,17 @@ program-driver = ["engine-coop"]
 # engine alone carries it, so the feature names that engine; a build that names the tokio engine
 # too runs that one and refuses the open by name.
 app-transport = ["engine-coop", "wz-capi-coop/app-transport", "wz-session-core/app-link"]
+# A wz-only door, not upstream's: `Config::set_time_base`, which runs every timer of the session
+# on a time the program supplies (`TimeBase`, in `config`) in place of the system's clock, as the
+# pico ABI's `zext_config_set_time_base` and the zenoh-c ABI's `wz_capi_c_config_time_base` do,
+# over the one time base every ABI holds (`wz-node-time`'s `time_base`). Off by default for the
+# reason `app-transport` is, and the cooperative engine's alone in the same way.
+time-base = [
+    "engine-coop",
+    "dep:wz-node-time",
+    "wz-node-time/time-base",
+    "wz-capi-coop/time-base",
+]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key

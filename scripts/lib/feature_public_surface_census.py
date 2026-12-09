@@ -763,6 +763,8 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # the cooperative engine alone carries and a build that runs the tokio engine refuses by name,
 # nor `app-transport`, the transport a program supplies in place of the system's sockets, which
 # that engine alone carries too and the tokio engine's build refuses by name,
+# nor `time-base`, the time a program supplies in place of the system's clock, carried and
+# refused the same way,
 # nor `engine-coop`, the build whose sessions run on that engine where nothing else claims them,
 # which names the engine's holder an advanced entity keeps (`internal::advanced_host`).
 #
@@ -782,6 +784,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
             "program-driver",
             "storage-placement",
             "targeted-query",
+            "time-base",
         }
     ),
 }

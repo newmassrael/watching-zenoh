@@ -7083,6 +7083,7 @@
 "zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 app-transport" = ""
 "zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 time-base" = ""
 "zenoh:api::session::coop_engine::tests::gossip:::e08fdad0 transport_tcp" = ""
 
 # The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
@@ -7094,6 +7095,7 @@
 "zenoh:api::session::coop_engine::tests::handshake:::a04f70ab engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::a04f70ab internal" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::a04f70ab program-driver" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::a04f70ab time-base" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::a04f70ab transport_tcp" = ""
 
 # One transport to a node on the cooperative engine, its links listed (`unstable`), in the
@@ -7103,6 +7105,7 @@
 "zenoh:api::session::coop_engine::tests::links:::e2794bbb app-transport" = ""
 "zenoh:api::session::coop_engine::tests::links:::e2794bbb engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::links:::e2794bbb program-driver" = ""
+"zenoh:api::session::coop_engine::tests::links:::e2794bbb time-base" = ""
 "zenoh:api::session::coop_engine::tests::links:::e2794bbb transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::links:::e2794bbb unstable" = ""
 
@@ -7121,6 +7124,7 @@
 "zenoh:api::session::coop_engine::tests::multilink:::e2794bbb app-transport" = ""
 "zenoh:api::session::coop_engine::tests::multilink:::e2794bbb engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::multilink:::e2794bbb program-driver" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::e2794bbb time-base" = ""
 "zenoh:api::session::coop_engine::tests::multilink:::e2794bbb transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::multilink:::e2794bbb unstable" = ""
 
@@ -7200,6 +7204,7 @@
 "zenoh:api::session::tests::admin_bytes:::e08fdad0 app-transport" = ""
 "zenoh:api::session::tests::admin_bytes:::e08fdad0 engine-coop" = ""
 "zenoh:api::session::tests::admin_bytes:::e08fdad0 program-driver" = ""
+"zenoh:api::session::tests::admin_bytes:::e08fdad0 time-base" = ""
 "zenoh:api::session::tests::admin_bytes:::e08fdad0 transport_tcp" = ""
 
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
@@ -7217,11 +7222,18 @@
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
 
 # The simulated world the cooperative engine's tests meet in (`api::sim_world`): a stream accepted
-# and not read is no rest, a dial reaches its locator's listener alone, and an open over the
-# program's transport refuses what it cannot carry. The filter is the module.
+# and not read is no rest, a dial reaches its locator's listener alone, an open over the
+# program's transport refuses what it cannot carry, and a peer fallen silent is let go of on the
+# world's time alone. The filter is the module.
 "zenoh:api::sim_world:::e08fdad0" = "zenoh|hook|api::sim_world::|"
 "zenoh:api::sim_world:::e08fdad0 -default" = ""
 "zenoh:api::sim_world:::e08fdad0 app-transport" = ""
 "zenoh:api::sim_world:::e08fdad0 engine-coop" = ""
 "zenoh:api::sim_world:::e08fdad0 program-driver" = ""
+"zenoh:api::sim_world:::e08fdad0 time-base" = ""
 "zenoh:api::sim_world:::e08fdad0 transport_tcp" = ""
+
+# The time a program supplies in place of the system's clock (`time-base`): the build that runs
+# the tokio engine refuses an open handed one by the door's name.
+"zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
+"zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
