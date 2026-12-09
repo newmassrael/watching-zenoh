@@ -71,6 +71,9 @@ operations it names do not go down.
    walk, so declare-pub down by about 8,700, declare-sub and declare-qbl by about 5,200, open by the
    walks it runs. Measure: `scripts/pico-compare.sh opprofile` with ops
    `declare-pub,declare-sub,declare-qbl,open`, on this lane's tip and on `a65c97f3d8`.
+   Measured on `e9b9e42b93` (W against P of the same run, instructions per operation): declare-pub
+   12,831 / 11,437 = 1.12 (was 21,636, 1.92), declare-sub 17,093 / 14,425 = 1.18 (was 22,931),
+   declare-qbl 17,246 / 14,015 = 1.23 (was 23,087), open 50,291 / 49,936 = 1.01 (was 62,831). Kept.
 2. **Read again after step 1**, from its run: declare-sub and declare-qbl (1.16 and 1.21 less the walk:
    the entity's row, its key's declaration and the two sends of `announce`, against
    `_z_declare_subscriber`), and get (1.33: the reply's read and the stages
@@ -82,3 +85,66 @@ operations it names do not go down.
 The lane that sends a bare put with nothing of the session held adds a prepared put a place to the same
 walk (`PreparedPuts::forget_all` over `FILTER_ROWS` slots). When the two meet, its forgetting reads the
 same written places, so it too costs the rows that stand.
+
+## 6. The send path of one message
+
+The coordinator gave this lane the send path of every message (put, declaration, get request): from
+the session's dispatch (`SessionLinkActions::dispatch_network_message_in`) through the transport's
+write (`TxRoute::write`), the send place (`PlaceState::push_within`) and the link's transmit ring
+(`crates/wz-session-core/src/tx_ring.rs`, `crates/wz-runtime-coop/src/link_region.rs`,
+`StreamFlow` in `crates/wz-runtime-coop/src/stream_link.rs`). Its yardstick is the instructions of
+one message against zenoh-pico's `_z_send_n_msg`
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg(`).
+
+### 6.1 The reading
+
+One put is one message. Its send costs W 2,341 instructions and P 1,584; a declaration's message
+costs W about 2,450 and P about 1,525, a get's request W 3,072 and P 2,148 (the same run as
+section 1). The put's stages, in instructions:
+
+| stage of one put's message | W | P |
+|---|---:|---:|
+| layers above the place (`send_as`, the dispatch, `TxRoute::write`) | 461 | - |
+| the place's own body (`push_within`, `claim`, the batch's counts) | 429 | 175 (prepare, finalize) |
+| the encoding (`write_wire`, the frame's VLE) | 259 | 820 (message and frame) |
+| the room (`frame_room` to `StreamFlow::room_for`) | 288 | 105 (the tx mutex) |
+| the hand-over (`StreamFlow::hand_over`) | 768 | 191 (the link's send) |
+| of which the walk of what is owed (`write_owed`) | 465 | - |
+| of which the socket's write | 97 | 71 |
+
+W encodes in fewer instructions than P. The room and the hand-over together are 1,056 against
+P's 296, and they are where the transmit ring is walked.
+
+### 6.2 What makes the difference
+
+A message takes the ring's hold ten times (`TxRing::with_book`, `take_hold` ten calls a put): the
+room asks whether anything is owed (`first_mark`) and then reserves; the hand-over finds the
+reservation again by its place (`resume`), checks it again for its bytes (`bytes_mut` through
+`holds`), publishes it (`publish_marked`), and then `StreamFlow::write_owed` walks the ring from its
+first record as if it knew nothing of the record just published: `first_mark`, `begin_take`, the
+socket's write, `end_take`, and `first_mark` again to learn that nothing is left. Each walk settles
+the book again (`Book::settle`, seven calls a put) and finds the first record again (`Book::first`,
+five). zenoh-pico locks its transmit mutex once, writes the message into its one buffer and writes
+the buffer to the socket (`vendor/zenoh-pico/src/transport/common/tx.c` @
+`_z_transport_tx_mutex_lock(ztc, true);`).
+
+### 6.3 The target structure
+
+One pass over the ring per message, each fact found once:
+
+1. **The room and the lend are one take of the ring** (`TxRing::reserve_clear`,
+   `TxRegion::lend_clear`): the reservation is made, and whether a record is owed read, under one
+   hold. What is owed is walked first only where something is.
+2. **The record is written by the pass that publishes it** (`TxRing::publish_through`): the
+   hand-over takes its reservation back with its bytes in one take (`TxRing::resume_with`), seals
+   and publishes it, and where it leads and no reader is taking, the same take makes the hand-over
+   its reader; the bytes go to the socket, and one more take settles what the socket took and says
+   whether anything is still owed. `write_owed` runs only where the record did not lead and
+   something is owed, or the framing owes a unit of its own.
+3. **The layers above the place.** Read again once 1 and 2 are measured: each message sets the
+   place's frame bounds and its numbers' ring again (`frame_by`, `on_ring`, `size_next_frame`) and
+   asks the dispatch's policy questions again; what a link's establishment settles is set once there.
+
+A message then takes the ring's hold four times, not ten. Steps 1 and 2 are one commit (they share
+the ring's new operations and the stream link's two holds), measured with `put,declare-sub,get`
+against the tip before it; 3 is designed after.
