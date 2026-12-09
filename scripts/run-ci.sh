@@ -11365,11 +11365,15 @@ layer_c1f_cargo_test_reply() {
 # other `wz-session-core` lib lanes and none has the pair), so a future gate that
 # elided the whole module would be reported here as a silent success.
 layer_c1g_cargo_test_observer() {
+    _c1g_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1g || return 1
     # Every observer leg below names `session-unicast`: the observer reads a Frame's records only
     # through a link's receive that lends them (`driver_loop::lend_batch`), so without one its
     # Frame-dispatch tests and their fixtures compile out and the leg would read nothing.
-    _runci_guarded_test "C1g observer union" \
-        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
+    _runci_leg observer-union -- _runci_guarded_test "C1g observer union" \
+        cargo test -p wz-session-core --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete,session-unicast --no-fail-fast --quiet
     # The same union on the FIXED bounded backing: `bounded-heapless`, the MCU
     # selector that keeps `alloc` and makes every `caps` limit a hard bound. The
     # crate suite must hold with `TableFull` reachable and the interest stagers
@@ -11378,25 +11382,25 @@ layer_c1g_cargo_test_observer() {
     # `liveliness-token`), plus the tables a PEER writes (S9a), each with its own
     # N+1 refusal and the isolation test beside it: alias, remote subscriber,
     # remote queryable, peer token and inbound interest.
-    _runci_guarded_test "C1g observer union lib +bounded-heapless" \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
+    _runci_leg observer-union-lib-bounded-heapless -- _runci_guarded_test "C1g observer union lib +bounded-heapless" \
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet
     wz_test_args wz-session-core bounded_heapless_backing
-    _runci_guarded_test "C1g bounded_heapless_backing" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
+    _runci_leg bounded-heapless-backing -- _runci_guarded_test "C1g bounded_heapless_backing" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet
     # S9a, row R4 -- replies are fallible: the reply past the table or the payload
     # bound is an Err and costs the heap nothing, the request whose Final cannot
     # be owed never reaches a queryable, and a second session is untouched.
     wz_test_args wz-session-core reply_budget_refusal
-    _runci_guarded_test "C1g reply_budget_refusal" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
+    _runci_leg reply-budget-refusal -- _runci_guarded_test "C1g reply_budget_refusal" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet
     # S9a, decision Q7 end to end -- one application observer serving two
     # sessions, each with its own peer tables: the same alias id from two peers
     # names two keyexprs (the second reason of the decision, inferred when it was
     # taken and driven here), and a peer that filled its alias table loses its own
     # pushes and no one else's.
     wz_test_args wz-session-core slot_observer_sessions
-    _runci_guarded_test "C1g slot_observer_sessions" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,session-unicast --quiet || return 1
+    _runci_leg slot-observer-sessions -- _runci_guarded_test "C1g slot_observer_sessions" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,bounded-heapless,session-unicast --quiet
     # The same observer in a HEAP build, which a node that listens needs: its peer tables are the
     # build's own, the heap's, so one registration serves several sessions with a table of each
     # peer's own. The same alias id from two peers names two keyexprs, two peers that ask with one
@@ -11405,16 +11409,16 @@ layer_c1g_cargo_test_observer() {
     # `Final`s back drains the replies alone. The file compiles only where the fixed-backing one
     # above does not.
     wz_test_args wz-session-core slot_observer_heap
-    _runci_guarded_test "C1g slot_observer_heap" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast --quiet || return 1
+    _runci_leg slot-observer-heap -- _runci_guarded_test "C1g slot_observer_heap" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast --quiet
     # R3315 -- the observer's place. The observer is 16 KB and the Zephyr node's stack is 32
     # KB: a value of it passed through an install cost the node's main function 69 KB of
     # frame on the kit. The cell is built in place, once, lent one holder at a time and
     # dropped with the cell; the stack a build needs is read off the image's own binary, not
     # off a host test.
     wz_test_args wz-session-core slot_observer_cell
-    _runci_guarded_test "C1g slot_observer_cell" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet || return 1
+    _runci_leg slot-observer-cell -- _runci_guarded_test "C1g slot_observer_cell" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless --quiet
     # S9b, row R7 -- the admin space with no allocator. The crate's lib suite on the fixed
     # backing WITH the admin surface and the Err reply, and the proof file: an admin reply
     # of exactly the bound is delivered with zero allocations through the real query path,
@@ -11423,12 +11427,12 @@ layer_c1g_cargo_test_observer() {
     # split, step 7: the admin surface, the arena and the proof file are the wz-admin
     # crate's, run over the same core build (the core's features named through the admin
     # crate); the core's own lib keeps the fixed backing with the Err reply.
-    _runci_guarded_test "C1g lib +bounded-heapless+query-reply-err" \
-        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless,query-reply-err --quiet || return 1
-    _runci_guarded_test "C1g wz-admin lib" \
-        cargo test -p wz-admin --lib --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet || return 1
-    _runci_guarded_test "C1g admin_reply_fits" \
-        cargo test -p wz-admin --test admin_reply_fits --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet || return 1
+    _runci_leg lib-bounded-heapless-query-reply-err -- _runci_guarded_test "C1g lib +bounded-heapless+query-reply-err" \
+        cargo test -p wz-session-core --lib --features codec-push,codec-declare,codec-request,codec-response,codec-response-final,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,declare-subscriber,declare-queryable,declare-undeclare,pubsub-put,pubsub-delete,session-unicast,bounded-heapless,query-reply-err --quiet
+    _runci_leg wz-admin-lib -- _runci_guarded_test "C1g wz-admin lib" \
+        cargo test -p wz-admin --lib --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet
+    _runci_leg admin-reply-fits -- _runci_guarded_test "C1g admin_reply_fits" \
+        cargo test -p wz-admin --test admin_reply_fits --features adminspace-core,wz-session-core/codec-push,wz-session-core/codec-declare,wz-session-core/codec-request,wz-session-core/codec-response,wz-session-core/codec-response-final,wz-session-core/query-queryable,wz-session-core/liveliness-token,wz-session-core/liveliness-subscriber,wz-session-core/liveliness-get,wz-session-core/declare-subscriber,wz-session-core/declare-queryable,wz-session-core/declare-undeclare,wz-session-core/pubsub-put,wz-session-core/pubsub-delete,wz-session-core/bounded-heapless,wz-session-core/query-reply-err --quiet
     # Fixed-memory step S4 — the LEND-ONLY send profile (`tx-lend-only`, the MCU
     # selector: every frame is encoded into a slot the link lends, and a send with
     # no slot is a counted refusal, never a heap frame). The crate's own lib suite
@@ -11437,63 +11441,68 @@ layer_c1g_cargo_test_observer() {
     # from the codec's own facade, every shorter buffer refusing, the cookie
     # minted into a stack array. The wire-side count (zero allocations per
     # message) is Layer C1m's `tx alloc lend-only`, which needs a link.
-    _runci_guarded_test "C1g lib +tx-lend-only" \
-        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,tx-lend-only,bounded-heapless --quiet || return 1
+    _runci_leg lib-tx-lend-only -- _runci_guarded_test "C1g lib +tx-lend-only" \
+        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,tx-lend-only,bounded-heapless --quiet
     wz_test_args wz-session-core tx_lend_only_encode
-    _runci_guarded_test "C1g tx_lend_only_encode +tx-lend-only" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-init-body,codec-open-body,codec-close,tx-lend-only --quiet || return 1
+    _runci_leg tx-lend-only-encode-tx-lend-only -- _runci_guarded_test "C1g tx_lend_only_encode +tx-lend-only" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-init-body,codec-open-body,codec-close,tx-lend-only --quiet
     # Fixed-memory step S5 — the PER-SESSION SLOT profile (`session-slot`, which
     # implies the two selectors above): the crate's lib suite at the same MCU
     # unicast set with the slot on, and the encoder proof file again on it (the
     # parameters, the captured peer facts and the extension chains are arrays
     # there, and the same encoders must write the same bytes). The wire-side count
     # is Layer C1m's `session slot alloc`, which needs a link.
-    _runci_guarded_test "C1g lib +session-slot" \
-        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,session-slot --quiet || return 1
+    _runci_leg lib-session-slot -- _runci_guarded_test "C1g lib +session-slot" \
+        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,session-slot --quiet
     wz_test_args wz-session-core tx_lend_only_encode
-    _runci_guarded_test "C1g tx_lend_only_encode +session-slot" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-init-body,codec-open-body,codec-close,session-slot --quiet || return 1
+    _runci_leg tx-lend-only-encode-session-slot -- _runci_guarded_test "C1g tx_lend_only_encode +session-slot" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-init-body,codec-open-body,codec-close,session-slot --quiet
     # S9d -- the slot profile lends the control records (a Declare, an Interest, a
     # ResponseFinal) where their frame lies: the walk of every kind against the owned walk,
     # extension refusals included (. slot_observer::lent_tests (since bf3d317d6) went with the
     # lent constructors only it called (fcb7eeed5), which took 42 to 22. Both legs need the
     # whole set of registries the slot profile carries, which is why they are not part of the
     # leg above.
-    _runci_guarded_test "C1g record_walk_tests::control" \
-        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control || return 1
-    _runci_guarded_test "C1g lent_tests" \
-        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests || return 1
+    _runci_leg record-walk-tests-control -- _runci_guarded_test "C1g record_walk_tests::control" \
+        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,declare-final,codec-response-final,session-slot --quiet -- record_walk_tests::control
+    _runci_leg lent-tests -- _runci_guarded_test "C1g lent_tests" \
+        cargo test -p wz-session-core --lib --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,codec-declare,codec-request,codec-response,codec-response-final,declare-subscriber,declare-queryable,query-queryable,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- lent_tests
     # S9d -- the control messages WRITTEN from the caller's own text (`lent_control`):
     # every writer byte-equal to the owned builder it mirrors across the inputs the
     # builder takes, what it writes decoded back, the refusals, among them a suffix past
     # its protocol bound (. Default features, the three the writers need.
-    _runci_guarded_test "C1g lent_control::" \
-        cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
+    _runci_leg lent-control -- _runci_guarded_test "C1g lent_control::" \
+        cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control::
     wz_test_args wz-session-core lent_control_alloc
-    _runci_guarded_test "C1g lent_control_alloc" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-declare,declare-final,codec-response-final --quiet || return 1
+    _runci_leg lent-control-alloc -- _runci_guarded_test "C1g lent_control_alloc" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features codec-declare,declare-final,codec-response-final --quiet
     # S9d -- the multicast JOIN beacon through a sink the caller holds
     # (`encode_join_into`, of which `encode_join` is the `VecSink` form): the same
     # datagram across the shapes the beacon takes, read back by the decoders, a sink
     # one byte short refused (.
-    _runci_guarded_test "C1g encode_join_into" \
-        cargo test -p wz-session-core --lib --features session-multicast,codec-join,transport-qos,transport-fragmentation,reassembly --quiet -- encode_join_into || return 1
+    _runci_leg encode-join-into -- _runci_guarded_test "C1g encode_join_into" \
+        cargo test -p wz-session-core --lib --features session-multicast,codec-join,transport-qos,transport-fragmentation,reassembly --quiet -- encode_join_into
     wz_test_args wz-session-core join_into_alloc
-    _runci_guarded_test "C1g join_into_alloc" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features session-multicast,codec-join,transport-qos,transport-fragmentation --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-core --all-targets --features session-multicast,codec-join,transport-qos,transport-fragmentation,reassembly --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --all-targets --features codec-declare,declare-final,codec-response-final --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --all-targets --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,declare-subscriber,declare-queryable,query-queryable,codec-response,codec-response-final,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --all-targets --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,session-slot --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,session-unicast,session-unicast-accept,codec-init-body,codec-open-body,session-slot --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,session-unicast,codec-close,session-slot --quiet -- -D warnings) || return 1
+    _runci_leg join-into-alloc -- _runci_guarded_test "C1g join_into_alloc" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --features session-multicast,codec-join,transport-qos,transport-fragmentation --quiet
+    _runci_leg clippy-session-core-alltargets.session-multicast.codec-join..transport-fragmentation.reassembly -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --features session-multicast,codec-join,transport-qos,transport-fragmentation,reassembly --quiet -- -D warnings
+    _runci_leg clippy-session-core-alltargets.codec-declare.declare-final.codec-response-final -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --features codec-declare,declare-final,codec-response-final --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-alltargets.alloc.no-std..liveliness-get.session-slot -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-includes,declare-subscriber,declare-queryable,query-queryable,codec-response,codec-response-final,liveliness-token,liveliness-subscriber,liveliness-get,session-slot --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-alltargets.alloc.no-std..keyexpr-wildcard-double.session-slot -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --no-default-features --features alloc,no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,codec-push,pubsub-put,keyexpr-wildcard-single,keyexpr-wildcard-double,session-slot --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.session-unicast..codec-open-body.session-slot -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,session-unicast,session-unicast-accept,codec-init-body,codec-open-body,session-slot --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.session-unicast.codec-close.session-slot -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,session-unicast,codec-close,session-slot --quiet -- -D warnings
     # S9e -- the same selector with NO allocator: `session-slot` without `alloc` is
     # the profile the no-allocator link gate builds an image on, and a use of the heap
     # that crept into it is a compile error here before it is a link error there. The
     # set is the acceptor image's (the handshake codecs, the frame, keep-alive, close).
-    (cd crates \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,session-slot --quiet -- -D warnings) || return 1
+    _runci_leg clippy-session-core-nodefault-lib.no-std.session-unicast..transport-keepalive.session-slot -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features no_std,session-unicast,session-unicast-open,session-unicast-accept,codec-init-body,codec-open-body,codec-close,codec-frame,codec-keep-alive,transport-keepalive,session-slot --quiet -- -D warnings
     # The multicast group's receive on the same profile reads a fragment where it lies
     # (`multicast_in_place_reassembly`, gated on NO `alloc`): a member that restarts a
     # chain is reported dropped once, as superseded. Every other leg that builds
@@ -11502,28 +11511,35 @@ layer_c1g_cargo_test_observer() {
     # the heap unconditionally and do not compile without `alloc`, while the library does.
     # The set is the file's own gate with `session-slot` as the storage profile.
     wz_test_args wz-session-core multicast_in_place_reassembly
-    _runci_guarded_test "C1g multicast_in_place_reassembly" \
-        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --no-default-features --features session-slot,session-multicast,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation --quiet || return 1
+    _runci_leg multicast-in-place-reassembly -- _runci_guarded_test "C1g multicast_in_place_reassembly" \
+        cargo test -p wz-session-core "${WZ_TEST_ARGS[@]}" --no-default-features --features session-slot,session-multicast,codec-join,codec-frame,codec-close,reassembly,transport-fragmentation --quiet
     # Every combination the selector touches must compile and be clean WITH and
     # WITHOUT it: a symbol the lend-only profile stops using is dead there, and one
     # the heap profile stops using after a refactor is dead there. `--all-features`
     # holds both profiles at once, the subsets below hold each alone.
-    (cd crates \
-        && cargo clippy -p wz-session-core --all-targets --all-features --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-close,tx-lend-only --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-init-body,session-unicast-accept,tx-lend-only --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,tx-lend-only --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-batching,transport-fragmentation,tx-lend-only --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-compression,transport-keepalive,tx-lend-only --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-init-body,session-unicast-accept,transport-tx-lend --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-batching,transport-fragmentation,transport-tx-lend --quiet -- -D warnings) || return 1
+    _runci_leg clippy-session-core-allfeatures-alltargets -- \
+        _c1g_cargo clippy -p wz-session-core --all-targets --all-features --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-close.tx-lend-only -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-close,tx-lend-only --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-init-body.session-unicast-accept.tx-lend-only -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-init-body,session-unicast-accept,tx-lend-only --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-push.tx-lend-only -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,tx-lend-only --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-push..transport-fragmentation.tx-lend-only -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-batching,transport-fragmentation,tx-lend-only --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-push..transport-keepalive.tx-lend-only -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-compression,transport-keepalive,tx-lend-only --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-init-body.session-unicast-accept.transport-tx-lend -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-init-body,session-unicast-accept,transport-tx-lend --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-lib.alloc.codec-push..transport-fragmentation.transport-tx-lend -- \
+        _c1g_cargo clippy -p wz-session-core --lib --no-default-features --features alloc,codec-push,transport-batching,transport-fragmentation,transport-tx-lend --quiet -- -D warnings
     # The crate's whole suite with EVERY feature on: the one build where the MCU
     # backing switches (`bounded-heapless`, via `session-slot` too) meet the
     # host-only modules. The clippy line above compiled it and nothing ran it,
     # and two defects sat there unseen: a passive session built about half a
     # mebibyte of inline reassembly slots and ran a test thread's stack out, and
     # a reply test staged nine rows into a stage the fixed backing caps at eight.
-    _runci_guarded_test "C1g wz-session-core all-features" cargo test -p wz-session-core --all-features --quiet || return 1
+    _runci_leg wz-session-core-all-features -- _runci_guarded_test "C1g wz-session-core all-features" cargo test -p wz-session-core --all-features --no-fail-fast --quiet
     # Round 3278 -- the generated session-slot table says what the deploy file
     # says: the validator's report of deploy/mcu_client_and_group.yaml is read by
     # running it (python3 with PyYAML) and each number is held equal to the
@@ -11542,10 +11558,11 @@ layer_c1g_cargo_test_observer() {
     # `env` prefix: that is the shape `armed_oracle_census.py` reads as an
     # arming.
     wz_test_args wz-session-core session_slot_pool_deploy
-    _runci_guarded_test "C1g session_slot_pool_deploy" env WZ_DEPLOY_REPORT_REQUIRE=1 cargo test -p wz-session-core \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    (cd crates \
-        && cargo build -p wz-session-core --no-default-features --features alloc,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,liveliness-subscriber,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete --quiet)
+    _runci_leg session-slot-pool-deploy -- _runci_guarded_test "C1g session_slot_pool_deploy" env WZ_DEPLOY_REPORT_REQUIRE=1 cargo test -p wz-session-core \
+        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg build-session-core-nodefault.alloc.codec-push..pubsub-put.pubsub-delete -- \
+        _c1g_cargo build -p wz-session-core --no-default-features --features alloc,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,liveliness-subscriber,declare-subscriber,declare-queryable,pubsub-put,pubsub-delete --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1own — the own-space (M=0) witness lane (R311y740, carry N37) ─
