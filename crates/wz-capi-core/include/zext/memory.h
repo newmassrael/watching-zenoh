@@ -506,16 +506,15 @@ zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
 
 /* Hand the TLS library the len bytes at base for its arena, which the
  * program must not touch until zext_tls_memory_release gives them back and,
- * once the library has started on them, never again. A second call before
- * the start replaces the first, whose memory is the program's again. Z_OK;
- * ZEXT_ERR_NULL for a NULL base; Z_EINVAL for a len of 0, or once the library
- * has started. A refusal takes nothing. */
+ * once the library has started on them, never again. Z_OK; ZEXT_ERR_NULL for
+ * a NULL base; Z_EINVAL for a len of 0, while memory is placed (release it
+ * first), or once the library has started. A refusal takes nothing. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
 
 /* Give the placed memory back while the library has not started on it, so
- * that the first start takes the heap's block. Z_OK, also with nothing
- * placed or when the library started without it; Z_EINVAL once the library
- * has started on the placed memory, which it keeps. */
+ * that the first start takes the heap's block, or after a start the program
+ * made itself, which left it unused. Z_OK; Z_EINVAL with no memory placed,
+ * and once the library has started on the placed memory, which it keeps. */
 ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
 #endif /* ZEXT_FEATURE_TLS_MBEDTLS */
 
