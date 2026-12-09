@@ -6,7 +6,7 @@
 # composable-framework codec catalog. R311n promotes the original
 # R311a4 bench into a catalog-truthfulness regression gate.
 #
-# Builds wz-ap-demo under multiple feature configurations and reports
+# Builds wz-footprint-probe under multiple feature configurations and reports
 # stripped binary size for each plus the byte delta vs the baseline:
 #
 #   baseline               — preset-ap-client (full feature set)
@@ -40,9 +40,11 @@
 #   - Implies graph is parsed from `cargo metadata --format-version=1
 #     --no-deps`. Python3 is required (jq is not). The graph is
 #     computed once per script run and cached in $TARGET_DIR_BASE.
-#   - wz-ap-demo Cargo.toml carries `wz = { default-features = false }`
+#   - wz-footprint-probe's Cargo.toml carries `wz = { default-features = false }`
 #     so `--no-default-features --features <explicit-list>` is the
-#     authoritative gate (unchanged from R311a4).
+#     authoritative gate. The probe reaches the facade's public API under the
+#     facade's own features, so it compiles under every lane of the catalog
+#     (docs/design/footprint-probe.md).
 #   - Each configuration uses a dedicated --target-dir so cargo does
 #     not spuriously re-link cached artifacts (unchanged from R311a4).
 #   - Stripping (--strip-all) + lto=thin + codegen-units=1 ensure the
@@ -54,7 +56,7 @@ WS=$(git rev-parse --show-toplevel)
 WZ_TOML="$WS/crates/wz/Cargo.toml"
 CRATES_DIR="$WS/crates"
 TARGET_DIR_BASE="$WS/target/measure-codec-footprint"
-BIN_NAME="wz-ap-demo"
+BIN_NAME="wz-footprint-probe"
 
 # A lane that wrote SKIP measured nothing: the measurement binary did not compile under its
 # exclusion, so the lane has no number for any floor, witness or delta to judge. It is
@@ -162,20 +164,11 @@ measure() {
     local subdir="$TARGET_DIR_BASE/$label"
 
     echo "=== Building $label ==="
-    # R311n — graceful compile-failure skip. After the body-codec
-    # cascade closure (R311h..R311k), the minus-codec-frame /
-    # minus-codec-push / minus-codec-declare / etc. lanes exclude
-    # every consumer feature that transitively pulls the target
-    # codec (declare-* / query-* / liveliness-* / pubsub-*). The
-    # `wz-ap-demo` binary itself uses those high-level features
-    # unconditionally so its source does not compile under such an
-    # exclusion set. Pre-R311n the same exclusion was silently
-    # re-enabled by cargo's resolver and the lane reported a fake
-    # near-zero delta; the honest replacement is to surface
-    # "unmeasurable for this binary" and skip the lane. A future
-    # round may add a smaller handshake-only test binary whose
-    # source IS cfg-gated against the consumer features so these
-    # lanes become measurable.
+    # The minus-codec-frame / minus-codec-push / minus-codec-declare / etc.
+    # lanes exclude every consumer feature that transitively pulls the
+    # target codec (declare-* / query-* / liveliness-* / pubsub-*). The
+    # measurement binary compiles under each of them; one that does not is
+    # UNMEASURED (judged below), never a lane passed over.
     if ! (cd "$CRATES_DIR" && cargo build --release -p "$BIN_NAME" \
         --no-default-features --features "$features" \
         --target-dir "$subdir") >/tmp/measure-build-$$.log 2>&1; then
@@ -184,10 +177,10 @@ measure() {
         # indistinguishable from an honest measurement limit for as long as the
         # lane existed:
         #
-        #   * the measurement BINARY does not compile — `wz-ap-demo` references
-        #     consumer features unconditionally, so an exclusion set that removes
-        #     them takes its source with it. Nothing is wrong with the catalog;
-        #     this binary just cannot express the profile. Honest SKIP.
+        #   * the measurement BINARY does not compile — the binary gates a call
+        #     on a feature the exclusion removes. Nothing is wrong with the
+        #     catalog; the binary cannot express the profile, and the lane is
+        #     UNMEASURED.
         #   * a LIBRARY crate does not compile — the profile itself is broken:
         #     some feature is used without being selected. That IS the
         #     catalog-truthfulness defect this gate exists to catch, and swallowing
