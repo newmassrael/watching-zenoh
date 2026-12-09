@@ -24531,11 +24531,15 @@ layer_e6b_adminspace_introspection() {
 # double-running it on an arbitrary-feature binary. wz<->wz loopback (no pico/zenohd
 # prereq), so no SKIP guard.
 layer_e6c_peer_multilink() {
-    (cd crates && cargo build -p wz-ap-demo --features transport-multilink --quiet) || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --features transport-multilink --quiet -- -D warnings) || return 1
+    _e6c_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6c || return 1
+    _runci_leg demo -- _e6c_cargo build -p wz-ap-demo --features transport-multilink --quiet
+    _runci_leg clippy -- _e6c_cargo clippy -p wz-ap-demo --features transport-multilink --quiet -- -D warnings
     wz_test_args wz-integration-tests wz_peer_multilink_aggregate
-    _runci_guarded_test E6c cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+    _runci_leg aggregate --after demo -- _runci_guarded_test E6c cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R2457 (open-debt item 702) — the same topology, TAPPED, and read with a
     # question no other capture in this tree is asked: are the two links ONE
     # keyexpr id space? Its own `--test` target and its own count, on the
@@ -24553,8 +24557,9 @@ layer_e6c_peer_multilink() {
     # connection and `z_get` dials once. `max_links:2` is a budget there, not a
     # second dial.
     wz_test_args wz-integration-tests wz_multilink_keyexpr_session_capture
-    _runci_guarded_test E6c-keyexpr cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
+    _runci_leg keyexpr-session-capture --after demo -- _runci_guarded_test E6c-keyexpr cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E6d — qos demo reachability: prioritized publish over aggregated multilink ─
