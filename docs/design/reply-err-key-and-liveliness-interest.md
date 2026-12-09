@@ -6,18 +6,21 @@ of the session (`deploy/wz-config.toml`), its preset values the originals' own.
 ## 1. What upstream does
 
 - **The key of an Err reply.** zenoh's queryable writes the query's key into the `Response` that
-  carries an Err (`zenoh/src/api/builders/reply.rs:270-274`, `suffix:
-  std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`). zenoh-pico writes the
-  empty key (`vendor/zenoh-pico/src/protocol/definitions/network.c:294`,
+  carries an Err (`zenoh/src/api/builders/reply.rs` @
+  `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`). zenoh-pico
+  writes the empty key (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
   `dst->_body._response._key = _z_wireexpr_null();`, sent by `_z_send_reply_err`,
-  `vendor/zenoh-pico/src/net/primitives.c:485`). Neither reads the key of an Err it receives:
-  zenoh hands the Err to the query's callback by its request id
-  (`zenoh/src/api/session.rs:3417-3425`), and zenoh-pico passes the body alone
-  (`vendor/zenoh-pico/src/session/rx.c:161-163`).
+  `vendor/zenoh-pico/src/net/primitives.c` @
+  `_z_n_msg_make_reply_err(&msg, &zn->_local_zid, query->_request_id,`). Neither reads the key
+  of an Err it receives: zenoh hands the Err to the query's callback by its request id
+  (`zenoh/src/api/session.rs` @ `ResponseBody::Err(e) => {`), and zenoh-pico passes the body
+  alone (`vendor/zenoh-pico/src/session/rx.c` @
+  `return _z_trigger_reply_err(zn, resp->_request_id, &resp->_body._err, &replier_id);`).
 - **The keys a liveliness interest asks for.** Both originals ask for key expressions and tokens
-  when a liveliness subscriber or get is declared (`zenoh/src/api/session.rs:2109` and `:2948`,
-  `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`;
-  `vendor/zenoh-pico/src/net/liveliness.c:205` and `:349-351`). With `KEYEXPRS` asked, the
+  when a liveliness subscriber or get is declared (`zenoh/src/api/session.rs` @
+  `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`, in the subscriber's interest
+  and the get's; `vendor/zenoh-pico/src/net/liveliness.c` @
+  `_Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_TOKENS`, in the same two). With `KEYEXPRS` asked, the
   peer may name each token it answers by an id it declares first.
 
 ## 2. The features
