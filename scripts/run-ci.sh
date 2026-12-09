@@ -9836,22 +9836,26 @@ layer_c1an_cargo_test_adminspace_nodefault() {
 # the an_acl_* test fixtures, not config.rs; the default C1 runs the richer access-*
 # set where the spread is needed.
 layer_c1ao_cargo_test_config_mutate_runtime() {
+    _c1ao_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ao || return 1
     # The three commands below name `routing-router-hat` for the reason the next one does: the
     # tests live in `router_forward.rs`, which only that feature compiles, and with the feature
     # missing they selected none.
-    _runci_guarded_test "C1AO wzconfig_" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib wzconfig_ --quiet || return 1
-    _runci_guarded_test "C1AO to_admin_json acl" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib to_admin_json --quiet || return 1
-    _runci_guarded_test "C1AO to_admin_json acl downsampling quota" \
-        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,access-downsampling,access-quota,routing-router-hat --lib to_admin_json --quiet || return 1
+    _runci_leg wzconfig -- _runci_guarded_test "C1AO wzconfig_" \
+        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib wzconfig_ --quiet
+    _runci_leg to-admin-json-acl -- _runci_guarded_test "C1AO to_admin_json acl" \
+        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib to_admin_json --quiet
+    _runci_leg to-admin-json-acl-downsampling-quota -- _runci_guarded_test "C1AO to_admin_json acl downsampling quota" \
+        cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,access-downsampling,access-quota,routing-router-hat --lib to_admin_json --quiet
     # R2702 — `routing-peer` NAMED here, where it used to arrive for free; item 751 step 7c
     # names `routing-router-hat`, the forwarder the test now drives (it lives in
     # `router_forward.rs` since the single-net peer forwarder retired). This test drives a
     # FORWARDER as the `InterceptorSink`, so it genuinely needs a routing build; it was
     # selected only because `access-acl` implied one.
-    _runci_guarded_test "C1AO wzconfig_reconfigure_is_inert" \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib wzconfig_reconfigure_is_inert --quiet || return 1
+    _runci_leg wzconfig-reconfigure-is-inert -- _runci_guarded_test "C1AO wzconfig_reconfigure_is_inert" \
+        cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib wzconfig_reconfigure_is_inert --quiet
     # R2702 — the §5.16 CLIENT-TRANSPORT arm, and its feature list is the claim:
     # `--no-default-features --features access-acl` enables NO routing feature at
     # all. `access-acl`'s residual said enforcement "needs a routing build while
@@ -9860,15 +9864,15 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # into it. The two tests are a pair — a governed keyexpr withheld and an
     # ungoverned one still emitted — so a chain that denied everything reds here
     # as loudly as one that enforced nothing.
-    _runci_guarded_test "C1AO session egress acl" \
-        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_egress_acl --quiet || return 1
+    _runci_leg session-egress-acl -- _runci_guarded_test "C1AO session egress acl" \
+        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_egress_acl --quiet
     # The INGRESS half, on the same no-routing feature list. Two tests again and
     # the second is the DISCRIMINATOR rather than a restatement: under an
     # identical rule whose only difference is `flow: Egress`, nothing is dropped.
     # Pointing this session's ingress decorator at its egress chain reds BOTH,
     # in opposite directions, which is what says the two chains are two slots.
-    _runci_guarded_test "C1AO session ingress acl" \
-        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_ingress_acl --quiet || return 1
+    _runci_leg session-ingress-acl -- _runci_guarded_test "C1AO session ingress acl" \
+        cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_ingress_acl --quiet
     # R2702 — the JOIN. The two above pin the ends (the decorator drops what the
     # policy denies; the loop calls whatever decorator it is handed) and say
     # nothing about the composition. This drives the PRODUCTION loop over a real
@@ -9878,11 +9882,13 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # load-bearing: it already caught this test passing while the frame was
     # being dropped for an unrelated reason. Still no routing feature.
     wz_test_args wz-runtime-tokio session_ingress_acl_e2e
-    _runci_guarded_test "C1AO session ingress acl e2e" \
-        cargo test -p wz-runtime-tokio --no-default-features --features access-acl,declare-subscriber,pubsub-put "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --features config-mutate-runtime,access-acl --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-unicast --quiet -- -D warnings)
+    _runci_leg session-ingress-acl-e2e -- _runci_guarded_test "C1AO session ingress acl e2e" \
+        cargo test -p wz-runtime-tokio --no-default-features --features access-acl,declare-subscriber,pubsub-put "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio.config-mutate-runtime.access-acl -- \
+        _c1ao_cargo clippy -p wz-runtime-tokio --features config-mutate-runtime,access-acl --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-unicast -- \
+        _c1ao_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-unicast --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ap — ext-pubsub-serde-codec §5.25: Zenoh Serialization Format codec ─
