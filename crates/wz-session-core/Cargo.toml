@@ -325,6 +325,12 @@ publish-statements = []
 # cooperative engine's `get-to-peer`.
 addressed-gets = []
 
+# `link-report`: a get's options may carry the caller's report of what became of each of its
+# sends, link by link (`link_report::LinkReport`), which the engine notes an entry in for each
+# face or group a send was decided for. Off by default, as upstream reports no link apart; named
+# by the cooperative engine's `link-report`.
+link-report = []
+
 # `face-departures`: a face's departure is held for the session's watchers of its faces until it is
 # told, and its place with it. The dial role's lost link waits in `Departing` until its owner says
 # the departure is told (`link_life::LinkIo::departure`). Without it no departure is held, as in a

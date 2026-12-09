@@ -19,7 +19,7 @@ use wz_capi_port::{Refusal, ReplyCallback, SessionApi, SessionDrive, SubscriberS
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::query_options::QueryOptions;
+use wz_session_core::query_options::{QueryOptions, QueryOptionsOf};
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -69,6 +69,67 @@ pub(super) fn remote_get() -> QueryOptions {
     opts
 }
 
+/// What a get's report noted of one send: its link's slot, its peer, and what became of it.
+#[cfg(feature = "link-report")]
+pub(super) type Noted = (
+    Option<wz_session_core::link_restriction::LinkSlot>,
+    Option<wz_session_core::session_zid::SessionZid>,
+    wz_session_core::link_report::LinkOutcome,
+);
+
+/// A caller's report of a get's sends link by link, with room for `room` entries, as a caller's
+/// array would be, and the count of the sends past that room.
+#[cfg(feature = "link-report")]
+#[derive(Debug)]
+pub(super) struct Reported {
+    room: usize,
+    noted: Mutex<(Vec<Noted>, usize)>,
+}
+
+#[cfg(feature = "link-report")]
+impl Reported {
+    pub(super) fn with_room(room: usize) -> Self {
+        Self {
+            room,
+            noted: Mutex::new((Vec::new(), 0)),
+        }
+    }
+
+    /// The entries noted, in the order they were.
+    pub(super) fn entries(&self) -> Vec<Noted> {
+        self.noted.lock().unwrap().0.clone()
+    }
+
+    /// The sends that found no room left.
+    pub(super) fn past_room(&self) -> usize {
+        self.noted.lock().unwrap().1
+    }
+}
+
+#[cfg(feature = "link-report")]
+impl wz_session_core::link_report::LinkReport for Reported {
+    fn note(
+        &self,
+        slot: Option<wz_session_core::link_restriction::LinkSlot>,
+        node: Option<&wz_session_core::session_zid::SessionZid>,
+        outcome: wz_session_core::link_report::LinkOutcome,
+    ) -> Option<usize> {
+        let mut noted = self.noted.lock().unwrap();
+        if noted.0.len() == self.room {
+            noted.1 += 1;
+            return None;
+        }
+        noted.0.push((slot, node.copied(), outcome));
+        Some(noted.0.len() - 1)
+    }
+
+    fn settle(&self, entry: usize, outcome: wz_session_core::link_report::LinkOutcome) {
+        if let Some(noted) = self.noted.lock().unwrap().0.get_mut(entry) {
+            noted.2 = outcome;
+        }
+    }
+}
+
 /// What a reply callback runs from inside itself before it records the reply.
 type Inside = Arc<dyn Fn() + Send + Sync>;
 
@@ -77,7 +138,7 @@ type Inside = Arc<dyn Fn() + Send + Sync>;
 pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
-    opts: &QueryOptions,
+    opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     ask_running(engine, keyexpr, opts, token, None)
@@ -110,7 +171,7 @@ where
 fn ask_running<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
-    opts: &QueryOptions,
+    opts: &QueryOptionsOf<'_>,
     token: Option<TokenRef>,
     inside: Option<Inside>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
@@ -275,6 +336,42 @@ fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
                 "{dialect:?}"
             );
         }
+    });
+}
+
+/// A get's report names the one face the get was asked of by the face's peer, as a send its link
+/// took, with nothing past its room; a report with no room counts the send past it and holds
+/// nothing back. The CONTROL is each get's end, which says it was asked. Turned red by a face noted
+/// by no peer or by another's, a send noted where the report had no room, or a get a full report
+/// keeps from its link (`link_report::ReportedLegs::note_face`).
+#[cfg(feature = "link-report")]
+#[test]
+fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
+    use wz_session_core::link_report::LinkOutcome;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let reported = Reported::with_room(2);
+        let opts: QueryOptionsOf<'_> = remote_get();
+        let (issued, leg) = ask(&engine, "demo/g/a", &opts.with_link_report(&reported), None);
+        assert_eq!(issued, Ok(1), "one leg: the link's peer");
+        sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+        let entries = reported.entries();
+        assert_eq!(entries.len(), 1, "one entry for the one face: {entries:?}");
+        assert_eq!(
+            (entries[0].1, entries[0].2),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Sent),
+            "the face named by its peer, its send taken"
+        );
+        assert_eq!(reported.past_room(), 0);
+
+        let full = Reported::with_room(0);
+        let opts: QueryOptionsOf<'_> = remote_get();
+        let (issued, leg) = ask(&engine, "demo/g/b", &opts.with_link_report(&full), None);
+        assert_eq!(issued, Ok(1), "a report with no room holds no send back");
+        sim.reads_until(&engine, "CONTROL: the second get to end", || ended(&leg));
+        assert!(full.entries().is_empty(), "nothing noted past the room");
+        assert_eq!(full.past_room(), 1, "the send past the room is counted");
     });
 }
 

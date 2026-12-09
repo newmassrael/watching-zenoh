@@ -346,6 +346,9 @@ mod link_sets;
 mod atomic;
 // Which faces and groups a write or a get goes to, by its set of links and its write filter.
 mod filter_scope;
+// A get's report of its sends, link by link, as the issue fills it.
+#[cfg(feature = "link-report")]
+mod link_report;
 #[cfg(not(wz_on_use))]
 use crate::region::RegionField;
 #[cfg(not(wz_on_use))]
@@ -19949,6 +19952,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // would widen it.
         if let Some(opts) = asked_for.opts {
             link_sets::refused_of_query(opts, || self.refuses_links())?;
+            // In the router role the router asks the faces for the session: the walk notes no face
+            // a report could name.
+            #[cfg(all(feature = "link-report", feature = "router"))]
+            if opts.states_link_report() && self.router().is_some() {
+                return Err(wz_capi_port::StatementNotHonoured::LinkReport.into());
+            }
         }
         // The faces and groups the get is asked of: those of its set, and of a querier's under
         // `write-filter-scope = link` those whose peers declared what its filter counts; of a
@@ -20041,6 +20050,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Why the last leg whose face was up did not go out: a get that issued none is refused
         // with it, as zenoh-pico's get answers the error of the send that failed.
         let mut unsent: Option<Declined> = None;
+        // The caller's report of the get's sends, link by link, noted as the walk decides each leg.
+        #[cfg(feature = "link-report")]
+        let mut reported = asked_for
+            .opts
+            .and_then(|opts| opts.link_report)
+            .map(link_report::ReportedLegs::new);
         // The links' legs, decided in one hold: each face whose link is up and that the get reaches
         // has its place set in the get's column under the session's lock, its leg planned (or sent
         // now where the build writes no plan), and the message resolved per link at its write: the
@@ -20280,6 +20295,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 send.rid.set(rid);
                 planned_get = Some(get);
+                // The face as the report names it, read before its leg is sent: its link's slot,
+                // its peer, and whether it holds a link at all.
+                #[cfg(feature = "link-report")]
+                let named = reported.as_ref().map(|_| {
+                    let place = core
+                        .faces
+                        .placed()
+                        .find(|(_, place)| place.row.id == face)
+                        .map(|(_, place)| place);
+                    let link = place.as_ref().map_or(
+                        wz_session_core::link_restriction::FaceLink::UNNAMED,
+                        |place| link_sets::face_link(place.row),
+                    );
+                    let node = place
+                        .as_ref()
+                        .and_then(|place| place.face.facts(place.row))
+                        .and_then(|facts| facts.peer);
+                    (link, node, core.up_wire(face).is_some())
+                });
                 match core
                     .up_wire(face)
                     .and_then(|link| legs.own(at, &link, &mut entry))
@@ -20290,15 +20324,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // A leg its link's egress gate refused is answered now: no Final of it
                         // will come.
                         #[cfg(feature = "interceptors")]
-                        if take_owed(&send.answered, at) > 0 {
+                        let gated = take_owed(&send.answered, at) > 0;
+                        #[cfg(feature = "interceptors")]
+                        if gated {
                             let _ = tables_mut(&mut core.app).answer_leg(get, at);
                             self.note_ended_gets(core, ended);
+                        }
+                        #[cfg(all(feature = "link-report", not(feature = "interceptors")))]
+                        let gated = false;
+                        // Final where the build writes no plan; settled at the write where it does.
+                        #[cfg(feature = "link-report")]
+                        if let (Some(reported), Some((link, node, _))) = (reported.as_mut(), named)
+                        {
+                            let outcome = if gated {
+                                link_report::LinkOutcome::Refused
+                            } else {
+                                link_report::LinkOutcome::Sent
+                            };
+                            reported.note_face(at, link, node.as_ref(), outcome);
                         }
                     }
                     // Refused now, or no wire, or no room in the plan: nothing goes out, and the leg
                     // is over. A last leg took the asker's own, so its end may end the get, which the
                     // delivery after the issue hands out.
                     took => {
+                        // No link, no room in the plan, a link gone under the send, or the link's
+                        // own refusal: nothing went out on this face.
+                        #[cfg(feature = "link-report")]
+                        if let (Some(reported), Some((link, node, wired))) =
+                            (reported.as_mut(), named)
+                        {
+                            let outcome = match took {
+                                None if wired => link_report::LinkOutcome::Dropped,
+                                None => link_report::LinkOutcome::NoRoute,
+                                Some(_) if send.ended.get().owes(at) => {
+                                    link_report::LinkOutcome::NoRoute
+                                }
+                                Some(_) => link_report::refused(send.refused.get()),
+                            };
+                            reported.note_face(at, link, node.as_ref(), outcome);
+                        }
                         // A link that refused the leg as it was sent leaves the view, as one that
                         // refused it at a plan's write does.
                         if took == Some(false) {
@@ -20389,6 +20454,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let none_answered = answered.is_empty();
         #[cfg(not(feature = "interceptors"))]
         let none_answered = true;
+        // Each leg of the plan settled in the report as its write came to it: refused by its
+        // link's egress gate, taken, passed over with its link gone, or refused by its link.
+        #[cfg(all(feature = "link-report", wz_plans))]
+        if let Some(reported) = &reported {
+            let link_ended = send.ended.get();
+            let mut from = 0;
+            while let Some(at) = planned.next_owed(from) {
+                from = at.saturating_add(1);
+                #[cfg(feature = "interceptors")]
+                let gated = answered.owes(at);
+                #[cfg(not(feature = "interceptors"))]
+                let gated = false;
+                let outcome = if gated {
+                    link_report::LinkOutcome::Refused
+                } else if took.owes(at) {
+                    link_report::LinkOutcome::Sent
+                } else if link_ended.owes(at) {
+                    link_report::LinkOutcome::NoRoute
+                } else {
+                    link_report::LinkOutcome::Refused
+                };
+                reported.settle(at, outcome);
+            }
+        }
         if let (Some(get), false) = (planned_get, untaken.is_empty() && none_answered) {
             let Some(mut guard) = self.live() else {
                 return issued_so_far(issued);
@@ -20544,6 +20633,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // The key as the session may send it, as a link is sent it (`GetSend::abi`).
                 let literal = WireKey::literal();
                 let sent = sent_wire(tables(&core.app), wire).unwrap_or(&literal);
+                #[cfg(feature = "link-report")]
+                let group_link = link_sets::group(group_place);
                 let written = group.zip(place.tx()).is_some_and(|(group, tx)| {
                     group.ask(
                         tx,
@@ -20555,6 +20646,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         asked_for.shm,
                     )
                 });
+                #[cfg(feature = "link-report")]
+                if let Some(reported) = &reported {
+                    let outcome = if written {
+                        link_report::LinkOutcome::Sent
+                    } else {
+                        link_report::LinkOutcome::Dropped
+                    };
+                    reported.note_group(group_link, outcome);
+                }
                 if !written {
                     // Nothing was queued: the leg goes, and with it its count on the get's row.
                     let _ = tables_mut(&mut core.app).unsent_leg(get, at);
