@@ -934,6 +934,116 @@ impl<M: Fn() -> Box<SharedLivelinessFn> + Send + Sync> SharedLiveliness for PerL
     }
 }
 
+/// Which tokens a liveliness subscription has been told of, by key: a key is alive while any
+/// source holds a token on it, and the subscription hears of the key when its first source comes
+/// and of its going when its last is retracted. A source is a leg an engine tells the subscription
+/// through (a face, or the session itself) and the id its token has there: a token id is numbered
+/// by the session that declares it, so two legs may name two tokens alike. Upstream's routing
+/// tables keep a key this way between a node's faces and its session; a preset whose contract is
+/// a key's keeps it here, for an engine that tells its session of each face's tokens directly
+/// ([`LivelinessSink::per_key`]).
+#[cfg(feature = "shared-sinks")]
+pub struct KeyPresence {
+    table: wz_platform::sync::Lock<PresenceTable>,
+}
+
+#[cfg(feature = "shared-sinks")]
+struct PresenceTable {
+    next_leg: u64,
+    alive: alloc::collections::BTreeMap<
+        alloc::string::String,
+        alloc::collections::BTreeSet<(u64, u64)>,
+    >,
+}
+
+#[cfg(feature = "shared-sinks")]
+impl KeyPresence {
+    /// A presence no leg has told anything yet, shared by the legs it mints.
+    pub fn shared() -> Arc<Self> {
+        Arc::new(Self {
+            table: wz_platform::sync::Lock::new(PresenceTable {
+                next_leg: 0,
+                alive: alloc::collections::BTreeMap::new(),
+            }),
+        })
+    }
+
+    /// One more leg of the subscription, a source apart from every other leg's.
+    pub fn leg(self: &Arc<Self>) -> KeyPresenceLeg {
+        let leg = self.table.with(|table| {
+            let leg = table.next_leg;
+            table.next_leg += 1;
+            leg
+        });
+        KeyPresenceLeg {
+            presence: Arc::clone(self),
+            leg,
+        }
+    }
+}
+
+/// One leg's view of the [`KeyPresence`] its subscription shares.
+#[cfg(feature = "shared-sinks")]
+pub struct KeyPresenceLeg {
+    presence: Arc<KeyPresence>,
+    leg: u64,
+}
+
+#[cfg(feature = "shared-sinks")]
+impl KeyPresenceLeg {
+    /// Whether `change`, told through this leg, is told to the subscription: a `Put` that is the
+    /// key's first source, a `Delete` that leaves the key with none.
+    pub fn tells(&self, change: &LivelinessSample<'_>) -> bool {
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        match change.kind {
+            LivelinessSampleKind::Put => self.arrives(change.keyexpr, change.token_id),
+            LivelinessSampleKind::Delete => self.leaves(change.keyexpr, change.token_id),
+        }
+    }
+
+    /// Token `id` is alive on `key` at this leg: whether it is the first source of the key.
+    fn arrives(&self, key: &str, id: u64) -> bool {
+        self.presence.table.with(|table| {
+            let sources = table.alive.entry(key.into()).or_default();
+            let first = sources.is_empty();
+            sources.insert((self.leg, id));
+            first
+        })
+    }
+
+    /// Token `id` is retracted on `key` at this leg: whether no source of the key is left. A
+    /// retraction of a token no leg told of (one a peer names by its key) is told when nothing
+    /// else keeps the key alive.
+    fn leaves(&self, key: &str, id: u64) -> bool {
+        self.presence.table.with(|table| {
+            let Some(sources) = table.alive.get_mut(key) else {
+                return true;
+            };
+            sources.remove(&(self.leg, id));
+            if sources.is_empty() {
+                table.alive.remove(key);
+                true
+            } else {
+                false
+            }
+        })
+    }
+}
+
+#[cfg(feature = "shared-sinks")]
+impl Drop for KeyPresenceLeg {
+    /// A leg that goes holds no token alive any longer.
+    fn drop(&mut self) {
+        let leg = self.leg;
+        self.presence.table.with(|table| {
+            table.alive.retain(|_, sources| {
+                sources.retain(|(source, _)| *source != leg);
+                !sources.is_empty()
+            });
+        });
+    }
+}
+
 /// How a plain liveliness callback is called ([`PlainCallback`]), as a subscriber's
 /// ([`SampleMarshal`]).
 pub type LivelinessMarshal =
@@ -1036,6 +1146,24 @@ impl LivelinessSink {
             first,
             named: wz_platform::sync::Lock::new(alloc::vec::Vec::new()),
         })))
+    }
+
+    /// A Rust program's closure told of a key, not of each token on it: the key's `Put` when its
+    /// first token comes through any leg, and its `Delete` when the last of them is retracted
+    /// ([`KeyPresence`]). The engine tells each token through the leg of the face that holds it
+    /// ([`Self::call_through`]), so two faces' tokens under one id are two sources.
+    #[cfg(feature = "shared-sinks")]
+    pub fn per_key(call: impl for<'a> Fn(LivelinessSample<'a>) + Send + Sync + 'static) -> Self {
+        let call = Arc::new(call);
+        let presence = KeyPresence::shared();
+        Self::per_leg(move || -> Box<SharedLivelinessFn> {
+            let (call, leg) = (Arc::clone(&call), presence.leg());
+            Box::new(move |change: LivelinessSample<'_>| {
+                if leg.tells(&change) {
+                    (*call)(change);
+                }
+            })
+        })
     }
 
     /// The callback of one more leg of the subscription, for an engine that tells it through
@@ -2736,6 +2864,109 @@ mod shared_sink_tests {
         shared.call_through(7, sample);
         shared.call_through(9, sample);
         assert_eq!(shared_calls.load(Ordering::SeqCst), 2);
+    }
+
+    fn presence_legs(n: usize) -> alloc::vec::Vec<KeyPresenceLeg> {
+        let presence = KeyPresence::shared();
+        (0..n).map(|_| presence.leg()).collect()
+    }
+
+    fn change(
+        kind: wz_session_core::declare::liveliness_sample::LivelinessSampleKind,
+        keyexpr: &str,
+        token_id: u64,
+    ) -> LivelinessSample<'_> {
+        LivelinessSample {
+            kind,
+            keyexpr,
+            token_id,
+        }
+    }
+
+    fn put(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
+        change(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Put,
+            keyexpr,
+            token_id,
+        )
+    }
+
+    fn delete(keyexpr: &str, token_id: u64) -> LivelinessSample<'_> {
+        change(
+            wz_session_core::declare::liveliness_sample::LivelinessSampleKind::Delete,
+            keyexpr,
+            token_id,
+        )
+    }
+
+    /// Turned red by a presence that tells every token, or forgets a key while a token holds it.
+    #[test]
+    fn a_key_is_told_when_its_first_token_comes_and_its_last_goes() {
+        let leg = presence_legs(1).remove(0);
+        assert!(leg.tells(&put("a/b", 1)));
+        assert!(!leg.tells(&put("a/b", 2)), "a second token on the key");
+        assert!(!leg.tells(&delete("a/b", 1)), "one of two is retracted");
+        assert!(leg.tells(&delete("a/b", 2)), "the last one");
+        assert!(leg.tells(&put("a/b", 3)), "the key is alive again");
+    }
+
+    /// Turned red by a presence that keeps a source by its id alone.
+    #[test]
+    fn tokens_of_two_legs_under_one_id_keep_a_key_alive_together() {
+        let mut all = presence_legs(2);
+        let (first, second) = (all.remove(0), all.remove(0));
+        assert!(first.tells(&put("k", 7)));
+        assert!(!second.tells(&put("k", 7)));
+        assert!(!first.tells(&delete("k", 7)));
+        assert!(second.tells(&delete("k", 7)));
+    }
+
+    /// Turned red by a retraction of an unknown key that is dropped.
+    #[test]
+    fn a_retraction_of_a_key_nobody_told_of_is_told() {
+        let leg = presence_legs(1).remove(0);
+        assert!(leg.tells(&delete("sourced/key", 0)));
+    }
+
+    /// Turned red by a leg whose drop leaves its tokens behind.
+    #[test]
+    fn a_leg_that_goes_keeps_nothing_alive() {
+        let mut all = presence_legs(2);
+        let (first, second) = (all.remove(0), all.remove(0));
+        assert!(first.tells(&put("k", 1)));
+        assert!(!second.tells(&put("k", 1)));
+        drop(first);
+        assert!(
+            second.tells(&delete("k", 1)),
+            "the other leg's token was the last"
+        );
+    }
+
+    /// A sink told of a key hears one `Put` for two legs' tokens under one id and one `Delete`
+    /// when the last goes, whatever leg names them. Turned red by a sink that tells each token
+    /// (`per_key` built on `shared`) or calls every name through one leg.
+    #[test]
+    fn a_sink_told_of_a_key_hears_its_first_token_and_its_last_retraction() {
+        use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+        let told = Arc::new(wz_platform::sync::Lock::new(alloc::vec::Vec::new()));
+        let heard = Arc::clone(&told);
+        let sink = LivelinessSink::per_key(move |sample: LivelinessSample<'_>| {
+            heard.with(|heard| heard.push((sample.kind, sample.token_id)));
+        });
+        sink.call_through(3, put("k", 0));
+        sink.call_through(4, put("k", 0));
+        sink.call_through(3, delete("k", 0));
+        let after_first = told.with(|told| told.clone());
+        sink.call_through(4, delete("k", 0));
+        let after_last = told.with(|told| told.clone());
+        assert_eq!(after_first, [(LivelinessSampleKind::Put, 0)]);
+        assert_eq!(
+            after_last,
+            [
+                (LivelinessSampleKind::Put, 0),
+                (LivelinessSampleKind::Delete, 0)
+            ]
+        );
     }
 
     /// A Rust closure, which reads the sample itself, is handed the session's sample when it is to
