@@ -7732,24 +7732,26 @@ layer_c1c_cargo_test_codec_declare() {
 # e2e family: all 10 transport-link-* kinds now gate hosted). openpty PTY
 # pairs are standard on Linux runners -> pure cargo, hostable.
 layer_c1t_cargo_test_serial() {
-    (cd crates \
-        && cargo test -p wz-session-core --features transport-link-serial --quiet \
-        && cargo test -p wz-session-core --no-default-features --features transport-link-serial --quiet) \
-        || return 1
-    _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet \
-        || return 1
+    _c1t_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1t || return 1
+    _runci_leg test-session-core.transport-link-serial -- \
+        _c1t_cargo test -p wz-session-core --features transport-link-serial --quiet
+    _runci_leg test-session-core-nodefault.transport-link-serial -- \
+        _c1t_cargo test -p wz-session-core --no-default-features --features transport-link-serial --quiet
+    _runci_leg serial-pipeline -- _runci_guarded_test "C1t serial_pipeline" cargo test -p wz-runtime-tokio --features transport-link-serial --lib serial_pipeline --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg serial-link-e2e -- _runci_guarded_test "C1t serial_link_e2e" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio serial_link_e2e
-    _runci_guarded_test "C1t serial_link_e2e +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-link-serial,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg serial-link-e2e-transport-fragmentation -- _runci_guarded_test "C1t serial_link_e2e +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-link-serial,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio link_endpoints_pairing
-    _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial,transport-fragmentation --quiet -- -D warnings)
+    _runci_leg link-endpoints-pairing -- _runci_guarded_test "C1t link_endpoints_pairing" cargo test -p wz-runtime-tokio --features transport-link-serial "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial -- \
+        _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-serial.transport-fragmentation -- \
+        _c1t_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-serial,transport-fragmentation --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1u — TLS link: locator parse + wz-runtime-tokio tls backend ─
