@@ -22,7 +22,8 @@ keyed by, so a manual kept elsewhere reads them at the commit it pins.
   functions, the comment of its owned type;
 - no comment of a shipped header and no help of a limit or a policy says a word of the core's own
   design (shipped_names.DESIGN_WORDS): a rule's id, after 'rule' or bare as a heading of the
-  conventions names it (CONVENTIONS), 'door' for a function, a path of its design documents;
+  conventions names it (CONVENTIONS), a round or an item of its debt register, 'door' for a
+  function, a path of its design documents;
 - the register reads;
 - the export holds to its committed schema, and the schema to its version: its digest is the one
   'deploy/capi-reference-versions.json' recorded for that version, and every version recorded at

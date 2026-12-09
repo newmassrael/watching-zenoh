@@ -199,14 +199,17 @@ SOURCE_DIRECTORY_KIND = "a directory of the source tree"
 ABSENT_KIND = "a file the package ships under another name"
 #: The words of the core's own design, which no text the core writes for a package says: a
 #: program's author has the package and not the core's design documents. A rule's id names a row of
-#: those documents, "door" is their word for what the headers declare, a function, and a path under
-#: docs/design/ is one of them. A name that spells the word inside it (the capability switch-doors)
+#: those documents, "door" is their word for what the headers declare, a function, a path under
+#: docs/design/ is one of them, and a round (R2300) or an item of the debt register names a row of
+#: the core's own record. A name that spells the word inside it (the capability switch-doors)
 #: is a name and not the word.
 DESIGN_WORDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b[Rr]ules? [A-Z][0-9]+[a-z]?(?:(?:,| and|, and) [A-Z][0-9]+[a-z]?)*\b"),
      "the id of a rule of the core's design; say what the rule asks"),
     (re.compile(r"(?<![\w-])doors?(?![\w-])", re.I), "the core's word for a function; say function"),
     (re.compile(r"\bdocs/design/"), "a design document of the core, which no package ships"),
+    (re.compile(r"(?<![\w-])R[0-9]{3,5}[a-z]?(?![\w-])"), "a round of the core's record; say what it decided"),
+    (re.compile(r"\b[Oo]pen[- ]debt\b|\bdebt item\b"), "an item of the core's debt register"),
 )
 DESIGN_WORD_KIND = "a word of the core's design"
 BARE_RULE = "the id of a rule of the core's design, named bare; say what the rule asks"
@@ -656,6 +659,10 @@ def selftest() -> int:
                                                "rules E2a, L6 and V5; docs/design/x.md")]
            == [(1, "doors"), (1, "rule D1"), (2, "Door"), (2, "docs/design/"), (2, "rules E2a, L6 and V5")]
            and design_words("switch-doors, testing-doors, a doorway, rule of thumb, rule 1") == [])
+    expect("a round of the core's record and an item of its debt register are design words; a short or a "
+           "longer name is not",
+           [w for _, w, _ in design_words("R2300 (open-debt item 631), a debt item; R12, AR2300, R2300-x, R2303b")]
+           == ["R2300", "R2303b", "debt item", "open-debt"])
     expect("a rule's id named bare is a design word, once where 'rule' names it too; C11, E2E and a "
            "longer id are not, and no id is read bare unless the caller gives it",
            [(n, w) for n, w, _ in design_words("the L2 forms\n(rule V3a), V3a.\nC11, E2E, L2b, L2-x",
