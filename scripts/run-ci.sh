@@ -5630,47 +5630,59 @@ layer_fm_formal_models() {
     esac
     # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
     # it hold their part number in a string named shard.
-    local bin manifest rc failed=0 fm_shard_args=()
+    local bin manifest name fm_shard_args=()
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
-    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
-        "$bin" formal install --tool tlc || failed=1
-        "$bin" formal install --tool apalache || failed=1
-    fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
         fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
     fi
     # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
-    # with the TLC the judge installed (formal_tools.py reads the same cache), once: on the first
-    # part, or when the lane is not sharded. Exit 2 is "a tool is missing", read as 15 is below.
-    if [[ "${WZ_FM_SHARD:-0}" == "0" ]]; then
-        python3 scripts/lib/api_trace_check.py --selftest
-        rc=$?
+    # with the TLC the judge installed (formal_tools.py reads the same cache). Exit 2 is "a tool is
+    # missing", read as 15 is below.
+    _fm_api_trace() {
+        local rc=0
+        python3 scripts/lib/api_trace_check.py --selftest || rc=$?
         case $rc in
             0) ;;
             2) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
                     echo "Layer FM FAIL: docs/formal/api-trace: the trace checker could not run" >&2
-                    failed=1
-                else
-                    echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)"
-                fi ;;
-            *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; failed=1 ;;
+                    return 1
+                fi
+                echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)" ;;
+            *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
-    fi
-    for manifest in docs/formal/models.json docs/formal/*/models.json; do
-        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}"
-        rc=$?
+    }
+    # One manifest's models through the pinned tools; 15 is a pinned tool missing.
+    _fm_models() {
+        local manifest="$1" rc=0
+        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}" || rc=$?
         case $rc in
             0) ;;
             15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
                     echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
-                    failed=1
-                else
-                    echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
-                fi ;;
-            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+                    return 1
+                fi
+                echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)" ;;
+            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; return 1 ;;
         esac
+    }
+    _runci_legs_open FM || return 1
+    # No model leg leans on an install leg: a model run reads a tool that is not there as 15
+    # itself, and the install leg that failed keeps the lane red.
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        _runci_leg install.tlc -- "$bin" formal install --tool tlc
+        _runci_leg install.apalache -- "$bin" formal install --tool apalache
+    fi
+    # Once: on the first part, or when the lane is not sharded.
+    if [[ "${WZ_FM_SHARD:-0}" == "0" ]]; then
+        _runci_leg api-trace -- _fm_api_trace
+    fi
+    for manifest in docs/formal/models.json docs/formal/*/models.json; do
+        name="${manifest#docs/formal/}"
+        name="${name%models.json}"
+        name="${name%/}"
+        _runci_leg "models.${name:-root}" -- _fm_models "$manifest"
     done
-    return "$failed"
+    _runci_legs_close
 }
 
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────
