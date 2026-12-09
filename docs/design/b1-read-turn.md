@@ -206,3 +206,29 @@ B1b2-1 alone grows the image; it is measured with B1b2-2 as one pair (base befor
 lookup's `look_up::`, `z_scout`'s in `wz-capi-pico`, the survey's and the window's), with one
 added per new branch: the port's drain reporting none read, the wait returning at a datagram, and
 `z_scout` over a port with no socket (a window nobody answers, as `run` returns today).
+
+## 9. The pair read again: each side's closure, not its task's body
+
+Section 2 set wz's turn, whose bodies hold the code they inline, against zenoh-pico's task
+bodies alone, whose callees are bodies of their own. Read by the closure each task calls into
+(peer base b8e1c846, the reference's bodies by the file they are in):
+
+| work | wz (section 3) | zenoh-pico, the task and what it calls | gap |
+|---|---:|---|---:|
+| accept | 1,803 | the accept task 552, `_z_tcp_accept` 329, `_z_socket_set_blocking` 87, `_z_socket_close` 41, `_z_transport_peer_unicast_add` 326, `_z_interest_push_declarations_to_peer` 86: 1,421 (its handshake, `_z_unicast_handshake_listen` 655, is wz's life's and not in the 1,803) | +382 |
+| dues | 1,439 | the lease task 521, the keep-alive task 477, `_zp_unicast_failed_result` 261, `_zp_unicast_send_keep_alive` 93, `_zp_unicast_peer_is_expired` 12: 1,364 | +75 |
+| a stream's ends | 183 a copy | `_z_socket_get_endpoints` 495, `_z_ip_port_to_endpoint` 316 | wz smaller |
+
+- The accept's gap is work zenoh-pico does not do: several ports, each listened on again at its
+  pace, connections held on their port while the handshakes under way are as many as the session
+  takes, a refusal told its reason. The dues' gap is under a tenth of them. Neither is a
+  structure to replace: B1c and B1d as section 4 states them would move bytes from the turn into
+  bodies of their own, not remove them, and section 4's "read after" stands as "nothing large
+  to read".
+- The excess is where section 3 put the most bytes, the look, the life's step and the read
+  (13,980), spread over the engine's glue (`engine/direct.rs` 5,740 of the turn, `faces.rs`
+  2,701, `link_life.rs` 999) with no function above 660 B. zenoh-pico's read side is read.c
+  2,476, rx.c 1,950, the link's rx 524 and the session's rx 1,209, with the handshakes
+  (transport.c 2,359) and the open and reopen (session.c 5,806) beside it. Pairing that part
+  needs the same closure reading, the session job's (wz 76,756 against 27,917 in the peer case)
+  and not the turn's, before a step is named.
