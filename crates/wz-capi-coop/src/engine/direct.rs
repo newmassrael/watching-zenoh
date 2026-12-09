@@ -10426,9 +10426,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A life standing by is not at rest: it dials again once no other face holds its
             // node, which only a look at it reads.
             #[cfg(any(feature = "listen", feature = "group"))]
-            let record = core.faces.face(face.at());
-            #[cfg(any(feature = "listen", feature = "group"))]
             let place = core.faces.get(face.at());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            let record = place.and_then(|place| place.record.get());
             #[cfg(any(feature = "listen", feature = "group"))]
             self.direct.set_rests(
                 face,
