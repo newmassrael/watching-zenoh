@@ -9421,14 +9421,15 @@ mod room_ask {
     }
 
     /// A put that may be dropped, long enough to be a chain, on a session that tries, names its
-    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one:
-    /// the fragment past its first that finds no room has the chain kept for that sender and the
-    /// put refused for want of room with nothing closed, and the same put once there is room goes
-    /// on with the chain at the number the first fragment left it. The CONTROL is the same on a
-    /// session that drops for room, as one starts, whose chain is not kept: the put made again
-    /// once there is room sends it from its first fragment. Turned red by a dispatch that reads
-    /// the message's own droppability past the session's word, which cuts the chain, or drops it
-    /// and answers it sent.
+    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one.
+    /// The fragment past its first that finds no room has the chain kept for that sender and the
+    /// put refused for want of room with nothing closed, as any named sender's chain is kept. The
+    /// same put once there is room goes on with the chain at the number the first fragment left
+    /// it; the same put back with its wait spent and still no room is an expiry, which closes the
+    /// transport. The CONTROL is the spent return on a session that drops for room, as one starts:
+    /// the chain is cut there as a drop, answered sent, and nothing is closed. Turned red by a
+    /// dispatch that reads the message's own droppability past the session's word, which makes
+    /// the blocking return a drop that closes nothing.
     #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
     #[test]
     fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
@@ -9437,7 +9438,8 @@ mod room_ask {
             crate::qos::CongestionControl::Drop,
             false,
         );
-        for drops in [false, true] {
+        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+        for (drops, room_comes) in [(false, true), (false, false), (true, false)] {
             let link = RoomLink::first_only(false);
             let actions = session(&link);
             actions.set_room_ask(RoomAsk::Tries);
@@ -9450,32 +9452,22 @@ mod room_ask {
                 .negotiated_tx_limits_for(Reliability::Reliable)
                 .expect("the limits are settled at establishment");
             let payload = alloc::vec![0x5a; budget + 16];
-            let first = actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND);
-            if !drops {
-                assert_eq!(
-                    first,
-                    Some(Err(SendWireError::NoRoom)),
-                    "kept: the probe's want of room"
-                );
-                assert!(actions.take_room_refused(), "the put is its sender's again");
-                assert_eq!(link.sent().len(), 1, "the first fragment alone");
-                assert!(!actions.congestion_close_ordered(), "nothing closed");
-            }
-            let before = link.sent().len();
-            link.free();
             assert_eq!(
                 actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
-                Some(Ok(()))
+                Some(Err(SendWireError::NoRoom)),
+                "kept: the probe's want of room"
             );
-            let sent = link.sent();
-            if drops {
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert_eq!(link.sent().len(), 1, "the first fragment alone");
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+
+            if room_comes {
+                link.free();
                 assert_eq!(
-                    sent.len(),
-                    before + 2,
-                    "CONTROL: a session that drops for room keeps no chain, and the put made \
-                     again is a chain of its own"
+                    actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                    Some(Ok(()))
                 );
-            } else {
+                let sent = link.sent();
                 assert_eq!(
                     sent.len(),
                     2,
@@ -9484,6 +9476,24 @@ mod room_ask {
                 // The second byte of a fragment is its SN while it is below 128.
                 assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
                 assert!(!actions.congestion_close_ordered(), "nothing closed");
+            } else {
+                actions.set_room_ask(RoomAsk::Spent);
+                assert_eq!(
+                    actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                    Some(Ok(())),
+                    "a spent wait answers the put as sent, an expiry or a drop alike"
+                );
+                assert_eq!(
+                    link.sent().len(),
+                    1 + stop,
+                    "nothing more of the chain, then its stop where the build has one"
+                );
+                assert_eq!(
+                    actions.congestion_close_ordered(),
+                    !drops,
+                    "a session that drops nothing closes at the expiry; CONTROL: one that drops \
+                     for room cuts the chain and closes nothing"
+                );
             }
         }
     }
