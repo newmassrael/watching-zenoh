@@ -10850,63 +10850,67 @@ layer_c1x_cargo_test_routing_routes() {
 # whole-crate run has no meaningful count to pin.
 layer_c1y_cargo_test_routing_peer() {
     local access="routing-peer,access-acl,access-downsampling,access-quota"
-    _runci_guarded_test "C1y accept_loop" \
-        cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet || return 1
+    _c1y_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1y || return 1
+    _runci_leg accept-loop -- _runci_guarded_test "C1y accept_loop" \
+        cargo test -p wz-runtime-tokio --features routing-peer --lib accept_loop --quiet
     # The loop-level witness of the link admission (two `peer_loop`s that dial each other with
     # one link each, and no face of either goes up on a link that is then closed). It needs
     # `peer_loop`, so it is compiled by `routing-accept,routing-peer` and by no lane above that
     # names `routing-accept` alone.
     wz_test_args wz-runtime-tokio link_admission_mutual_dial_e2e
-    _runci_guarded_test "C1y link admission mutual dial" \
+    _runci_leg link-admission-mutual-dial -- _runci_guarded_test "C1y link admission mutual dial" \
         cargo test -p wz-runtime-tokio --features routing-accept,routing-peer \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # The link-state tables the router hats are built on (`linkstate_interest`, `linkstate_pending`,
     # `linkstate_routes`) and the router's link-state cases are the router core's
     # (`wz-router-core`), the tables the cooperative router routes through
     # (docs/design/tokio-engine-exit.md, A3 and T5). Three forms, each a set some build compiles
     # them in: the router as C1ay runs it, the routing peer alone (no `std`: a table compiled under
     # a set no lane builds is not known to compile), and the router with the access subset.
-    _runci_guarded_test "C1y linkstate" \
-        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib linkstate_ --quiet || return 1
-    _runci_guarded_test "C1y linkstate bare" \
-        cargo test -p wz-router-core --features routing-peer --lib linkstate_ --quiet || return 1
+    _runci_leg linkstate -- _runci_guarded_test "C1y linkstate" \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib linkstate_ --quiet
+    _runci_leg linkstate-bare -- _runci_guarded_test "C1y linkstate bare" \
+        cargo test -p wz-router-core --features routing-peer --lib linkstate_ --quiet
     # The chain and its enforcers are the router core's (`interceptor::`, `interceptor_rules::`),
     # under the routing peer with the access subset: 44, what the command printed. The tokio engine
     # keeps the compile of a node's document into them (`interceptor::document`, with
     # `zenoh-config`) until it leaves (T9): 4, what that command printed.
-    _runci_guarded_test "C1y interceptor" \
-        cargo test -p wz-router-core --features "$access" --lib interceptor --quiet || return 1
-    _runci_guarded_test "C1y interceptor document" \
-        cargo test -p wz-runtime-tokio --features routing-peer,access-acl,access-downsampling,access-quota,zenoh-config --lib interceptor::document --quiet || return 1
+    _runci_leg interceptor -- _runci_guarded_test "C1y interceptor" \
+        cargo test -p wz-router-core --features "$access" --lib interceptor --quiet
+    _runci_leg interceptor-document -- _runci_guarded_test "C1y interceptor document" \
+        cargo test -p wz-runtime-tokio --features routing-peer,access-acl,access-downsampling,access-quota,zenoh-config --lib interceptor::document --quiet
     # The router with the access subset, the third form of "C1y linkstate" above.
-    _runci_guarded_test "C1y linkstate+access" \
-        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
-    _runci_guarded_test "C1y extauth" \
-        cargo test -p wz-session-core --features session-extauth --lib extauth --quiet || return 1
-    _runci_guarded_test "C1y usrpwd" \
-        cargo test -p wz-auth --lib --quiet || return 1
-    _runci_guarded_test "C1y auth_dispatch" \
-        cargo test -p wz-session-core --features session-extauth --lib auth_dispatch --quiet || return 1
+    _runci_leg linkstate-access -- _runci_guarded_test "C1y linkstate+access" \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet
+    _runci_leg extauth -- _runci_guarded_test "C1y extauth" \
+        cargo test -p wz-session-core --features session-extauth --lib extauth --quiet
+    _runci_leg usrpwd -- _runci_guarded_test "C1y usrpwd" \
+        cargo test -p wz-auth --lib --quiet
+    _runci_leg auth-dispatch -- _runci_guarded_test "C1y auth_dispatch" \
+        cargo test -p wz-session-core --features session-extauth --lib auth_dispatch --quiet
     wz_test_args wz-runtime-tokio usrpwd_handshake_e2e
-    _runci_guarded_test "C1y usrpwd e2e" \
+    _runci_leg usrpwd-e2e -- _runci_guarded_test "C1y usrpwd e2e" \
         cargo test -p wz-runtime-tokio --features access-extauth-usrpwd \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # Each guard names its module PATH: the bare `extauth_pubkey` is a substring that
     # also selects `extauth_pubkey_store`, and `extauth_pubkey::` cannot match
     # `extauth_pubkey_store::`.
     # The method and its accepted-key set are `wz-auth`'s, behind its `pubkey` feature, and the
     # loader of a document's identity stays in this runtime; each leg names its own module
     # path.
-    _runci_guarded_test "C1y wz-auth pubkey" \
-        cargo test -p wz-auth --features pubkey --lib pubkey::tests:: --quiet || return 1
-    _runci_guarded_test "C1y wz-auth pubkey store" \
-        cargo test -p wz-auth --features pubkey --lib pubkey::store:: --quiet || return 1
-    _runci_guarded_test "C1y extauth_pubkey_identity" \
-        cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey_identity:: --quiet || return 1
+    _runci_leg wz-auth-pubkey -- _runci_guarded_test "C1y wz-auth pubkey" \
+        cargo test -p wz-auth --features pubkey --lib pubkey::tests:: --quiet
+    _runci_leg wz-auth-pubkey-store -- _runci_guarded_test "C1y wz-auth pubkey store" \
+        cargo test -p wz-auth --features pubkey --lib pubkey::store:: --quiet
+    _runci_leg extauth-pubkey-identity -- _runci_guarded_test "C1y extauth_pubkey_identity" \
+        cargo test -p wz-runtime-tokio --features access-extauth-pubkey --lib extauth_pubkey_identity:: --quiet
     wz_test_args wz-runtime-tokio pubkey_handshake_e2e
-    _runci_guarded_test "C1y pubkey e2e" \
+    _runci_leg pubkey-e2e -- _runci_guarded_test "C1y pubkey e2e" \
         cargo test -p wz-runtime-tokio --features access-extauth-pubkey \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" --quiet
     # R2779 (open-debt item 803) — the witness that each auth method draws its
     # OWN challenge needs usrpwd AND pubkey on one responder, so it compiles
     # only with both features: the leg above builds pubkey alone and does not
@@ -10914,32 +10918,52 @@ layer_c1y_cargo_test_routing_peer() {
     # byte-identical), so this is the leg that keeps the fan-out from coming
     # back.
     wz_test_args wz-runtime-tokio pubkey_handshake_e2e
-    _runci_guarded_test "C1y pubkey+usrpwd e2e" \
+    _runci_leg pubkey-usrpwd-e2e -- _runci_guarded_test "C1y pubkey+usrpwd e2e" \
         cargo test -p wz-runtime-tokio --features access-extauth-pubkey,access-extauth-usrpwd \
-        "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    (cd crates \
-        && cargo test -p wz-routing-graph --quiet \
-        && cargo clippy -p wz-routing-graph --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-router-core --all-targets --features routing-peer --quiet -- -D warnings \
-        && cargo clippy -p wz-router-core --all-targets --features "$access" --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features routing-peer --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features routing-peer,adminspace-write --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features "$access" --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features access-acl --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features access-acl-multicast --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features multicast-ingress-gate --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features access-downsampling --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features access-quota --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-acl,zenoh-config --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-downsampling,zenoh-config --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-quota,zenoh-config --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat,zenoh-config --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-auth --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features session-extauth --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features access-extauth-usrpwd --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features access-extauth-pubkey --quiet -- -D warnings)
+        "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg test-routing-graph -- _c1y_cargo test -p wz-routing-graph --no-fail-fast --quiet
+    _runci_leg clippy-routing-graph-alltargets -- \
+        _c1y_cargo clippy -p wz-routing-graph --all-targets --quiet -- -D warnings
+    _runci_leg clippy-router-core-alltargets.routing-peer -- \
+        _c1y_cargo clippy -p wz-router-core --all-targets --features routing-peer --quiet -- -D warnings
+    _runci_leg clippy-router-core-alltargets.-access -- \
+        _c1y_cargo clippy -p wz-router-core --all-targets --features "$access" --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.routing-router-hat -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.routing-peer -- \
+        _c1y_cargo clippy -p wz-ap-demo --all-targets --features routing-peer --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.routing-peer.adminspace-write -- \
+        _c1y_cargo clippy -p wz-ap-demo --all-targets --features routing-peer,adminspace-write --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.-access -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --all-targets --features "$access" --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.access-acl -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features access-acl --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.access-acl-multicast -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features access-acl-multicast --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.multicast-ingress-gate -- \
+        _c1y_cargo clippy -p wz-session-core --no-default-features --features multicast-ingress-gate --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.access-downsampling -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features access-downsampling --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.access-quota -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features access-quota --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-lib.access-acl.zenoh-config -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-acl,zenoh-config --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-lib.access-downsampling.zenoh-config -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-downsampling,zenoh-config --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-lib.access-quota.zenoh-config -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --lib --no-default-features --features access-quota,zenoh-config --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.routing-router-hat.zenoh-config -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat,zenoh-config --all-targets --quiet -- -D warnings
+    _runci_leg clippy-auth-alltargets -- _c1y_cargo clippy -p wz-auth --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-alltargets.session-extauth -- \
+        _c1y_cargo clippy -p wz-session-core --no-default-features --features session-extauth --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.access-extauth-usrpwd -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --all-targets --features access-extauth-usrpwd --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.access-extauth-pubkey -- \
+        _c1y_cargo clippy -p wz-runtime-tokio --all-targets --features access-extauth-pubkey --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1z — storage driver: backend/history/replication/aligner ─
