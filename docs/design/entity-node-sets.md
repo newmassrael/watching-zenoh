@@ -7,9 +7,9 @@ Status: design, not yet built. Base: `docs/design/entity-link-sets.md`, whose sl
 
 | # | Meaning | wz general mechanism | Package's part | How superiority is measured |
 |---|---|---|---|---|
-| F1 | An entity is declared to, written to and reached by only the remote nodes its node set admits, named by zenoh id. | A **node set** beside the link set in the entity's row (`RowLinks`): `Any`, `Only(mask)` or `Except(mask)` over the session's known-node table (F2). Each face carries the index of its peer in that table, resolved once when the face learns its peer's id, so `RowLinks::admits(face)` stays one test of two words. Policy `entity-node-restriction`, off in every upstream preset. | Turns its per-entity selection (a list of chosen known peers, or "known peers only") into `Only`/`Except` masks; keeps its own declaration-shaped function names. | Per send and per declaration replay: zid comparisons per face (target 0, one AND of two `u64`) against a scan of the known list per route; bytes per entity row (target 9); a test that a node outside the set never sees the declaration, a sample or a query answer, for each of subscriber, queryable, publisher, querier and token. |
-| F2 | The session knows a fixed list of nodes by id, which node sets name by index. | A known-node table set in the config (`zext_config_set_known_nodes`), up to 64 ids, copied into the session at open; an id not in it is an unknown node. | Hands its configured peer id list over at create. | Bytes held per session (16 per node, no heap); an open refused, not truncated, past 64. |
-| F3 | One write goes to the remote nodes a set names, inside the reach its entity was declared with. | The same `zext_node_set_t` as a member of a put's and a publisher put's options: it narrows the entity's reach for that call and never widens it; no group is a node, so a write with a restricted node set reaches no group. The session's own subscribers stay governed by locality (upstream's `allowed_destination`). | Turns a per-call id list into a mask through F2, and its "own id in the list" into the locality of the call. | zid comparisons per face per call (target 0); a test that the write reaches exactly the named faces and no group; a test that the call cannot widen a publisher's declared reach. |
+| F1 | An entity is declared to, written to and reached by only the remote nodes its node set admits, named by zenoh id. | A **node set** beside the link set in the entity's row (`RowLinks`): `Any`, `Only(bits)` or `Except(bits)`, a bitset over the session's known-node table (F2) whose width is derived from that table's limit. Each face carries the index of its peer in that table, resolved once when the face learns its peer's id, so `RowLinks::admits(face)` stays one bit test. At the ABI a node set is a caller array of ids, a count and a mode (`zext_node_set_t`), so raising the limit moves no ABI. Policy `entity-node-restriction`, off in every upstream preset. | Turns its per-entity selection (chosen known peers, or "known peers only") into an id array and `ONLY`/`EXCEPT`; keeps its own declaration-shaped function names. | Per send and per declaration replay: zid comparisons per face (target 0, one bit test) against a scan of the known list per route; bytes per entity row (target 9 at the default limit); a test that a node outside the set never sees the declaration, a sample or a query answer, for each of subscriber, queryable, publisher, querier and token. |
+| F2 | The session knows a bounded table of nodes by id, which node sets name by index. | A known-node table of `MAX_KNOWN_NODES` rows (a limit, `WZ_LIMIT_MAX_KNOWN_NODES`, default 64), held in place: filled first from the config (`zext_config_set_known_nodes`, a caller array and a count) and then by each declaration whose node set names an id not yet in it. A row is never reused while the session stands. Naming one node past the limit refuses the call whole with `Z_ERR_OVERFLOW`, nothing declared and the table as it was. | Hands its configured peer id list over at create. | Bytes held per session (16 per row, no heap); the refusal past the limit fixed by a test, not a truncation. |
+| F3 | One write goes to the remote nodes a set names, inside the reach its entity was declared with. | The same `zext_node_set_t` as a member of a put's and a publisher put's options: it narrows the entity's reach for that call and never widens it; no group is a node, so a write with a restricted node set reaches no group. A call's ids are compared with each face's peer id and never enter the table, so a call names any node and holds no row. The session's own subscribers stay governed by locality (upstream's `allowed_destination`). | Passes its per-call id list, and turns its "own id in the list" into the locality of the call. | Comparisons per face per call (the call's count; the table is not walked); a test that the write reaches exactly the named faces and no group; a test that the call cannot widen a publisher's declared reach. |
 | F4 | A get addressed to one node is asked of the group that node is a member of when no link to it is up, and only that node's answers are taken. | The reserved `fallback` member of `zext_get_options_t` takes `ZEXT_GET_FALLBACK_GROUP`: with no unicast face reaching the destination, the get is asked of each joined group whose member table holds the destination and that asks queries; a reply on that leg from any other member is dropped. Never widened to every link. | Maps its "peer get" with the multicast-query switch to the destination plus this fallback. | Callbacks from members other than the destination (target 0, where a group-broadcast get delivers one per answering member); datagrams sent (one per group holding the node, none to a group without it). |
 | F5 | The caller is told, per link, what became of each send of one get or one put. | `zext_link_report_t`: a caller-owned array of `{slot, outcome, node}` entries, with the count written, the count of links past the array's capacity, and the outcome values of `zext_send_outcome_t`. A pointer to it is a member of the get's and the put's options. One entry per face or group asked, a group once. | Copies the entries it wants into its own report shape (errors only, a busy-link count). | Heap bytes (0); entries written per link asked; a test with one link refused and one taken reporting each. |
 | F6 | A liveliness get is asked on the links of a set only. | A `links` member of `zext_liveliness_get_options_t`, read as `zext_get_options_t`'s; the engine's snapshot walk already takes a set (`Session::get_on_link_set`, used by the zenoh-c preset's door). | Passes the set its liveliness declaration names. | Interests sent per get (exactly the set's up links, against every up link); a test with two links and a set of one. |
@@ -43,10 +43,11 @@ Status: design, not yet built. Base: `docs/design/entity-link-sets.md`, whose sl
 ### 3.1 Model
 
 ```text
-known nodes (per session, F2):  [id_0, id_1, ..., id_k]   k <= 64
+known nodes (per session, F2):  [id_0, id_1, ..., id_k]   k < MAX_KNOWN_NODES
 face:                           FaceLink { slot, node }    node = index + 1, 0 = unknown
 entity row:                     RowLinks { links, nodes }
-nodes:                          Any | Only(mask) | Except(mask)
+nodes:                          Any | Only(bits) | Except(bits)
+bits:                           [u64; ceil(MAX_KNOWN_NODES / 64)]
 admits(face) = links.allows(face.slot)
                && (face is a group's || nodes.allows(face.node))
 ```
@@ -68,8 +69,13 @@ admits(face) = links.allows(face.slot)
 
 - **Alternative A, a list of ids per entity.** Unbounded per entity, or a
   fixed cap per row that every entity pays; every send compares 16-byte ids
-  per face. Rejected: the table plus masks bounds the memory at 16 bytes per
-  known node and 9 per row, and the send path compares nothing.
+  per face. Rejected: the table plus bitsets bounds the memory at 16 bytes per
+  known node and one bit per known node per row, and the send path compares
+  nothing.
+- **Alternative A2, a fixed 64-bit mask.** Makes 64 a limit of the feature
+  and of the ABI. Rejected: the width is derived from `MAX_KNOWN_NODES`, and
+  the ABI names nodes by id, so a build with a larger table changes no
+  struct.
 - **Alternative B, one link slot per known node.** The 64 slots are taken
   (dial, 31 listeners, 32 groups), and a face would then be in two slots, its
   listener's and its node's; a set cannot say "every node but these" with a
@@ -98,6 +104,12 @@ own.
 - Policy `entity-node-restriction`, off in the upstream presets: a node set
   stated while it is off is refused, as `entity-link-restriction` refuses a
   link set.
+- Limit `MAX_KNOWN_NODES` (Kconfig `WZ_LIMIT_MAX_KNOWN_NODES`, default 64):
+  the table's rows and the bitset's width. A config list longer than it is
+  refused at the config door, and a declaration whose set names one node past
+  it is refused with `Z_ERR_OVERFLOW`; both leave the table as it was.
+- A node set names 1 to any count of ids; an empty one with `ONLY` or
+  `EXCEPT` is refused with `Z_EINVAL`, and an all-zero id likewise.
 
 ## 4. F4: a destination's group fallback
 
@@ -135,7 +147,7 @@ zext_link_report_t  { size_t struct_size; [reserved_size]; zext_link_outcome_t *
   `uint64_t`). On a 64-bit target nothing before `links` moves; on a 32-bit
   one the members after `struct_size` move by 4 bytes: a break, allowed while
   no major has shipped (`docs/design/zext-conventions.md` R0), recorded in a
-  pending ABI record.
+  pending ABI record (break, approved by the coordinator).
 - The door passes the set to `SessionApi::get_on_link_set`, which refuses a
   set where the session honours none.
 
