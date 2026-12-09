@@ -33,7 +33,7 @@
 #                                            presubmit always does, and runs no lane while
 #                                            one fails
 #   --keep-going                             when a shape fails, run the lanes none of whose
-#                                            shapes stands failed or flaky (exit 1 still)
+#                                            shapes this run saw fail (exit 1 still)
 #   bash scripts/verify-once.sh --bisect     of a red batch on --base, the members that move
 #                                            its red units' keys, the candidate of the others
 #                                            and the commands that land it (batch_bisect.py)

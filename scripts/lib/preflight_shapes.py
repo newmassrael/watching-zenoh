@@ -3575,9 +3575,10 @@ def _standing(store, digest: str) -> tuple[str | None, dict | None]:
 def select(store, units_: list[dict], keys: dict[str, dict], inherit: bool = True
            ) -> tuple[list[str], list[dict], list[str]]:
     """(one line a shape, the units to compile, the names of the flaky ones). A shape with a pass at
-    its key in `store` is inherited unless `inherit` is False; a key that passed and failed is
-    flaky, neither inherited nor compiled (no run at it can clear it, as for a lane); any other
-    compiles."""
+    its key in `store` is inherited unless `inherit` is False, and every other compiles. A failure
+    is never kept as a verdict that spares a run: it only marks its key to compile again, and a key
+    that passed and failed (flaky) lends no pass, so it compiles on every run and that run's verdict
+    is the shape's."""
     lines: list[str] = []
     run: list[dict] = []
     flaky: list[str] = []
@@ -3591,7 +3592,9 @@ def select(store, units_: list[dict], keys: dict[str, dict], inherit: bool = Tru
         stands, last = _standing(store, key["digest"])
         if stands == "flaky":
             flaky.append(u["name"])
-            lines.append(f"FLAKY      {u['name']}  passed and failed at key {key['digest'][:12]}; held")
+            run.append(u)
+            lines.append(f"FLAKY      {u['name']}  passed and failed at key {key['digest'][:12]}; compiled again, "
+                         f"and its pass is not inherited")
         elif stands == "pass" and inherit and last is not None:
             inherited += 1
             lines.append(f"INHERITED  {u['name']}  pass on {str(last.get('commit'))[:12]} (key {key['digest'][:12]})")
@@ -3601,7 +3604,8 @@ def select(store, units_: list[dict], keys: dict[str, dict], inherit: bool = Tru
                    else "compiled again: --no-inherit" if stands == "pass" else "no verdict")
             lines.append(f"RUN        {u['name']}  {why} at key {key['digest'][:12]}")
     lines.sort(key=lambda s: (not s.startswith("FLAKY"), not s.startswith("RUN"), s))
-    lines.append(f"{SAY} {len(units_)} shape(s): {len(run)} to compile, {inherited} inherited, {len(flaky)} flaky")
+    lines.append(f"{SAY} {len(units_)} shape(s): {len(run)} to compile ({len(flaky)} of them flaky), "
+                 f"{inherited} inherited")
     return lines, run, flaky
 
 
@@ -3640,14 +3644,11 @@ def shape_receipts_of(head: str, units_: list[dict], keys: dict[str, dict], resu
     return out
 
 
-def held_lanes(store, keys: dict[str, dict]) -> list[str]:
-    """The lanes that make a shape whose key stands failed or flaky: they wait for it to compile."""
-    held: set[str] = set()
-    for key in keys.values():
-        stands, _last = _standing(store, key["digest"])
-        if stands in ("fail", "flaky"):
-            held.update(key.get("lanes") or [])
-    return sorted(held)
+def held_lanes(made: list[dict]) -> list[str]:
+    """The lanes that make a shape this run compiled and saw fail (`made`, its receipts): they wait
+    for it to compile. A failure kept from an earlier run holds nothing, since its shape compiled
+    again here, and an unmeasured shape holds nothing."""
+    return sorted({lane for rec in made if rec.get("verdict") == "fail" for lane in rec.get("lanes") or []})
 
 
 def compile_env_names(rs_texts: Iterable[tuple[str, str]]) -> frozenset[str]:
@@ -4490,8 +4491,8 @@ def selftest() -> int:
     expect("a pass, a fail, and unmeasured for no target and for no result",
            [r["verdict"] for r in made] == ["pass", "fail", "unmeasured", "unmeasured"]
            and all(r["digest"] == sk[r["name"]]["digest"] and r["commit"] == head for r in made), made)
-    # Red when a receipt lacks what its key was made of: a red batch's split recomputes the key at
-    # other commits from the call, the command and the channel (`batch_bisect.py`).
+    # Red when a receipt lacks what its key was made of: whoever reads the store later recomputes
+    # the key at another commit from the call, the command and the channel.
     expect("a receipt carries the call, the command and the channel of its key",
            made[0]["channel"] == "1.90" and made[1]["channel"] is None and made[0]["argv"] == su[0]["argv"]
            and made[0]["build"] == {}, made[0])
@@ -4506,16 +4507,17 @@ def selftest() -> int:
     _lines, run, _f = select(store, su, sk, inherit=False)
     expect("without inheritance every shape compiles", run == su)
     # Red when the lanes held are not those of a failed shape: an unmeasured shape holds none.
-    expect("the lanes of a failed shape are held, and no other", held_lanes(store, sk) == ["L1"],
-           held_lanes(store, sk))
-    keep(su[:1], sk, (0, 1))
+    expect("the lanes of a failed shape are held, and no other", held_lanes(made) == ["L1"], held_lanes(made))
+    again = keep(su[:1], sk, (0, 1))
+    # Red when a failure an earlier run kept holds a lane: its shape compiled again in this run.
+    expect("only what this run saw fail holds its lanes", held_lanes(again) == ["L0"], held_lanes(again))
     lines, run, flaky = select(store, su, sk)
-    # Red when a key that passed and failed is inherited or compiled again: no run clears it.
-    expect("a key that passed and failed is flaky: neither inherited nor compiled",
-           flaky == [su[0]["name"]] and su[0] not in run and held_lanes(store, sk) == ["L0", "L1"]
-           and lines[0].startswith("FLAKY"), (flaky, held_lanes(store, sk)))
-    expect("the summary counts each state", lines[-1].endswith("4 shape(s): 3 to compile, 0 inherited, 1 flaky"),
-           lines[-1])
+    # Red when a key that passed and failed is inherited, or held without a run: a failure only
+    # marks its key to compile again, and the run decides.
+    expect("a key that passed and failed compiles again and lends no pass",
+           flaky == [su[0]["name"]] and su[0] in run and lines[0].startswith("FLAKY"), (flaky, lines[:1]))
+    expect("the summary counts each state",
+           lines[-1].endswith("4 shape(s): 4 to compile (1 of them flaky), 0 inherited"), lines[-1])
     print(f"preflight_shapes selftest: {cases} cases pass")
     return 0
 
@@ -4526,22 +4528,25 @@ def _json_lines(path: str) -> list[dict]:
 
 
 def verdicts_main(root: Path, ns: argparse.Namespace) -> int:
-    """`select`, `receipts` and `held`: the shapes' verdicts in the clone's receipt store."""
+    """`select` and `receipts`: the shapes' verdicts in the clone's receipt store."""
     import gate_ledger
 
     store = LedgerShapes(root)
     keys = {k["name"]: k for k in _json_lines(ns.keys)}
-    if ns.cmd == "held":
-        print(",".join(held_lanes(store, keys)))
-        return 0
     units_ = _json_lines(ns.units)
     if ns.cmd == "select":
-        lines, run, flaky = select(store, units_, keys, inherit=not ns.no_inherit)
+        lines, run, _flaky = select(store, units_, keys, inherit=not ns.no_inherit)
         print("\n".join(line for line in lines if not line.startswith("INHERITED")))
         if ns.run_out is not None:
             Path(ns.run_out).write_text("".join(json.dumps(u, separators=(",", ":")) + "\n" for u in run),
                                         encoding="utf-8")
-        return 1 if flaky else 0
+        return 0
+    results = Path(ns.results)
+    made = shape_receipts_of(ns.head, units_, keys, results.read_text(encoding="utf-8") if results.is_file() else "",
+                             {"kind": "author", "clone": gate_ledger.clone_id(root)}, gate_ledger.now(),
+                             gate_ledger.recorded_ns)
+    if ns.held_out is not None:
+        Path(ns.held_out).write_text(",".join(held_lanes(made)), encoding="utf-8")
     try:
         moved = gate_ledger.resolve(root, "HEAD") != ns.head or not gate_ledger.tree_is_clean(root)
     except gate_ledger.LedgerError as err:
@@ -4551,10 +4556,6 @@ def verdicts_main(root: Path, ns: argparse.Namespace) -> int:
         print(f"{SAY} the checkout is not the clean {ns.head[:12]} the shapes were keyed at; no verdict of a "
               f"shape is kept", file=sys.stderr)
         return 1
-    results = Path(ns.results)
-    made = shape_receipts_of(ns.head, units_, keys, results.read_text(encoding="utf-8") if results.is_file() else "",
-                             {"kind": "author", "clone": gate_ledger.clone_id(root)}, gate_ledger.now(),
-                             gate_ledger.recorded_ns)
     for rec in made:
         store.keep(rec)
     counts: dict[str, int] = {}
@@ -4600,10 +4601,10 @@ def main(argv: list[str] | None = None) -> int:
     kp.add_argument("--keys", required=True)
     kp.add_argument("--results", required=True)
     kp.add_argument("--head", required=True)
-    held_p = sub.add_parser("held")
-    held_p.add_argument("--keys", required=True)
+    kp.add_argument("--held-out", default=None,
+                    help="write here, comma-separated, the lanes of the shapes this run saw fail")
     ns = ap.parse_args(args)
-    if ns.cmd in ("select", "receipts", "held"):
+    if ns.cmd in ("select", "receipts"):
         return verdicts_main(root, ns)
     if ns.cmd == "record":
         results = Path(ns.results)
