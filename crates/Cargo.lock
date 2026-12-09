@@ -3929,6 +3929,7 @@ dependencies = [
  "wz",
  "wz-abi-stamp",
  "wz-ap-demo-app",
+ "wz-codegen-build",
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
  "wz-workload",
