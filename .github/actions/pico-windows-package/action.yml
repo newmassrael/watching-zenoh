@@ -107,7 +107,7 @@ runs:
       uses: ./.github/actions/kconfig-interpreter
 
     # Every build of the package and of the size readings after it is made with one MSVC toolset and
-    # one CMake (pico_windows_package.py MSVC_TOOLSET, CMAKE_VERSION): a ceiling row is graded only on
+    # one CMake (pico_windows_package.py MSVC_TOOLSET, MSVC_COMPILER, CMAKE_VERSION): a ceiling row is graded only on
     # the toolchain it was read with, and a runner image moves to the next compiler on its own. The
     # CMake is installed by version and hash ahead of the image's on PATH; the image's default MSVC
     # toolset is held to the pin, since the C a crate's build script compiles uses the default one.

@@ -121,6 +121,41 @@ fn a_hosted_storage_answers_what_was_put_under_its_key() {
     assert_eq!(got[1].payload, b"two");
 }
 
+/// A client of the loopback's `port` that scouts nothing.
+fn open_client_of(port: u16) -> Session {
+    let mut config = Config::default();
+    for (key, value) in [
+        ("mode", "\"client\"".to_string()),
+        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+        ("scouting/multicast/enabled", "false".to_string()),
+    ] {
+        config.insert_json5(key, &value).expect("a client's key");
+    }
+    zenoh::open(config).wait().expect("the client opens")
+}
+
+/// A put of a client that dialled the storage's peer, unstamped as a client's put is, is stored
+/// and versioned by the peer's clock though the client closes right after it, as zenoh-pico's
+/// `z_put` example does. Turned red by a capture of a remote sample that does not reach the
+/// storage, or by a fallback stamp that cannot be read from within the capture.
+#[test]
+fn a_clients_unstamped_put_is_stored_though_the_client_closes_at_once() {
+    let port = free_port();
+    let session = open_peer_on(port, None);
+    let _storage = host(&session, "demo/**");
+    let client = open_client_of(port);
+    client.put("demo/client", "v").wait().expect("puts");
+    client.close().wait().expect("closes");
+
+    let got = answers_once(&session, "demo/client", |got| got.len() == 1);
+    assert_eq!(got[0].payload, b"v");
+    assert_eq!(
+        got[0].timestamp.map(|stamp| *stamp.get_id()),
+        Some(session.new_timestamp().get_id().to_owned()),
+        "the peer's clock versions the unstamped put"
+    );
+}
+
 /// Turned red by a fallback stamp that is not the session's clock (`fallback_stamp`), or a reply
 /// that drops the stored timestamp (`send`).
 #[test]

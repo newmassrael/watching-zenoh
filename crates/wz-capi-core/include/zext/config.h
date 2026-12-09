@@ -48,7 +48,7 @@ extern "C" {
  * declaration past what the session opened with is refused as one that
  * finds no memory is. Where the library has process pools, NAME may also be
  * a held value of the process (HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES,
- * HELD_ENCODINGS, HELD_HELLOS, HELD_SMALL_PAYLOAD_BLOCKS,
+ * HELD_ENCODINGS, HELD_HELLOS, HELD_WRITERS, HELD_SMALL_PAYLOAD_BLOCKS,
  * HELD_MEDIUM_PAYLOAD_BLOCKS, HELD_LARGE_PAYLOAD_BLOCKS): the process's first
  * open reserves those pools at the counts its config states, each up to the
  * build's value, and fixes them; a later open that states more of one is

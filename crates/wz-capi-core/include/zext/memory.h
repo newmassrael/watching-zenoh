@@ -27,8 +27,8 @@ extern "C" {
  * The objects a program holds that no session holds for it: the object behind
  * each owned handle of a session, a publisher, a subscriber, a queryable, a
  * liveliness token or subscriber, behind an owned sample, reply, reply error,
- * query or payload, and the configs and kept hellos (z_hello_clone) a
- * program makes before any session. They are taken from fixed pools reserved
+ * query or payload, the bytes writers and serializers, and the configs and
+ * kept hellos (z_hello_clone) a program makes before any session. They are taken from fixed pools reserved
  * once, in place of the heap, so that the program makes no allocation for
  * them while it runs. A library without the tokio engine has the pools in
  * every build, reserved by its first object from the build's limits; these
@@ -93,7 +93,7 @@ extern "C" {
  * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
  * its limits admit, HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES and
  * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
- * kept hellos, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
+ * kept hellos, HELD_WRITERS bytes writers and serializers, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
  * HELD_LARGE_PAYLOAD_BLOCKS payload blocks. A program that states counts of
  * its own reserves them before its first object instead.
  *
@@ -104,7 +104,8 @@ extern "C" {
  * z_declare_querier, z_declare_keyexpr, the clone and
  * take_from_loaned of a sample, reply, reply error or query, and the
  * constructors and copies of a payload, a string, a slice or an encoding,
- * which leave it null; an encoding whose schema is longer than
+ * which leave it null, and z_bytes_writer_empty and ze_serializer_empty,
+ * which leave the writer null; an encoding whose schema is longer than
  * MAX_ENCODING_SCHEMA_BYTES is refused the same way). An object let go frees
  * its slot. Key expressions not declared, the handles of strings, slices and
  * string arrays, closures and the handles of the other zext doors are the
@@ -146,6 +147,8 @@ typedef struct zext_object_pool_counts_t {
   size_t small_payload_blocks;
   size_t medium_payload_blocks;
   size_t large_payload_blocks;
+  size_t writers; /* bytes writers and serializers, each from its empty to
+                   * its finish or drop */
 } zext_object_pool_counts_t;
 
 /* The report of one size class of the pools, written by
@@ -443,7 +446,8 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 /* The numbers zext_object_pool_get_kind reports one pool by: each kind of
  * object the program holds keeps its number in every build (a number between
  * them is a kind whose objects take no slot), and after the kinds come the
- * pools of payload blocks, small, middle and largest. Typed as the door's
+ * pools of payload blocks, small, middle and largest, the last three numbers
+ * (ZEXT_OBJECT_POOL_KINDS - 3 to ZEXT_OBJECT_POOL_KINDS - 1). Typed as the door's
  * kind parameter, size_t (rule S3). */
 #define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
 #define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
@@ -457,10 +461,11 @@ zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
 #define ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET ((size_t)16)
 #define ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER ((size_t)20)
 #define ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER ((size_t)21)
-#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK ((size_t)23)
-#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK ((size_t)24)
-#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK ((size_t)25)
-#define ZEXT_OBJECT_POOL_KINDS ((size_t)26)
+#define ZEXT_OBJECT_POOL_KIND_WRITER ((size_t)23)
+#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK ((size_t)24)
+#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK ((size_t)25)
+#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK ((size_t)26)
+#define ZEXT_OBJECT_POOL_KINDS ((size_t)27)
 
 /* The report of the pool of one kind, written by zext_object_pool_get_kind
  * (below), in the members of a size class's report. */

@@ -31,8 +31,9 @@
 //!
 //! # The ABI major
 //!
-//! The library's file carries the ABI major (rule V5: `<name>-<major>.dll`, the SONAME
-//! `lib<name>.so.<major>`). It moves only with a change a program built against the previous major
+//! The library's file carries the ABI major where its package gives no product version (rule V5:
+//! `<name>-<major>.dll`, the SONAME `lib<name>.so.<major>`; a Windows package that gives one names the
+//! DLL by it, and this major stays the check of compatibility). It moves only with a change a program built against the previous major
 //! cannot survive, and a library of a new major is a new file beside the old one. Within a major
 //! the doors a build of a capability exports never shrink.
 //!

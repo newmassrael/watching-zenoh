@@ -14,7 +14,9 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
   the library ships.
 - The library in the one form a release carries: a single library, built without Rust's standard
   library, on the cooperative engine over the system's own calls, its memory from the process heap
-  and a panic ending the process.
+  and a panic ending the process. Its file name carries the version it is named by ("This build",
+  "File name"): the library's, `<name>-<major>.dll` from 1.0 on and `<name>-0_<minor>.dll` before
+  it, or the ABI major, `<name>-<major>.dll`; "ABI" states the ABI major and revision apart.
 <!-- arm: multi-threaded -->
 - zenoh-pico's API as zenoh-pico's own headers declare it, for this library's build: the
   multi-threaded arm, the unstable API, publication and subscription, queries and queryables,

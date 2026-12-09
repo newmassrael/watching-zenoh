@@ -140,17 +140,6 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "facade that carries the cooperative runtime's QoS transport beside this library turns on; "
         "the door states no QoS mode, and the engine's legs run the tests that read it",
     ),
-    ("wz-capi-pico", "listen-in-background"): Exemption(
-        "forward",
-        "a listener the open need not hold back on, the cooperative engine's feature of the same "
-        "name and the session core's policy domain; the engine's legs run the tests that read it",
-    ),
-    ("wz-capi-pico", "accept-pending-close"): Exemption(
-        "forward",
-        "a connection past the handshakes under way closed at once, the cooperative engine's "
-        "feature of the same name and the session core's policy domain; the engine's legs run the "
-        "tests that read it",
-    ),
     ("wz-capi-pico", "panic-report-formatted"): Exemption(
         "forward",
         "the report a panic of the host's library writes with its message formatted, the runtime "
