@@ -1054,6 +1054,13 @@ pub enum KeyexprStage {
     /// Told to the peers and held by no one: still declared to them, its id kept from every other
     /// key, until the session closes or the table needs its row.
     Retired,
+    /// Told to the peers and held by no one, its retraction owed to them: its last holder let go
+    /// where the engine had no room to keep the retraction for its write
+    /// ([`SessionTables::owe_keyexpr_retraction`]). Its row and its id stay, taking their place
+    /// in the table, until the retraction is sent ([`SessionTables::repay_keyexpr_retraction`]),
+    /// the next declaration of its key holds it again with nothing to tell, or the session closes,
+    /// which ends what the peers hold of it.
+    RetractionOwed,
 }
 
 /// What the session's policies say of its declarations' life on the wire ([`KeyexprStage`]):
@@ -1064,6 +1071,9 @@ struct KeyexprRules {
     local_until_entity: bool,
     /// `declared-key-retire` `at-close`: a told declaration's last holder retires it.
     retire_at_close: bool,
+    /// A told declaration's last holder leaves its retraction owed
+    /// ([`KeyexprStage::RetractionOwed`]) rather than told now.
+    owe_retraction: bool,
 }
 
 impl KeyexprRules {
@@ -3975,6 +3985,12 @@ fn release_keyexpr<P: Storage>(
         }
         return None;
     }
+    if rules.owe_retraction && gone.told {
+        if let Some(row) = entry.get_mut() {
+            row.stage = KeyexprStage::RetractionOwed;
+        }
+        return None;
+    }
     let _ = entry.discard();
     Some(gone)
 }
@@ -4981,7 +4997,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // A retired declaration of the key is the peers' still, under its id: held again, it is
         // told nothing.
-        if let Some((handle, KeyexprStage::Retired)) = found {
+        if let Some((handle, KeyexprStage::Retired | KeyexprStage::RetractionOwed)) = found {
             if let Some(row) = self.keyexprs_mut().get_mut(handle) {
                 row.stage = KeyexprStage::OnWire;
                 row.head.count().first_hold(handle);
@@ -5071,6 +5087,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexpr_rules = KeyexprRules {
             local_until_entity: announce == crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
             retire_at_close: retire == crate::policy::DeclaredKeyRetire::AtClose,
+            owe_retraction: false,
         };
     }
 
@@ -5101,9 +5118,43 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Take a `Retired` declaration out of a full table, to make room for another: what its
     /// retraction is told by, now that the peers are to forget it; `None` when none is retired.
     pub fn evict_retired_keyexpr(&mut self) -> Option<KeyexprGone> {
+        self.take_keyexpr_in(KeyexprStage::Retired)
+    }
+
+    /// Let go of one hold of the declaration `handle` names, as [`Self::let_go_of_keyexpr`]
+    /// does, where the engine has no room to keep its retraction for the write: a told
+    /// declaration's last holder leaves its row `RetractionOwed` ([`KeyexprStage`]) with
+    /// nothing answered, and one no peer was told goes. Whether the row is owed its retraction
+    /// now.
+    pub fn owe_keyexpr_retraction(&mut self, handle: KeyexprHandle) -> bool {
+        let rules = KeyexprRules {
+            owe_retraction: true,
+            ..self.keyexpr_rules
+        };
+        let _ = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules);
+        self.keyexpr(handle)
+            .is_some_and(|row| row.stage == KeyexprStage::RetractionOwed)
+    }
+
+    /// Whether a declaration's retraction is owed to the peers
+    /// ([`KeyexprStage::RetractionOwed`]).
+    pub fn owes_keyexpr_retraction(&self) -> bool {
+        self.keyexpr_rows()
+            .any(|(_, row)| row.stage == KeyexprStage::RetractionOwed)
+    }
+
+    /// Take out the first declaration whose retraction is owed, in the table's order: what its
+    /// retraction is told by, which its caller now has room for; `None` when none is owed.
+    pub fn repay_keyexpr_retraction(&mut self) -> Option<KeyexprGone> {
+        self.take_keyexpr_in(KeyexprStage::RetractionOwed)
+    }
+
+    /// Take the first told declaration held by no one in `stage` out of the table: what its
+    /// retraction is told by.
+    fn take_keyexpr_in(&mut self, stage: KeyexprStage) -> Option<KeyexprGone> {
         let handle = self
             .keyexpr_rows()
-            .find(|(_, row)| row.stage == KeyexprStage::Retired)
+            .find(|(_, row)| row.stage == stage)
             .map(|(handle, _)| handle)?;
         let keyexprs = self.keyexprs_mut();
         let rank = ReplayRank::of(|| keyexprs.read().rank_of(handle));
