@@ -15582,13 +15582,7 @@ layer_c1bx_tls_record_oracle() {
 # budget below is 12 crates and not 27. The totals it carries are 639 across
 # those twelve, of which 465 are two crates.
 layer_c1bz_docs_resolve() {
-    local crate count expected budget failed=0 seen="" started members
-    # BEFORE the loop, because a bad subset name would otherwise select nothing
-    # and the loop would report clean over an empty population.
-    _c1bz_check_subset || return 1
-    # The control group first: the function that decides what to measure is held in both
-    # directions (a hole in the sets refused, a stale refusal refused) before it is trusted.
-    bash scripts/wz-verify.sh doc_feature_sets --selftest || return 1
+    local crate budget failed=0 seen=""
     # crate:expected-broken-links. Absent from this list means ZERO is expected.
     #
     # ONE `crate:count` PER LINE AND NOTHING ELSE -- this string is read
@@ -16007,8 +16001,8 @@ layer_c1bz_docs_resolve() {
     # lane's command when it was written: read off the source, crate by crate.
     budget="
     "
-    while read -r crate; do
-        [[ -n "$crate" ]] || continue
+    _c1bz_crate_docs() {
+        local crate="$1" count expected started
         # EVERY rustdoc error, not the two kinds this lane was written for.
         #
         # R311y711 shipped this counting `unresolved link` and `public
@@ -16036,7 +16030,7 @@ layer_c1bz_docs_resolve() {
         started=$SECONDS
         count="$(_c1bz_count_findings "$crate")" || {
             failed=1
-            continue
+            return 1
         }
         echo "  C1bz cost: $crate $((SECONDS - started))"
         expected="$(grep -oE "\b${crate}:[0-9]+" <<<"$budget" | cut -d: -f2)"
@@ -16049,7 +16043,63 @@ layer_c1bz_docs_resolve() {
                 echo "  C1bz FAIL: $crate has $count broken doc link(s) but the budget still says $expected — lower it in this commit"
             fi
             failed=1
+            return 1
         fi
+    }
+    _c1bz_subset_population() {
+            # The population, not the exit status, is the tell — the same rule every
+            # count-guarded lane here follows. `_c1bz_check_subset` has already
+            # refused an unknown name, so an empty `seen` here means the filter
+            # matched nothing for a reason nothing else has named.
+        if [[ -z "${seen// /}" ]]; then
+            echo "  C1bz FAIL: WZ_C1BZ_ONLY='${WZ_C1BZ_ONLY}' measured NO crate" >&2
+            return 1
+        fi
+        # The claim is made only when every measured crate held its budget; a crate that did not
+        # has failed its own leg already.
+        [[ $failed -eq 0 ]] || return 0
+        echo "  C1bz (subset:${seen} ): these crates' docs resolve, or spend exactly" \
+            "their budget — the stale-budget-line check needs the full lane"
+    }
+        # A budget line naming a crate the workspace no longer has is a budget nobody
+        # is reading. Same reason the orphan ledger rejects a resolved entry. Read
+        # against the members, not the crates this run measured, which a shard splits.
+    _c1bz_stale_budget() {
+        local crate stale=0 members
+        members="$(_c1bz_members)"
+        while read -r crate; do
+            [[ -n "$crate" ]] || continue
+            crate="${crate%%:*}"
+            grep -qx -- "$crate" <<<"$members" || {
+                echo "  C1bz FAIL: the budget names $crate, which is not a workspace member"
+                stale=1
+            }
+        done < <(tr -s " " "\n" <<<"$budget" | grep ":")
+        [[ $stale -eq 0 ]]
+    }
+    # A shard (`WZ_C1BZ_SHARD` of `WZ_C1BZ_SHARDS`) that selects no member documents
+    # nothing and must not read as clean.
+    _c1bz_shard_population() {
+        local selected
+        selected="$(_c1bz_crate_list)"
+        if [[ -z "$selected" ]]; then
+            echo "  C1bz FAIL: shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} selects no crate"
+            return 1
+        fi
+        # shellcheck disable=SC2086  # one member per word, as the loop above reads them
+        set -- $selected
+        echo "  C1bz: shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} documents $# member(s)"
+    }
+    _runci_legs_open C1bz || return 1
+    # BEFORE the loop, because a bad subset name would otherwise select nothing
+    # and the loop would report clean over an empty population.
+    _runci_leg check-subset -- _c1bz_check_subset
+    # The control group first: the function that decides what to measure is held in both
+    # directions (a hole in the sets refused, a stale refusal refused) before it is trusted.
+    _runci_leg doc-feature-sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
+    while read -r crate; do
+        [[ -n "$crate" ]] || continue
+        _runci_leg "docs.$crate" --after check-subset,doc-feature-sets.selftest -- _c1bz_crate_docs "$crate"
     done < <(_c1bz_crate_list)
 
     # R311y792 — the stale-budget-line half is skipped under a SUBSET run,
@@ -16057,40 +16107,13 @@ layer_c1bz_docs_resolve() {
     # like a budget naming a non-member. The subset run is therefore a WEAKER
     # claim than the full lane and says so rather than printing the same line.
     if [[ -n "${WZ_C1BZ_ONLY:-}" ]]; then
-        # The population, not the exit status, is the tell — the same rule every
-        # count-guarded lane here follows. `_c1bz_check_subset` has already
-        # refused an unknown name, so an empty `seen` here means the filter
-        # matched nothing for a reason nothing else has named.
-        if [[ -z "${seen// /}" ]]; then
-            echo "  C1bz FAIL: WZ_C1BZ_ONLY='${WZ_C1BZ_ONLY}' measured NO crate" >&2
-            return 1
-        fi
-        [[ $failed -eq 0 ]] || return 1
-        echo "  C1bz (subset:${seen} ): these crates' docs resolve, or spend exactly" \
-            "their budget — the stale-budget-line check needs the full lane"
-        return 0
+        _runci_leg subset-population --after check-subset -- _c1bz_subset_population
+        _runci_legs_close
+        return
     fi
-
-    # A budget line naming a crate the workspace no longer has is a budget nobody
-    # is reading. Same reason the orphan ledger rejects a resolved entry. Read
-    # against the members, not the crates this run measured, which a shard splits.
-    members="$(_c1bz_members)"
-    while read -r crate; do
-        [[ -n "$crate" ]] || continue
-        crate="${crate%%:*}"
-        grep -qx -- "$crate" <<<"$members" || {
-            echo "  C1bz FAIL: the budget names $crate, which is not a workspace member"
-            failed=1
-        }
-    done < <(tr -s " " "\n" <<<"$budget" | grep ":")
-
-    [[ $failed -eq 0 ]] || return 1
-    if [[ -z "${seen// /}" ]]; then
-        echo "  C1bz FAIL: shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} measured no crate"
-        return 1
-    fi
-    echo "  C1bz: every crate of shard ${WZ_C1BZ_SHARD:-0} of ${WZ_C1BZ_SHARDS:-1} resolves its" \
-        "docs, or spends exactly its budget"
+    _runci_leg shard-population --after check-subset -- _c1bz_shard_population
+    _runci_leg stale-budget --after doc-feature-sets.selftest -- _c1bz_stale_budget
+    _runci_legs_close
 }
 
 # The rustdoc findings of one crate, summed over the feature configurations it is documented
