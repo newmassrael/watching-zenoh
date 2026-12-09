@@ -1890,6 +1890,9 @@ pub enum KeyWireFormRefused {
 }
 
 impl From<TransportRefusal> for OpenError {
+    // Out of line: the open's links and the end of a walk each make the open's refusal of the
+    // transport's, one body rather than a copy of the match in each.
+    #[inline(never)]
     fn from(refused: TransportRefusal) -> Self {
         match refused {
             TransportRefusal::NoEndpoint => OpenError::NoEndpoint,
