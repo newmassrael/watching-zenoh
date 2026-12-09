@@ -639,7 +639,10 @@ packages = ["crates:*"]
 id = "C1bzr"
 fn = "layer_c1bzr_reduced_docs_resolve"
 class = "D"
-tier = "postsubmit"
+# Its parts gate a landing (`<crate>+<feature>`, runci_plan.py INPUT_PARTED): a part's key reads the
+# crate's closure and only the sources whose doc links the feature can break, so a change runs the
+# parts it can move. The night runs it whole, sharded, and settles both directions.
+tier = "presubmit"
 cadence = "nightly"
 # reduced_docs_gate.py documents members of crates/ under the feature sets doc_feature_sets.py reads.
 packages = ["crates:*"]

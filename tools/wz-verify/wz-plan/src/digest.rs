@@ -10,6 +10,7 @@ use crate::calls::{
     call_words, cargo_calls, given_texts, plain_word_re, positional_re, spawns_cargo_re, Call,
     COMMAND_LEAD,
 };
+use crate::doc_part_sources;
 use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
@@ -1233,6 +1234,11 @@ pub struct Digester {
     pub spent: Spent,
     bases: HashMap<String, Rc<Base>>,
     analyses: HashMap<(String, String, String, Option<String>), Rc<Analysis>>,
+    /// `_NARROWED`: each part's analysis of a lane of [`runci_plan::INPUT_PARTED`], by (commit,
+    /// lane, entry, part), never carried to another commit
+    narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
+    /// `_SOURCE_FACTS`: what each source of a crate says, by the commit and the crate's directories
+    source_facts: HashMap<(String, Vec<String>), Rc<BTreeMap<String, doc_part_sources::Facts>>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1264,6 +1270,8 @@ impl Digester {
             root: root.to_path_buf(),
             bases: HashMap::new(),
             analyses: HashMap::new(),
+            narrowed: HashMap::new(),
+            source_facts: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -1559,6 +1567,7 @@ impl Digester {
         lane: &str,
         part: Option<&str>,
     ) -> Result<Rc<Analysis>, Error> {
+        let asked = part;
         let part = part.filter(|_| runci_plan::LEG_PARTED.contains(&lane));
         let entry = ctx
             .decls
@@ -1568,17 +1577,131 @@ impl Digester {
         let key = (
             commit_of(&ctx.base.tree).to_string(),
             lane.to_string(),
-            entry,
+            entry.clone(),
             part.map(str::to_string),
         );
-        if let Some(found) = self.analyses.get(&key) {
+        let whole = match self.analyses.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let since = Instant::now();
+                let got = Rc::new(self.analyse_now(ctx, lane, part)?);
+                self.spent.add("analyse", since);
+                self.analyses.insert(key, got.clone());
+                got
+            }
+        };
+        let Some(asked) =
+            asked.filter(|_| runci_plan::INPUT_PARTED.contains(&lane) && whole.opaque.is_empty())
+        else {
+            return Ok(whole);
+        };
+        let key = (
+            commit_of(&ctx.base.tree).to_string(),
+            lane.to_string(),
+            entry,
+            asked.to_string(),
+        );
+        if let Some(found) = self.narrowed.get(&key) {
             return Ok(found.clone());
         }
-        let since = Instant::now();
-        let got = Rc::new(self.analyse_now(ctx, lane, part)?);
-        self.spent.add("analyse", since);
-        self.analyses.insert(key, got.clone());
+        let got = Rc::new(self.narrow(ctx, lane, asked, &whole)?);
+        self.narrowed.insert(key, got.clone());
         Ok(got)
+    }
+
+    /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
+    /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
+    /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
+    /// those [`doc_part_sources::selected`] names for the feature; the closure's gitlinks and
+    /// lock. The rest of the key is the whole lane's.
+    fn narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        let b = &ctx.base;
+        let tree = &b.tree;
+        let (krate, feature) = part.split_once('+').unwrap_or((part, ""));
+        let found = if feature.is_empty() {
+            Vec::new()
+        } else {
+            lane_graph::resolve(&b.spaces, &format!("crates:{krate}"))
+        };
+        let [(root, key)] = found.as_slice() else {
+            return Err(digest_error(format!(
+                "lane {lane} at {}: part {part} is no <crate>+<feature> of one member of crates/",
+                short(commit_of(tree))
+            )));
+        };
+        let ws = &b.spaces[root];
+        let (reach, reach_links, reach_lock) =
+            lane_graph::inputs(tree, ws, &BTreeSet::from([key.clone()]), None)?;
+        let mut owned: Vec<&String> = b
+            .spaces
+            .values()
+            .flat_map(|space| space.packages.values())
+            .filter(|p| p.source.is_empty())
+            .flat_map(|p| p.dirs.iter())
+            .collect();
+        owned.sort();
+        let under = |path: &str| {
+            owned
+                .iter()
+                .any(|d| path == d.as_str() || path.starts_with(&format!("{d}/")))
+        };
+        let dirs = ws.packages[key].dirs.clone();
+        let sources: Vec<&String> = reach
+            .iter()
+            .filter(|p| {
+                p.ends_with(".rs") && dirs.iter().any(|d| p.starts_with(&format!("{d}/src/")))
+            })
+            .collect();
+        let memo = (commit_of(tree).to_string(), dirs);
+        let read = match self.source_facts.get(&memo) {
+            Some(read) => read.clone(),
+            None => {
+                let mut texts: Vec<(&str, &str)> = Vec::new();
+                for p in &sources {
+                    texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
+                }
+                let read = Rc::new(doc_part_sources::facts(texts));
+                self.source_facts.insert(memo, read.clone());
+                read
+            }
+        };
+        let kept = doc_part_sources::selected(&read, feature);
+        let left_out: BTreeSet<&String> =
+            sources.into_iter().filter(|p| !kept.contains(*p)).collect();
+        let files: BTreeSet<String> = whole
+            .files
+            .iter()
+            .filter(|p| (reach.contains(*p) || !under(p)) && !left_out.contains(p))
+            .cloned()
+            .collect();
+        let lock: BTreeSet<String> = reach_lock.iter().map(|e| format!("{root}: {e}")).collect();
+        Ok(Analysis {
+            runci: whole.runci.clone(),
+            scripts: whole.scripts.clone(),
+            links: whole
+                .links
+                .iter()
+                .filter(|(p, _)| reach_links.contains_key(*p))
+                .map(|(p, c)| (p.clone(), c.clone()))
+                .collect(),
+            lock: lock.into_iter().collect(),
+            opaque: whole.opaque.clone(),
+            views: whole
+                .views
+                .iter()
+                .filter(|(p, _)| files.contains(*p))
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .collect(),
+            files,
+            why: whole.why.clone(),
+            via: whole.via.clone(),
+        })
     }
 
     fn analyse_now(

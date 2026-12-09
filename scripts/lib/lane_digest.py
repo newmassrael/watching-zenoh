@@ -307,6 +307,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+import doc_part_sources  # noqa: E402
 import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
@@ -3521,9 +3522,11 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     """What lane `lane` runs and reads at this tree (see the module docstring), once per tree
     and entry: a tree read with another tree's entry for the lane is another analysis. `part`
     counts only for a lane parted by its leg ledger (`runci_plan.LEG_PARTED`), whose part runs
-    its own legs alone; any other part runs the lane's whole text with a key set. An analysis
+    its own legs alone; any other part runs the lane's whole text with a key set, and a part of a
+    lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads less of the tree (`_narrow`). An analysis
     made at another commit, here or in the store (`STORE`), stands for this one when what it
     read is the same here (`_carried`)."""
+    asked = part
     part, canon = _entry_key(ctx, lane, part)
     commit = ctx.tree.commit
     key = (commit, lane, canon, part)
@@ -3536,7 +3539,56 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
             _made(commit, lane, canon, part, made)
         else:
             _remember(commit, lane, canon, part, found)
-    return _ANALYSIS[key]
+    whole = _ANALYSIS[key]
+    if asked is None or lane not in runci_plan.INPUT_PARTED or whole.opaque:
+        return whole
+    narrowed = (commit, lane, canon, asked)
+    if narrowed not in _NARROWED:
+        _NARROWED[narrowed] = _narrow(ctx, lane, asked, whole)
+    return _NARROWED[narrowed]
+
+
+#: The analysis of each part of a lane `runci_plan.INPUT_PARTED` names, by (commit, lane, entry,
+#: part): made from the lane's whole analysis at that commit (`_narrow`) and never carried to
+#: another, since which of the crate's sources it reads is read from that commit's texts.
+_NARROWED: dict[tuple[str, str, bytes, str], Analysis] = {}
+#: `doc_part_sources.facts` of a crate's sources, by (commit, the crate's directories).
+_SOURCE_FACTS: dict[tuple[str, tuple[str, ...]], dict] = {}
+
+
+def _under(path: str, dirs: list[str]) -> bool:
+    return any(path == d or path.startswith(d + "/") for d in dirs)
+
+
+def _narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
+    """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
+    less what the part does not read. The part builds the crate alone, so of the files of local
+    packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
+    under `src/` those `doc_part_sources.selected` names for the feature; its gitlinks and its
+    lock are the closure's. Everything else of the lane's key (its scripts, its definitions, the
+    files outside every local package) is the whole lane's."""
+    crate, plus, feature = part.partition("+")
+    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if plus and feature else []
+    if len(found) != 1:
+        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no <crate>+<feature> "
+                          f"of one member of crates/")
+    root, key = found[0]
+    tree = ctx.tree
+    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
+    owned = sorted(d for space in ctx.spaces.values() for p in space.packages.values() if not p.source
+                   for d in p.dirs)
+    dirs = tuple(ctx.spaces[root].packages[key].dirs)
+    sources = sorted(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
+    memo = (tree.commit, dirs)
+    if memo not in _SOURCE_FACTS:
+        _SOURCE_FACTS[memo] = doc_part_sources.facts({p: tree.text(p) or "" for p in sources})
+    kept = doc_part_sources.selected(_SOURCE_FACTS[memo], feature)
+    left_out = set(sources) - kept
+    files = {p for p in whole.files if (p in reach or not _under(p, owned)) and p not in left_out}
+    return Analysis(whole.runci, whole.scripts, files,
+                    {p: c for p, c in whole.links.items() if p in reach_links},
+                    sorted({f"{root}: {e}" for e in reach_lock}), whole.opaque,
+                    {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via)
 
 
 def analyse_all(ctx: Ctx, wanted: list[tuple[str, str | None]]) -> None:
@@ -6839,6 +6891,49 @@ def selftest() -> int:
         except DigestError:
             refused = True
         expect("a part the ledger does not have has no digest", refused)
+    # Red if a part of a lane parted by what it reads (`runci_plan.INPUT_PARTED`) reads a source of
+    # its crate that no link the feature can break is in (every part would rerun on any change of
+    # the crate), or stops reading one that is: a source that takes a link to an item the feature
+    # gates, or a package outside the crate's closure. The fixture's lane W, which builds the whole
+    # workspace, becomes C1bzr; its part `core+f` reads `a.rs`, which gates an item on `f`.
+    parted_files = {**FIXTURE,
+                    RUNCI: _RUNCI_FIXTURE.replace("run_layer W layer_w_workspace", "run_layer C1bzr layer_w_workspace"),
+                    lane_decl.DECL_PATH: _DECL_FIXTURE.replace('id = "W"', 'id = "C1bzr"'),
+                    WORKFLOWS[0]: _CI_FIXTURE.replace("--layer W", "--layer C1bzr"),
+                    "crates/core/src/lib.rs": "pub mod a;\npub mod b;\n",
+                    "crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() {}\n',
+                    "crates/core/src/b.rs": "pub fn plain() {}\n"}
+    expect("the parted fixture renames lane W and C1bzr is parted by what it reads",
+           "run_layer C1bzr layer_w_workspace" in parted_files[RUNCI] and "C1bzr" in runci_plan.INPUT_PARTED)
+    with Fixture() as fx4:
+        start = fx4.commit(parted_files, lane_graph.FIXTURE_LINKS)
+        plain_b = fx4.commit({"crates/core/src/b.rs": "pub fn plain() { 1; }\n"}, None)
+        linking_b = fx4.commit({"crates/core/src/b.rs": "/// See [`crate::a::gated`].\npub fn plain() { 1; }\n"}, None)
+        app = fx4.commit({"crates/app/src/main.rs": "fn main() { 2; }\n"}, None)
+        gating = fx4.commit({"crates/core/src/a.rs": '#[cfg(feature = "f")]\npub fn gated() { 3; }\n'}, None)
+
+        def dp(rev: str, unit: str) -> str:
+            return digest(fx4.root, rev, unit, env_reader=reader)
+
+        got = {
+            "a source with no link the feature can break moves the lane and not the part":
+                dp(start, "C1bzr") != dp(plain_b, "C1bzr") and dp(start, "C1bzr:core+f") == dp(plain_b, "C1bzr:core+f"),
+            "a link added to an item the feature gates moves the part":
+                dp(plain_b, "C1bzr:core+f") != dp(linking_b, "C1bzr:core+f"),
+            "a package outside the crate's closure moves no part of the crate":
+                dp(linking_b, "C1bzr:core+f") == dp(app, "C1bzr:core+f"),
+            "the source that gates the item moves the part": dp(app, "C1bzr:core+f") != dp(gating, "C1bzr:core+f"),
+            "another feature's part does not read that source": dp(app, "C1bzr:core+g") == dp(gating, "C1bzr:core+g"),
+        }
+        expect("a part reads what its feature can break and nothing else", all(got.values()),
+               [name for name, held in got.items() if not held])
+        for bad in ("core", "nope+f"):
+            try:
+                dp(start, f"C1bzr:{bad}")
+                refused = False
+            except DigestError:
+                refused = True
+            expect(f"a part that is no <crate>+<feature> of a member has no digest ({bad})", refused)
     # The planner and the hosted workflows: what every lane runs through, and what none reads but
     # a lane that names them. The fixture's code outside the functions holds a pattern that spells
     # the workflows' directory, as run-ci.sh's annotation of a hosted red does.

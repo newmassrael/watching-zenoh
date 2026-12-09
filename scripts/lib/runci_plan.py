@@ -180,6 +180,15 @@ hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-ex
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
 for the scenarios of the examples bridge (`examples`); each part compiles the family once.
 
+Layer C1bzr is the fifth, and the first parted by what its parts read (`INPUT_PARTED`). Run
+whole it documents some 1,900 reduced configurations, about 19,000 s, which the night shards.
+Its parts are a crate and a feature (`reduced_docs_gate.py parts`, `<crate>+<feature>`), each
+the crate's reduced configurations that give the feature up, judged in the rising direction
+alone. A part's key holds the crate's closure and, of the crate's own sources, only those that
+name the feature, sit in a module it gates, or link an item such a source defines
+(`doc_part_sources.py`): a change moves the parts whose links it can break, and a landing is
+judged on those before it lands instead of on the next night.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -413,6 +422,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
     "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
+    "C1bzr": ("WZ_C1BZR_PART", ["python3", "scripts/lib/reduced_docs_gate.py", "parts"]),
 }
 #: What a lister may not run: a plan runs confined, on a tree it cannot write (bx docs/rfc/0066), so a
 #: lister reads its parts and builds nothing, and `scripts/wz-verify.sh` builds its gate on every call.
@@ -434,6 +444,10 @@ def scope_parts(text: str) -> list[str]:
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
 LEG_PARTED = ("C0",)
+#: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
+#: crate and a feature (`<crate>+<feature>`), and its digest reads the crate's closure and, of the
+#: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).
+INPUT_PARTED = ("C1bzr",)
 #: What a leg-parted lane's function reads its part's legs from, after its part key.
 PART_LEGS_SUFFIX = "_LEGS"
 _LEG_START = re.compile(r"^\s*_runci_leg\s")
@@ -1107,6 +1121,11 @@ def selftest() -> int:
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
     assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
+    assert PARTED_LANES["C1bzr"][0] == "WZ_C1BZR_PART", PARTED_LANES
+    cases += 1
+    # Red if a lane is parted by what it reads but has no lister (no unit would carry a part), or
+    # by its legs too (the two would narrow one key twice).
+    assert set(INPUT_PARTED) <= set(PARTED_LANES) and not set(INPUT_PARTED) & set(LEG_PARTED), INPUT_PARTED
     cases += 1
     # Red if a lister runs a build: the confined plan cannot write, and one such lister refuses
     # the plan of every lane.
