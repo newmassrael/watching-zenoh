@@ -9331,48 +9331,45 @@ layer_c1ci_cargo_test_udp_reliable() {
 #      byte+message counters — the increments fire on a real driven session;
 #   3. clippy-gates the `transport-stats` cfg on both crates (`--all-targets`).
 layer_c1ak_cargo_test_transport_stats() {
+    _c1ak_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ak || return 1
     # R2822 — the filter is `stats::`, not `stats`. A libtest filter is a
     # SUBSTRING, so `stats` also selected R2821's `stats_registry::tests::*` and
     # the pinned 10 read 17 on the first run after that module landed. The
     # registry has its own guard below, where its number can move alone.
-    _runci_guarded_test "C1ak stats:: +transport-stats" cargo test -p wz-session-core --features transport-stats --lib stats:: --quiet \
-        || return 1
-    _runci_guarded_test "C1ak stats_registry::" cargo test -p wz-session-core --lib stats_registry:: --quiet \
-        || return 1
+    _runci_leg stats-transport-stats -- _runci_guarded_test "C1ak stats:: +transport-stats" cargo test -p wz-session-core --features transport-stats --lib stats:: --quiet
+    _runci_leg stats-registry -- _runci_guarded_test "C1ak stats_registry::" cargo test -p wz-session-core --lib stats_registry:: --quiet
     # R2825 (open-debt item 820) — payload SIZE is upstream's `payload_size()`.
     # The classifier arms compile only with their codecs, so the features are
     # named rather than inherited from a default that does not have them.
-    _runci_guarded_test "C1ak payload_size_tests" cargo test -p wz-session-core \
-        --features transport-stats,codec-push,codec-request --lib payload_size_tests --quiet \
-        || return 1
+    _runci_leg payload-size-tests -- _runci_guarded_test "C1ak payload_size_tests" cargo test -p wz-session-core \
+        --features transport-stats,codec-push,codec-request --lib payload_size_tests --quiet
     wz_test_args wz-runtime-tokio transport_stats_e2e
-    _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the
     # collection delay) and the face loop recording into it. Needs the loop,
     # so `routing-peer`, which no other leg here composes with the counters.
-    _runci_guarded_test "C1ak node_stats::" cargo test -p wz-runtime-tokio --features transport-stats,routing-peer --lib --quiet \
-        -- node_stats:: the_face_loop_records_each_face_into_the_node_registry \
-        || return 1
+    _runci_leg node-stats -- _runci_guarded_test "C1ak node_stats::" cargo test -p wz-runtime-tokio --features transport-stats,routing-peer --lib --quiet \
+        -- node_stats:: the_face_loop_records_each_face_into_the_node_registry
     # R2848/R2849 — the MULTICAST transport's counts: the drive loop recording a
     # whole Frame and a reassembled chain (`multicast_glue`), and the node
     # registry holding the group and its peers (`node_stats`). None of the three
     # is in any leg above: every leg that runs `multicast_glue` runs without
     # `transport-stats`, and the node_stats leg above composes no multicast.
     # `transport-fragmentation` brings the reassembly the second one needs.
-    _runci_guarded_test "C1ak a_group_face_is_one_transport_whose_peers_come_and_go" cargo test -p wz-runtime-tokio \
+    _runci_leg a-group-face-is-one-transport-whose-peers-come-and-go -- _runci_guarded_test "C1ak a_group_face_is_one_transport_whose_peers_come_and_go" cargo test -p wz-runtime-tokio \
         --features transport-stats,transport-multicast,transport-fragmentation,codec-push,pubsub-put \
         --lib --quiet -- a_group_face_is_one_transport_whose_peers_come_and_go \
         the_drive_loop_records_each_count_where_upstream_takes_it \
-        a_reassembled_message_is_counted_once_on_its_sender \
-        || return 1
+        a_reassembled_message_is_counted_once_on_its_sender
     # R311y810 — the OpenMetrics renderer with the counting half OFF. The report
     # type and its rendering are unconditional (only the atomics are gated), and
     # this is what holds that apart: a build that never counts must still be able
     # to name and render a report, because a consumer carries one in a struct
     # field in every feature combination.
-    _runci_guarded_test "C1ak stats:: +alloc" cargo test -p wz-session-core --no-default-features --features alloc --lib stats:: --quiet \
-        || return 1
+    _runci_leg stats-alloc -- _runci_guarded_test "C1ak stats:: +alloc" cargo test -p wz-session-core --no-default-features --features alloc --lib stats:: --quiet
     # R311y811 — the BARE arm: no `alloc`, no `transport-stats`. R311y810 un-gated
     # this module precisely so its report type could be named in EVERY feature
     # combination, and until now no lane composed the combination that claim is
@@ -9381,15 +9378,15 @@ layer_c1ak_cargo_test_transport_stats() {
     # super::*` became unused, and the crate's `-D warnings` test build broke —
     # surfacing on hosted CI inside Layer C1o (which compiles this binary only as
     # a side effect of filtering `keyexpr_match`) rather than in a stats lane.
-    _runci_guarded_test "C1ak stats" cargo test -p wz-session-core --no-default-features --lib stats --quiet \
-        || return 1
+    _runci_leg stats -- _runci_guarded_test "C1ak stats" cargo test -p wz-session-core --no-default-features --lib stats --quiet
     # R311y810 — adminspace-metrics AND transport-stats together: the combination
     # a deployment actually runs, which no lane composed before.
-    _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-metrics,wz-session-core/transport-stats --lib adminspace --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-stats --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --all-targets --features transport-stats --quiet -- -D warnings)
+    _runci_leg adminspace -- _runci_guarded_test "C1ak adminspace" cargo test -p wz-admin --features adminspace-metrics,wz-session-core/transport-stats --lib adminspace --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-stats -- \
+        _c1ak_cargo clippy -p wz-runtime-tokio --all-targets --features transport-stats --quiet -- -D warnings
+    _runci_leg clippy-session-core-alltargets.transport-stats -- \
+        _c1ak_cargo clippy -p wz-session-core --all-targets --features transport-stats --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1al — unixpipe: locator + FIFO e2e + accept seam + mesh-join ─
