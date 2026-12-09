@@ -816,10 +816,10 @@ pub const E2E_SUPERVISED_STREAMS: usize = generated::E2E_SUPERVISED_STREAMS;
 /// program's bytes are refused and nothing is sized by it.
 pub const APP_LINK_QUEUE_BYTES: usize = generated::APP_LINK_QUEUE_BYTES;
 
-/// The most bytes the storage of one message's serialized values takes under a session's quota
+/// The most bytes the storage of one serializer takes under the process's quota
 /// (`serde_format::Quota::held_to`), the build's value where nothing states one. A quota: a
-/// value `serde_codec::serialize_into` writes past it is refused whole and counted, and nothing
-/// is sized by it. `0` states none, every preset's.
+/// value a serializer writes past it is refused whole, and nothing is sized by it. `0` states
+/// none, every preset's.
 pub const SERIALIZE_QUOTA_BYTES: usize = generated::SERIALIZE_QUOTA_BYTES;
 
 /// How many event records the node's event ring holds (`event_ring::EventRing`). A count of
@@ -851,8 +851,8 @@ pub const E2E_SENDER_SLOTS: usize = generated::E2E_SENDER_SLOTS;
 
 /// The deepest replay one message, or one instance of it, keeps: how many of the frames it last
 /// sent a publisher holds for a subscriber that arrives later. Each message states its own depth,
-/// from `1` to this, and the message catalog's reader refuses one above
-/// it. At least `1`.
+/// from `1` to this, and the replay cache made on a session refuses one above that session's
+/// value. At least `1`.
 pub const REPLAY_DEPTH_MAX: usize = generated::REPLAY_DEPTH_MAX;
 
 const _: () = assert!(
@@ -868,6 +868,17 @@ pub const MESSAGE_CATALOG_ENTRIES: usize = generated::MESSAGE_CATALOG_ENTRIES;
 const _: () = assert!(
     MESSAGE_CATALOG_ENTRIES >= 1,
     "a message catalog holds at least one message"
+);
+
+/// The deepest replay one message of a message catalog states, when the `message-catalog`
+/// capability is on: a catalog whose message states a deeper one is refused when it is read, and
+/// the replay cache made on a session judges the depth again against [`REPLAY_DEPTH_MAX`] as
+/// that session holds it. At least `1`.
+pub const CATALOG_REPLAY_DEPTH_MAX: usize = generated::CATALOG_REPLAY_DEPTH_MAX;
+
+const _: () = assert!(
+    CATALOG_REPLAY_DEPTH_MAX >= 1,
+    "a message of a catalog that keeps a replay keeps at least one frame"
 );
 
 /// How many payload fields one message's instance key names, when `instance-key` is on. A keyer

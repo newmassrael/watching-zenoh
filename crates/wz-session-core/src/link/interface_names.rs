@@ -4,22 +4,23 @@
 //! The network interfaces a link names as the ones its local address sits on, as its subject
 //! keeps them ([`super::LinkSubject::interfaces`]).
 //!
-//! Each storage profile holds them in its own sequence ([`crate::bounded::Profile`]): a fixed image
-//! a table of [`caps::LINK_INTERFACES`] names of [`caps::LINK_INTERFACE_NAME_BYTES`] bytes in each
-//! link, the heap a list. Both hold the list to the bounds the runtime lends ([`InterfaceBounds`]),
-//! which are at most the build's, so a fixed table never refuses what the bounds admit. A stack
+//! Every storage profile holds them in place, a table of [`caps::LINK_INTERFACES`] names of
+//! [`caps::LINK_INTERFACE_NAME_BYTES`] bytes in each link: a link is made whenever a peer dials,
+//! long after the session opened, and the session takes nothing from the heap after its open. The
+//! table holds the list to the bounds the runtime lends ([`InterfaceBounds`]), which are at most
+//! the build's, so it never refuses what the bounds admit. A stack
 //! that names more interfaces than the bounds hold, or a longer name, leaves the set untold rather
 //! than cut short: a rule narrowed by interfaces reads an untold set as matching, and a part of the
 //! set as a definite answer it is not.
 
 use core::fmt;
 
-use crate::bounded::{BoundedString, BoundedVec};
+use crate::bounded::{BoundedString, BoundedVec, Static};
 use crate::caps;
 use crate::process_limits::ProcessRows;
 
 /// One interface name as a link keeps it.
-type Name = BoundedString<{ caps::LINK_INTERFACE_NAME_BYTES }>;
+type Name = BoundedString<{ caps::LINK_INTERFACE_NAME_BYTES }, Static>;
 
 /// The most a link keeps of the interfaces its stack names, as the runtime lends it
 /// ([`ProcessRows::link_interfaces`], [`ProcessRows::link_interface_name_bytes`]).
@@ -52,13 +53,13 @@ impl InterfaceBounds {
 /// The interfaces a link names, each once, in the order its stack first named it.
 #[derive(Default)]
 pub struct InterfaceNames {
-    names: BoundedVec<Name, { caps::LINK_INTERFACES }>,
+    names: BoundedVec<Name, { caps::LINK_INTERFACES }, Static>,
 }
 
 impl InterfaceNames {
     /// No interface: what a link of a family that sits on none states (a Unix socket, a pipe).
     pub const NONE: Self = Self {
-        names: BoundedVec::new(),
+        names: BoundedVec::new_static(),
     };
 
     /// What `ask` names, each name once, within `bounds`: `None` where the stack could not say
@@ -128,7 +129,7 @@ impl InterfaceNames {
         if !bounds.holds(self.len().saturating_add(1), name.len()) {
             return false;
         }
-        let mut kept = Name::new();
+        let mut kept = Name::new_static();
         kept.push_str(name).is_ok() && self.names.push(kept).is_ok()
     }
 }
@@ -162,14 +163,34 @@ impl fmt::Debug for InterfaceNames {
 mod tests {
     use super::*;
 
-    /// Two interfaces of names of at most five bytes, where the build holds that many.
-    fn two_short() -> Option<InterfaceBounds> {
+    /// Two interfaces of names of at most five bytes. A build whose limits hold fewer fails these
+    /// tests by name rather than passing them unrun.
+    fn two_short() -> InterfaceBounds {
         let bounds = InterfaceBounds {
             count: 2,
             name_bytes: 5,
         };
         let build = InterfaceBounds::BUILD;
-        (build.count >= bounds.count && build.name_bytes >= bounds.name_bytes).then_some(bounds)
+        assert!(
+            build.count >= bounds.count && build.name_bytes >= bounds.name_bytes,
+            "the build holds {} interface name(s) of {} byte(s), under the {} of {} these tests \
+             read (LINK_INTERFACES, LINK_INTERFACE_NAME_BYTES)",
+            build.count,
+            build.name_bytes,
+            bounds.count,
+            bounds.name_bytes
+        );
+        bounds
+    }
+
+    /// The names are held in place, so keeping and copying them takes nothing from the heap: a
+    /// set of the build's bounds is as large as the table of them, which a list on the heap is not.
+    #[test]
+    fn the_names_are_held_in_place() {
+        assert!(
+            core::mem::size_of::<InterfaceNames>()
+                >= caps::LINK_INTERFACES * caps::LINK_INTERFACE_NAME_BYTES
+        );
     }
 
     /// A runtime that states nothing lends a link the build's bounds.
@@ -188,7 +209,7 @@ mod tests {
     /// table holds an entry per address names an interface once per entry.
     #[test]
     fn each_name_is_kept_once_in_the_order_first_named() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::collect(bounds, |each| {
             each("eth0");
             each("lo");
@@ -206,7 +227,7 @@ mod tests {
     /// stack that says none.
     #[test]
     fn a_stack_that_cannot_say_is_told_apart_from_one_that_says_none() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         assert_eq!(InterfaceNames::collect(bounds, |_| false), None);
         let none = InterfaceNames::collect(bounds, |_| true).expect("a definite answer");
         assert!(none.is_empty());
@@ -217,7 +238,7 @@ mod tests {
     /// untold rather than the part of it that fit.
     #[test]
     fn a_set_past_the_bounds_is_untold_not_cut_short() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let three = InterfaceNames::collect(bounds, |each| {
             each("eth0");
             each("eth1");
@@ -243,7 +264,7 @@ mod tests {
     #[test]
     fn a_set_held_to_lower_bounds_is_no_longer_told() {
         use crate::link::{LinkKind, LinkSubject};
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::listed(bounds, ["eth0", "lo"]).expect("inside the bounds");
         assert!(names.within(bounds));
         let one = InterfaceBounds { count: 1, ..bounds };
@@ -270,7 +291,7 @@ mod tests {
     /// A copy names what the original names, in its order.
     #[test]
     fn a_copy_names_the_same_interfaces() {
-        let Some(bounds) = two_short() else { return };
+        let bounds = two_short();
         let names = InterfaceNames::collect(bounds, |each| {
             each("lo");
             each("eth0");

@@ -134,7 +134,8 @@ impl<T, const N: usize> RegionMap<T, N> {
     }
 
     fn vacant(&mut self) -> Option<Vacant<'_, Test, T>> {
-        self.for_insert().into_vacant()
+        let lend = self.lend();
+        self.table_mut().vacant_in(lend)
     }
 
     fn get(&self, handle: Handle<Test>) -> Option<&T> {
@@ -419,6 +420,24 @@ fn a_slot_taken_and_dropped_unwritten_is_free_again() {
         first, unskipped,
         "the dropped slot came back at its next generation"
     );
+}
+
+/// The one body that takes a slot for a row takes it under the table's limit alone: at the limit
+/// it takes nothing and the table is left as it was, and a slot it took and let go of unwritten
+/// is taken by it again. Turned red by `SlotMap::vacant_in` taking a slot past the limit, or
+/// counting one it answered `None` for.
+#[test]
+fn the_one_slot_taker_stops_at_the_limit_and_takes_back_a_slot_let_go_of() {
+    let mut map = Map::<4>::new();
+    map.limit_to(1);
+    let (first, _) = map.vacant_in(()).expect("a slot under the limit").insert(1);
+    assert!(map.vacant_in(()).is_none(), "the limit is reached");
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.remove(first), Some(Removal::Taken(1)));
+    drop(map.vacant_in(()).expect("the freed slot"));
+    let (again, row) = map.vacant_in(()).expect("the slot let go of").insert(2);
+    assert_eq!((again.place(), *row), (first.place(), 2));
+    assert_eq!(map.len(), 1);
 }
 
 #[test]
@@ -1521,6 +1540,28 @@ fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
     assert!(!whole.holds_rows());
 }
 
+/// The one body that takes a slot for every on-use table takes the table's rows at its first slot,
+/// stops at the table's count, and takes back a slot let go of unwritten. Turned red by
+/// `take_first_use_slot` reading the columns before it added the slot (a slot of no metadata),
+/// taking one past the count, or leaving a slot let go of counted.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_tables_slot_taker_takes_its_rows_and_stops_at_its_count() {
+    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(2);
+    assert!(
+        !map.holds_rows(),
+        "CONTROL: nothing taken before the first slot"
+    );
+    let (first, row) = map.vacant().expect("a slot under the count").insert(1);
+    assert_eq!(*row, 1);
+    assert!(map.holds_rows(), "the first slot took the rows");
+    drop(map.vacant().expect("a second slot"));
+    assert_eq!(map.len(), 1, "a slot let go of unwritten is not counted");
+    let (second, _) = map.vacant().expect("the slot let go of").insert(2);
+    assert!(map.vacant().is_none(), "the count is reached");
+    assert_eq!((map.get(first), map.get(second)), (Some(&1), Some(&2)));
+}
+
 /// An on-use table whose allocator refuses the rows of its first insert hands the value back and
 /// takes neither column's rows, and takes them at the next insert the allocator gives them to.
 /// Turned red by a growth that counts a slot in one column whose other column was refused, or that
@@ -1874,7 +1915,7 @@ fn a_placed_tables_insert_takes_a_freed_slot_before_it_adds_one() {
     assert_eq!(map.slots(), 2);
 
     let vacant = map.vacant().expect("a third slot is added");
-    assert_eq!(vacant.handle.place(), 2);
+    assert_eq!(vacant.raw.handle.place(), 2);
     drop(vacant);
     assert!(!map.is_full(), "a slot dropped unwritten is free again");
     let d = map.insert([4; 4]).unwrap();

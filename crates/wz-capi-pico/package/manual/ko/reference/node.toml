@@ -130,56 +130,60 @@ text = '''
 
 [[entry]]
 id = "section:the-clock-source"
-source = "183c1e3c789cca95"
+source = "bdcba5f93d7ebd11"
 title = '''시계 출처'''
 text = '''
 프로그램이 등록하는 시계로, z_timestamp_new 가 시스템 시계 대신 이 시계로 시간을 찍습니다. 보정된 하드웨어 시계나 장치 버스의 시간 마스터가 그 예입니다. 필요 조건: clock-source 기능.
 
-zext_clock_source_register 는 이미 등록된 시계들 뒤에 시계를 등록합니다. 지금 시각을 알려 줄 수 있는 첫 시계가 응답합니다. 등록된 모든 시계가 알려 줄 수 없으면 라이브러리는 날짜를 모르고 z_timestamp_new 는 실패합니다. 프로그램이 시계를 선택했으면 시스템 시계로 대체하지 않습니다. out_handle 은 zext_clock_source_unregister 가 받는 핸들을 받으며 NULL 이어도 됩니다. Z_OK; read 가 NULL 이면 ZEXT_ERR_NULL; 빌드의 CLOCK_SOURCES 가 모두 사용 중이면 ZEXT_ERR_OVERFLOW. 리비전 11 부터.
+zext_clock_source_register 는 이미 등록된 시계들 뒤에 시계를 등록합니다. 지금 시각을 알려 줄 수 있는 첫 시계가 응답합니다. 등록된 모든 시계가 알려 줄 수 없으면 라이브러리는 날짜를 모르고 z_timestamp_new 는 실패합니다. 프로그램이 시계를 선택했으면 시스템 시계로 대체하지 않습니다. out_handle 은 zext_clock_source_unregister 가 받는 핸들을 받으며 NULL 이어도 됩니다. Z_OK; read 가 NULL 이면 ZEXT_ERR_NULL; 레지스트리의 자리가 모두 사용 중이면 ZEXT_ERR_OVERFLOW. 리비전 11 부터.
 
-zext_clock_source_unregister 는 앞서 등록한 시계를 제거하며, 이후 라이브러리는 그 시계를 부르지 않습니다. Z_OK; 등록되지 않은 핸들이면 Z_EINVAL.
+레지스트리는 프로세스의 계측기의 것이며, 프로세스의 첫 객체(z_config_default 또는 다른 어떤 첫 객체)가 예약하는 블록 안에 이벤트 로그의 슬롯 뒤로 놓이고, 자리 수는 그 전에 밝힌 런타임 한도가 말하는 만큼입니다(CLOCK_SOURCES, 빌드의 값 이하). zext_object_pool_release 는 블록을 돌려주며 레지스트리도, 등록된 시계도 함께 돌려줍니다. 세 함수 모두 첫 객체 전에는 ZEXT_ERR_PROCESS_NOT_OPEN 을, release 뒤 다음 첫 객체가 새 레지스트리를 열기 전까지는 ZEXT_ERR_PROCESS_RELEASED 를 돌려주며, 아무것도 등록하거나 제거하거나 보고하지 않습니다. 등록된 시계가 없으면 z_timestamp_new 는 시스템 시계를 읽습니다. 읽기는 라이브러리가 레지스트리를 쥔 동안 실행되므로 release 는 그 읽기를 기다립니다: read 는 라이브러리의 객체를 만들거나 놓지 않습니다. 리비전 @abi-revision 부터.
+
+zext_clock_source_unregister 는 앞서 등록한 시계를 제거하며, 이후 라이브러리는 그 시계를 부르지 않습니다. Z_OK; 등록되지 않은 핸들이면 Z_EINVAL 이며, 놓인 레지스트리의 핸들은 등록된 핸들이 아닙니다.
 
 zext_clock_report 는 등록된 시계에 대해 라이브러리에 알립니다. 라이브러리는 시계가 기준을 따르는지 알 수 없지만 프로그램은 알 수 있습니다. clock-quality-stamping 정책이 trusted-only 인 빌드는 프로그램이 ZEXT_CLOCK_SYNC_ACQUIRED 를 알릴 때까지 데이터에 시간을 찍지 않습니다. 모든 샘플이 시간을 담는 advanced 발행자는 그때까지 put 과 delete 를 거부하며 아무것도 보내지 않습니다. 프로그램이 시계를 읽는 z_timestamp_new 는 시계의 상태와 상관없이 시간을 받습니다. Z_OK; 다른 값이면 Z_EINVAL. 이미 그런 상태를 다시 알려도 오류가 아닙니다.
 '''
 
 [[entry]]
 id = "section:the-event-log"
-source = "b7c36c05f5d8773e"
+source = "1d7c3131d0a367ac"
 title = '''이벤트 로그'''
 text = '''
 라이브러리와 프로그램이 이벤트를 쓰고 프로그램이 다시 읽는, 고정 크기 레코드의 링입니다. 이벤트는 수준, 출처, 그리고 최대 EVENT_RECORD_ARGS 개(빌드 한도)의 정수입니다. 텍스트는 담지 않으며, 이벤트를 읽을 형식은 리더가 출처별로 보유하는 상수입니다. 필요 조건: event-ring 기능.
 
 로그는 프로세스에 링 하나입니다. 가득 차면 빌드의 event-ring-full 정책이 어느 이벤트를 포기할지 정합니다: 가장 오래된 이벤트(overwrite-oldest) 또는 새 이벤트(drop-newest).
+
+링은 프로세스의 계측기의 것이며, 프로세스의 첫 객체(z_config_default 또는 다른 어떤 첫 객체)가 예약하는 블록 안에 놓이고, 슬롯 수는 그 전에 밝힌 런타임 한도가 말하는 만큼입니다(EVENT_RING_SLOTS, 빌드의 값 이하). zext_object_pool_release 는 블록을 돌려주며 링도 함께 돌려줍니다. 첫 객체 전에 부른 확장 함수는 ZEXT_ERR_PROCESS_NOT_OPEN 을, release 뒤 다음 첫 객체가 새 링을 열기 전까지 부른 확장 함수는 ZEXT_ERR_PROCESS_RELEASED 를 돌려줍니다. 아무것도 쓰거나 읽지 않으며 cursor 는 움직이지 않습니다. 리비전 @abi-revision 부터.
 '''
 
 [[entry]]
 id = "zext_event_emit"
-source = "9096c3130a89ee2a"
+source = "637f54c4b86e25e6"
 text = '''
 이벤트를 씁니다. args 는 정수 arg_count 개이며(0 이면 NULL), 로그는 빌드가 허용하는 개수만큼 보관합니다. 시간은 시계의 현재 시각으로, 프로그램이 등록한 시계 또는 시스템 시계입니다.
 
-Z_OK; drop-newest 아래에서 가득 찬 로그가 이벤트를 거부하면 ZEXT_ERR_OVERFLOW(집계됨); 개수가 있는데 args 가 NULL 이면 ZEXT_ERR_NULL.
+Z_OK; drop-newest 아래에서 가득 찬 로그가 이벤트를 거부하면 ZEXT_ERR_OVERFLOW(집계됨); 개수가 있는데 args 가 NULL 이면 ZEXT_ERR_NULL; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED.
 '''
 
 [[entry]]
 id = "zext_event_read"
-source = "5d62f276b343d675"
+source = "06b2fedd185a93e9"
 text = '''
-*cursor 의 이벤트를 읽습니다. cursor 는 프로그램이 다음에 읽을 번호이며(처음에는 0), 읽은 이벤트 다음으로, 또는 잃은 이벤트들 다음으로 이동합니다. out 은 결과를 받고, 이벤트의 정수는 최대 args_capacity 개까지 args 에 씁니다(그 값이 0 이면 args 는 NULL 이어도 됨). 여러 프로그램이 각자의 cursor 로 같은 로그를 읽을 수 있습니다. Z_OK; cursor 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 읽거나 쓰지 않음.
+*cursor 의 이벤트를 읽습니다. cursor 는 프로그램이 다음에 읽을 번호이며(처음에는 0), 읽은 이벤트 다음으로, 또는 잃은 이벤트들 다음으로 이동합니다. out 은 결과를 받고, 이벤트의 정수는 최대 args_capacity 개까지 args 에 씁니다(그 값이 0 이면 args 는 NULL 이어도 됨). 여러 프로그램이 각자의 cursor 로 같은 로그를 읽을 수 있습니다. Z_OK; cursor 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작으면 Z_EINVAL 이며 아무것도 읽거나 쓰지 않음; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED.
 '''
 
 [[entry]]
 id = "zext_event_advance"
-source = "c1dbbe1b2617d0f8"
+source = "aedb112c4aa447b1"
 text = '''
-로그의 읽기 표시를 옮깁니다. 시퀀스 번호 upto 앞의 모든 이벤트는 읽은 것이므로 새 이벤트가 그 자리에 쓰여도 됩니다. 앞으로만 옮깁니다. overwrite-oldest 아래에서는 아무것도 이 표시를 기다리지 않으며, drop-newest 아래에서는 이 표시가 공간을 만듭니다. Z_OK. 리비전 11 부터.
+로그의 읽기 표시를 옮깁니다. 시퀀스 번호 upto 앞의 모든 이벤트는 읽은 것이므로 새 이벤트가 그 자리에 쓰여도 됩니다. 앞으로만 옮깁니다. overwrite-oldest 아래에서는 아무것도 이 표시를 기다리지 않으며, drop-newest 아래에서는 이 표시가 공간을 만듭니다. Z_OK; 링이 없으면 ZEXT_ERR_PROCESS_NOT_OPEN 또는 ZEXT_ERR_PROCESS_RELEASED. 리비전 11 부터.
 '''
 
 [[entry]]
 id = "zext_event_get_dropped"
-source = "7c88cd7e70abaebe"
+source = "d3d55c5486de26b2"
 text = '''
-drop-newest 아래에서 가득 찬 로그가 거부한 이벤트의 개수입니다. 리비전 11 부터.
+drop-newest 아래에서 가득 찬 로그가 거부한 이벤트의 개수입니다. 링이 없으면 아무것도 거부하지 않았으므로 0 입니다. 리비전 11 부터.
 '''
 
 [[entry]]
@@ -283,12 +287,14 @@ text = '''
 
 [[entry]]
 id = "section:the-resource-snapshot"
-source = "f19ef43614f864ed"
+source = "3d44fb8aacf4c13f"
 title = '''자원 스냅샷'''
 text = '''
 플랫폼이 알려 주는 CPU 사용, 힙, 작업, 그리고 세션이 받은 메시지의 간격을 담는, 배치가 고정되고 버전이 있는 레코드입니다. 필요 조건: resource-snapshot 기능.
 
 플랫폼은 프로그램의 것입니다. 프로그램은 알려 줄 수 있는 것을 제공하는 출처를 설정하며, 출처가 제공하지 못하는 부분은 레코드에 없음으로 표시되고 0 으로 읽히지 않습니다. 라이브러리는 스레드도 타이머도 보유하지 않습니다. 프로그램은 자기 주기로 zext_snapshot_poll 을 부르고, 이 함수는 지난 스냅샷 이후 빌드의 주기(SNAPSHOT_PERIOD_MS)가 지났으면 스냅샷을 찍으며, zext_snapshot_read 는 최신 스냅샷을 바이트로 복사합니다.
+
+레코드는 자기 크기(바이트 2 와 3)와 히스토그램의 버킷 수(바이트 4)를 스스로 밝히며, 리더는 버킷 수를 빌드에 대해 들은 것이 아니라 그 자리에서 읽습니다. 레코드는 최대 빌드의 SNAPSHOT_HISTOGRAM_BUCKETS 개의 버킷을 담고, 레코드를 찍은 노드의 런타임 한도가 더 적게 밝혔으면 그만큼 적게 담습니다. 버킷은 개수와 상관없이 같은 눈금을 쓰며, 마지막 버킷이 그 위의 모든 간격을 담습니다. 자기 버킷 수를 레코드의 버킷 수로 여기는 리더는 이 계약 밖에 있습니다. 리비전 @abi-revision 부터.
 '''
 
 [[entry]]
@@ -307,16 +313,16 @@ text = '''
 
 [[entry]]
 id = "zext_snapshot_get_size"
-source = "43a44470eedc8026"
+source = "f5b983a7abd5f11e"
 text = '''
-zext_snapshot_read 가 쓰는 바이트 수로, 이 빌드의 레코드 크기이며 SNAPSHOT_HISTOGRAM_BUCKETS 에 따라 커집니다. 리비전 11 부터.
+zext_snapshot_read 가 쓰는 가장 많은 바이트 수로, 빌드의 SNAPSHOT_HISTOGRAM_BUCKETS 개 버킷을 담은 레코드의 크기입니다. 버킷이 더 적은 레코드는 이보다 작습니다. 리비전 11 부터.
 '''
 
 [[entry]]
 id = "zext_snapshot_read"
-source = "254455fa17083bf3"
+source = "09b480a23ad6dfa9"
 text = '''
-최신 스냅샷을 capacity 바이트 공간이 있는 out 에 복사하고 길이를 length 에 씁니다. 레코드는 리틀 엔디언이며 자기 배치 버전과 크기로 시작하므로, 이전 빌드의 리더도 더 새로운 레코드를 구별할 수 있습니다. Z_OK; 첫 스냅샷 전에는 ZEXT_ERR_GENERIC; capacity 가 zext_snapshot_get_size 보다 작으면 ZEXT_ERR_OVERFLOW; out 이나 length 가 null 이면 ZEXT_ERR_NULL.
+최신 스냅샷을 capacity 바이트 공간이 있는 out 에 복사하고 길이, 곧 헤더가 밝히는 크기를 length 에 씁니다. 레코드는 리틀 엔디언이며 자기 배치 버전, 크기, 버킷 수로 시작하므로, 이전 빌드의 리더도 더 새로운 레코드를 구별할 수 있습니다. Z_OK; 첫 스냅샷 전에는 ZEXT_ERR_GENERIC; capacity 가 zext_snapshot_get_size 보다 작으면 ZEXT_ERR_OVERFLOW; out 이나 length 가 null 이면 ZEXT_ERR_NULL.
 '''
 
 [[entry]]

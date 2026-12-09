@@ -14,6 +14,29 @@
 #[cfg(all(feature = "session-matching", feature = "declare-interest"))]
 use alloc::string::String;
 
+/// The kind of an entity the session declares, as data: the one send of every entity's declaration
+/// and retraction reads it (the session actions' `send_declare_entity` and
+/// `send_undeclare_entity`), so an engine that tells a declaration from a row of its tables names
+/// the kind and writes no send per kind. A value with no session behind it, so what decides a
+/// declaration names it without the session's machinery.
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredKind {
+    /// A subscriber.
+    #[cfg(feature = "declare-subscriber")]
+    Subscriber,
+    /// A queryable.
+    #[cfg(feature = "declare-queryable")]
+    Queryable,
+    /// A liveliness token.
+    #[cfg(feature = "declare-token")]
+    Token,
+}
+
 /// The key an entity's `Undeclare*` names beside its id, in the wire form it is held under: a
 /// declared prefix's id and the rest of the key, or `0` and the whole literal. A subscriber's
 /// retraction and a queryable's take the same shape.

@@ -1592,7 +1592,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
 
     let mut beacon = Sample::new_put(
         format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
-        z_serialize::<u32>(&4),
+        z_serialize::<u32>(&4).expect("a test runs under no serialization quota"),
     );
     beacon.source_info = None;
     let mut heartbeat = script.callback(1);
@@ -2329,7 +2329,10 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
             keyexpr: keyexpr.as_str(),
             token_id: 1,
         });
-        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        let mut beacon = Sample::new_put(
+            keyexpr.clone(),
+            z_serialize::<u32>(&4).expect("a test runs under no serialization quota"),
+        );
         beacon.source_info = None;
         heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
@@ -2337,7 +2340,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
     // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
     let mut beacon = Sample::new_put(
         format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
-        z_serialize::<u32>(&4),
+        z_serialize::<u32>(&4).expect("a test runs under no serialization quota"),
     );
     beacon.source_info = None;
     heartbeat(&beacon.record());
@@ -2387,14 +2390,17 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
             keyexpr: keyexpr.as_str(),
             token_id: 1,
         });
-        let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
+        let mut beacon = Sample::new_put(
+            keyexpr.clone(),
+            z_serialize::<u32>(&4).expect("a test runs under no serialization quota"),
+        );
         beacon.source_info = None;
         heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
     }
     let mut beacon = Sample::new_put(
         format!("demo/data/@adv/pub/{wide}/7/_"),
-        z_serialize::<u32>(&4),
+        z_serialize::<u32>(&4).expect("a test runs under no serialization quota"),
     );
     beacon.source_info = None;
     heartbeat(&beacon.record());

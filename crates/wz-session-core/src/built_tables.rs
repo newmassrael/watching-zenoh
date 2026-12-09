@@ -51,11 +51,17 @@ pub(crate) fn budget_keys() -> crate::on_use::BudgetKeys {
     unsafe { budget.keys() }
 }
 
-/// Tables of no rows, each holding at most the build's bound, of the build's policy.
+/// Tables of no rows of the build's policy, as the build's open makes them: on a policy that
+/// enforces a bound, held to every table's build bound, as such an open holds its tables to the
+/// rows its limits resolved; on the growable one, bound by the allocator alone.
 pub(crate) fn of_build<F: RowCallbacks>() -> SessionTables<F, Built> {
     #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
     {
-        SessionTables::new()
+        let mut tables = SessionTables::new();
+        if <Built as crate::bounded::Storage>::ENFORCES_CAPACITY {
+            tables.limit_to(&rows());
+        }
+        tables
     }
     #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
     {

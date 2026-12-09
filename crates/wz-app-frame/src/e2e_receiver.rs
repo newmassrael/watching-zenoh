@@ -320,6 +320,10 @@ fn plan(
     })
 }
 
+/// The bytes a receiver keeps for each of its sender slots: the slot's judge and the sender it is
+/// bound to. A report of memory counts it for each slot `E2E_SENDER_SLOTS` lends a receiver.
+pub const SLOT_BYTES: usize = core::mem::size_of::<Stream>();
+
 /// The receiving judge of one message.
 #[derive(Debug, Clone)]
 pub struct Receiver {

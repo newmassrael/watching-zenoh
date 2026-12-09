@@ -91,8 +91,10 @@ text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator 
                                                    read as tomllib reads it where the interpreter
                                                    has one (3.11+; the floor is 3.10)
     python3 scripts/lib/row_table.py --check       every table of TABLES is in the form, its
-                                                   reader takes it, and no two legs are one test
-                                                   run (`repeated_runs`)
+                                                   reader takes it, no two legs are one test
+                                                   run (`repeated_runs`), and every leg's filter
+                                                   covers its tests by construction
+                                                   (`filter_findings`)
     python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
                                                    merge three copies into A (above), a text
                                                    merge left with markers of N characters (7)
@@ -353,6 +355,54 @@ def base_leg_names(root: pathlib.Path) -> tuple[set[str] | None, str]:
     return names, f"the merge base {base[:10]}"
 
 
+def _declares_test(manifest: pathlib.Path, target: str) -> bool:
+    """Whether `manifest` declares the test target `target`: a `name` within the four lines after a
+    `[[test]]`, as the gate reads it (`grep -A4 '[[test]]' | grep '^name *= *"<target>"'`)."""
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    named = re.compile(r'name *= *"' + re.escape(target) + '"')
+    return any(named.match(line) for n, head in enumerate(lines) if "[[test]]" in head
+               for line in lines[n + 1:n + 5])
+
+
+def filter_findings(listed: list[Leg], root: pathlib.Path) -> list[str]:
+    """The legs whose filter covers its tests by how they are named and not by where they are, and
+    the legs whose filter names a test file or target the package does not hold. The gate
+    (`nondefault-tests-gate.sh`, `leg_filter_check`) refuses such a row before it runs any leg,
+    so one row stops every leg of the lane that runs the table; read here on every commit, the row
+    is refused where it is written. A filter covers its tests by construction as `--test=<file>`,
+    a test file of `crates/<package>` (`tests/<file>.rs` or `tests/*/files/<file>.rs`, as
+    `wz_test_args` finds it), as `--test-target=<target>`, a target the package declares, as a
+    path holding `::`, or as a bare name that is a module of the package (`src/<name>.rs` or
+    `src/<name>/mod.rs`); any other bare name is a name prefix. The package is read under
+    `crates/<package>`, the directory the gate reads."""
+    out: list[str] = []
+    for leg in listed:
+        crate = root / "crates" / leg.package
+        filt = leg.filter
+        if filt.startswith("--test="):
+            name = filt[len("--test="):]
+            if not (crate / "tests" / f"{name}.rs").is_file() and not any(
+                    (crate / "tests").glob(f"*/files/{name}.rs")):
+                out.append(f"the leg {leg.name!r} filters on {filt!r}, but crates/{leg.package} has no "
+                           f"test file {name!r} (tests/{name}.rs or tests/*/files/{name}.rs): the "
+                           "leg would fail before it ran a test")
+        elif filt.startswith("--test-target="):
+            target = filt[len("--test-target="):]
+            if not (crate / "tests" / f"{target}.rs").is_file() and not _declares_test(
+                    crate / "Cargo.toml", target):
+                out.append(f"the leg {leg.name!r} filters on {filt!r}, but crates/{leg.package} "
+                           f"declares no test target {target!r}: the leg would run nothing")
+        elif filt and "::" not in filt and not (crate / "src" / f"{filt}.rs").is_file() \
+                and not (crate / "src" / filt / "mod.rs").is_file():
+            out.append(f"the leg {leg.name!r} filters on {filt!r}, which is no module of "
+                       f"crates/{leg.package} but a name prefix: a test named otherwise is run by "
+                       "nothing; name a module path, `--test=<file>` or `--test-target=<target>`")
+    return out
+
+
 def repeated_runs(listed: list[Leg]) -> list[str]:
     """The legs that run what a leg above them runs: one package, filter, feature set and hand-off
     is one test run whatever the legs are named (the scope says only where it runs), and a second
@@ -560,6 +610,7 @@ def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, 
             if path == LEGS_TABLE:
                 listed = legs(table)
                 findings.extend(f"{path}: {line}" for line in repeated_runs(listed))
+                findings.extend(f"{path}: {line}" for line in filter_findings(listed, root))
                 if base_names is not None:
                     findings.extend(f"{path}: {line}"
                                     for line in new_leg_findings(base_names, listed, base_what))
@@ -663,6 +714,25 @@ def selftest() -> int:
         f"the leg 'wz-a:t:bc47754b', which the base's table does not hold, is not named by its rows: "
         f"{want!r} (the package, the filter or `*`, and the cksum of its tokens joined by commas in "
         "table order)"], got)
+    with tempfile.TemporaryDirectory(prefix="wz-row-table-filters-") as held:
+        root = pathlib.Path(held)
+        crate = root / "crates" / "wz-a"
+        for rel, text in (("src/lib.rs", ""), ("src/mod_a.rs", ""), ("src/dir_m/mod.rs", ""),
+                          ("tests/one.rs", ""), ("tests/it/files/merged_f.rs", ""),
+                          ("Cargo.toml", '[package]\nname = "wz-a"\n\n[[test]]\nname = "declared"\n')):
+            (crate / rel).parent.mkdir(parents=True, exist_ok=True)
+            (crate / rel).write_text(text, encoding="utf-8")
+        shaped = [Leg(f"wz-a:{n}", "wz-a", "hook", ("f",), filt, "") for n, filt in enumerate((
+            "", "mod_a", "dir_m", "x::y::", "--test=one", "--test=merged_f", "--test-target=one",
+            "--test-target=declared", "quic", "--test=nope", "--test-target=nope"))]
+        got = filter_findings(shaped, root)
+        # Red if a filter that covers its tests by where they are is refused, or if a name prefix,
+        # a test file the package lacks or a target it does not declare passes.
+        expect("a filter covers its tests by construction or is refused", [
+            line.split("'")[1] for line in got] == ["wz-a:8", "wz-a:9", "wz-a:10"], got)
+        # Red if the finding does not say which shape the row should take.
+        expect("a name prefix is told the shapes that cover by construction",
+               "name a module path" in got[0] and "name prefix" in got[0], got[0])
     for name, bad, word in (
         ("a token of no leg", '# h\n\n"a:*:0 f" = ""\n', "no token"),
         ("a token with a value", '# h\n\n"a:*:0" = "a|hook||"\n"a:*:0 f" = "x"\n', "holds a value"),

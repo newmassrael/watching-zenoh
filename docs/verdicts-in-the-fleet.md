@@ -261,7 +261,7 @@ the night takes is the second, hosted judgement on main.
 | `session-planes`, `session-observer` | nightly | each session feature plane (C1c to C1h, C1sb, C1g); the session crates at their defaults run in C1 and C2 |
 | `defaults-off` | nightly | C1cf; the builds at the defaults run in C1 and C2 |
 | `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico DLL builds on the push (`pico-dll-windows`) |
-| `fuzz-regress` | nightly | Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
+| `fuzz-regress` | nightly | Fzl, the fuzz workspace through clippy (presubmit: the fleet runs it at a landing); Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
 | `footprint` (4 shards) | nightly | F, the codec footprint |
 | `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to the release DLL, which the owner puts ahead of size, so a size red is learned the next night |
 | `interop`, `cross-mcu`, `zephyr-mcu`, `zephyr-admin` | nightly | the cross-implementation proofs, the MCU builds and QEMU, the Zephyr images: a push builds for the host only |

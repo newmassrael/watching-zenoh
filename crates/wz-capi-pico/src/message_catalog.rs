@@ -26,7 +26,7 @@ use alloc::ffi::CString;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
-use wz_app_frame::message_catalog::{limits_with_messages, Catalog};
+use wz_app_frame::message_catalog::{limits_lent, Catalog, LentRows};
 use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
@@ -196,9 +196,10 @@ unsafe fn utf8_arg<'a>(text: *const c_char) -> Option<&'a str> {
     CStr::from_ptr(text).to_str().ok()
 }
 
-/// Read and judge the catalog `text` (JSON5), against the messages the process's
-/// `MESSAGE_CATALOG_ENTRIES` lends a catalog and this build's `REPLAY_DEPTH_MAX` and
-/// `E2E_SENDER_SLOTS`.
+/// Read and judge the catalog `text` (JSON5), against what the process's runtime lends a catalog:
+/// its messages (`MESSAGE_CATALOG_ENTRIES`), their replay depth (`CATALOG_REPLAY_DEPTH_MAX`), and
+/// the sender slots, key fields and instances of their judges and keyers (`E2E_SENDER_SLOTS`,
+/// `INSTANCE_KEY_FIELDS`, `INSTANCES_PER_MESSAGE`).
 ///
 /// `this_` holds the gravestone on every error. `refusal` may be null; when it is not, it holds the
 /// gravestone on success and, on `_Z_ERR_CONFIG_INVALID_VALUE`, why: the refusal's word (the
@@ -228,11 +229,17 @@ pub unsafe extern "C" fn zext_message_catalog_new(
         let Some(text) = utf8_arg(text) else {
             return Z_EINVAL;
         };
-        let messages = match crate::door_reads::runtime_facts() {
-            Ok(facts) => facts.message_catalog_entries,
+        let lent = match crate::door_reads::runtime_facts() {
+            Ok(facts) => LentRows {
+                messages: facts.message_catalog_entries,
+                sender_slots: facts.e2e_sender_slots,
+                key_fields: facts.instance_key_fields,
+                instances: facts.instances_per_message,
+                replay_depth: facts.catalog_replay_depth_max,
+            },
             Err(code) => return code,
         };
-        let catalog = match Catalog::parse(text, limits_with_messages(messages)) {
+        let catalog = match Catalog::parse(text, limits_lent(lent)) {
             Ok(catalog) => catalog,
             Err(why) => {
                 write_refusal(refusal, &sentence![why]);
@@ -591,10 +598,11 @@ pub unsafe extern "C" fn zext_e2e_receiver_from_catalog(
         if wants_sender_slots(&held.catalog, index) {
             return crate::result::ZEXT_ERR_UNSUPPORTED;
         }
-        match held
-            .catalog
-            .receiver(index, node, crate::e2e_receiver::SLOT_LIMIT)
-        {
+        let slots = match crate::e2e_receiver::slot_limit() {
+            Ok(slots) => slots,
+            Err(code) => return code,
+        };
+        match held.catalog.receiver(index, node, slots) {
             Ok(receiver) => {
                 crate::e2e_receiver::adopt_receiver(&mut *this_, receiver);
                 Z_OK

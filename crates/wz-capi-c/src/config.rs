@@ -622,8 +622,17 @@ fn parse_json5_value(raw: &str) -> Option<Json5Value> {
     wz_session_core::json5::parse(raw).ok()
 }
 
-/// Install a fresh [`ConfigState`] into `out`, returning its handle slot.
+/// Install a fresh [`ConfigState`] into `out`, returning its handle slot. A config is this ABI's
+/// first object: the first one opens the process's instruments (`event-ring`, `clock-source`).
 fn install(out: *mut z_owned_config_t, state: ConfigState) -> Handle {
+    // The instruments' memory follows the host rule (the system's pages, not the program's heap).
+    // A refusal leaves them unopened, which their doors answer by name, and the next config
+    // asks again; open already, by this ABI or the pico one, they are used as they are.
+    #[cfg(all(
+        any(feature = "event-ring", feature = "clock-source"),
+        any(unix, windows)
+    ))]
+    let _ = wz_node_time::instruments::open_on_host_pages();
     let handle = Box::into_raw(Box::new(state)) as Handle;
     // SAFETY: the caller checked `out` for null before calling.
     unsafe { *out = z_owned_config_t::from_handle(handle) };

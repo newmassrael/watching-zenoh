@@ -3525,6 +3525,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// Open upstream's `demux{zid}` and `register_subscriber` / `register_queryable` spans for
     /// every declaration the link of this session tells it, through the sinks the registries
     /// already fan a declaration to ([`crate::session_spans`]). `zid_hex` is the node's own.
+    /// For a session over its own half alone: a half the faces of a node share is given its spans
+    /// once, by the node ([`crate::observer::SharedHalf::open_routing_spans`]).
     ///
     /// The spans are a view of the session, not part of it: an observer list that refuses the
     /// sink (`MAX_DECL_OBSERVERS`, as the observer's creator stated it) leaves the session open
@@ -3536,14 +3538,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn open_routing_spans(&self, zid_hex: &str) {
         #[cfg(feature = "declare-subscriber")]
         {
-            let zid_hex = zid_hex.to_owned();
             let installed = R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_app(|app| {
-                    app.remote_subscribers.on_subscriber_declared_sink(
-                        wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
-                            crate::session_spans::registered(&zid_hex, false, decl.keyexpr())
-                        }),
-                    )
+                    app.remote_subscribers
+                        .on_subscriber_declared_sink(crate::session_spans::subscriber_sink(zid_hex))
                 })
             });
             if let Err(refusal) = installed {
@@ -3552,14 +3550,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         }
         #[cfg(feature = "declare-queryable")]
         {
-            let zid_hex = zid_hex.to_owned();
             let installed = R::with_mutex_mut(&self.observer, |observer| {
                 observer.with_app(|app| {
-                    app.remote_queryables.on_queryable_declared_sink(
-                        wz_session_core::decl_sink::BoxedDeclSink::new(move |decl| {
-                            crate::session_spans::registered(&zid_hex, true, decl.keyexpr())
-                        }),
-                    )
+                    app.remote_queryables
+                        .on_queryable_declared_sink(crate::session_spans::queryable_sink(zid_hex))
                 })
             });
             if let Err(refusal) = installed {
@@ -4699,7 +4693,16 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             feature = "tracing-spans",
             any(feature = "declare-subscriber", feature = "declare-queryable")
         ))]
-        session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
+        {
+            // A face over the half the faces of a node share opens none: each face would open them
+            // again for every declaration the one half registers.
+            let shares = R::with_mutex_mut(&session.observer, |observer| {
+                observer.shares_application_half()
+            });
+            if !shares {
+                session.open_routing_spans(&wz_session_core::zid_hex::zid_to_zenoh_hex(&zid));
+            }
+        }
         // Wire-arrived self-echo Pushes are dedup'd from session creation onward. The install
         // cannot be refused: a `SessionZid` is in the range `set_own_zid` checks.
         let _ = session.set_own_zid(zid.to_vec());
