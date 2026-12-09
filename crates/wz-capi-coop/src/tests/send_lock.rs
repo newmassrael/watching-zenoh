@@ -115,6 +115,30 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Wait for `count`, which the sessions' read tasks raise, to reach `want`, for at most ten
+/// seconds. One that falls short names how far it came and how long before the deadline it last
+/// moved, so a wait whose count stopped early (a send stalled in the session) is told apart from
+/// one still rising when the deadline came (a slow host).
+#[cfg(feature = "listen")]
+fn arrives(what: &str, want: usize, mut count: impl FnMut() -> usize) {
+    let start = Instant::now();
+    let (mut last, mut moved) = (count(), start);
+    while last < want {
+        let now = Instant::now();
+        assert!(
+            now < start + Duration::from_secs(10),
+            "timed out waiting for {what}: {last} of {want}, none more in the last {} ms",
+            now.duration_since(moved).as_millis()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+        let seen = count();
+        if seen != last {
+            (last, moved) = (seen, Instant::now());
+        }
+    }
+    assert_eq!(last, want, "{what}: no more than were sent");
+}
+
 /// A listener's read and its program's puts in the send-lock form, over loopback.
 #[cfg(feature = "listen")]
 mod listener {
@@ -306,7 +330,7 @@ mod prepared {
 
     use super::super::plain_put::{another_way, prepared, way_with};
     use super::super::{open, CatchAll, Router};
-    use super::{eventually, quiet, within};
+    use super::{arrives, eventually, quiet, within};
 
     /// How many bare puts each thread makes.
     const PUTS: usize = 300;
@@ -352,8 +376,8 @@ mod prepared {
                     });
                 }
             });
-            eventually("every put to reach the router", || {
-                router.seen(|s| s.pushes) == before + 2 * PUTS
+            arrives("every put to reach the router", before + 2 * PUTS, || {
+                router.seen(|s| s.pushes)
             });
             assert!(
                 prepared(&engine) > ready,
@@ -397,8 +421,8 @@ mod prepared {
                 }
                 stop.store(true, Ordering::SeqCst);
             });
-            eventually("every put to reach the router", || {
-                router.seen(|s| s.pushes) == before + PUTS
+            arrives("every put to reach the router", before + PUTS, || {
+                router.seen(|s| s.pushes)
             });
             eventually("CONTROL: the router to see the declarations", || {
                 router.seen(|s| s.declares) > declared
