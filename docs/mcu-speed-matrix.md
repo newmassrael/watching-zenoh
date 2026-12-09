@@ -269,7 +269,10 @@ program's step it was made in, the place it was asked from and its bytes. Loggin
 against the host's real time, so the gate refuses a traced run: it is read, never held. The tool's
 header says what each figure is and is not.
 
-**The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
+**The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED STAGE stage=open` after the open and
+`MCU-SPEED STAGE stage=declared` once the workload's entities are declared (the main thread's stack
+high-water mark, every thread's summed, and the kernel heap's bytes held and peak so far: read, not held),
+`MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then
 `MCU-SPEED DONE`, or `MCU-SPEED FAIL why=<reason>`. Nothing is printed while a span is measured. The host turns
 cycles into instructions and microseconds with the counter's rate and the -icount shift the run recorded.
