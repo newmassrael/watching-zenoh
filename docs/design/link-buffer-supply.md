@@ -89,8 +89,11 @@ and `BufferSource::tables` answers none, so no payload names a pooled cell
 the zenoh-c ABI copies it today.
 
 The policy is fixed when the build is compiled. `wz-capi-coop`'s feature `link-pipeline` (which
-turns on `wz-runtime-coop/link-pipeline`) has the build script print `wz_link_pipeline`, and
-`LinkCount` names the `Piped` kind of the form's count. The zenoh-c ABI's `os-host` names the
+turns on `wz-runtime-coop/link-pipeline`) has the build script choose the supply (`LinkSupply` in
+`crates/wz-capi-coop/build.rs`) and print `wz_link_pipeline`; the arena's supply prints
+`wz_links_lent`, which every item of the plan's link rows reads. `LinkCount` names the `Piped`
+kind of the form's count, and the session's lock kind wraps the table policy's in `LinksPiped`
+(`crates/wz-runtime-coop/src/sync.rs`), whose `LinkCount` is that same kind. The zenoh-c ABI's `os-host` names the
 feature; the pico ABI names none, so none of the lanes, the receive pool or the source is compiled
 into it: its library bytes, its arena and its stacks do not move, and `LINK_TX_SLOTS` with its
 assert stays the arena's rule.
@@ -121,7 +124,9 @@ under `link-pipeline`, lanes of blocks (`TxLanes`). A record of the lanes is a w
 At Established the session tells the link the count upstream pools, `max(1, buffer_size / batch)`
 of the negotiated batch (`BoxedLinkDriver::shape_rx_pool`, beside `shape_tx_queue`). The link's
 receive region becomes a pool of that many blocks of the frame of the batch, made at the end of the
-receive that read the session's Established, so the pool stands before the open returns; the bytes
+receive that read the session's Established (`StreamFlow::keep_pool`), so the pool stands before
+the open returns; a receive that still holds more unread than one block takes leaves the pool for
+the receive that reads it down; the bytes
 of the handshake's buffer not yet read are carried to the first block, and the handshake's buffer
 is let go. The link reads into one block at a time. Under this source no payload keeps a share of
 a link's buffer (section 3), so no read finds its block held and the link reads into its first
@@ -162,7 +167,7 @@ does today.
 | step | what | crates | red first (the line whose change turns it red) |
 |---|---|---|---|
 | S1 | this document | docs | - |
-| S2 | `BoxedLinkDriver::shape_rx_pool` and `LinkRxConf::pool_buffers`, told at Established beside `shape_tx_queue` | wz-session-core | the count of a stated batch and of one past the size (red on a divisor other than the negotiated batch, or a count of 0) |
+| S2 | `BoxedLinkDriver::shape_rx_pool` and `LinkRxConf::pool_shape`, told at Established beside `shape_tx_queue` | wz-session-core | the count of a stated batch and of one past the size (red on a divisor other than the negotiated batch, or a count of 0) |
 | S3 | `TxLanes`, the receive pool form, `PipelineBuffers` and the `Piped` kind, under `link-pipeline` | wz-runtime-coop | init allocates every block at the shape and none after; lazy one per lane on its first lend up to the size; a full lane refuses; priority order and a partly taken record first; the Close last; the pool keeps its count through a read |
 | S4 | the feature, `wz_link_pipeline`, `LinkCount`, the plan without link rows | wz-capi-coop | a plan of the pipeline policy lays out no link row; a build without the feature keeps them |
 | S5 | `os-host` names the feature; a wz-side test that observes the heap of two peers of the zenoh-c ABI as the legs do | wz-capi-c | the legs' relations on wz alone, by name |
@@ -171,5 +176,8 @@ does today.
 ## 6. Open questions
 
 - A datagram link whose socket lends what it reads (`DatagramSocket::LENT_CAPACITY`) reads into no
-  memory of its own, so it keeps no pool under either policy.
+  memory of its own, so it keeps no pool under either policy. A datagram link that reads into its
+  own buffer keeps that one buffer (`LinkBody::shape_rx_pool` does nothing for it), where
+  upstream's receive task pools for every unicast link; a datagram is read whole into one buffer,
+  so a second buffer holds nothing the first does not, and the leg reads a stream link.
 - The multicast group's send and receive are not read here.
