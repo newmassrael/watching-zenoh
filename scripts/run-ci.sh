@@ -28097,25 +28097,30 @@ layer_e13_apfull_storage_plane_pico() {
 # Leg 5 (the garbage collection flags) stays E13's: the cooperative host takes a storage's
 # collection from its document and refuses the flags by name.
 layer_e13c_storage_plane_coop_pico() {
-    (cd crates && cargo build -p wz-ap-demo \
-        --features engine-coop,storage-backend-filesystem --quiet) || return 1
+    _e13c_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E13c || return 1
+    _runci_leg demo -- _e13c_cargo build -p wz-ap-demo \
+        --features engine-coop,storage-backend-filesystem --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get || ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer E13c" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E13c"
+    else
+        # Named `--exact` one per invocation, like E13: a rename or a silently dropped
+        # test then fails the lane instead of shrinking it quietly.
+        for leg in \
+            coop_storage_plane_serves_a_pico_write_to_a_later_pico_read \
+            coop_storage_plane_survives_a_host_restart_on_a_durable_volume \
+            coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
+            coop_storage_del_stops_serving_a_real_pico_get; do
+            wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
+            _runci_leg "storage-plane.${leg//_/-}" --after demo -- _runci_guarded_test "E13c storage plane $leg" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+                --exact "${WZ_TEST_PREFIX}$leg"
+        done
     fi
-    # Named `--exact` one per invocation, like E13: a rename or a silently dropped
-    # test then fails the lane instead of shrinking it quietly.
-    for leg in \
-        coop_storage_plane_serves_a_pico_write_to_a_later_pico_read \
-        coop_storage_plane_survives_a_host_restart_on_a_durable_volume \
-        coop_storage_plane_is_volatile_across_a_restart_without_the_durable_volume \
-        coop_storage_del_stops_serving_a_real_pico_get; do
-        wz_test_args wz-integration-tests apfull_storage_plane_pico_interop
-        _runci_guarded_test "E13c storage plane $leg" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}$leg" || return 1
-    done
+    _runci_legs_close
 }
 
 # ─── Layer E15 — §5.21 router-connect-reconcile federation to a real zenoh-pico ───
