@@ -35,18 +35,7 @@
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
-# ## One lane, one item (owner decision 2026-12-10)
-#
-# A lane lands as an item of its own, never merged by hand into an integration batch first: the
-# queue judges items in order and returns only the one that broke, so a batch would only hide
-# its members from it. `--verify` is that flow. It merges origin/main into the branch (a merge,
-# never a rebase), runs `bash scripts/verify-once.sh` on the merge, and submits only when that
-# ends 0. verify-once runs only the lanes the item moved that have no pass at their digest: a
-# verdict is kept under the digest of what its lane reads (and a build shape's under its own
-# key), so what an earlier run, another item or another branch judged at the same inputs is not
-# run again, and the cost of a verification is shared by every item that reads the same inputs.
-#
-# Without `--verify` it runs no verification lane, and neither does the queue: admission is the
+# It runs no verification lane, and neither does the queue: admission is the
 # integrator's judgment by the pre-push hook's publication, pin and SSOT gates (owner
 # decision 2026-12-05, a landing within five minutes). Hosted CI runs every lane on each
 # push to main, and a red there is paid as a round of its own; `scripts/verify-once.sh`
@@ -58,8 +47,6 @@
 #
 #   bash scripts/land.sh                          # commits only, or rounds already
 #                                                 # committed as descriptors
-#   bash scripts/land.sh --verify [-- ...]        # one lane as one item: merge origin/main,
-#                                                 # verify what the item moved, then submit
 #   bash scripts/land.sh -- --decision-file d --changes-file c \
 #       --verification-file v --carry-file k --impact <id>[,<id>...]
 #   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
@@ -76,8 +63,7 @@
 # Exit codes: 0 landed (or nothing to land); 1 the queue returned the item or a step
 # refused; 2 usage, a dirty tree or no bx; 3 the item was not submitted, was cancelled,
 # or its end is not known; 4 it landed, and moving the branch onto origin/main
-# conflicted (aborted); 5 (--verify) merging origin/main conflicted, or verify-once did not
-# end 0, and nothing was submitted.
+# conflicted (aborted).
 
 set -euo pipefail
 
@@ -90,16 +76,11 @@ if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
 fi
 
 status=0
-verify=0
 ledger_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --status)
         status=1
-        shift
-        ;;
-    --verify)
-        verify=1
         shift
         ;;
     --ack-red | --round)
@@ -158,24 +139,6 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         | git commit -q -F - -- "$descriptor"; then
         echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
         exit 1
-    fi
-fi
-
-# The item is judged as the queue will merge it: on origin/main, by the lanes it moved.
-if [[ $verify -eq 1 ]]; then
-    if ! git merge-base --is-ancestor origin/main HEAD; then
-        main_at="$(git rev-parse --short=9 origin/main)"
-        if ! git merge -q --no-ff -m "Merge origin/main ($main_at) into the item" origin/main; then
-            git merge --abort || true
-            echo "land: merging origin/main into the item conflicted (aborted); merge it, then land" >&2
-            exit 5
-        fi
-    fi
-    verify_rc=0
-    bash scripts/verify-once.sh || verify_rc=$?
-    if [[ $verify_rc -ne 0 ]]; then
-        echo "land: verify-once ended $verify_rc (above); the item is not submitted" >&2
-        exit 5
     fi
 fi
 
