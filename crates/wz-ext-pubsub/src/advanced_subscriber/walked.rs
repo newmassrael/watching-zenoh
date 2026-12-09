@@ -27,6 +27,9 @@ pub struct WalkedSample<'a> {
 
 impl<'a> WalkedSample<'a> {
     /// The sample `view` reads, its attachment wherever the view held it.
+    // Out of line: the machine's steps, its delivery and its hand-outs each read a lent sample
+    // walked, and a copy in line at each is the same code again.
+    #[inline(never)]
     pub(crate) fn of(view: &SampleRef<'a>) -> Self {
         let sample = *view;
         Self {
@@ -137,6 +140,8 @@ impl<'a> WalkedSample<'a> {
     /// The sample read from `whole`, its parts laid one after another in [`Self::parts`]' order,
     /// each as long as the sample's, as [`Self::copy_whole`] lays them: a part `whole` ends
     /// inside of is cut at its end.
+    // Out of line: a whole copy and a host's copy into memory of its own both lay the parts here.
+    #[inline(never)]
     pub fn laid<'s>(&'s self, whole: &'s [u8]) -> SampleRef<'s> {
         let mut at = 0usize;
         let [keyexpr, payload, attachment, schema] = self.parts().map(|part| {
