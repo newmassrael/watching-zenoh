@@ -542,7 +542,8 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
     /// A slot of the link the conduit routes to, held to the batch; where it lends none, or none
     /// that holds the batch, the place's own buffer, except in a build that has none, where the
     /// batch is refused for want of a slot and the refusal counted. A frame sent whole asks for
-    /// what its message is bounded to, and every other batch for the whole budget.
+    /// what its message is bounded to, a fragment for what it can take on the wire (the place
+    /// bounds it), and every other batch for the whole budget.
     fn claim(&mut self, wire: &LinkWire<'r, 'a, R>, want: usize, what: BatchFor) -> bool {
         #[cfg(not(feature = "tx-lend-only"))]
         let want = if what.kind == crate::send_place::BatchKind::Frame {
