@@ -130,6 +130,20 @@ hosted run has read both boundaries.
 The zenoh-pico side of `heap` is not known before a run builds the allocator: about 1,500 to 4,000 B
 was the closure analysis's range for an allocator of this class, not a measurement.
 
+### 3.1 A boundary that moves
+
+The same `transition` key carries a move of owner rules between areas that both exist, where one
+side counts a work in another area than the other (docs/design/work-census-sessions-driver.md
+section 4). Unlike the heap transition, such a move gives an area bytes it did not hold, so its row
+would read another work against a bound set on the old one. The rows are restated, not raised:
+`--measure` reads one build on both boundaries and prints, per case, every area's bytes before and
+after and each moved row's reading moved by exactly those bytes, its bound that reading's ratio
+rounded up. The ledger keeps that record (`transition.rebased`); `--check` holds its arithmetic and
+that the areas sum alike on both boundaries, so the whole image's bytes and ratio stay, and
+`--ceilings` takes a ratchet that rises at landing only as such a move from the reading the row
+held at the change's base, with each moved rule's earlier area the base's. A row over its bound
+stays over it by the same bytes.
+
 ## 4. The per-job ratchet
 
 ### 4.1 Why
