@@ -67,6 +67,8 @@ pub struct zext_channel_options_t {
     pub full: zext_channel_full_t,
     /// Zero; a tail of one width on every target (rule S1).
     pub reserved: [u8; 7],
+    /// The payload bytes held at once; 0, no bound in bytes.
+    pub max_bytes: usize,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4.
@@ -77,13 +79,14 @@ const _: () = {
     assert!(offset_of!(zext_channel_options_t, capacity) == W);
     assert!(offset_of!(zext_channel_options_t, full) == 2 * W);
     assert!(offset_of!(zext_channel_options_t, reserved) == 2 * W + 1);
-    assert!(size_of::<zext_channel_options_t>() == 2 * W + 8);
+    assert!(offset_of!(zext_channel_options_t, max_bytes) == 2 * W + 8);
+    assert!(size_of::<zext_channel_options_t>() == 3 * W + 8);
 };
 
 // SAFETY: `#[repr(C)]`, `struct_size` first, and all zero bytes a value (a capacity of 0, which a door
-// refuses, and the refusing policy).
+// refuses, the refusing policy and no bound in bytes).
 unsafe impl SizedIn for zext_channel_options_t {
-    const BASE: usize = size_of::<Self>();
+    const BASE: usize = offset_of!(zext_channel_options_t, max_bytes);
 }
 
 /// What a channel has done, written by `zext_channel_*_get_counts` (`crate::sized`).
@@ -98,7 +101,7 @@ pub struct zext_channel_counts_t {
     pub most_held: usize,
     /// Elements the callback put in.
     pub taken: u64,
-    /// Elements refused for want of a free place.
+    /// Elements refused for want of a free place or of room under `max_bytes`.
     pub refused: u64,
     /// Held elements dropped for a newer one.
     pub dropped: u64,
@@ -108,6 +111,10 @@ pub struct zext_channel_counts_t {
     pub closed: bool,
     /// Zero.
     pub reserved: [u8; 7],
+    /// Payload bytes held now.
+    pub held_bytes: usize,
+    /// The most payload bytes held at once.
+    pub most_held_bytes: usize,
 }
 
 // The C header's layout, with no padding, on every target: a word of W bytes.
@@ -120,12 +127,14 @@ const _: () = {
     assert!(offset_of!(zext_channel_counts_t, not_kept) == 4 * W + 24);
     assert!(offset_of!(zext_channel_counts_t, closed) == 4 * W + 32);
     assert!(offset_of!(zext_channel_counts_t, reserved) == 4 * W + 33);
-    assert!(size_of::<zext_channel_counts_t>() == 4 * W + 40);
+    assert!(offset_of!(zext_channel_counts_t, held_bytes) == 4 * W + 40);
+    assert!(offset_of!(zext_channel_counts_t, most_held_bytes) == 5 * W + 40);
+    assert!(size_of::<zext_channel_counts_t>() == 6 * W + 40);
 };
 
 // SAFETY: `#[repr(C)]` and `struct_size` first.
 unsafe impl SizedOut for zext_channel_counts_t {
-    const BASE: usize = size_of::<Self>();
+    const BASE: usize = offset_of!(zext_channel_counts_t, held_bytes);
 }
 
 /// The kind of element a channel holds, as its doors and its stored state name it.
@@ -192,6 +201,50 @@ impl Kind {
             Self::Query => <crate::query::z_owned_query_t>::keep_copy,
             #[cfg(feature = "query")]
             Self::Reply => <crate::get::z_owned_reply_t>::keep_copy,
+        }
+    }
+
+    /// The payload bytes of a lent element: a sample's, a query's (an absent one is empty), a
+    /// reply's sample's or its error's.
+    ///
+    /// # Safety
+    /// `element` is an element of this kind, lent for the call.
+    unsafe fn payload_bytes(self, element: *const c_void) -> usize {
+        // SAFETY: the caller's.
+        unsafe {
+            let payload = match self {
+                Self::Sample => crate::pubsub::z_sample_payload(element.cast()),
+                #[cfg(feature = "queryable")]
+                Self::Query => crate::query::z_query_payload(element.cast()),
+                #[cfg(feature = "query")]
+                Self::Reply => {
+                    let reply = element.cast();
+                    if crate::get::z_reply_is_ok(reply) {
+                        crate::pubsub::z_sample_payload(crate::get::z_reply_ok(reply))
+                    } else {
+                        crate::get::z_reply_err_payload(crate::get::z_reply_err(reply))
+                    }
+                }
+            };
+            crate::bytes::z_bytes_len(payload)
+        }
+    }
+
+    /// The payload bytes of the owned element held at `place`.
+    ///
+    /// # Safety
+    /// `place` holds an owned element of this kind.
+    unsafe fn held_bytes(self, place: *const u8) -> usize {
+        // SAFETY: the caller's; the loan is the element the owned one keeps.
+        unsafe {
+            let lent: *const c_void = match self {
+                Self::Sample => crate::pubsub::z_sample_loan(place.cast()).cast(),
+                #[cfg(feature = "queryable")]
+                Self::Query => crate::query::z_query_loan(place.cast()).cast(),
+                #[cfg(feature = "query")]
+                Self::Reply => crate::get::z_reply_loan(place.cast()).cast(),
+            };
+            self.payload_bytes(lent)
         }
     }
 }
@@ -277,6 +330,9 @@ struct State {
     /// Which of [`HANDLE`] and [`CALLBACK`] still hold the storage.
     holders: u8,
     most_held: usize,
+    /// The payload bytes of the elements held.
+    held_bytes: usize,
+    most_held_bytes: usize,
     taken: u64,
     refused: u64,
     dropped: u64,
@@ -291,6 +347,8 @@ impl State {
         closed: false,
         holders: HANDLE | CALLBACK,
         most_held: 0,
+        held_bytes: 0,
+        most_held_bytes: 0,
         taken: 0,
         refused: 0,
         dropped: 0,
@@ -309,6 +367,8 @@ struct Placed {
     /// [`Full::tag`].
     full: u8,
     capacity: usize,
+    /// The payload bytes held at once; 0, no bound.
+    max_bytes: usize,
     state: Mutex<State>,
     not_empty: Condvar,
 }
@@ -333,6 +393,22 @@ impl Placed {
             .checked_rem(self.capacity)
             .unwrap_or(0)
     }
+
+    /// Whether an element of `bytes` payload bytes is past the bound with nothing held.
+    fn past_bound(&self, bytes: usize) -> bool {
+        self.max_bytes != 0 && bytes > self.max_bytes
+    }
+
+    /// Whether an element of `bytes` payload bytes goes in beside what `state` holds: a free
+    /// place, and room under the bound.
+    fn fits(&self, state: &State, bytes: usize) -> bool {
+        state.len < self.capacity
+            && (self.max_bytes == 0
+                || state
+                    .held_bytes
+                    .checked_add(bytes)
+                    .is_some_and(|held| held <= self.max_bytes))
+    }
 }
 
 /// The place `index` of `size` bytes in the storage at `base`.
@@ -351,6 +427,7 @@ unsafe fn slot(base: *mut c_void, index: usize, size: usize) -> *mut u8 {
 struct Shape {
     capacity: usize,
     full: Full,
+    max_bytes: usize,
     bytes: usize,
 }
 
@@ -379,6 +456,7 @@ unsafe fn shape(options: *const zext_channel_options_t, kind: Kind) -> Result<Sh
     Ok(Shape {
         capacity: options.capacity,
         full,
+        max_bytes: options.max_bytes,
         bytes,
     })
 }
@@ -451,6 +529,7 @@ unsafe fn new_in(
         addr_of_mut!((*at).kind).write(kind.tag());
         addr_of_mut!((*at).full).write(shape.full.tag());
         addr_of_mut!((*at).capacity).write(shape.capacity);
+        addr_of_mut!((*at).max_bytes).write(shape.max_bytes);
         mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).state)), |state| {
             state.write(State::OPEN)
         });
@@ -492,12 +571,14 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
     let (Some(kind), Some(full)) = (Kind::of_tag(placed.kind), Full::of_tag(placed.full)) else {
         return;
     };
+    // SAFETY: the element is the caller's, of the channel's kind.
+    let bytes = unsafe { kind.payload_bytes(element) };
     {
         let mut state = placed.state.lock();
         if !state.taking || state.closed {
             return;
         }
-        if full == Full::Refuse && state.len >= placed.capacity {
+        if placed.past_bound(bytes) || (full == Full::Refuse && !placed.fits(&state, bytes)) {
             state.refused = state.refused.saturating_add(1);
             return;
         }
@@ -511,44 +592,66 @@ unsafe fn put(element: *const c_void, base: *mut c_void) {
         return;
     }
     let size = kind.size();
-    let mut evicted = Spare::new();
-    let mut has_evicted = false;
-    let kept = {
-        let mut state = placed.state.lock();
-        if !state.taking || state.closed {
-            false
-        } else if state.len >= placed.capacity && full == Full::Refuse {
-            state.refused = state.refused.saturating_add(1);
-            false
-        } else {
-            if state.len >= placed.capacity {
+    // A ring drops its oldest, one at a time with the lock let go for each drop, until the newest
+    // fits: under a byte bound one newcomer may take the room of several.
+    loop {
+        let mut evicted = Spare::new();
+        let step = {
+            let mut state = placed.state.lock();
+            if !state.taking || state.closed {
+                Step::Lost
+            } else if placed.fits(&state, bytes) {
+                let tail = placed.place_after(state.head, state.len);
+                // SAFETY: the tail is a free place of the storage; the copy moves into it whole.
+                unsafe { take_block(slot(base, tail, size), copy.at(), size) };
+                state.len = state.len.saturating_add(1);
+                state.taken = state.taken.saturating_add(1);
+                state.most_held = state.most_held.max(state.len);
+                state.held_bytes = state.held_bytes.saturating_add(bytes);
+                state.most_held_bytes = state.most_held_bytes.max(state.held_bytes);
+                Step::Kept
+            } else if full == Full::Refuse || state.len == 0 {
+                state.refused = state.refused.saturating_add(1);
+                Step::Lost
+            } else {
                 // SAFETY: the head is a held place of the storage, and the spare holds one element.
-                unsafe { take_block(evicted.at(), slot(base, state.head, size), size) };
+                unsafe {
+                    let head = slot(base, state.head, size);
+                    state.held_bytes = state.held_bytes.saturating_sub(kind.held_bytes(head));
+                    take_block(evicted.at(), head, size);
+                }
                 state.head = placed.place_after(state.head, 1);
                 state.len = state.len.saturating_sub(1);
                 state.dropped = state.dropped.saturating_add(1);
-                has_evicted = true;
+                Step::Evicted
             }
-            let tail = placed.place_after(state.head, state.len);
-            // SAFETY: the tail is a free place of the storage; the copy moves into it whole.
-            unsafe { take_block(slot(base, tail, size), copy.at(), size) };
-            state.len = state.len.saturating_add(1);
-            state.taken = state.taken.saturating_add(1);
-            state.most_held = state.most_held.max(state.len);
-            true
+        };
+        // Past the lock: the callback still holds the storage, so the channel stands for the wake.
+        match step {
+            Step::Kept => {
+                placed.not_empty.notify_one();
+                return;
+            }
+            Step::Lost => {
+                // SAFETY: the copy was made here and went into no place.
+                unsafe { obj_drop(copy.at(), kind.facts()) };
+                return;
+            }
+            // SAFETY: the evicted element was moved out of its place here and is held by nothing
+            // else.
+            Step::Evicted => unsafe { obj_drop(evicted.at(), kind.facts()) },
         }
-    };
-    // Past the lock: the callback still holds the storage, so the channel stands for the wake.
-    if kept {
-        placed.not_empty.notify_one();
-    } else {
-        // SAFETY: the copy was made here and went into no place.
-        unsafe { obj_drop(copy.at(), kind.facts()) };
     }
-    if has_evicted {
-        // SAFETY: the evicted element was moved out of its place here and is held by nothing else.
-        unsafe { obj_drop(evicted.at(), kind.facts()) };
-    }
+}
+
+/// What one turn of a put under the channel's lock did with the copy.
+enum Step {
+    /// The copy went into a place.
+    Kept,
+    /// The copy went into none: the channel no longer takes, or refused it.
+    Lost,
+    /// The oldest was moved out for it, and the put turns again.
+    Evicted,
 }
 
 /// The callback's drop: the channel is closed, and the callback lets go of the storage.
@@ -600,6 +703,7 @@ unsafe fn handle_drop(handle: *mut *mut c_void) {
         state.taking = false;
         let held = (state.head, state.len);
         state.len = 0;
+        state.held_bytes = 0;
         held
     };
     // With `taking` false the callback writes no place, so these are this call's alone.
@@ -649,6 +753,7 @@ unsafe fn release(base: *mut c_void) {
                     let mut state = placed.state.lock();
                     let held = (state.head, state.len);
                     state.len = 0;
+                    state.held_bytes = 0;
                     held
                 };
                 drop_held(base, placed, head, len, kind);
@@ -700,7 +805,11 @@ unsafe fn take_held(
     if state.len > 0 {
         let size = kind.size();
         // SAFETY: the head is a held place; `out` is the caller's, nulled before.
-        unsafe { take_block(out, slot(base, state.head, size), size) };
+        unsafe {
+            let head = slot(base, state.head, size);
+            state.held_bytes = state.held_bytes.saturating_sub(kind.held_bytes(head));
+            take_block(out, head, size);
+        }
         state.head = placed.place_after(state.head, 1);
         state.len = state.len.saturating_sub(1);
         return Some(Z_OK);
@@ -823,6 +932,8 @@ unsafe fn get_counts(
                 dropped: state.dropped,
                 not_kept: state.not_kept,
                 closed: state.closed,
+                held_bytes: state.held_bytes,
+                most_held_bytes: state.most_held_bytes,
             }
         };
         target.put(&value);
@@ -838,7 +949,7 @@ static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaul
     crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
 ]);
 
-/// The defaults of a channel's options: 256 places, refusing when full.
+/// The defaults of a channel's options: 256 places, refusing when full, no bound in bytes.
 ///
 /// # Safety
 /// `options` is null or a sized options struct the program wrote (`crate::sized_options`).
@@ -1114,6 +1225,18 @@ mod tests {
             struct_size: size_of::<zext_channel_options_t>(),
             capacity,
             full,
+            max_bytes: 0,
+        }
+    }
+
+    fn bounded(
+        capacity: usize,
+        full: zext_channel_full_t,
+        max_bytes: usize,
+    ) -> zext_channel_options_t {
+        zext_channel_options_t {
+            max_bytes,
+            ..options(capacity, full)
         }
     }
 
@@ -1131,7 +1254,12 @@ mod tests {
         crate::sized_options::the_default_writes_no_further_than_its_size(
             &CHANNEL_DEFAULTS,
             &defaults,
-            |a, b| a.struct_size == b.struct_size && a.capacity == b.capacity && a.full == b.full,
+            |a, b| {
+                a.struct_size == b.struct_size
+                    && a.capacity == b.capacity
+                    && a.full == b.full
+                    && a.max_bytes == b.max_bytes
+            },
             // SAFETY: the helper hands a sized struct of its own, or null.
             |at| unsafe { zext_channel_options_default(at) },
         );
@@ -1438,6 +1566,112 @@ mod tests {
         }
     }
 
+    /// A sample channel bounds the payload bytes of the samples it holds: the second sample of
+    /// a bound one sample fills is refused. Turned red by a sample's bytes read as none
+    /// (`Kind::payload_bytes`).
+    #[test]
+    fn a_sample_channel_bounds_the_payload_bytes_it_holds() {
+        let held = wz_session_core::sink::SampleRef::new(
+            "demo/placed",
+            b"sample",
+            wz_session_core::sample::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        let mut storage = Storage::boxed();
+        // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel.
+        unsafe {
+            let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
+            let mut handle = null_sample_handle();
+            assert_eq!(
+                zext_channel_sample_new_in(
+                    &mut callback,
+                    &mut handle,
+                    storage.at(),
+                    4096,
+                    &bounded(4, ZEXT_CHANNEL_FULL_REFUSE, 6)
+                ),
+                Z_OK
+            );
+            let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
+                crate::pubsub::CClosure::uncounted(callback.context, callback.call, None),
+            ));
+            deliver(&held);
+            deliver(&held);
+            let mut counts: zext_channel_counts_t = core::mem::zeroed();
+            counts.struct_size = size_of::<zext_channel_counts_t>();
+            assert_eq!(
+                zext_channel_sample_get_counts(zext_channel_sample_loan(&handle), &mut counts),
+                Z_OK
+            );
+            assert_eq!((counts.taken, counts.refused, counts.held), (1, 1, 1));
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (6, 6));
+            zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
+            crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
+                &mut callback,
+            ));
+        }
+    }
+
+    /// Options a program sized before `max_bytes` are read with no bound in bytes, and counts
+    /// written into a struct sized before the byte counts stop at them. Turned red by a base of
+    /// either struct that takes in the byte members.
+    #[test]
+    fn a_program_sized_before_the_byte_members_reads_and_is_read_as_before() {
+        assert_eq!(
+            <zext_channel_options_t as SizedIn>::BASE,
+            offset_of!(zext_channel_options_t, max_bytes)
+        );
+        assert_eq!(
+            <zext_channel_counts_t as SizedOut>::BASE,
+            offset_of!(zext_channel_counts_t, held_bytes)
+        );
+        let held = wz_session_core::sink::SampleRef::new(
+            "demo/placed",
+            b"sample",
+            wz_session_core::sample::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        let mut storage = Storage::boxed();
+        // A bound of one byte the program's size leaves out.
+        let mut shape = bounded(1, ZEXT_CHANNEL_FULL_REFUSE, 1);
+        shape.struct_size = offset_of!(zext_channel_options_t, max_bytes);
+        // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel;
+        // the counts struct is this build's, read by its declared size alone.
+        unsafe {
+            let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
+            let mut handle = null_sample_handle();
+            assert_eq!(
+                zext_channel_sample_new_in(&mut callback, &mut handle, storage.at(), 4096, &shape),
+                Z_OK
+            );
+            let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
+                crate::pubsub::CClosure::uncounted(callback.context, callback.call, None),
+            ));
+            deliver(&held);
+            let mut counts: zext_channel_counts_t = core::mem::zeroed();
+            counts.struct_size = offset_of!(zext_channel_counts_t, held_bytes);
+            counts.held_bytes = usize::MAX;
+            assert_eq!(
+                zext_channel_sample_get_counts(zext_channel_sample_loan(&handle), &mut counts),
+                Z_OK
+            );
+            assert_eq!(
+                counts.struct_size,
+                offset_of!(zext_channel_counts_t, held_bytes)
+            );
+            assert_eq!((counts.capacity, counts.taken, counts.refused), (1, 1, 0));
+            assert_eq!(
+                counts.held_bytes,
+                usize::MAX,
+                "nothing written past its size"
+            );
+            zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
+            crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
+                &mut callback,
+            ));
+        }
+    }
+
     #[cfg(feature = "query")]
     mod replies {
         use super::*;
@@ -1456,6 +1690,10 @@ mod tests {
 
         impl Channel {
             fn new(capacity: usize, full: zext_channel_full_t) -> Self {
+                Self::bounded(capacity, full, 0)
+            }
+
+            fn bounded(capacity: usize, full: zext_channel_full_t, max_bytes: usize) -> Self {
                 let mut storage = Storage::boxed();
                 // SAFETY: an all-zero closure is the null one.
                 let mut callback: z_owned_closure_reply_t = unsafe { core::mem::zeroed() };
@@ -1470,7 +1708,7 @@ mod tests {
                         &mut handle,
                         storage.at(),
                         4096,
-                        &options(capacity, full),
+                        &bounded(capacity, full, max_bytes),
                     )
                 };
                 assert_eq!(placed, Z_OK);
@@ -1616,6 +1854,87 @@ mod tests {
             assert_eq!((counts.taken, counts.dropped, counts.held), (3, 1, 2));
             assert_eq!(channel.try_recv(), (Z_OK, Some(b"2".to_vec())));
             assert_eq!(channel.try_recv(), (Z_OK, Some(b"3".to_vec())));
+        }
+
+        /// A channel bounded in bytes refuses the reply whose payload would take what it holds past
+        /// the bound, keeps what it holds, and takes one again once a receive gave bytes back,
+        /// up to the bound exactly. Turned red by a fit that reads the places alone
+        /// (`Placed::fits`), or a receive that leaves its bytes counted (`take_held`).
+        #[test]
+        fn a_byte_bound_refuses_the_reply_that_would_pass_it() {
+            let channel = Channel::bounded(8, ZEXT_CHANNEL_FULL_REFUSE, 10);
+            for payload in [b"aaaa", b"bbbb", b"cccc"] {
+                channel.put(payload);
+            }
+            let counts = channel.counts();
+            assert_eq!((counts.taken, counts.refused, counts.held), (2, 1, 2));
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (8, 8));
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"aaaa".to_vec())));
+            assert_eq!(
+                channel.counts().held_bytes,
+                4,
+                "a receive gives its bytes back"
+            );
+            channel.put(b"dddddd");
+            let counts = channel.counts();
+            assert_eq!((counts.taken, counts.refused), (3, 1));
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (10, 10));
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"bbbb".to_vec())));
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"dddddd".to_vec())));
+            assert_eq!(channel.counts().held_bytes, 0);
+        }
+
+        /// A ring bounded in bytes drops its oldest, as many as it takes, until the newest fits
+        /// under the bound. Turned red by a put that drops one and then refuses or overruns
+        /// (`Step::Evicted` not turned again), or a drop that leaves its bytes counted.
+        #[test]
+        fn a_byte_bounded_ring_drops_the_oldest_until_the_newest_fits() {
+            let channel = Channel::bounded(8, ZEXT_CHANNEL_FULL_DROP_OLDEST, 10);
+            for payload in [b"111", b"222", b"333"] {
+                channel.put(payload);
+            }
+            assert_eq!(channel.counts().held_bytes, 9, "CONTROL: three held");
+            channel.put(b"4444444");
+            let counts = channel.counts();
+            assert_eq!(
+                (counts.taken, counts.dropped, counts.refused, counts.held),
+                (4, 2, 0, 2)
+            );
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (10, 10));
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"333".to_vec())));
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"4444444".to_vec())));
+            assert_eq!(channel.try_recv(), (Z_RES_CHANNEL_NODATA, None));
+        }
+
+        /// A reply larger than the bound alone is refused and counted, even by a ring, which
+        /// keeps what it holds. Turned red by a put that drops the held for one that never fits
+        /// (`Placed::past_bound` unread).
+        #[test]
+        fn a_reply_past_the_byte_bound_is_refused_and_the_held_kept() {
+            let channel = Channel::bounded(4, ZEXT_CHANNEL_FULL_DROP_OLDEST, 4);
+            channel.put(b"12");
+            channel.put(b"12345");
+            let counts = channel.counts();
+            assert_eq!(
+                (counts.taken, counts.refused, counts.dropped, counts.held),
+                (1, 1, 0, 1)
+            );
+            assert_eq!(counts.held_bytes, 2);
+            assert_eq!(channel.try_recv(), (Z_OK, Some(b"12".to_vec())));
+        }
+
+        /// A channel with no bound in bytes, `max_bytes` 0, takes any payload a place holds and
+        /// counts its bytes. Turned red by 0 read as a bound of no bytes.
+        #[test]
+        fn a_channel_with_no_byte_bound_takes_any_bytes() {
+            let channel = Channel::new(3, ZEXT_CHANNEL_FULL_REFUSE);
+            let large = [0x5A; 100];
+            for _ in 0..3 {
+                channel.put(&large);
+            }
+            let counts = channel.counts();
+            assert_eq!((counts.taken, counts.refused, counts.held), (3, 0, 3));
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (300, 300));
         }
 
         /// After the callback's drop a receive takes what is held and then answers that the
