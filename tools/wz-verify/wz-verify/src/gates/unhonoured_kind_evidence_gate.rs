@@ -263,7 +263,8 @@ fn citations_all(keys: &[String], files: &[&Src]) -> BTreeMap<String, Vec<Site>>
     }
     let mut sorted: Vec<&&Src> = files.iter().collect();
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    let per_file: Vec<Vec<(usize, Site)>> = par(&sorted, |src| file_sites(src, &forms));
+    let per_file: Vec<Vec<(usize, Site)>> =
+        wz_corpus::jobs::par_map(&sorted, |src| file_sites(src, &forms));
     let mut out: BTreeMap<String, Vec<Site>> =
         keys.iter().map(|k| (k.clone(), Vec::new())).collect();
     for sites in per_file {
@@ -319,27 +320,6 @@ fn file_sites(src: &Src, forms: &[(String, String)]) -> Vec<(usize, Site)> {
         }
     }
     out
-}
-
-/// `f` over each item, spread over the cores, in the items' order.
-fn par<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(items.len().max(1));
-    if workers <= 1 {
-        return items.iter().map(&f).collect();
-    }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("a worker does not panic"))
-            .collect()
-    })
 }
 
 /// The files that say nothing about what wz's engine honours, with the reason of each.

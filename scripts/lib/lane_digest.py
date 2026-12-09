@@ -3482,14 +3482,15 @@ def _made(commit: str, lane: str, canon: bytes, part: str | None, a: Analysis) -
 
 #: Fewer analyses to make than this are made in this process: starting workers costs more.
 _POOL_FLOOR = 8
-#: How many workers a plan may start (`_cpus`). Unset, one: a plan shares its machine with
-#: builds and other runs, and takes more of it only where its caller asks.
-JOBS_ENV = "WZ_PLAN_JOBS"
+#: How many workers a plan may start (`_cpus`), the count every pool of the tools follows
+#: (`wz_corpus::jobs`). Unset, one: a plan shares its machine with builds and other runs, and takes
+#: more of it only where its caller asks.
+JOBS_ENV = "WZ_JOBS"
 
 
 def _cpus() -> int:
     """How many workers a plan starts (`_make_all`, `_prescan`, the part listers of `_planned`):
-    what `WZ_PLAN_JOBS` asks, one when it is unset or no count, and never more than the CPUs this
+    what `WZ_JOBS` asks, one when it is unset or no count, and never more than the CPUs this
     process may run on (`os.sched_getaffinity`, the mask bx sets to the cores it grants). What a
     plan finds does not depend on it (`_make_all`)."""
     cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
@@ -6821,7 +6822,7 @@ def selftest() -> int:
                                       for p in sources3), sources3)
         # Red if a plan starts more than one worker unasked, more than its variable asks, or more
         # than the CPUs of its mask.
-        expect("workers: what WZ_PLAN_JOBS asks, one unset or no count, at most the CPUs of the mask",
+        expect("workers: what WZ_JOBS asks, one unset or no count, at most the CPUs of the mask",
                [_workers("", 32), _workers("4", 32), _workers("64", 8), _workers("0", 8), _workers("x", 8)]
                == [1, 4, 8, 1, 1])
         mask = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
@@ -6835,8 +6836,8 @@ def selftest() -> int:
                 os.environ.pop(JOBS_ENV, None)
             else:
                 os.environ[JOBS_ENV] = saved_jobs
-        # Red if `_cpus` reads another variable than WZ_PLAN_JOBS, or not this process's CPU mask.
-        expect("a plan reads WZ_PLAN_JOBS and this process's CPU mask", (unset_jobs, wide_jobs) == (1, mask),
+        # Red if `_cpus` reads another variable than WZ_JOBS, or not this process's CPU mask.
+        expect("a plan reads WZ_JOBS and this process's CPU mask", (unset_jobs, wide_jobs) == (1, mask),
                (unset_jobs, wide_jobs, mask))
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-kept-") as kept_dir:
             CONTEXT_STORE = DIGEST_STORE = Path(kept_dir)

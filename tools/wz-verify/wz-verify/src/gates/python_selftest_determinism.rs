@@ -1146,9 +1146,7 @@ fn judge(
         })
         .collect();
     let to_run = slots.iter().filter(|slot| slot.get().is_none()).count();
-    let workers = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(to_run.max(1));
+    let workers = wz_corpus::jobs::jobs().min(to_run.max(1));
     let next = AtomicUsize::new(0);
     let ended = told.ended;
     std::thread::scope(|scope| {

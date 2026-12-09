@@ -302,10 +302,7 @@ fn found_side_by_side(
         })
         .filter(|(m, target)| asked(m, target, reach))
         .collect();
-    let at_once = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MOST_AT_ONCE)
-        .min(wanted.len());
+    let at_once = wz_corpus::jobs::jobs().min(MOST_AT_ONCE).min(wanted.len());
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..at_once {
