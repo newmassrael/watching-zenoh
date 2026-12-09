@@ -545,8 +545,9 @@ pub struct ChunkSpan<'t> {
     /// The first byte of the first chunk, as its pool holds it: null for a span of no chunk,
     /// which reaches none.
     first: *mut u8,
-    size: usize,
-    count: usize,
+    // Words, as the pool keeps them: a span is two words, which every run along a chain carries.
+    size: u32,
+    count: u32,
     _span: PhantomData<&'t [u8]>,
 }
 
@@ -570,8 +571,8 @@ impl<'t> ChunkSpan<'t> {
     pub fn of(pool: &'t ChunkPool) -> Self {
         Self {
             first: pool.first,
-            size: pool.size(),
-            count: pool.capacity(),
+            size: pool.size,
+            count: pool.count,
             _span: PhantomData,
         }
     }
@@ -579,10 +580,21 @@ impl<'t> ChunkSpan<'t> {
     /// The chunks of `size` bytes `span` holds whole, one after another from its start, each
     /// linked by the word at its start as a chain's chunk is.
     pub fn over_bytes(span: &'t mut [u8], size: usize) -> Self {
+        // A size past a word lays no chunk, and a count past one fewer chunks than the bytes hold,
+        // never more.
+        let (size, count) = match u32::try_from(size) {
+            Ok(size) => (
+                size,
+                span.len()
+                    .checked_div(size as usize)
+                    .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
+            ),
+            Err(_) => (0, 0),
+        };
         Self {
-            count: span.len().checked_div(size).unwrap_or(0),
             first: span.as_mut_ptr(),
             size,
+            count,
             _span: PhantomData,
         }
     }
@@ -604,15 +616,16 @@ impl<'t> ChunkSpan<'t> {
     /// Whether `address` lies in the chunks.
     pub fn holds(&self, address: usize) -> bool {
         let start = self.first as usize;
-        (start..start.saturating_add(self.count.saturating_mul(self.size))).contains(&address)
+        let bytes = (self.count as usize).saturating_mul(self.size as usize);
+        (start..start.saturating_add(bytes)).contains(&address)
     }
 
     /// The first byte of chunk `id`; `None` for an index of no chunk.
     fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
         // SAFETY: the index is below the count, so the span is of a chunk at least, its first byte
         // not null, and the chunk lies in it.
-        (id.index() < self.count).then(|| unsafe {
-            NonNull::new_unchecked(self.first.add(id.index().wrapping_mul(self.size)))
+        (id.0 < self.count).then(|| unsafe {
+            NonNull::new_unchecked(self.first.add(id.index().wrapping_mul(self.size as usize)))
         })
     }
 
@@ -622,7 +635,7 @@ impl<'t> ChunkSpan<'t> {
     pub fn bytes(&self, id: ChunkId) -> &'t [u8] {
         match self.place(id) {
             // SAFETY: the chunk lies in the span, and its holder reads it while nothing writes it.
-            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size) },
+            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size as usize) },
             None => &[],
         }
     }
@@ -638,7 +651,7 @@ impl<'t> ChunkSpan<'t> {
         match self.place(id) {
             // SAFETY: as `Self::bytes`'s, and the caller's: the bytes are reached through this
             // slice alone.
-            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size) },
+            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size as usize) },
             None => &mut [],
         }
     }
@@ -656,7 +669,7 @@ impl<'t> ChunkSpan<'t> {
             .bytes(id)
             .first_chunk::<4>()
             .map_or(END, |word| u32::from_ne_bytes(*word));
-        ((link as usize) < self.count).then_some(ChunkId(link))
+        (link < self.count).then_some(ChunkId(link))
     }
 }
 
@@ -1077,6 +1090,26 @@ mod tests {
             None,
             "an index past the last names no chunk"
         );
+    }
+
+    /// A span over bytes holds as many chunks as the bytes hold whole, each of its size; a size of
+    /// no byte, or past a word, lays no chunk. Turned red by `ChunkSpan::over_bytes` laying a
+    /// chunk the bytes do not hold whole, or one of a size cut to a word.
+    #[test]
+    fn a_span_over_bytes_lays_the_chunks_they_hold_whole() {
+        let mut bytes = [0u8; 70];
+        let span = ChunkSpan::over_bytes(&mut bytes, 16);
+        assert_eq!(span.bytes(ChunkId(3)).len(), 16);
+        assert!(span.bytes(ChunkId(4)).is_empty(), "six bytes are no chunk");
+        assert!(span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 63));
+        assert!(!span.holds(span.bytes(ChunkId(0)).as_ptr() as usize + 64));
+        let none = ChunkSpan::over_bytes(&mut bytes, 0);
+        assert!(none.bytes(ChunkId(0)).is_empty(), "a size of no byte");
+        #[cfg(target_pointer_width = "64")]
+        {
+            let past = ChunkSpan::over_bytes(&mut bytes, (1 << 32) + 16);
+            assert!(past.bytes(ChunkId(0)).is_empty(), "a size past a word");
+        }
     }
 
     /// A table is laid over a span aligned to a link and writes nothing into it; one over a span
