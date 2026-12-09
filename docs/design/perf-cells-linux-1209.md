@@ -147,6 +147,23 @@ link's reader wait for its room and write what the link owes; P blocks in one se
 a batched put costs, their failures and the thread that makes them (M2: `PICO_CMP_BATCH=1
 scripts/pico-compare.sh profile` and `tids`).
 
+M2 refutes both (**L**, tree 43a41d1ddc, `strace -f -c` of the publisher, 3 s):
+
+| put | P `sendto` | W `sendto` | errors | P wait calls | W wait calls | late slots P, W |
+|---|---:|---:|---:|---:|---:|---|
+| 8 B at 2,000,000/s | 42,005 | 42,004 | 0, 0 | 31 `pselect6` | 36 `poll` | 89, 2,992 |
+| 64 B at 1,000,000/s | 105,005 | 105,004 | 0, 0 | 38 `pselect6` | 44 `poll` | 2,975, 2,997 |
+
+Both arms send one full batch a call (6,000,000 puts in 42,004 calls, 143 eight-byte messages a 2,048 byte
+batch), so W does not send early; no `sendto` failed and W's waits are some ten a second, its reader's idle
+cadence, so the stream was never full and no second writer woke. `tids` (8 B, 2 s) puts every W `sendto` on
+the putting thread (28,004) and none on the reader, which made 27 `poll` calls in the run. What the calls do
+not show is where the publisher's extra kernel time a put goes: W makes no call P does not, as many of them,
+none failing. On loopback the sender's `sendto` carries the receiver's delivery to its socket and its wake-up,
+so a subscriber that sleeps more often between batches is charged to the publisher; that is a reading, **M**:
+the subscriber's calls and wake-ups a batched message (M7). W's late slots (2,992 of 3,000 against 89 at 8 B)
+are C1's user time: the publisher cannot keep the pace.
+
 ### 2.3 C2: a stream's round trip
 
 | cell | rtt p50 (us, P, W) | rtt min | pong CPU a round trip (ns) | pong's user s | pong's kernel s | ping's CPU a round trip |
@@ -226,6 +243,14 @@ process). The stack's cause (the face table's rows held inline) was removed sinc
 and 4, R1 and R2, landed, **R**), and section 6 there names why the library's laid-out text did not hold. So of
 the three the coordinator asked to tell apart, the binary's text is the one earlier readings name largest, the
 arena the second, the thread stacks the least (the read thread +4); this run carries no page map to confirm it.
+
+The laid-out text was not this build's either. The run-text list was last made from a trace at e65db65617 and
+was not changed by the 290 commits from the base to 43a41d1ddc; at 43a41d1ddc only 147 of its 291 lines name a
+function of arm W's library (`perf_matrix.py run-text-check` in M1's log, **L**), so about half the code the
+run executes lies outside `.text.run`, spread over the text the list was made to keep out of the resident set.
+The base's own check line is not read here. Every `rss_kib` row of W is read off that layout: C4's static part
+is to be read again under a list made from the measured build, and a perf run now refuses to measure on a stale
+list.
 **M**: M1 (`PERF_SMAPS=1`, its `smaps_*` figures by part and side, and `perf_matrix.py resident-text` of each
 arm's library): each side's resident set by part, and which part the ping's moving pages are.
 
@@ -330,7 +355,7 @@ of 2.2: kernel time a put 10 and 2.3 times P's, and the publisher's process abov
 
 **Steps.**
 
-1. M2 (running): the calls a batched put costs, by kind, their failures and their thread.
+1. M2 (read, 2.2): the calls a batched put costs, by kind, their failures and their thread.
 2. Room has one waiter (`wz-runtime-coop` `faces.rs`, `wz-capi-coop` `room_wait.rs`). Tests: a link that owes a
    write gathers `input_or_room` with no sender waiting and `input` with one; a tail left with no sender is
    written by the reader's next step; a sender's wait that ends writes the tail.
@@ -354,6 +379,15 @@ not a WIN. A WIN needs what P does not do; that is not this design.
 - After step 2: the reader's thread still writes during a sender's wait, or the publisher stays above one CPU.
 - After step 3: the publisher makes more than one `sendto` a batch while the stream is full, or the kernel
   time a put stays above P's by more than a tenth.
+
+**What M2 decided (L).** The first test held: the same `sendto` calls a put, none failing, and the reader's
+thread made no `sendto` and 27 `poll` calls in 2.6 s, its idle cadence, not one a batch. The stream was not
+full in the measured cells, so C1k is not the cause of 2.2's kernel time and the estimate above does not
+apply. Step 2 is still taken: two threads woken by one `POLLOUT` to write one link is a mechanism the code
+reaches by accident wherever a stream does fill (a slow peer, a link slower than the puts), and one waiter of
+a link's room is the structure the rule of one reader per link implies. Step 3 is not: with the stream never
+full, a blocking send changes no call the cells make, and it is kept for a cell that fills the stream. The
+kernel time goes to the subscriber's side next (M7).
 
 ### 4.2 C3: what a group's reader does between two datagrams
 
@@ -438,23 +472,56 @@ it and leaves the median within P's; the filter alone moves CPU and not the roun
 From the repository root, through `bx` on the host of section 1, `D` that host's `target/pico-compare` and
 `L` the run of section 1's `perf.json`; the tree the lane's tip unless it says otherwise.
 
-- **M1, where a cell's time goes, the resident set by part, on the debts alone**:
-  `PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast PICO_CMP_PERF_ONLY_DEBTS=$L scripts/pico-compare.sh perf 3
-  8,64,1024`, then `perf_matrix.py phases` of its `perf.json` and `perf_matrix.py resident-text` of it with
-  `$D/perf/lib-W/libwz_capi_pico.so W` and `$D/perf/lib-P/libzenohpico.so P`. Decides C4; its tcp cells are
-  M4's base.
-- **M2, the calls of a batched put**: `PICO_CMP_BATCH=1 scripts/pico-compare.sh profile 8 2000000`, the same at
-  64 B and 1,000,000, and `PICO_CMP_BATCH=1 scripts/pico-compare.sh tids 8 2000000`. Decides C1k.
-- **M3, a stream's round trip a side**: `PICO_CMP_RTT_TOOL=perfstat scripts/pico-compare.sh rtt`. Decides what
-  of C2 is the receive.
+- **M0, the run-text list of the measured build**: `bash scripts/pico-compare.sh run-text` on the tree to be
+  measured, its `crates/wz-capi-pico/link/run-text.ld` committed as the run wrote it. A perf run refuses a stale
+  list since the run-text gate, so M1's rss rows, M4, M5 and M6 follow it; M1 at 43a41d1ddc held 147 of 291
+  lines (2.5).
+- **M1, where a cell's time goes, the resident set by part**: `PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast
+  scripts/pico-compare.sh perf 3 8,64,1024`, then `perf_matrix.py phases` of its `perf.json` and
+  `perf_matrix.py resident-text` of it with `$D/perf/lib-W/libwz_capi_pico.so W` and
+  `$D/perf/lib-P/libzenohpico.so P`. Decides C4; its tcp cells are M4's base. Its first run named
+  `PICO_CMP_PERF_ONLY_DEBTS=$L`, a file the measuring tree does not hold, and was refused; it runs again
+  without it. Its rss rows count only under M0's list.
+- **M2, the calls of a batched put** (read, 2.2): `PICO_CMP_BATCH=1 scripts/pico-compare.sh profile 8 2000000`,
+  the same at 64 B and 1,000,000, and `PICO_CMP_BATCH=1 scripts/pico-compare.sh tids 8 2000000`.
+- **M3, a stream's round trip a side**: the measuring host refuses trace events (`perf stat` of
+  `syscalls:sys_enter_*`: "can't access trace events"), so the counters are the ones a process may count of
+  itself: `PICO_CMP_RTT_TOOL=perfstat
+  PICO_CMP_RTT_EVENTS=context-switches,cpu-migrations,page-faults,instructions,cycles scripts/pico-compare.sh
+  rtt`, and the calls of each kind by `PICO_CMP_RTT_TOOL=strace scripts/pico-compare.sh rtt` (`strace -f -c`,
+  rows of calls a round trip, no latency). Decides what of C2 is the receive: the calls and context switches a
+  round trip of each side, P's and W's.
 - **M4, C1 on Linux**: on `perf-1209-land`, `PICO_CMP_PERF_TRANSPORTS=tcp PICO_CMP_PERF_WORKLOADS=rtt,thr
   scripts/pico-compare.sh perf 3 8,64` (that tree selects by axes), each W over P against M1's same cells.
 - **M5, the cells' length**: M1 again with `PICO_CMP_PERF_WINDOW_S=2 PICO_CMP_PERF_WARMUP_MS=1000`, then
   `perf_matrix.py lengths` of M1 and M5: whether the rows of 1.02 to 1.05 hold at a shorter length.
-- **M6, a group's round trip a side**: the calls of each thread of the ping and the pong of
-  `multicast/off/rtt/8`, by `perf trace -s` around `PICO_CMP_NO_BUILD=1 PICO_CMP_PERF_CELLS=multicast/off/rtt/8
-  scripts/pico-compare.sh perf 1 8` (the run's own verdict is not read), and `perf sched record` around the same
-  run read by `perf sched timehist -w`: how long each reader's wake-up took. Decides H1 and H2 of 4.2.
+- **M6, a group's round trip a side**: with trace events refused (`perf trace`, `perf sched`), each thread of
+  the ping and the pong of `multicast/off/rtt/8` is read from `/proc` while the cell runs, by a sampler on the
+  core the pinning leaves to the system:
+
+  ```
+  PICO_CMP_NO_BUILD=1 PICO_CMP_PINGS=400000 PICO_CMP_PERF_CELLS=multicast/off/rtt/8 \
+      bash scripts/pico-compare.sh perf 1 8 >"$O/run.txt" 2>&1 &
+  r=$!
+  taskset -c 0 bash -c 'while kill -0 '"$r"' 2>/dev/null; do
+    for p in $(pgrep -f perf_probe_); do read -r -d "" a <"/proc/$p/cmdline"
+      for t in /proc/$p/task/*; do read -r c <"$t/comm"; read -r s <"$t/schedstat"; read -r w <"$t/wchan"
+        echo "$EPOCHREALTIME ${a##*/} ${t##*/} $c $s $w"; done; done; sleep 0.01; done' >"$O/sched.txt"
+  wait "$r"
+  ```
+
+  (`$O` a directory of the run's; the cell's own verdict is not read.) Each line is a time, the program
+  (`perf_probe_P` or `perf_probe_W`), the thread, its name, its `schedstat` (time run, time waited runnable,
+  times run, all since it started) and the kernel function it sleeps in. A thread's last line less its first,
+  over the round trips of that span (its length over the cell's median round trip in `run.txt`), is what a
+  round trip costs it: how often it is woken and how long a wake-up waits to run (H2). Where each reader sleeps,
+  counted over its lines, is H1: in the receive (`__skb_wait_for_more_packets`, `__skb_recv_udp`) or in a
+  `poll` (`do_poll`, `do_sys_poll`). Decides H1 and H2 of 4.2.
+- **M7, a batched message at the subscriber**: `PICO_CMP_BATCH=1 PICO_CMP_SUBPROF_BASE=200000
+  PICO_CMP_SUBPROF_CALLGRIND_RATE=20000 scripts/pico-compare.sh subprofile 8 1200000 200000` (the subprofile
+  batching of the run-text gate's branch): the calls, context switches and instructions a message costs the
+  subscriber when its batches arrive full, P's and W's. Its `strace` and `perf stat` rows are read; its
+  callgrind rows run at a rate whose batches are not full and are not. Decides where 2.2's kernel time goes.
 
 ## 7. What this note does not claim
 
@@ -462,5 +529,5 @@ From the repository root, through `bx` on the host of section 1, `D` that host's
   of CPU into user and kernel parts take each side's whole-run seconds, which include its open and close.
 - No structure of section 3 is measured, and none is claimed to make a cell WIN. C1's is built (on
   `perf-1209-land`) and measured on neither platform yet.
-- C1k, C2's receive and C3 are candidates until M2, M3 and M6 read them; the readings of 2.2 and 2.4 are each
-  two hypotheses the run fits, not a cause found.
+- C2's receive and C3 are candidates until M3 and M6 read them, and the kernel time of 2.2 until M7 does; the
+  reading of 2.4 is two hypotheses the run fits, not a cause found, and M2 refuted both of 2.2's.
