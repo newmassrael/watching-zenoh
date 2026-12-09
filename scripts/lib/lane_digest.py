@@ -3544,7 +3544,7 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         return whole
     narrowed = (commit, lane, canon, asked)
     if narrowed not in _NARROWED:
-        _NARROWED[narrowed] = _narrow(ctx, lane, asked, whole)
+        _NARROWED[narrowed] = _narrow(ctx, lane, canon, asked, whole)
     return _NARROWED[narrowed]
 
 
@@ -3552,42 +3552,72 @@ def analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
 #: part): made from the lane's whole analysis at that commit (`_narrow`) and never carried to
 #: another, since which of the crate's sources it reads is read from that commit's texts.
 _NARROWED: dict[tuple[str, str, bytes, str], Analysis] = {}
-#: `doc_part_sources.facts` of a crate's sources, by (commit, the crate's directories).
-_SOURCE_FACTS: dict[tuple[str, tuple[str, ...]], dict] = {}
+#: What every part of one crate reads alike, by (commit, lane, entry, crate): `_CrateReach`.
+_CRATE_REACH: dict[tuple[str, str, bytes, str], "_CrateReach"] = {}
 
 
-def _under(path: str, dirs: list[str]) -> bool:
-    return any(path == d or path.startswith(d + "/") for d in dirs)
+class _CrateReach(NamedTuple):
+    """What every part of one crate of an `INPUT_PARTED` lane reads alike: of the whole lane's
+    files, those of the crate's closure and those outside every local package (`files`), with
+    the closure's gitlinks and lock, the root of its workspace, the crate's own sources under
+    `src/` and what each of them says (`doc_part_sources.facts`). A part then only leaves out
+    the sources its feature does not select."""
+    root: str
+    files: frozenset[str]
+    links: dict[str, str]
+    lock: list[str]
+    sources: frozenset[str]
+    facts: dict
 
 
-def _narrow(ctx: Ctx, lane: str, part: str, whole: Analysis) -> Analysis:
+def _crate_reach(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> tuple[_CrateReach, str]:
+    """The crate's `_CrateReach` and the part's feature; DigestError for a part that is no
+    `<crate>+<feature>` of one member of `crates/`."""
+    crate, plus, feature = part.partition("+")
+    tree = ctx.tree
+    memo = (tree.commit, lane, canon, crate)
+    if memo in _CRATE_REACH and plus and feature:
+        return _CRATE_REACH[memo], feature
+    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if plus and feature else []
+    if len(found) != 1:
+        raise DigestError(f"lane {lane} at {tree.commit[:12]}: part {part} is no <crate>+<feature> "
+                          f"of one member of crates/")
+    root, key = found[0]
+    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
+    owned = {d for space in ctx.spaces.values() for p in space.packages.values() if not p.source for d in p.dirs}
+
+    def local(path: str) -> bool:
+        # A path is a local package's when it or a directory above it is one's directory.
+        if path in owned:
+            return True
+        at = path.rfind("/")
+        while at > 0:
+            if path[:at] in owned:
+                return True
+            at = path.rfind("/", 0, at)
+        return False
+
+    dirs = ctx.spaces[root].packages[key].dirs
+    sources = frozenset(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
+    read = doc_part_sources.facts({p: tree.text(p) or "" for p in sorted(sources)})
+    made = _CrateReach(root, frozenset(p for p in whole.files if p in reach or not local(p)),
+                       {p: c for p, c in whole.links.items() if p in reach_links},
+                       sorted({f"{root}: {e}" for e in reach_lock}), sources, read)
+    _CRATE_REACH[memo] = made
+    return made, feature
+
+
+def _narrow(ctx: Ctx, lane: str, canon: bytes, part: str, whole: Analysis) -> Analysis:
     """The analysis of a part `<crate>+<feature>` of an `INPUT_PARTED` lane: its whole analysis
     less what the part does not read. The part builds the crate alone, so of the files of local
     packages it keeps the crate's closure (`lane_graph.inputs`), and of the crate's own sources
     under `src/` those `doc_part_sources.selected` names for the feature; its gitlinks and its
     lock are the closure's. Everything else of the lane's key (its scripts, its definitions, the
     files outside every local package) is the whole lane's."""
-    crate, plus, feature = part.partition("+")
-    found = lane_graph.resolve(ctx.spaces, f"crates:{crate}") if plus and feature else []
-    if len(found) != 1:
-        raise DigestError(f"lane {lane} at {ctx.tree.commit[:12]}: part {part} is no <crate>+<feature> "
-                          f"of one member of crates/")
-    root, key = found[0]
-    tree = ctx.tree
-    reach, reach_links, reach_lock = lane_graph.inputs(tree, ctx.spaces[root], {key})
-    owned = sorted(d for space in ctx.spaces.values() for p in space.packages.values() if not p.source
-                   for d in p.dirs)
-    dirs = tuple(ctx.spaces[root].packages[key].dirs)
-    sources = sorted(p for p in reach if p.endswith(".rs") and any(p.startswith(d + "/src/") for d in dirs))
-    memo = (tree.commit, dirs)
-    if memo not in _SOURCE_FACTS:
-        _SOURCE_FACTS[memo] = doc_part_sources.facts({p: tree.text(p) or "" for p in sources})
-    kept = doc_part_sources.selected(_SOURCE_FACTS[memo], feature)
-    left_out = set(sources) - kept
-    files = {p for p in whole.files if (p in reach or not _under(p, owned)) and p not in left_out}
-    return Analysis(whole.runci, whole.scripts, files,
-                    {p: c for p, c in whole.links.items() if p in reach_links},
-                    sorted({f"{root}: {e}" for e in reach_lock}), whole.opaque,
+    crate, feature = _crate_reach(ctx, lane, canon, part, whole)
+    left_out = crate.sources - doc_part_sources.selected(crate.facts, feature)
+    files = set(crate.files - left_out)
+    return Analysis(whole.runci, whole.scripts, files, dict(crate.links), list(crate.lock), whole.opaque,
                     {p: v for p, v in whole.views.items() if p in files}, whole.reads, whole.why, whole.via)
 
 

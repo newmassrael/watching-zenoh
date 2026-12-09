@@ -1198,8 +1198,17 @@ fn program_environ() -> Env {
 }
 
 /// What `python_refs` reads a text by: the text, and the modes and the names it is read for.
-/// What each source of a crate says ([`doc_part_sources::facts`]), by its path.
-type SourceFacts = BTreeMap<String, doc_part_sources::Facts>;
+/// `_CrateReach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`] reads
+/// alike: of the whole lane's files, those of the crate's closure and those outside every local
+/// package, the closure's gitlinks and lock, the crate's own sources under `src/` and what each
+/// of them says.
+struct CrateReach {
+    files: BTreeSet<String>,
+    links: IndexMap<String, String>,
+    lock: Vec<String>,
+    sources: BTreeSet<String>,
+    facts: BTreeMap<String, doc_part_sources::Facts>,
+}
 
 type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
@@ -1240,8 +1249,8 @@ pub struct Digester {
     /// `_NARROWED`: each part's analysis of a lane of [`runci_plan::INPUT_PARTED`], by (commit,
     /// lane, entry, part), never carried to another commit
     narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
-    /// `_SOURCE_FACTS`: what each source of a crate says, by the commit and the crate's directories
-    source_facts: HashMap<(String, Vec<String>), Rc<SourceFacts>>,
+    /// `_CRATE_REACH`: what every part of one crate reads alike, by (commit, lane, entry, crate)
+    crate_reach: HashMap<(String, String, String, String), Rc<CrateReach>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
@@ -1274,7 +1283,7 @@ impl Digester {
             bases: HashMap::new(),
             analyses: HashMap::new(),
             narrowed: HashMap::new(),
-            source_facts: HashMap::new(),
+            crate_reach: HashMap::new(),
             asks: HashMap::new(),
             machine: HashMap::new(),
             refs: HashMap::new(),
@@ -1607,26 +1616,36 @@ impl Digester {
         if let Some(found) = self.narrowed.get(&key) {
             return Ok(found.clone());
         }
-        let got = Rc::new(self.narrow(ctx, lane, asked, &whole)?);
+        let got = Rc::new(self.narrow(ctx, lane, &key.2, asked, &whole)?);
         self.narrowed.insert(key, got.clone());
         Ok(got)
     }
 
-    /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
-    /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
-    /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
-    /// those [`doc_part_sources::selected`] names for the feature; the closure's gitlinks and
-    /// lock. The rest of the key is the whole lane's.
-    fn narrow(
+    /// `_crate_reach`: what every part of one crate of a lane of [`runci_plan::INPUT_PARTED`]
+    /// reads alike ([`CrateReach`]), with the part's feature; an error for a part that is no
+    /// `<crate>+<feature>` of one member of `crates/`.
+    fn crate_reach<'p>(
         &mut self,
         ctx: &Ctx,
         lane: &str,
-        part: &str,
+        entry: &str,
+        part: &'p str,
         whole: &Analysis,
-    ) -> Result<Analysis, Error> {
+    ) -> Result<(Rc<CrateReach>, &'p str), Error> {
         let b = &ctx.base;
         let tree = &b.tree;
         let (krate, feature) = part.split_once('+').unwrap_or((part, ""));
+        let memo = (
+            commit_of(tree).to_string(),
+            lane.to_string(),
+            entry.to_string(),
+            krate.to_string(),
+        );
+        if !feature.is_empty() {
+            if let Some(found) = self.crate_reach.get(&memo) {
+                return Ok((found.clone(), feature));
+            }
+        }
         let found = if feature.is_empty() {
             Vec::new()
         } else {
@@ -1641,52 +1660,41 @@ impl Digester {
         let ws = &b.spaces[root];
         let (reach, reach_links, reach_lock) =
             lane_graph::inputs(tree, ws, &BTreeSet::from([key.clone()]), None)?;
-        let mut owned: Vec<&String> = b
+        let owned: HashSet<&str> = b
             .spaces
             .values()
             .flat_map(|space| space.packages.values())
             .filter(|p| p.source.is_empty())
-            .flat_map(|p| p.dirs.iter())
+            .flat_map(|p| p.dirs.iter().map(String::as_str))
             .collect();
-        owned.sort();
-        let under = |path: &str| {
-            owned
-                .iter()
-                .any(|d| path == d.as_str() || path.starts_with(&format!("{d}/")))
+        // A path is a local package's when it or a directory above it is one's directory.
+        let local = |path: &str| {
+            owned.contains(path)
+                || path
+                    .match_indices('/')
+                    .any(|(at, _)| at > 0 && owned.contains(&path[..at]))
         };
-        let dirs = ws.packages[key].dirs.clone();
-        let sources: Vec<&String> = reach
+        let dirs = &ws.packages[key].dirs;
+        let sources: BTreeSet<String> = reach
             .iter()
             .filter(|p| {
                 p.ends_with(".rs") && dirs.iter().any(|d| p.starts_with(&format!("{d}/src/")))
             })
-            .collect();
-        let memo = (commit_of(tree).to_string(), dirs);
-        let read = match self.source_facts.get(&memo) {
-            Some(read) => read.clone(),
-            None => {
-                let mut texts: Vec<(&str, &str)> = Vec::new();
-                for p in &sources {
-                    texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
-                }
-                let read = Rc::new(doc_part_sources::facts(texts));
-                self.source_facts.insert(memo, read.clone());
-                read
-            }
-        };
-        let kept = doc_part_sources::selected(&read, feature);
-        let left_out: BTreeSet<&String> =
-            sources.into_iter().filter(|p| !kept.contains(*p)).collect();
-        let files: BTreeSet<String> = whole
-            .files
-            .iter()
-            .filter(|p| (reach.contains(*p) || !under(p)) && !left_out.contains(p))
             .cloned()
             .collect();
+        let mut texts: Vec<(&str, &str)> = Vec::new();
+        for p in &sources {
+            texts.push((p.as_str(), tree.text(p)?.unwrap_or_default()));
+        }
+        let facts = doc_part_sources::facts(texts);
         let lock: BTreeSet<String> = reach_lock.iter().map(|e| format!("{root}: {e}")).collect();
-        Ok(Analysis {
-            runci: whole.runci.clone(),
-            scripts: whole.scripts.clone(),
+        let made = Rc::new(CrateReach {
+            files: whole
+                .files
+                .iter()
+                .filter(|p| reach.contains(*p) || !local(p.as_str()))
+                .cloned()
+                .collect(),
             links: whole
                 .links
                 .iter()
@@ -1694,6 +1702,39 @@ impl Digester {
                 .map(|(p, c)| (p.clone(), c.clone()))
                 .collect(),
             lock: lock.into_iter().collect(),
+            sources,
+            facts,
+        });
+        self.crate_reach.insert(memo, made.clone());
+        Ok((made, feature))
+    }
+
+    /// `_narrow`: the analysis of a part `<crate>+<feature>` of a lane of
+    /// [`runci_plan::INPUT_PARTED`], its whole analysis less what the part does not read: of the
+    /// files of local packages, the crate's closure, and of the crate's own sources under `src/`,
+    /// those [`doc_part_sources::selected`] names for the feature; the closure's gitlinks and
+    /// lock. The rest of the key is the whole lane's.
+    fn narrow(
+        &mut self,
+        ctx: &Ctx,
+        lane: &str,
+        entry: &str,
+        part: &str,
+        whole: &Analysis,
+    ) -> Result<Analysis, Error> {
+        let (krate, feature) = self.crate_reach(ctx, lane, entry, part, whole)?;
+        let kept = doc_part_sources::selected(&krate.facts, feature);
+        let files: BTreeSet<String> = krate
+            .files
+            .iter()
+            .filter(|p| !krate.sources.contains(*p) || kept.contains(*p))
+            .cloned()
+            .collect();
+        Ok(Analysis {
+            runci: whole.runci.clone(),
+            scripts: whole.scripts.clone(),
+            links: krate.links.clone(),
+            lock: krate.lock.clone(),
             opaque: whole.opaque.clone(),
             views: whole
                 .views
