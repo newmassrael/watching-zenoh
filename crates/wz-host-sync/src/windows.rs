@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Threading::{
 pub(crate) fn wait(word: &AtomicU32, expected: u32, deadline_ns: Option<u64>) {
     let ms = deadline_ns.map_or(INFINITE, |deadline| {
         deadline
-            .saturating_sub(monotonic_ns())
+            .saturating_sub(crate::monotonic_ns())
             .div_ceil(1_000_000)
             .min(u64::from(INFINITE - 1)) as u32
     });
