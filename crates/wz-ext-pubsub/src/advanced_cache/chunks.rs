@@ -116,13 +116,12 @@ fn linked(link: u32) -> Option<ChunkId> {
 
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
 fn chunk(table: &CacheTable, id: ChunkId) -> &[u8] {
-    ChunkSpan::of(table).bytes(id)
+    table.bytes(id)
 }
 
 /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
 fn chunk_mut(table: &mut CacheTable, id: ChunkId) -> &mut [u8] {
-    // SAFETY: the table is borrowed mutably, so no other slice of its chunks is formed meanwhile.
-    unsafe { ChunkSpan::of(table).bytes_mut(id) }
+    table.bytes_mut(id)
 }
 
 /// The chunk after `id` in its chain.

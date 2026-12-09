@@ -235,6 +235,33 @@ impl ChunkPool {
         (id.0 < self.count).then(|| self.chunk(id.0))
     }
 
+    /// The bytes of chunk `id`, to read: nothing for an index of no chunk. What a holder that is
+    /// handed the pool reads its chunks through; a span of it ([`ChunkSpan::bytes`]) reads the
+    /// same bytes with no borrow of the pool.
+    // Out of line, handed the pool where it lies: a call reaching a chunk through a span made
+    // there would first lay the span's words out for it.
+    #[inline(never)]
+    pub fn bytes(&self, id: ChunkId) -> &[u8] {
+        match self.place(id) {
+            // SAFETY: the chunk lies in the pool, which is borrowed for as long as the answer is,
+            // and its holder reads it while nothing writes it.
+            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size()) },
+            None => &[],
+        }
+    }
+
+    /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
+    // Out of line: as `Self::bytes`.
+    #[inline(never)]
+    pub fn bytes_mut(&mut self, id: ChunkId) -> &mut [u8] {
+        match self.place(id) {
+            // SAFETY: as `Self::bytes`'s; the pool is borrowed mutably, so no other reference to
+            // the bytes is formed through it while the answer lives.
+            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size()) },
+            None => &mut [],
+        }
+    }
+
     /// A chain of chunks that holds `bytes` after the link of each, the least number of them and
     /// one at least, taken whole or not at all: `None`, taking nothing, when fewer are free. Its
     /// first chunk names it; its chunks are read in order through a span of the pool
@@ -889,6 +916,36 @@ mod tests {
         );
         assert!(!none.give(ChunkId(0)));
         assert!(none.reserve(1).is_none());
+    }
+
+    /// A pool reads and writes a chunk's bytes where its span does, and an index of no chunk
+    /// reaches no byte. Turned red by `ChunkPool::bytes` or `ChunkPool::bytes_mut` reaching
+    /// another chunk than its place, or a length other than its size.
+    #[test]
+    fn a_pool_reaches_a_chunks_bytes_where_its_span_does() {
+        let mut span = Span::zeroed();
+        // SAFETY: the span is zero and the test's alone.
+        let mut pool =
+            unsafe { ChunkPool::over(span.base(), &plan([class(16, 3)])) }.expect("aligned");
+        pool.bytes_mut(ChunkId(1)).fill(7);
+        assert_eq!(pool.bytes(ChunkId(1)), &[7; 16]);
+        assert_eq!(
+            pool.bytes(ChunkId(1)).as_ptr(),
+            ChunkSpan::of(&pool).bytes(ChunkId(1)).as_ptr()
+        );
+        assert_eq!(
+            pool.bytes(ChunkId(0)),
+            &[0; 16],
+            "the chunk before is not written"
+        );
+        assert_eq!(
+            pool.bytes(ChunkId(2)),
+            &[0; 16],
+            "the chunk after is not written"
+        );
+        assert!(pool.bytes(ChunkId(3)).is_empty(), "an index of no chunk");
+        assert!(pool.bytes_mut(ChunkId(3)).is_empty());
+        assert!(ChunkPool::none().bytes(ChunkId(0)).is_empty());
     }
 
     /// A share takes its chunks from the pool whole, and the pool hands none of them out while
