@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("object-pool", &["core", "pico"]),
     ("object-pool-region", &["core", "pico"]),
     ("placed-channels", &["core", "pico"]),
+    ("scout-storage", &["core", "pico"]),
     ("shared-key-ids", &["core", "pico", "c"]),
     ("link-settings", &["core", "pico"]),
     ("rx-callback-offload", &["core", "c"]),

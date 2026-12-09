@@ -456,16 +456,13 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   `SCOUT_HELLO_LOCATORS` of `MAX_LOCATOR_LEN` bytes, in a text of its own (`HelloRow`), decoded
   into the row in place (`HelloRow::decode_into`); a Hello past the table is counted
   (`hellos_refused`), and the rows are lent to the callback (`deliver_rows_in_upstream_order`).
-  The table is never on a stack: the window holds a pointer to it
-  (`ScoutingActions::over_table`), and the pico C ABI keeps the one table in the library's static
-  memory, held by one window at a time. A window that finds it held by another thread's window
-  waits on a condition variable the holder signals when it lets go, at most its own budget
-  (`Condvar::wait_timeout_ms` of `wz-capi-port`), and runs on what is left; a budget spent
-  waiting is a window nobody answered (`Z_OK` with no Hello, or the open's
-  `_Z_ERR_SCOUT_NO_RESULTS`), so no scout fails because another thread scouts. A scout asked on
-  the holding thread, from inside a scout's callback, is refused at once with
-  `ZEXT_ERR_SCOUT_REENTERED`. The holder's mutex and condition variable are the kernel's, made
-  by the first scout of the process (U11's kernel objects). The Rust
+  The window holds a pointer to the table (`ScoutingActions::over_table`), and the pico C ABI
+  lays the table and the window's read buffer in storage lent for the scout's call alone
+  (`window::storage` in `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory
+  the program lends `zext_scout_in`. The library keeps no table of its own, so no image carries a
+  scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
+  callback, run over two storages and wait for nothing (`docs/design/zext-close-scout-channel-loss.md`,
+  2). The Rust
   preset's window (`ScoutingActions::new`, the tokio engine) keeps zenoh's collection on the
   heap, with no bound. A cooperative window allocates nothing: its state (`ScoutingActions`)
   lies in the place it is built in beside its machine, which reaches it by pointer and not

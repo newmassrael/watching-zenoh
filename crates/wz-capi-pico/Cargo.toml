@@ -1262,6 +1262,13 @@ callbacks-refused = []
 # channels take every part of themselves from the heap; these take none. Off by
 # default, as zenoh-pico has no such doors.
 placed-channels = []
+# `scout-storage`: `zext_scout_storage_size` and `zext_scout_in`, a scout whose window (its table
+# of Hellos and the buffer it reads each datagram into) lies in memory the program lends for the
+# call (`docs/design/zext-close-scout-channel-loss.md`, section 2). `z_scout` lays the same window
+# in its own frame either way, so the library keeps no window past a scout. Off by default, as
+# zenoh-pico keeps its Hellos on the heap and has no such door. The doors are the scouting plane's,
+# so a build with neither `scout` nor `scout-mcu` has none.
+scout-storage = []
 # wz's own doors that zenoh-pico has no switch for and that no build had before they were made, each
 # its own feature and off by default (`deploy/wz-config.toml`), so a build that names nothing links
 # none of them (`docs/design/zext-publication-options.md`).
@@ -1511,6 +1518,7 @@ pinning-lock = [
     "link-facts",
     "link-accessors",
     "placed-channels",
+    "scout-storage",
     "locality-check",
     "encoding-parts",
     "publication-options",
