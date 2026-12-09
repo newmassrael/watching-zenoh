@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""The sources of a crate that one part of Layer C1bzr reads: a crate and a feature.
+"""R<landing> (no register item) — the sources of a crate that one part of Layer C1bzr reads,
+a crate and a feature.
 
 A part `<crate>+<feature>` documents the crate's reduced configurations that give the feature up
 (`reduced_docs_gate.py measure --only CRATE --without FEATURE`), and rustdoc judges them. Its key

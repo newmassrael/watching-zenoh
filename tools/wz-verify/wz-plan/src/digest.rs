@@ -1198,6 +1198,9 @@ fn program_environ() -> Env {
 }
 
 /// What `python_refs` reads a text by: the text, and the modes and the names it is read for.
+/// What each source of a crate says ([`doc_part_sources::facts`]), by its path.
+type SourceFacts = BTreeMap<String, doc_part_sources::Facts>;
+
 type RefsKey = (String, Option<Vec<String>>, Option<Vec<String>>);
 
 /// Where a digester's time goes: for each step, how many times it ran and its time, each time
@@ -1238,7 +1241,7 @@ pub struct Digester {
     /// lane, entry, part), never carried to another commit
     narrowed: HashMap<(String, String, String, String), Rc<Analysis>>,
     /// `_SOURCE_FACTS`: what each source of a crate says, by the commit and the crate's directories
-    source_facts: HashMap<(String, Vec<String>), Rc<BTreeMap<String, doc_part_sources::Facts>>>,
+    source_facts: HashMap<(String, Vec<String>), Rc<SourceFacts>>,
     asks: HashMap<String, IndexMap<String, Asks>>,
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
