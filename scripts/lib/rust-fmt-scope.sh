@@ -305,6 +305,8 @@ _wz_fmt_fixture() {
         gate-good) printf 'pub fn two() -> u8 {\n    2\n}\n' ;;
         orphan-bad) printf 'pub fn three( )->u8{ 3 }\n' ;;
         orphan-good) printf 'pub fn three() -> u8 {\n    3\n}\n' ;;
+        use-2021) printf 'use x::{a10, a9};\n' ;;
+        use-2024) printf 'use x::{a9, a10};\n' ;;
     esac
 }
 
@@ -375,6 +377,32 @@ _wz_fmt_selftest_arms() {
     _wz_fmt_fixture gate-bad >fx/src/gates/a.rs
     WZ_FMT_SKIP_WORKSPACES=. wz_fmt_grade '' 'rust-fmt-scope selftest' <<<"$unreached" || return 1
     _wz_fmt_expect "a skipped workspace is not graded" "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" "0|"
+
+    # Each package is graded with its own edition: one states 2024, one inherits the
+    # workspace's 2021. The two editions order `use` items differently, so a file formatted
+    # for one is red under the other, and an edition read from anywhere but the owning
+    # manifest turns one of these arms red.
+    mkdir -p e24/src inh/src || return 1
+    printf '%s\n' '[workspace]' 'members = ["fx", "e24", "inh"]' 'resolver = "2"' '' \
+        '[workspace.package]' 'edition = "2021"' >Cargo.toml
+    printf '[package]\nname = "e24"\nversion = "0.0.0"\nedition = "2024"\npublish = false\n' \
+        >e24/Cargo.toml
+    printf '[package]\nname = "inh"\nversion = "0.0.0"\nedition.workspace = true\npublish = false\n' \
+        >inh/Cargo.toml
+    _wz_fmt_fixture use-2024 >e24/src/lib.rs
+    _wz_fmt_fixture use-2021 >inh/src/lib.rs
+    git add -A || return 1
+    wz_fmt_scope_load ':' 'rust-fmt-scope selftest' || return 1
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'e24/src/lib.rs\ninh/src/lib.rs' || return 1
+    _wz_fmt_expect "a stated 2024 and an inherited 2021 each grade green under their own" \
+        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" "2|"
+    _wz_fmt_fixture use-2021 >e24/src/lib.rs
+    _wz_fmt_fixture use-2024 >inh/src/lib.rs
+    git add -A || return 1
+    wz_fmt_grade ':' 'rust-fmt-scope selftest' <<<$'e24/src/lib.rs\ninh/src/lib.rs' || return 1
+    _wz_fmt_expect "each formatted for the other edition is red, named by its own" \
+        "${WZ_FMT_GRADED}|${WZ_FMT_UNFORMATTED}" \
+        "2|e24/src/lib.rs (edition 2024)"$'\n'"inh/src/lib.rs (edition 2021)"$'\n'
 
     echo "rust-fmt-scope selftest: ${pass}/$((pass + fail)) arm(s) pass"
     ((fail == 0))
