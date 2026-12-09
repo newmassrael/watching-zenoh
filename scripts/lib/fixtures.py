@@ -50,6 +50,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_root  # noqa: E402
@@ -285,17 +286,66 @@ def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
     return uses
 
 
+@dataclass(frozen=True)
+class Captured:
+    """What a program the store asked a question of answered."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+class Host(Protocol):
+    """The facts the store reads from the machine: the programs it runs (a recipe, the command
+    that locates a product, git, a tool asked its version) and the clock its log reads. What
+    judges them takes a host, so the selftest hands the judgement a host of its own and runs no
+    program and reads no clock (docs/deterministic-tests.md section 10); `SystemHost` is the
+    machine's, and only `main` makes one."""
+
+    def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
+        """Runs a program to its end with no input, its output to `out`; its exit status.
+        Raises OSError when it cannot start."""
+
+    def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
+                timeout: float | None = None) -> Captured:
+        """Runs a program to its end with no input and keeps its output. Raises OSError when it
+        cannot start or does not end within `timeout` seconds."""
+
+    def now(self) -> float:
+        """Seconds on a clock that only moves forward, for a log to say how long a build took."""
+
+
+class SystemHost:
+    """The machine's programs and clock."""
+
+    def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
+        return subprocess.run(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                              stderr=out).returncode
+
+    def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
+                timeout: float | None = None) -> Captured:
+        try:
+            run = subprocess.run(list(argv), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise OSError(f"no end within {timeout}s") from e
+        return Captured(run.returncode, run.stdout, run.stderr)
+
+    def now(self) -> float:
+        return time.monotonic()
+
+
 def store_root(environ: dict[str, str]) -> Path:
     return oracle_store.store_root(environ) / "fixtures"
 
 
-def source_token(checkout: Path, rel: str) -> str:
+def source_token(checkout: Path, rel: str, host: Host) -> str:
     """The source state of a submodule, by the shell library's one construction of it."""
-    run = subprocess.run(
-        ["bash", "-c", 'source "$1" && vendored_oracle_git_token "$2"', "fixtures",
-         str(VENDORED_ORACLE), str(checkout / rel)],
-        capture_output=True, text=True,
-    )
+    try:
+        run = host.capture(["bash", "-c", 'source "$1" && vendored_oracle_git_token "$2"', "fixtures",
+                            str(VENDORED_ORACLE), str(checkout / rel)])
+    except OSError as e:
+        raise FixtureError(f"the source state of {rel} cannot be read: bash did not run: {e}") from e
     token = run.stdout.strip()
     if run.returncode != 0 or not token:
         raise FixtureError(
@@ -305,13 +355,12 @@ def source_token(checkout: Path, rel: str) -> str:
     return token
 
 
-def tool_line(command: str, environ: dict[str, str]) -> str:
+def tool_line(command: str, environ: dict[str, str], host: Host) -> str:
     """The first line a tool prints about itself; it names the program a recipe runs."""
     try:
-        run = subprocess.run(shlex.split(command), capture_output=True, text=True, timeout=60,
-                             env={k: environ[k] for k in BASE_ENV if k in environ},
-                             stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        run = host.capture(shlex.split(command), env={k: environ[k] for k in BASE_ENV if k in environ},
+                           timeout=60)
+    except OSError as e:
         raise FixtureError(f"`{command}` did not run: {e}") from e
     lines = [line.strip() for line in (run.stdout + "\n" + run.stderr).splitlines() if line.strip()]
     if run.returncode != 0 or not lines:
@@ -326,15 +375,15 @@ def file_digest(path: Path) -> str:
         raise FixtureError(f"input {path} cannot be read: {e}") from e
 
 
-def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str],
+def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str], host: Host,
                 fixtures: dict[str, Fixture] | None = None) -> dict:
     manifest = {
         "format": KEY_FORMAT,
         "fixture": fx.name,
         "recipe": list(fx.recipe),
         "inputs": {p: file_digest(checkout / p) for p in fx.inputs},
-        "sources": {s: source_token(checkout, s) for s in fx.sources},
-        "tools": {t: tool_line(t, environ) for t in fx.tools},
+        "sources": {s: source_token(checkout, s, host) for s in fx.sources},
+        "tools": {t: tool_line(t, environ, host) for t in fx.tools},
         "env": {v: environ.get(v) for v in fx.env},
         "machine": platform.machine(),
         "system": platform.system(),
@@ -345,7 +394,7 @@ def manifest_of(fx: Fixture, checkout: Path, environ: dict[str, str],
         if fixtures is None:
             raise FixtureError(f"{fx.name} requires {list(fx.requires)}, whose declarations were not given")
         manifest["requires"] = {
-            r: key_of(manifest_of(fixtures[r], checkout, environ, fixtures)) for r in fx.requires
+            r: key_of(manifest_of(fixtures[r], checkout, environ, host, fixtures)) for r in fx.requires
         }
     return manifest
 
@@ -423,18 +472,17 @@ def stage_requirements(fx: Fixture, fixtures: dict[str, Fixture], manifest: dict
 
 
 def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, manifest: dict,
-          key: str, log, out, fixtures: dict[str, Fixture] | None = None) -> None:
+          key: str, log, out, host: Host, fixtures: dict[str, Fixture] | None = None) -> None:
     if entry.exists():
         log(f"fixtures: {entry} was left unfinished by an earlier build; starting it over")
         _rmtree(entry)
     entry.mkdir(parents=True)
     _write(entry / MANIFEST, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     log(f"fixtures: building {fx.name} (key {key}) into {entry}")
-    started = time.monotonic()
+    started = host.now()
     staged = stage_requirements(fx, fixtures or {}, manifest, entry, environ)
     try:
-        rc = subprocess.run(list(fx.recipe), cwd=checkout, env=recipe_env(fx, environ, entry),
-                            stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
+        rc = host.run(list(fx.recipe), checkout, recipe_env(fx, environ, entry), out)
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
     finally:
@@ -455,13 +503,15 @@ def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, man
             "(scripts/lib/fixtures.toml) and the recipe disagree"
         )
     _write(entry / COMPLETE, key + "\n")
-    log(f"fixtures: built {fx.name} (key {key}) in {time.monotonic() - started:.0f}s")
+    log(f"fixtures: built {fx.name} (key {key}) in {host.now() - started:.0f}s")
 
 
-def _other_worktrees(checkout: Path) -> list[Path] | None:
+def _other_worktrees(checkout: Path, host: Host) -> list[Path] | None:
     """The other worktrees of the checkout's repository; None where git cannot list them."""
-    run = subprocess.run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"],
-                         capture_output=True, text=True)
+    try:
+        run = host.capture(["git", "-C", str(checkout), "worktree", "list", "--porcelain"])
+    except OSError:
+        return None
     if run.returncode != 0:
         return None
     mine = checkout.resolve()
@@ -470,7 +520,7 @@ def _other_worktrees(checkout: Path) -> list[Path] | None:
     return [t for t in trees if t.resolve() != mine]
 
 
-def _claimant(dest: Path, rel: str, checkout: Path, environ: dict[str, str]) -> str | None:
+def _claimant(dest: Path, rel: str, checkout: Path, environ: dict[str, str], host: Host) -> str | None:
     """Why the product at `dest` (not a link) may be another tree's, or None when it is this one's.
 
     A worktree's `target` can be a link into a build directory, and two worktrees can name one:
@@ -480,7 +530,7 @@ def _claimant(dest: Path, rel: str, checkout: Path, environ: dict[str, str]) -> 
     WZ_ARTIFACT_ROOT the caller named the root, and what is under it is the caller's."""
     if environ.get("WZ_ARTIFACT_ROOT"):
         return None
-    others = _other_worktrees(checkout)
+    others = _other_worktrees(checkout, host)
     if others is None:
         return f"git cannot list the worktrees of {checkout}, so no other tree can be ruled out"
     real = dest.resolve()
@@ -493,7 +543,7 @@ def _claimant(dest: Path, rel: str, checkout: Path, environ: dict[str, str]) -> 
     return None
 
 
-def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str]) -> list[str]:
+def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str], host: Host) -> list[str]:
     """Link each product into the tree at the path its consumers read; returns those relinked.
 
     A product that is not a link (a build a direct run of the recipe left, from before the store)
@@ -502,7 +552,7 @@ def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str
     for rel in fx.products:
         dest = artifact_root.artifact(rel, environ, checkout)
         if dest.exists() and not dest.is_symlink():
-            claim = _claimant(dest, rel, checkout, environ)
+            claim = _claimant(dest, rel, checkout, environ, host)
             if claim is not None:
                 raise FixtureError(
                     f"{dest} is a build that is not a link of the fixture store, and {claim}. "
@@ -538,7 +588,7 @@ def _present(path: Path) -> bool:
     return path.exists() or (os.name == "nt" and path.with_name(path.name + ".exe").exists())
 
 
-def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, out) -> Path:
+def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, host: Host) -> Path:
     """A fixture whose recipe keeps the product itself (`SELF_KEPT`): the oracle store's recipe
     copies the store's product into the tree, or builds it there under the store's lock first;
     cargo's builds it in the target directory the lanes read, or finds it fresh there. It sees the
@@ -554,14 +604,13 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     lock = artifact_root.artifact(f"target/fixture-locks/{fx.name}.lock", environ, checkout)
     try:
         with locked(lock, log):
-            rc = subprocess.run(list(fx.recipe), cwd=checkout, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=out).returncode
+            rc = host.run(list(fx.recipe), checkout, env, out)
     except OSError as e:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) did not start: {e}") from e
     if rc != 0:
         raise FixtureError(f"the recipe of {fx.name} ({' '.join(fx.recipe)}) exited {rc}; its output is above")
     if fx.locate:
-        return _located(fx, checkout, environ, log)
+        return _located(fx, checkout, environ, log, host)
     paths = [artifact_root.artifact(p, environ, checkout) for p in fx.products]
     missing = [p for p, path in zip(fx.products, paths) if not _present(path)]
     if missing:
@@ -573,11 +622,10 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     return paths[0]
 
 
-def _located(fx: Fixture, checkout: Path, environ: dict[str, str], log) -> Path:
+def _located(fx: Fixture, checkout: Path, environ: dict[str, str], log, host: Host) -> Path:
     """The product a located fixture's `locate` command names, held to existing."""
     try:
-        run = subprocess.run(list(fx.locate), cwd=checkout, env=environ, stdin=subprocess.DEVNULL,
-                             capture_output=True, text=True)
+        run = host.capture(list(fx.locate), cwd=checkout, env=environ)
     except OSError as e:
         raise FixtureError(f"the locate command of {fx.name} did not start: {e}") from e
     lines = run.stdout.strip().splitlines()
@@ -594,7 +642,7 @@ def _located(fx: Fixture, checkout: Path, environ: dict[str, str], log) -> Path:
     return path
 
 
-def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None = None,
+def ensure(name: str, host: Host, checkout: Path = CHECKOUT, environ: dict[str, str] | None = None,
            decl: Path = DECL, log=_stderr_log, out=None) -> Path:
     """The store entry of fixture `name` for this tree's inputs, built if the store lacks it, with
     its products linked into the tree. Raises FixtureError with the reason it could not be."""
@@ -604,15 +652,15 @@ def ensure(name: str, checkout: Path = CHECKOUT, environ: dict[str, str] | None 
         raise FixtureError(f"no fixture is named {name!r}; {decl} declares {sorted(fixtures)}")
     fx = fixtures[name]
     for needed in _requirement_order(name, fixtures, ()):
-        _ensure_one(fixtures[needed], checkout, environ, log, out, fixtures)
-    return _ensure_one(fx, checkout, environ, log, out, fixtures)
+        _ensure_one(fixtures[needed], checkout, environ, log, out, host, fixtures)
+    return _ensure_one(fx, checkout, environ, log, out, host, fixtures)
 
 
-def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
+def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out, host: Host,
                 fixtures: dict[str, Fixture]) -> Path:
     if fx.store in SELF_KEPT:
-        return ensure_in_tree(fx, checkout, environ, log, sys.stderr if out is None else out)
-    manifest = manifest_of(fx, checkout, environ, fixtures)
+        return ensure_in_tree(fx, checkout, environ, log, sys.stderr if out is None else out, host)
+    manifest = manifest_of(fx, checkout, environ, host, fixtures)
     key = key_of(manifest)
     base = store_root(environ) / fx.name
     entry = base / key
@@ -628,8 +676,8 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
             )
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
-                  fixtures)
-        linked = materialize(fx, entry, checkout, environ)
+                  host, fixtures)
+        linked = materialize(fx, entry, checkout, environ, host)
         if linked:
             log(f"fixtures: linked {len(linked)} product(s) of {fx.name} into the tree")
         # The marker's time is the entry's last use, for a prune to read.
@@ -637,7 +685,7 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
     return entry
 
 
-def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
+def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     """What is wrong with the declaration against the tree; reads no store and builds nothing."""
     try:
         fixtures = load(decl)
@@ -645,8 +693,13 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
     except (OSError, FixtureError) as e:
         return [str(e)]
     problems = []
-    tracked = set(subprocess.run(["git", "-C", str(checkout), "ls-files", "-z"], capture_output=True,
-                                 text=True).stdout.split("\0"))
+    try:
+        listed = host.capture(["git", "-C", str(checkout), "ls-files", "-z"])
+    except OSError as e:
+        return [f"git did not list the tracked files of {checkout}: {e}"]
+    if listed.returncode != 0:
+        return [f"git did not list the tracked files of {checkout}: {listed.stderr.strip()}"]
+    tracked = set(listed.stdout.split("\0"))
     program = checkout / NETWORK_PROGRAM
     problems += network_problems(networks,
                                  program.read_text(encoding="utf-8") if program.is_file() else "",
@@ -675,18 +728,6 @@ def check(decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]:
 
 # ---- selftest ----------------------------------------------------------------------------------
 
-_RECIPE = """#!/usr/bin/env bash
-set -euo pipefail
-echo run >>"$FX_RUNS"
-[[ -z "${FX_FAIL:-}" ]] || exit 7
-sleep "${FX_SLEEP:-0}"
-mkdir -p "$WZ_ARTIFACT_ROOT/target/fx-out"
-cat recipe-input.txt >"$WZ_ARTIFACT_ROOT/target/fx-out/made"
-[[ -n "${FX_SKIP_PRODUCT:-}" ]] || cp "$WZ_ARTIFACT_ROOT/target/fx-out/made" "$WZ_ARTIFACT_ROOT/target/fx-made"
-printf '%s\n' "${FX_PASS:-}" >"$WZ_ARTIFACT_ROOT/passed"
-printf '%s\n' "${FX_UNNAMED:-}" >"$WZ_ARTIFACT_ROOT/unnamed"
-"""
-
 _DECL = """schema = "wz-fixtures/1"
 
 [[fixture]]
@@ -695,10 +736,74 @@ recipe = ["bash", "recipe.sh"]
 inputs = ["recipe.sh", "recipe-input.txt"]
 sources = ["vendor/sub"]
 tools = ["bash --version"]
-env = ["FX_FAIL", "FX_SLEEP", "FX_RUNS", "FX_SKIP_PRODUCT"]
+env = ["FX_FAIL", "FX_SLEEP", "FX_SKIP_PRODUCT"]
 passes = ["FX_PASS"]
 products = ["target/fx-out", "target/fx-made"]
 """
+
+
+def _lock_held(path: Path) -> bool:
+    """Whether another open of `path` holds its lock: flock's locks belong to an open file, so a
+    second open in this process is refused while `locked` holds the first."""
+    import fcntl
+
+    if not path.exists():
+        return False
+    with open(path, "a+", encoding="utf-8") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return False
+
+
+class _SelftestHost:
+    """The machine the selftest hands the store: its programs are the selftest's functions and its
+    clock stands still. `bash <script>` runs the recipe or answers the locate command registered
+    under the script's name, `bash -c` with the shell library's token function reads a source
+    state as the digest of the files under it (equal trees, equal states; an edit moves it), and
+    `git worktree list` names the worktrees set for a checkout (a checkout in `unlisted` is one
+    git cannot list)."""
+
+    def __init__(self) -> None:
+        self.recipes: dict[str, object] = {}
+        self.locators: dict[str, object] = {}
+        self.worktrees: dict[Path, list[Path]] = {}
+        self.unlisted: set[Path] = set()
+        self.runs: list[str] = []
+
+    def run(self, argv: list[str], cwd: Path, env: dict[str, str], out) -> int:
+        if argv[:1] != ["bash"] or len(argv) != 2 or argv[1] not in self.recipes:
+            raise OSError(f"no program {argv}")
+        self.runs.append(argv[1])
+        return self.recipes[argv[1]](Path(cwd), env)
+
+    def capture(self, argv: list[str], cwd: Path | None = None, env: dict[str, str] | None = None,
+                timeout: float | None = None) -> Captured:
+        if argv == ["bash", "--version"]:
+            return Captured(0, "GNU bash, version 5 (selftest)\n", "")
+        if argv[:2] == ["bash", "-c"] and "vendored_oracle_git_token" in argv[2] \
+                and argv[4] == str(VENDORED_ORACLE):
+            tree = Path(argv[5])
+            if not tree.is_dir():
+                return Captured(1, "", f"{tree}: not a git checkout")
+            digest = hashlib.sha256()
+            for f in sorted(p for p in tree.rglob("*") if p.is_file()):
+                digest.update(str(f.relative_to(tree)).encode() + b"\0" + f.read_bytes())
+            return Captured(0, digest.hexdigest()[:12] + "\n", "")
+        if argv[:1] == ["bash"] and len(argv) == 2 and argv[1] in self.locators:
+            return self.locators[argv[1]](Path(cwd), env or {})
+        if argv[:1] == ["git"] and argv[3:] == ["worktree", "list", "--porcelain"]:
+            checkout = Path(argv[2])
+            if checkout in self.unlisted:
+                return Captured(128, "", "fatal: not a git repository")
+            trees = self.worktrees.get(checkout, [checkout])
+            return Captured(0, "".join(f"worktree {t}\nHEAD 0\n\n" for t in trees), "")
+        raise OSError(f"no program {argv}")
+
+    def now(self) -> float:
+        return 0.0
 
 
 def selftest() -> int:
@@ -711,36 +816,74 @@ def selftest() -> int:
         if not ok:
             failures.append(what)
 
-    def git(cwd: Path, *args: str) -> None:
-        subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
-                       env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
-
     quiet = open(os.devnull, "w", encoding="utf-8")
     messages: list[str] = []
+    host = _SelftestHost()
+    # Whether the lock of the build a recipe runs in was held by the ensure that ran it.
+    under_lock: list[bool] = []
+
+    def fx_recipe(cwd: Path, env: dict[str, str]) -> int:
+        entry = Path(env["WZ_ARTIFACT_ROOT"])
+        under_lock.append(_lock_held(entry.parent / f"{entry.name}.lock"))
+        if env.get("FX_FAIL"):
+            return 7
+        (entry / "target" / "fx-out").mkdir(parents=True, exist_ok=True)
+        made = (cwd / "recipe-input.txt").read_text()
+        (entry / "target" / "fx-out" / "made").write_text(made)
+        if not env.get("FX_SKIP_PRODUCT"):
+            (entry / "target" / "fx-made").write_text(made)
+        (entry / "passed").write_text(env.get("FX_PASS", "") + "\n")
+        (entry / "unnamed").write_text(env.get("FX_UNNAMED", "") + "\n")
+        return 0
+
+    def oracle_recipe(cwd: Path, env: dict[str, str]) -> int:
+        if env.get("FX_SKIP_PRODUCT"):
+            return 0
+        root = Path(env.get("WZ_ARTIFACT_ROOT") or cwd)
+        (root / "target" / "or").mkdir(parents=True, exist_ok=True)
+        (root / "target" / "or" / "bin").write_text(env["WZ_FIXTURE_RECIPE"] + "\n")
+        (root / "target" / "or" / "offline").write_text(env.get("CARGO_NET_OFFLINE", "") + "\n")
+        return 0
+
+    def turns_recipe(cwd: Path, env: dict[str, str]) -> int:
+        under_lock.append(_lock_held(artifact_root.artifact("target/fixture-locks/tn.lock", env, cwd)))
+        (cwd / "target" / "tn").mkdir(parents=True, exist_ok=True)
+        (cwd / "target" / "tn" / "bin").write_text("t\n")
+        return 0
+
+    def kept_recipe(cwd: Path, env: dict[str, str]) -> int:
+        if not env.get("FX_SKIP_PRODUCT"):
+            Path(env["FX_KEPT"]).mkdir(parents=True, exist_ok=True)
+            (Path(env["FX_KEPT"]) / "bin").write_text("k\n")
+        return 0
+
+    def derive_recipe(cwd: Path, env: dict[str, str]) -> int:
+        root = Path(env["WZ_ARTIFACT_ROOT"])
+        (root / "target" / "dv").mkdir(parents=True, exist_ok=True)
+        (root / "target" / "dv" / "from").write_text((root / "target" / "fx-made").read_text())
+        return 0
+
+    host.recipes.update({"recipe.sh": fx_recipe, "oracle.sh": oracle_recipe, "turns.sh": turns_recipe,
+                         "kept.sh": kept_recipe, "derive.sh": derive_recipe})
+    host.locators["locate.sh"] = lambda cwd, env: Captured(0, f"{env.get('FX_KEPT', '')}/bin\n", "")
+
     with tempfile.TemporaryDirectory() as td, quiet:
         base = Path(td)
         tree = base / "tree"
         sub = tree / "vendor" / "sub"
         sub.mkdir(parents=True)
-        (tree / "recipe.sh").write_text(_RECIPE)
+        (tree / "recipe.sh").write_text("the fx recipe\n")
         (tree / "recipe-input.txt").write_text("one\n")
         decl = tree / "fixtures.toml"
         decl.write_text(_DECL)
-        git(tree, "init", "-q")
-        git(sub, "init", "-q")
         (sub / "f.c").write_text("int f;\n")
-        git(sub, "add", "f.c")
-        git(sub, "commit", "-q", "-m", "s")
-        runs = base / "runs"
-        env = {**{k: os.environ[k] for k in BASE_ENV if k in os.environ},
-               "WZ_ORACLE_STORE": str(base / "store"), "FX_RUNS": str(runs)}
+        env = {"WZ_ORACLE_STORE": str(base / "store")}
 
         def n_runs() -> int:
-            return len(runs.read_text().splitlines()) if runs.exists() else 0
+            return len(host.runs)
 
         def go(environ: dict[str, str]) -> Path:
-            return ensure("fx", tree, environ, decl, log=messages.append, out=quiet)
+            return ensure("fx", host, tree, environ, decl, log=messages.append, out=quiet)
 
         # The declaration's refusals, each by name.
         for bad, what in (
@@ -749,7 +892,7 @@ def selftest() -> int:
             (_DECL.replace('products = ["target/fx-out", "target/fx-made"]', 'products = []'), "no product"),
             (_DECL.replace('"target/fx-made"', '"/abs"'), "an absolute product"),
             (_DECL + _DECL.split("\n", 2)[2], "a fixture declared twice"),
-            (_DECL.replace('passes = ["FX_PASS"]', 'passes = ["FX_RUNS"]'), "a variable both keyed and passed"),
+            (_DECL.replace('passes = ["FX_PASS"]', 'passes = ["FX_FAIL"]'), "a variable both keyed and passed"),
         ):
             try:
                 parse(bad)
@@ -757,12 +900,16 @@ def selftest() -> int:
             except FixtureError:
                 expect(True, "")
 
-        # A miss: the recipe runs once, the entry is complete, its products are linked. A variable
-        # the fixture passes reaches the recipe, and one it names nowhere does not.
+        # A miss: the recipe runs once, under the lock of its key, the entry is complete, its
+        # products are linked. A variable the fixture passes reaches the recipe, and one it names
+        # nowhere does not.
         entry = go({**env, "FX_PASS": "carried", "FX_UNNAMED": "leaked"})
         expect(_read(entry / "passed") == "carried", "a variable the fixture passes did not reach the recipe")
         expect(_read(entry / "unnamed") == "", "a variable the fixture names nowhere reached the recipe")
         expect(n_runs() == 1, f"a miss ran the recipe {n_runs()} time(s), not once")
+        expect(under_lock == [True], "a recipe ran while the lock of its key was free, so two "
+               "ensures of one key could both build it")
+        expect(not _lock_held(entry.parent / f"{entry.name}.lock"), "an ensure left its key locked")
         expect(_read(entry / COMPLETE) == entry.name, "a built entry is not marked complete")
         made = tree / "target" / "fx-made"
         expect(made.is_symlink() and made.read_text() == "one\n",
@@ -771,7 +918,8 @@ def selftest() -> int:
                "the entry does not keep the manifest its key was made from")
 
         # A hit: nothing runs, and a link the tree lost is made again. A passed variable keys
-        # nothing, so another value of it is the same entry.
+        # nothing, so another value of it is the same entry. The completeness is read under the
+        # key's lock, so an ensure that waited for another's build finds that build here.
         made.unlink()
         expect(go(env) == entry and n_runs() == 1, "a hit ran the recipe again")
         expect(go({**env, "FX_PASS": "another"}) == entry and n_runs() == 1,
@@ -781,14 +929,14 @@ def selftest() -> int:
         # Another tree with the same inputs reuses the entry.
         other = base / "other"
         shutil.copytree(tree, other, symlinks=True, ignore=shutil.ignore_patterns("target"))
-        expect(ensure("fx", other, env, other / "fixtures.toml", log=messages.append, out=quiet) == entry
-               and n_runs() == 1, "a second tree with equal inputs built again")
+        expect(ensure("fx", host, other, env, other / "fixtures.toml", log=messages.append, out=quiet)
+               == entry and n_runs() == 1, "a second tree with equal inputs built again")
 
         # An artifact root is honoured: the link is under it, nothing in the tree.
         root = base / "artifacts"
         tree2 = base / "tree2"
         shutil.copytree(tree, tree2, symlinks=True, ignore=shutil.ignore_patterns("target"))
-        ensure("fx", tree2, {**env, "WZ_ARTIFACT_ROOT": str(root)}, tree2 / "fixtures.toml",
+        ensure("fx", host, tree2, {**env, "WZ_ARTIFACT_ROOT": str(root)}, tree2 / "fixtures.toml",
                log=messages.append, out=quiet)
         expect((root / "target" / "fx-made").is_symlink() and not (tree2 / "target").exists(),
                "under WZ_ARTIFACT_ROOT a product was not linked under the root alone")
@@ -821,9 +969,18 @@ def selftest() -> int:
         (sub / "f.c").write_text("int g;\n")
         third = go(env)
         expect(third not in (entry, second) and n_runs() == 3,
-               "an uncommitted change in the submodule did not move the key")
+               "a change in the submodule did not move the key")
         fourth = go({**env, "FX_SLEEP": "0.0"})
         expect(fourth != third and n_runs() == 4, "a declared variable did not move the key")
+
+        # A source whose state cannot be read is refused by name, and nothing runs.
+        shutil.rmtree(other / "vendor")
+        try:
+            ensure("fx", host, other, env, other / "fixtures.toml", log=messages.append, out=quiet)
+            expect(False, "a fixture whose source state cannot be read was ensured")
+        except FixtureError as e:
+            expect("vendor/sub" in str(e), f"the unreadable source is not named: {e}")
+        expect(n_runs() == 4, "a fixture whose source state cannot be read ran its recipe")
 
         # A recipe that fails publishes nothing, says why, and the next ensure starts over.
         failing = {**env, "FX_FAIL": "1"}
@@ -832,7 +989,7 @@ def selftest() -> int:
             expect(False, "a failing recipe raised nothing")
         except FixtureError as e:
             expect("exited 7" in str(e), f"a failing recipe's error does not say how it ended: {e}")
-        broken = store_root(env) / "fx" / key_of(manifest_of(load(decl)["fx"], tree, failing))
+        broken = store_root(env) / "fx" / key_of(manifest_of(load(decl)["fx"], tree, failing, host))
         expect(broken.is_dir() and _read(broken / COMPLETE) is None,
                "a failed build left an entry marked complete")
         before = n_runs()
@@ -848,46 +1005,30 @@ def selftest() -> int:
             expect(False, "a recipe that did not make a product passed")
         except FixtureError as e:
             expect("target/fx-made" in str(e), f"the missing product is not named: {e}")
-
-        # Two processes asking for one key at once: one builds, the other waits and reuses it.
-        concurrent = {**env, "FX_SLEEP": "1"}
-        before = n_runs()
-        argv = [sys.executable, str(Path(__file__).resolve()), "--decl", str(decl), "--checkout",
-                str(tree), "ensure", "fx"]
-        procs = [subprocess.Popen(argv, env=concurrent, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True) for _ in range(2)]
-        paths = [p.communicate(timeout=120)[0].strip() for p in procs]
-        expect(all(p.returncode == 0 for p in procs), "a concurrent ensure failed")
-        expect(n_runs() == before + 1, f"two concurrent ensures ran the recipe {n_runs() - before} times")
-        expect(len(set(paths)) == 1 and paths[0], f"two concurrent ensures named different entries: {paths}")
+        expect(all(under_lock), "a failing recipe ran while the lock of its key was free")
 
         # A fixture kept in the oracle store: its recipe runs in the tree, every time, and the tree is
         # held to its products; a key of this store would be a second one, so none is taken.
-        (tree / "oracle.sh").write_text(
-            'echo run >>"$FX_RUNS"\n[[ -n "${FX_SKIP_PRODUCT:-}" ]] && exit 0\n'
-            'r="${WZ_ARTIFACT_ROOT:-.}"\nmkdir -p "$r/target/or"\n'
-            'echo "$WZ_FIXTURE_RECIPE" >"$r/target/or/bin"\n'
-            'echo "${CARGO_NET_OFFLINE:-}" >"$r/target/or/offline"\n'
-        )
+        (tree / "oracle.sh").write_text("the oracle recipe\n")
         odecl = tree / "oracle.toml"
         odecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "or"\nstore = "oracle"\n'
                          'recipe = ["bash", "oracle.sh"]\ninputs = ["oracle.sh"]\n'
                          'products = ["target/or/bin"]\n')
         before = n_runs()
-        got = ensure("or", tree, env, odecl, log=messages.append, out=quiet)
+        got = ensure("or", host, tree, env, odecl, log=messages.append, out=quiet)
         expect(got == tree / "target" / "or" / "bin" and got.read_text() == "or\n",
                "an oracle-store fixture's recipe did not run in the tree with its name")
-        ensure("or", tree, env, odecl, log=messages.append, out=quiet)
+        ensure("or", host, tree, env, odecl, log=messages.append, out=quiet)
         expect(n_runs() == before + 2, "an oracle-store fixture's recipe was not run on each ensure")
         offline = tree / "target" / "or" / "offline"
         expect(offline.read_text() == "\n", "a recipe outside any network was told to stay offline")
-        ensure("or", tree, {**env, NET_FIXTURE_ENV: "multicast-loopback"}, odecl, log=messages.append,
-               out=quiet)
+        ensure("or", host, tree, {**env, NET_FIXTURE_ENV: "multicast-loopback"}, odecl,
+               log=messages.append, out=quiet)
         expect(offline.read_text() == "true\n",
                "a self-kept recipe inside a network fixture was not told to keep cargo offline")
         (tree / "target" / "or" / "bin").unlink()
         try:
-            ensure("or", tree, {**env, "FX_SKIP_PRODUCT": "1"}, odecl, log=messages.append, out=quiet)
+            ensure("or", host, tree, {**env, "FX_SKIP_PRODUCT": "1"}, odecl, log=messages.append, out=quiet)
             expect(False, "an oracle-store recipe that left no product passed")
         except FixtureError as e:
             expect("target/or/bin" in str(e), f"the missing product is not named: {e}")
@@ -902,47 +1043,38 @@ def selftest() -> int:
         except FixtureError:
             expect(True, "")
 
-        # Two processes ensuring one in-tree fixture at once: its recipe runs take turns, so one
-        # never removes what the other is writing.
-        (tree / "turns.sh").write_text(
-            'echo start >>"$FX_RUNS"\nsleep 1\necho end >>"$FX_RUNS"\n'
-            'mkdir -p target/tn\necho t >target/tn/bin\n'
-        )
+        # An in-tree fixture's recipe runs under the lock of its artifact root, so two ensures of it
+        # at once take turns and one never removes what the other is writing.
+        (tree / "turns.sh").write_text("the turns recipe\n")
         tdecl = tree / "turns.toml"
         tdecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "tn"\nstore = "cargo"\n'
                          'recipe = ["bash", "turns.sh"]\ninputs = ["turns.sh"]\n'
                          'products = ["target/tn/bin"]\n')
-        mark = n_runs()
-        targv = [sys.executable, str(Path(__file__).resolve()), "--decl", str(tdecl), "--checkout",
-                 str(tree), "ensure", "tn"]
-        tprocs = [subprocess.Popen(targv, env=env, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL) for _ in range(2)]
-        for p in tprocs:
-            p.wait(timeout=120)
-        order = runs.read_text().splitlines()[mark:]
-        expect(all(p.returncode == 0 for p in tprocs) and order == ["start", "end", "start", "end"],
-               f"two in-tree recipe runs overlapped: {order}")
+        under_lock.clear()
+        ensure("tn", host, tree, env, tdecl, log=messages.append, out=quiet)
+        expect(under_lock == [True], "an in-tree recipe ran while the lock of its artifact root was free")
 
         # A fixture whose recipe keeps its product where the declaration cannot name it is located
         # by the command its consumers use, in either store whose recipe keeps its product; one
         # whose command names a missing file has failed, by name.
-        (tree / "kept.sh").write_text('mkdir -p "$FX_KEPT"\necho k >"$FX_KEPT/bin"\n')
+        (tree / "kept.sh").write_text("the kept recipe\n")
+        (tree / "locate.sh").write_text("the locate command\n")
         kdecl = tree / "kept.toml"
         kdecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "kp"\nstore = "oracle"\n'
-                         'recipe = ["bash", "kept.sh"]\ninputs = ["kept.sh"]\n'
-                         'locate = ["bash", "-c", "echo \\"$FX_KEPT/bin\\""]\n')
+                         'recipe = ["bash", "kept.sh"]\ninputs = ["kept.sh", "locate.sh"]\n'
+                         'locate = ["bash", "locate.sh"]\n')
         kept = base / "kept-store"
-        got = ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
+        got = ensure("kp", host, tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
         expect(got == kept / "bin", f"a located fixture returned {got}, not where its command said")
         cdecl = tree / "kept-cargo.toml"
         cdecl.write_text(kdecl.read_text().replace('store = "oracle"', 'store = "cargo"'))
         (kept / "bin").unlink()
-        got = ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, cdecl, log=messages.append, out=quiet)
+        got = ensure("kp", host, tree, {**env, "FX_KEPT": str(kept)}, cdecl, log=messages.append, out=quiet)
         expect(got == kept / "bin", f"a located cargo fixture returned {got}, not where its command said")
         try:
             (kept / "bin").unlink()
-            (tree / "kept.sh").write_text("true\n")
-            ensure("kp", tree, {**env, "FX_KEPT": str(kept)}, kdecl, log=messages.append, out=quiet)
+            ensure("kp", host, tree, {**env, "FX_KEPT": str(kept), "FX_SKIP_PRODUCT": "1"}, kdecl,
+                   log=messages.append, out=quiet)
             expect(False, "a located fixture whose product is absent passed")
         except FixtureError as e:
             expect("where its locate command says" in str(e), f"the absent located product is not named: {e}")
@@ -988,7 +1120,7 @@ def selftest() -> int:
                          + "\n" + _DECL.split("\n", 2)[2])
         made.unlink()
         before = n_runs()
-        ensure("or", tree, env, rdecl, log=messages.append, out=quiet)
+        ensure("or", host, tree, env, rdecl, log=messages.append, out=quiet)
         expect(made.is_symlink() and n_runs() == before + 1,
                "a required fixture was not made before the fixture that requires it")
         for bad, what in (
@@ -1004,16 +1136,13 @@ def selftest() -> int:
         # A store fixture built from another's products: the recipe reads them at their own paths
         # under its entry, the entry keeps none of them afterwards, and the requirement's key is in
         # its key, so an input of the requirement moves both.
-        (tree / "derive.sh").write_text(
-            'echo run >>"$FX_RUNS"\nmkdir -p "$WZ_ARTIFACT_ROOT/target/dv"\n'
-            'cat "$WZ_ARTIFACT_ROOT/target/fx-made" >"$WZ_ARTIFACT_ROOT/target/dv/from"\n'
-        )
+        (tree / "derive.sh").write_text("the derive recipe\n")
         ddecl = tree / "derive.toml"
         ddecl.write_text(_DECL + '\n[[fixture]]\nname = "dv"\nrequires = ["fx"]\n'
                          'recipe = ["bash", "derive.sh"]\ninputs = ["derive.sh"]\n'
                          'products = ["target/dv"]\n')
         try:
-            dv = ensure("dv", tree, env, ddecl, log=messages.append, out=quiet)
+            dv = ensure("dv", host, tree, env, ddecl, log=messages.append, out=quiet)
         except FixtureError as e:
             dv = base / "unbuilt"
             expect(False, f"a fixture built from another's products was not made: {e}")
@@ -1021,12 +1150,12 @@ def selftest() -> int:
                "a requiring recipe did not read its requirement's product at its path")
         expect(not (dv / "target" / "fx-made").is_symlink() and not (dv / "target" / "fx-out").exists(),
                "a requiring entry kept a link into its requirement's entry")
-        fx_key = key_of(manifest_of(load(ddecl)["fx"], tree, env))
+        fx_key = key_of(manifest_of(load(ddecl)["fx"], tree, env, host))
         expect(json.loads(_read(dv / MANIFEST) or "{}").get("requires") == {"fx": fx_key},
                "a requiring fixture's key does not carry its requirement's key")
         (tree / "recipe-input.txt").write_text("three\n")
         try:
-            dv2 = ensure("dv", tree, env, ddecl, log=messages.append, out=quiet)
+            dv2 = ensure("dv", host, tree, env, ddecl, log=messages.append, out=quiet)
         except FixtureError as e:
             dv2 = dv
             expect(False, f"a fixture built from another's products was not made again: {e}")
@@ -1043,24 +1172,23 @@ def selftest() -> int:
 
         # A directory at a product's path that another worktree of the repository reads at its own
         # path (both trees' `target` link one build directory) is that tree's too: refused, and
-        # nothing in it or beside it is touched. Once no other tree reads it, it is replaced.
+        # nothing in it or beside it is touched. Where git cannot list the worktrees, no other tree
+        # is ruled out, and that is refused too. Once no other tree reads it, it is replaced.
         mine = base / "mine"
         mine.mkdir()
         for name in ("recipe.sh", "recipe-input.txt", "fixtures.toml"):
             shutil.copy(tree / name, mine / name)
         shutil.copytree(sub, mine / "vendor" / "sub", symlinks=True)
-        git(mine, "init", "-q")
-        git(mine, "add", "recipe.sh")
-        git(mine, "commit", "-q", "-m", "m")
         peer = base / "peer"
-        git(mine, "worktree", "add", "-q", "-b", "peer", str(peer))
+        peer.mkdir()
+        host.worktrees[mine] = [mine, peer]
         shared = base / "shared-target"
         (shared / "fx-made").mkdir(parents=True)
         (shared / "fx-made" / "work").write_text("a session's build")
         (mine / "target").symlink_to(shared)
         (peer / "target").symlink_to(shared)
         try:
-            ensure("fx", mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
+            ensure("fx", host, mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
             expect(False, "a directory another worktree reads was replaced")
         except FixtureError as e:
             expect(str(peer) in str(e), f"the refusal does not name the tree that reads it: {e}")
@@ -1070,13 +1198,20 @@ def selftest() -> int:
         expect(not (shared / "fx-out").exists(),
                "a refused ensure linked a product before it judged them all")
         (peer / "target").unlink()
-        ensure("fx", mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
+        host.unlisted.add(mine)
+        try:
+            ensure("fx", host, mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
+            expect(False, "a directory was replaced where git could not list the other worktrees")
+        except FixtureError as e:
+            expect("cannot list the worktrees" in str(e), f"the unlisted worktrees are not the reason: {e}")
+        host.unlisted.clear()
+        ensure("fx", host, mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
         expect((shared / "fx-made").is_symlink(),
                "a directory no other worktree reads was not replaced by the link")
 
         # An unknown fixture is refused by name.
         try:
-            ensure("absent", tree, env, decl, log=messages.append, out=quiet)
+            ensure("absent", host, tree, env, decl, log=messages.append, out=quiet)
             expect(False, "an undeclared fixture was ensured")
         except FixtureError as e:
             expect("absent" in str(e), "the refusal does not name the fixture asked for")
@@ -1104,8 +1239,9 @@ def main() -> int:
 
     if args.selftest:
         return selftest()
+    host = SystemHost()
     if args.check:
-        problems = check(args.decl, args.checkout)
+        problems = check(host, args.decl, args.checkout)
         for p in problems:
             print(f"fixtures: FAIL {p}")
         if problems:
@@ -1114,7 +1250,7 @@ def main() -> int:
         return 0
     try:
         if args.command == "ensure":
-            print(ensure(args.name, args.checkout, decl=args.decl))
+            print(ensure(args.name, host, args.checkout, decl=args.decl))
             return 0
         if args.command == "key":
             fx = load(args.decl).get(args.name)
@@ -1122,7 +1258,7 @@ def main() -> int:
                 raise FixtureError(f"no fixture is named {args.name!r}")
             if fx.store in SELF_KEPT:
                 raise FixtureError(f"{fx.name} is kept in the {fx.store} store, which keys it itself")
-            manifest = manifest_of(fx, args.checkout, dict(os.environ), load(args.decl))
+            manifest = manifest_of(fx, args.checkout, dict(os.environ), host, load(args.decl))
             print(key_of(manifest))
             print(json.dumps(manifest, indent=2, sort_keys=True))
             return 0
