@@ -4020,13 +4020,13 @@ def cmd_selftest() -> int:
     ok = 0
     bad = 0
 
-    def expect(name: str, cond: bool) -> None:
+    def expect(name: str, cond: bool, detail: object = "") -> None:
         nonlocal ok, bad
         if cond:
             ok += 1
         else:
             bad += 1
-            print(f"  perf-matrix selftest FAIL: {name}", file=sys.stderr)
+            print(f"  perf-matrix selftest FAIL: {name}{' ' if detail != '' else ''}{detail}", file=sys.stderr)
 
     def lost(call) -> bool:
         try:
