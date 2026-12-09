@@ -18240,43 +18240,55 @@ _epico_two_forms_on_the_wire() {
 layer_ewire_pico_wire_dissection() {
     # BUILD FIRST, GUARD SECOND — the Layer E9 rule: a wz artifact is never a
     # reason to skip, only the FOREIGN binary is.
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _ewire_cargo() {
+        (cd crates && cargo "$@")
+    }
+    # A test leg that says, once it passed, what its pass established.
+    _ewire_then_say() {
+        local said="$1"
+        shift
+        "$@" || return 1
+        echo "$said"
+    }
+    _runci_legs_open Ewire || return 1
+    _runci_leg demo -- _ewire_cargo build -p wz-ap-demo --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer Ewire" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer Ewire"
+    else
+        wz_test_args wz-integration-tests pico_wire_dissection
+        _runci_leg stock-byte-dissection --after demo -- _ewire_then_say \
+            "  Ewire: the analyzer parsed a real zenoh-pico session end to end" \
+            _runci_guarded_test "Ewire stock-byte dissection" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        # R2248 (open-debt item 595) — the CENSUS half of the same capture shape.
+        # Named here rather than left to `--ignored` at large: this lane invokes its
+        # witnesses by `--test <name>`, so a proof placed anywhere else runs nowhere,
+        # which is the failure the item was filed against in a different costume.
+        # Same oracle guard above, because it is the same `z_put`.
+        wz_test_args wz-integration-tests pico_declared_keyexpr_census_witness
+        _runci_leg declared-keyexpr-census --after demo -- _ewire_then_say \
+            "  Ewire: the census resolved an id to the path zenoh-pico declared" \
+            _runci_guarded_test "Ewire declared-keyexpr census" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" \
+            -- --ignored --quiet --test-threads=1
+        # Open-debt item 173 — the acceptor's patch answer to the one stock initiator that
+        # announces no level, pico built with Z_FEATURE_FRAGMENTATION=0 (its own arm of
+        # build-zenoh-pico-cli.sh), and the stock pico as the control. The arm is guarded on its
+        # own binary: an older oracle build without it refuses under WZ_PICO_REQUIRE.
+        if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli-nofrag/z_put ]]; then
+            _runci_leg pico-cli-nofrag -- _pico_cli_unavailable "Layer Ewire (fragmentation-disabled arm)"
+        else
+            wz_test_args wz-integration-tests pico_nofrag_patch_answer
+            _runci_leg patch-answer-to-a-pre-patch-pico --after demo -- _ewire_then_say \
+                "  Ewire: wz answered each stock pico's patch level with min(CURRENT, announced)" \
+                _runci_guarded_test "Ewire patch answer to a pre-patch pico" \
+                cargo test -p wz-integration-tests \
+                "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+        fi
     fi
-    wz_test_args wz-integration-tests pico_wire_dissection
-    _runci_guarded_test "Ewire stock-byte dissection" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewire: the analyzer parsed a real zenoh-pico session end to end"
-    # R2248 (open-debt item 595) — the CENSUS half of the same capture shape.
-    # Named here rather than left to `--ignored` at large: this lane invokes its
-    # witnesses by `--test <name>`, so a proof placed anywhere else runs nowhere,
-    # which is the failure the item was filed against in a different costume.
-    # Same oracle guard above, because it is the same `z_put`.
-    wz_test_args wz-integration-tests pico_declared_keyexpr_census_witness
-    _runci_guarded_test "Ewire declared-keyexpr census" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewire: the census resolved an id to the path zenoh-pico declared"
-    # Open-debt item 173 — the acceptor's patch answer to the one stock initiator that
-    # announces no level, pico built with Z_FEATURE_FRAGMENTATION=0 (its own arm of
-    # build-zenoh-pico-cli.sh), and the stock pico as the control. The arm is guarded on its
-    # own binary: an older oracle build without it refuses under WZ_PICO_REQUIRE.
-    if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli-nofrag/z_put ]]; then
-        _pico_cli_unavailable "Layer Ewire (fragmentation-disabled arm)" || return 1
-        return 0
-    fi
-    wz_test_args wz-integration-tests pico_nofrag_patch_answer
-    _runci_guarded_test "Ewire patch answer to a pre-patch pico" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
-        || return 1
-    echo "  Ewire: wz answered each stock pico's patch level with min(CURRENT, announced)"
+    _runci_legs_close
 }
 
 # Layer Ero — Layer Ewire, and the oracle build it needs, in a READ-ONLY checkout.
