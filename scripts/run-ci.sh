@@ -24605,10 +24605,14 @@ layer_e6d_peer_multilink_qos() {
 # wire format, so no cross-impl leg is needed). The `wz_peer_` fn prefix keeps the
 # default Layer E sweep's `--skip wz_peer` from double-running it.
 layer_e6e_adminspace_plugins() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-peer,adminspace-plugins-handlers,storage-backend --quiet) || return 1
+    _e6e_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6e || return 1
+    _runci_leg demo -- _e6e_cargo build -p wz-ap-demo --features routing-peer,adminspace-plugins-handlers,storage-backend --quiet
     wz_test_args wz-integration-tests wz_peer_adminspace_plugins
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg plugins --after demo -- _e6e_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y271 — the CROSS-IMPL half, on the SAME binary this lane already builds:
     # pico's z_get reads the `plugins/**` leg and decodes wz's compiled-subsystem
     # record. PARTIAL and graded so — the atom's other two surfaces
@@ -24619,12 +24623,13 @@ layer_e6e_adminspace_plugins() {
     # never on a wz one — the R311y265 rule; WZ_PICO_REQUIRE escalates that skip to a
     # FAIL wherever the job provisions pico.
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
-        _pico_cli_unavailable "Layer E6e (pico adminspace plugins z_get)" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E6e (pico adminspace plugins z_get)"
+    else
+        wz_test_args wz-integration-tests wz_peer_adminspace_plugins_to_pico_zget
+        _runci_leg plugins-to-pico-zget --after demo -- _e6e_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     fi
-    wz_test_args wz-integration-tests wz_peer_adminspace_plugins_to_pico_zget
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_legs_close
 }
 
 # ─── Layer E6f — §5.23 adminspace-metrics E2E (vs zenoh-pico) ──────────────────
