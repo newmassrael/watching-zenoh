@@ -858,7 +858,7 @@ mod tests {
             ("tcp/0x7f.1:7447", DialRefused::BadAddress),
             ("tcp/0x7f000001:7447", DialRefused::BadAddress),
             ("tcp/127.0.0.256:7447", DialRefused::BadAddress),
-            ("tcp/localhost:7447?iface=eth0", DialRefused::Unsupported),
+            ("tcp/localhost:7447?=eth0", DialRefused::BadAddress),
             ("tcp/localhost:7447#iface=eth0", DialRefused::Unsupported),
             ("quicx/localhost:7447", DialRefused::Unsupported),
         ] {
@@ -961,7 +961,7 @@ mod tests {
             ("tcp/:7447", DialRefused::BadAddress),
             ("tcp/[]:7447", DialRefused::BadAddress),
             ("tcp/router\u{0}.example:7447", DialRefused::BadAddress),
-            ("tcp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
+            ("tcp/127.0.0.1:7447?=eth0", DialRefused::BadAddress),
             ("tcp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
         ] {
@@ -996,7 +996,8 @@ mod tests {
             ("tls/[::1]:7447", None),
             ("tls/127.1:7447", None),
             ("tls/localhost", None),
-            ("tls/localhost:7447?iface=eth0", None),
+            ("tls/localhost:7447?=eth0", None),
+            ("tls/localhost:7447#iface=eth0", None),
             (
                 "quic/localhost:7447",
                 cfg!(feature = "quic").then_some("localhost"),
@@ -1070,7 +1071,7 @@ mod tests {
             ("tcp/[::1]:0", DialRefused::BadAddress),
             ("tcp/[fe80::1%eth0]:7447", DialRefused::BadAddress),
             ("tcp/[127.0.0.1]:7447", DialRefused::BadAddress),
-            ("tcp/[::1]:7447?iface=eth0", DialRefused::Unsupported),
+            ("tcp/[::1]:7447?=eth0", DialRefused::BadAddress),
             ("udp/[::1]:7447#iface=eth0", DialRefused::Unsupported),
         ] {
             std::assert_eq!(parse_locator(text), Err(why), "{text}");
@@ -1087,11 +1088,11 @@ mod tests {
         for (text, why) in [
             ("quicx/127.0.0.1:7447", DialRefused::Unsupported),
             ("tlsx/127.0.0.1:7447", DialRefused::Unsupported),
-            ("tls/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
-            ("tcp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
+            ("tls/127.0.0.1:7447?=eth0", DialRefused::BadAddress),
+            ("tcp/127.0.0.1:7447#iface=eth0", DialRefused::Unsupported),
             ("tcp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1:7447#iface=eth0", DialRefused::Unsupported),
-            ("udp/127.0.0.1:7447?iface=eth0", DialRefused::Unsupported),
+            ("udp/127.0.0.1:7447?;", DialRefused::BadAddress),
             ("udp/router.local:7447", DialRefused::BadAddress),
             ("udp/127.0.0.1", DialRefused::BadAddress),
             ("udp/127.0.0.1:0", DialRefused::BadAddress),
