@@ -424,8 +424,8 @@ argument it refuses, an import, its syntax): on 2026-12-09 CI's plan at bc02d638
 argument its tree's planner did not know, the plan job failed and its 31 jobs were skipped, so the
 commit got no verdict. So the plan step reads the planner's exit rather than failing the job (an
 error annotation and a summary line say it), and each output of the plan job falls back when the
-step wrote none: `jobs` to every job of the workflow, `reuse` to none, `matrices` to none (a
-dynamic matrix's job then fails, a red and not a skip). The planner the plan job runs is its
+step wrote none: `jobs` to every job of the workflow, `reuse` to none, `matrices` to every row
+of each dynamic matrix (Mutation's scopes, which `--check` holds to the table's; section 2.9). The planner the plan job runs is its
 workflow's own revision (`github.workflow_sha`), not the commit the run judges: it fetches that
 commit and plans it by `--rev "$WZ_JUDGED_SHA"` (a dispatch's `sha`, else the run's own). On
 2026-12-09 Nightly (run 48257677096) and Platform (run 48267323899), dispatched at a commit older
@@ -555,6 +555,67 @@ does not parse is no table.
 
 **Judged by** the first night after it lands: each plan after the first at one head says
 `table read` and its `lanes` phase falls from 126-414 s to the restore's seconds.
+
+### 2.9 A job a run meant to run is judged, or named as not judged
+
+**Measured.** On 2026-12-09 a red of one job took the verdicts of others with it, and the run read
+as having fewer reds, not as having lanes nobody judged. Nightly's plan job failed (run
+48257677096) and all 21 jobs that need it were skipped: GitHub reads an `if` that calls no status
+function as `success() && (...)`, and every job's guard was `contains(fromJSON(needs.plan.outputs.jobs),
+'<job>')` alone. Mutation's planner did not plan (run 48283960434), its outputs fell back, and
+`matrices` fell back to none, so its one dynamic matrix had no row and the run ended with one job.
+Platform's `pico-upstream-windows-single-thread` reads the package its producer builds, and its
+`if` had no status function: a red of the package skipped it. CI's push run 48288561557 listed
+25 jobs skipped after 4 failed; those were the night's jobs, which a push run does not start by its
+cadence (`PUSH_RUN`, `NIGHTLY_RUN`), not jobs a red skipped, and nothing told the two apart.
+
+**The rule.** No job's running hangs on another job's outcome. Every `needs` of a planned workflow
+is the plan (its outputs) or an artifact a job reads:
+
+| workflow | job | needs, besides the plan | what it reads | before | now |
+|---|---|---|---|---|---|
+| every planned one | every job | (the plan) | `jobs`, `reuse`, `matrices` | implicit `success()`: a plan red skipped all | runs when the plan job did not pass |
+| ci.yml | cross-mcu | interop | the zenohd oracle artifact (Layer Qa) | `!cancelled()` | the same, by the guard |
+| ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
+| nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
+| nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
+| platform.yml | pico-upstream-windows | package-windows | the release package | `!cancelled()` | the same, by the guard |
+| platform.yml | pico-upstream-windows-single-thread | package-windows-single-thread | the single-threaded package | implicit `success()`: skipped | runs, and its download names the missing package |
+
+None is an order alone, so none is cut: a consumer runs after its producer's red, its download
+of the producer's artifact fails before it judges anything, and the reading of the run below names
+that red as no verdict, not as a finding of the consumer's own.
+
+**The guards.** Each job of a planned workflow carries `!cancelled() && (needs.plan.result !=
+'success' || contains(fromJSON(needs.plan.outputs.jobs), '<job>'))`, then its cadence: the plan
+names it, or the plan job did not pass, and `!cancelled()` is the status function that keeps a red
+need from skipping it. A lane step's guard reads the plan's `reuse` only from a plan job that
+passed (`needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'`). A planner that did
+not plan (it exits non-zero) has the outputs it may have written emptied by the plan step, so the
+plan job's outputs fall back to every job and every row, and the step keeps a plan of schema
+`wz-hosted-lane-plan-unmade/1` with the run's event and inputs; the upload of the plan runs
+whenever the run goes on (`!cancelled()`).
+
+**The check.** `lane_verdicts.py --check` (`check_runs`) evaluates each job's `if` as GitHub does,
+with its implicit `success()`, its loose equality and its lazy `&&` and `||`, on every run the
+workflow's triggers can start (each value of a boolean or choice input of a dispatch): a job must
+run alike when the plan step wrote nothing, when the plan job did not pass, and when a job whose
+artifacts it reads failed, as its own condition says with the plan naming it; a dynamic matrix
+must get every row of the tree when no plan was written; and each name a run gives a job (as
+written, for a job skipped whole, and each instance's) must read back as that job. Run on the
+workflows before this change it names 90 pairs of a job and a run a plan red skipped, the Platform
+consumer, the Mutation matrix and the two jobs whose `if` fails on an output the plan job never
+wrote; it runs in Layer C0 beside the planner's selftest.
+
+**The reading of a run.** `jobs-judged.yml`, when a run of CI, Nightly, Mutation or Platform on
+`main` ends, runs `lane_verdicts.py --unjudged`: it reads the run's workflow file at its head, its
+`lane-plan` artifact and its jobs, evaluates each job's `if` with the plan naming what it named
+(every job, for a plan its planner did not make) and every need passed, and names each job meant to
+run that was skipped or is not listed, and each red after a job whose artifacts it reads did not
+pass. It sets the status `jobs judged (<workflow>)` on the commit the run judged, red when it named
+one, and fails. A run that kept no plan names a job meant on only some of its event's runs as not
+known. ci.yml's `nightly-verdict` reads the newest night of each workflow the same way and names
+each such job beside the night's reds, so a night is green only when it judged what it meant to.
 
 ## 3. What this leaves
 
