@@ -6,7 +6,7 @@
 #
 # The `platform-macos` and `platform-windows` inventory atoms claim that wz RUNS
 # on those hosts, and the only evidence for that is a hosted runner of the
-# host's own kind. `ci.yml` carries it in its `portability` job, behind every
+# host's own kind. `nightly.yml` carries it in its `portability` job, behind every
 # other job's queue: a run in flight is never cancelled there (owner decision,
 # 2026-10-01), so one question about a macOS test costs a full CI wait. This
 # lane asks only that question.
@@ -16,7 +16,7 @@
 # the pin serves there, built once under their union feature set and run one at
 # a time on their own deadline. It is the SAME gate as the `portability` job's
 # last step, not a second definition of the leg, so the two cannot disagree
-# about what a host owes. `ci.yml` stays the proof lane; this one is where a
+# about what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
@@ -195,7 +195,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           # The SAVER of class `rust-host-workspace` in .github/cache-classes.json.
-          # `portability` (ci.yml) and `capi` (below) build the same workspace on
+          # `portability` (nightly.yml) and `capi` (below) build the same workspace on
           # the same hosts and only READ this key; the three used to keep three
           # copies of it.
           shared-key: host-workspace

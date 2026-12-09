@@ -383,7 +383,7 @@ Item 7's other rules stay: an opaque lane is never reused, an S lane never, a re
   tree and the actions it uses). An E lane's machine identity is the runner image's, since a hosted
   runner has none of its own to keep.
 
-A job that runs no lane step (Platform's jobs, ci.yml's `portability` and `pico-dll-windows`) is a
+A job that runs no lane step (Platform's jobs, nightly.yml's `portability`, ci.yml's `pico-dll-windows`) is a
 unit of its own, one per matrix value, whose verdict is its job's conclusion and whose
 `D` is every tracked path of the tree but the ledger (`docs/.atomic/`, `docs/rounds/`, which no
 build or test reads): it runs again whenever anything else moved, and never on a pass of another

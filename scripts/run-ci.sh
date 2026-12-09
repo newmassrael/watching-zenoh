@@ -27562,7 +27562,7 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     # where no buffer can be SHM would leave the assertion true and empty.
     #
     # One of them additionally needs the zenoh-pico CLIs as the foreign
-    # counterparty; ci.yml's capi-c-arms job builds them ahead of this lane.
+    # counterparty; nightly.yml's capi-c-arms job builds them ahead of this lane.
     for leg in \
         upstream_z_advanced_pub_on_wz_capi_c_puts_the_same_sample_and_no_adv_leak \
         upstream_z_advanced_sub_on_wz_capi_c_receives_the_same_samples_from_real_pico; do
