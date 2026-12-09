@@ -657,6 +657,33 @@ fn a_handle_survives_its_word() {
     );
 }
 
+/// A walk's step names its row by the handle's word, read back as the handle it was made of at
+/// both ends of the index and the generation, and a walk of a table hands back the handles its
+/// inserts did, the slot taken again under its next generation. Turned red by a step whose word
+/// loses a half (the index or the generation read from the other) or whose generation is cut.
+#[test]
+fn a_walk_step_s_word_names_the_handle_it_was_made_of() {
+    for (at, generation) in [(0, 0), (0, u16::MAX), (MAX_SLOTS - 1, 1), (41, 0x8001)] {
+        let handle = RawHandle::at(at, generation).unwrap();
+        let read = RawHandle::of_step(handle.to_bits());
+        assert_eq!(read, handle);
+        assert_eq!((read.place(), read.generation), (at, generation));
+    }
+    let mut map = Map::<4>::new();
+    let a = map.insert(1).unwrap();
+    let _ = map.remove(a);
+    let b = map.insert(2).unwrap();
+    let c = map.insert(3).unwrap();
+    let mut cursor = 0;
+    let walked: std::vec::Vec<_> =
+        core::iter::from_fn(|| map.next_from_in((), &mut cursor)).collect();
+    assert_eq!(walked, [(b, &2), (c, &3)]);
+    assert_ne!(
+        walked[0].0, a,
+        "the slot taken again is named by its next generation"
+    );
+}
+
 /// A placed table holds the rows it was placed and no more, and gives a freed slot to the next
 /// insert. Turned red by a table that takes a row past its rows or keeps a freed slot.
 #[test]
