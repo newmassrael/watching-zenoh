@@ -140,8 +140,14 @@ On a machine with the Zephyr toolchain (the one the Qz lanes use), QEMU, cmake, 
 through `bx`, on a host chosen at that moment that has them:
 
 ```sh
-bx -- bash scripts/mcu-speed.sh --board mps2/an385 --qemu-machine mps2-an385 --reps 3
+bx --command mcu-speed
+bx --artifact target/mcu-speed/runs -- bash scripts/mcu-speed.sh --board mps2/an385 --qemu-machine mps2-an385 --reps 3
 ```
+
+The declared command (`[commands.mcu-speed]` of bx.toml) is the default matrix, and it brings the run's
+directory back from the machine it ran on (its `artifacts`); a run through ad hoc words asks for it with
+`--artifact`. Without it the cells' files stay in the machine's slot until the next run takes it, and a
+lost cell can then be read only by the lines the run printed.
 
 | argument or variable | default | what it sets |
 |---|---|---|
@@ -178,8 +184,11 @@ names it:
 - mcu-speed.json: the result, schema `wz-mcu-speed/1`;
 - report.txt: each arm's medians per threading arm, workload and size, and W over P;
 - cells.jsonl: one line per cell, written as each ends;
-- r<rep>-<arm>-<threads>-<workload>-<size>.console and .probe: what the image and the probe printed;
-- zenohd.log: the router's output.
+- r<rep>-<arm>-<threads>-<workload>-<size>.console and .probe: what the image and the probe (or the pacer)
+  printed; .qemu-stderr, the emulator's complaints; .pcap, the emulator's dump of the guest's link, both
+  ways, each frame cut to its first 128 bytes (QEMU's `filter-dump` on the guest's user network);
+- zenohd.log: the router's output, at the filter `--router-log` names: by default errors and the debug
+  lines of its unicast links, which say when it ended a session whose lease ran out.
 
 mcu-speed.json holds `record` (the platform the gate checks: board, QEMU machine and core, the -icount shift;
 the tree, QEMU's and zenohd's versions, the parameters), `metrics` (each figure and which way it is better),
@@ -191,6 +200,32 @@ delivered). `invalid`: QEMU's stderr says it could not hand the guest's card a f
 packet"), whatever the image printed; the cell measured the emulator and not the stacks, so it counts for
 neither arm, and `why` says how many frames and what the guest's stack took and dropped. There is no
 disturbed cell as on the host: no other work shares the emulated core.
+
+**The layers.** Every cell, measured or not, carries `layers` in cells.jsonl, and the run prints them under
+the cell's line (`mcu-speed:   layers ...`): each layer of the samples' path with its own count, in the order
+a sample crosses them, so a loss is the first layer whose count falls short of the one before it.
+
+| layer | what counts it |
+|---|---|
+| `puts`, `samples`, `round_trips` | the image: puts that returned success; every sample its subscriber was handed over the boot (the sub result line's `total`); round trips answered |
+| `guest_udp_sent`, `guest_ipv4_sent` | the guest stack's counters of what it sent (the NET line) |
+| `wire_out_datagrams` | the dump: UDP datagrams the card sent to the router's port |
+| `router_dropped` | the kernel's count of datagrams the router's UDP sockets turned away with a full receive buffer over the cell (the last column of their rows of /proc/<pid>/net/udp) |
+| `probe_received` | what the host probe's subscriber was handed |
+| `pacer_sent` | what the host's publisher put until the run stopped it (`paced_pub -x`) |
+| `router_lease_expired` | sessions the router ended because a lease ran out over the cell (its log) |
+| `slirp_dropped` | datagrams the kernel turned away at the emulator's own UDP sockets, the user network's side of the router's datagrams to the guest |
+| `wire_in_ipv4`, `wire_in_datagrams`, `wire_in_split` | the dump: IPv4 frames to the guest; the router's UDP datagrams, each once, and how many of them came in IPv4 fragments |
+| `wire_in_frames`, `wire_in_fragments`, `wire_in_fragments_last`, `wire_in_keepalives`, `wire_in_other` | the dump: what each of those batches begins with, a zenoh frame, a fragment (and whether it ends its chain), a keep-alive or anything else |
+| `card_refused` | frames the emulator could not hand the card (its stderr) |
+| `guest_ipv4_recv`, `guest_ipv4_drop`, `guest_udp_recv`, `guest_udp_drop` | the guest stack's counters of what it took and dropped |
+
+The dump sits between the emulator's user network and the card, so it holds the frames the card refused
+too: frames on the wire less `card_refused` is what the card took, and what the card took less
+`guest_ipv4_recv` is what the guest's Ethernet driver dropped before its stack saw it (it drops a frame it
+has no buffer for and counts nothing). A receiving workload's image waits 300 ms after its result or
+failure before it reads its stack's counters, and the run stops the publisher on that line, so the
+stack's counters and the publisher's count cover the same samples. An unread layer is `?`.
 
 **The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then

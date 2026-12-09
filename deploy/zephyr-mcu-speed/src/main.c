@@ -55,6 +55,11 @@
 #define FIRST_SAMPLE_WAIT_MS 30000
 /* What the network stack's threads still have to send when a put loop ends is the loop's cost too. */
 #define SETTLE_MS 200
+/* The host stops its publisher when a receiving workload says RESULT or FAIL; the stack's counters
+ * are read this long after, once what was on its way has landed, so they cover the same traffic as
+ * the host's count of the frames it handed the card.
+ */
+#define QUIET_MS 300
 #define CMDLINE_BYTES 192
 #define ARGS 7
 
@@ -281,7 +286,9 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 
 	while (atomic_load(&thr_count) == 0U) {
 		if (k_uptime_get() >= until) {
-			return fail("no_sample_arrived");
+			(void)fail("no_sample_arrived");
+			wait_ms(QUIET_MS);
+			return -1;
 		}
 		step();
 	}
@@ -304,6 +311,7 @@ static int run_sub(uint32_t size, uint32_t window_ms, uint32_t warm_ms)
 	       "busy_cycles=%llu hz=%u total=%u\n",
 	       size, n1 - n0, b1 - b0, window, (unsigned long long)busy,
 	       (uint32_t)sys_clock_hw_cycles_per_sec(), n1);
+	wait_ms(QUIET_MS);
 	return 0;
 }
 
@@ -474,9 +482,10 @@ static void stack_of(const struct k_thread *thread, void *unused)
 	       (unsigned int)thread->stack_info.size);
 }
 
-/* What the network stack took in and dropped over the boot: whether a workload's datagrams reached
- * the UDP layer, so a cell that received nothing tells a link that delivered nothing from a socket
- * that was not read.
+/* What the network stack took in, dropped and sent over the boot: whether a workload's datagrams
+ * reached the UDP layer, so a cell that received nothing tells a link that delivered nothing from a
+ * socket that was not read, and whether a put the library returned success for left the stack. The
+ * host sets them beside its own count of the frames on the emulated wire (mcu_speed.py, layers).
  */
 static void report_network(void)
 {
@@ -487,10 +496,11 @@ static void report_network(void)
 		return;
 	}
 	printk("MCU-SPEED NET bytes_received=%u ipv4_recv=%u ipv4_drop=%u udp_recv=%u udp_drop=%u "
-	       "processing_error=%u\n",
+	       "processing_error=%u ipv4_sent=%u udp_sent=%u\n",
 	       (unsigned int)stats.bytes.received, (unsigned int)stats.ipv4.recv,
 	       (unsigned int)stats.ipv4.drop, (unsigned int)stats.udp.recv,
-	       (unsigned int)stats.udp.drop, (unsigned int)stats.processing_error);
+	       (unsigned int)stats.udp.drop, (unsigned int)stats.processing_error,
+	       (unsigned int)stats.ipv4.sent, (unsigned int)stats.udp.sent);
 }
 
 static void report_memory(void)
