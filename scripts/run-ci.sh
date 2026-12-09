@@ -3608,9 +3608,6 @@ layer_c0_test_discipline() {
     # The program each of those shapes runs, kept apart so that its blob, and not the reader's, is
     # in a shape's key (docs/design/verify-incremental.md, 4). Its selftest spawns nothing.
     _runci_leg shape_runner.selftest -- python3 scripts/lib/shape_runner.py --selftest
-    # The split of a red integration batch by the keys its members move
-    # (docs/design/verify-incremental.md, 7). Its selftest has git merge a fixture batch.
-    _runci_leg batch_bisect.selftest -- python3 scripts/lib/batch_bisect.py --selftest
     # The landing queue's merge of the atomic store (bx.toml, [land.merge.atomic-store]) runs only
     # on the integrator, when an item's store meets the tip's, so a fault in it would first show
     # as an item refused or merged wrongly there. Its selftest drives each merge rule on stores it

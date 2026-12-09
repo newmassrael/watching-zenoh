@@ -140,34 +140,30 @@ verdict, the exit, the host bx ran it on, the commit it was judged at and the ti
 With these, the four runs of batch 33 would have been: run 2 compiles 304 shapes, 303 pass and are
 kept; run 4 compiles the one failed shape and the shapes the repair moved, then runs the lanes.
 
-## 7. A red batch is split by digest, and the passing part lands
+## 7. A red batch is not split here: the queue lands item by item
 
-An integration batch is base B with members m_1..m_n merged on it in order (each a second parent of
-a merge on the batch's first-parent line). When the batch is red, RFC 0001 6.3 gives the order, and
-`scripts/lib/batch_bisect.py` makes it a plan:
+The first form of this work split a red integration batch by digest in this tree
+(`scripts/lib/batch_bisect.py`, `verify-once.sh --bisect`): the members that move a red unit's key
+were its suspects, the others were merged on the base as a clean candidate, and the suspects were
+halved. It is withdrawn, and the module and the option are removed in their own commit, for three
+reasons read from bx's own documents:
 
-1. **The red units.** The lanes whose receipts at their digest at the batch head stand failed, and the
-   shapes whose receipts judged at the head failed. Each is named with its key at the head.
-2. **Culprit by digest.** For each member m_i the candidate B+m_i is made as a commit object
-   (`git merge-tree --write-tree`, `git commit-tree`; no checkout, no ref). Member m_i is a suspect
-   of a red unit U when it moves U's key: K(U, B+m_i) differs from K(U, B). B is green on U (it was
-   admitted), so a member that moves no red unit cannot be its cause on its own.
-3. **The clean candidate.** The members that are suspects of no red unit are merged on B in the
-   batch's order (a member whose merge conflicts there joins the suspects). For each red unit the
-   plan reads its key at the candidate: equal to its key at B is green by B's admission; equal to a
-   key with a pass is inherited; equal to the failing key is red without a run (an interaction the
-   clean members carry together, which moves them to the suspects and the candidate is made again).
-   The candidate is then an ordinary branch: `verify-once.sh` on it runs only what has no pass at
-   its keys (most were judged on the batch), and `land.sh` lands it.
-4. **Bisection of the suspects.** Where a red unit has several suspects, they are halved in batch
-   order; the next candidate is the clean candidate with the first half. Its red units' keys again
-   decide what needs a run: a key that equals the failing key is red with no run. This is sound for
-   one D lane or one shape where B is green on it and no later suspect touches its inputs again
-   (RFC 0001 6.3, item 2); elsewhere the plan says the order is a guess and the run decides.
+1. **The queue already does it, for every item.** bx RFC 0024 4.7 and 4.7b: the integrator judges
+   prefixes of the queue (main and the items before each one) at once, up to a window of 20, returns
+   only the item whose prefix broke, and judges again the prefixes behind it (a gate reset). That is
+   a Zuul dependent pipeline. A batch made by hand (`int-*`) hides its members from that structure:
+   the queue sees one item and can only return it whole, so the split had to be rebuilt here.
+2. **The cause is the hand-made batch, not the lack of a split.** Without `int-*` batches each lane
+   is an item of its own (section 12), the queue's prefixes are the split, and a red returns one
+   lane, not thirteen.
+3. **The judgement of a candidate is a cache question.** What made a re-judged candidate expensive
+   was re-running what was already judged; bx RFC 0020 answers a unit whose key holds a pass from its
+   result cache, and this tree's receipts do the same for `verify-once.sh` (sections 4 to 6). With
+   both, judging a prefix again costs only the units its items moved.
 
-`bash scripts/verify-once.sh --bisect` prints that plan for HEAD against `--base`: the red units, each
-member's suspicion with the key that moved, the clean candidate's commit and the commands that judge
-and land it, and the next halving.
+The culprit computation by key (a member moves a red unit's key) stays true, and bx RFC 0084 4.14
+makes it with what a run read instead of a declared key: "the items that reach a failed unit are the
+items that changed a line of its record". It belongs to the queue, which holds the items.
 
 ## 8. What bx would need (for the bx session)
 
@@ -208,9 +204,8 @@ item. Splitting the queue's own batches would need:
    part of a held lane is not left out; a run whose text sets no class, sets it before the plan's
    exit, or calls bx before it, is refused (`gate_ledger.land_class_problems`, held against the
    script itself).
-8. `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect`. Red first: the members read off every
-   commit of the range; the second half halved; a failing key read as green; a member that needs
-   another applied to the base alone; a candidate's key equal to the base's read as anything else.
+8. (Withdrawn, section 7.) `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect` were built
+   and then removed: the landing queue splits by item.
 
 ## 10. Measurement (run by the coordinator, through bx)
 
@@ -221,7 +216,6 @@ On a batch branch with one shape made to fail and then repaired in one crate:
     # repair in one crate, commit
     bash scripts/preflight-shapes.sh --plan                  # shapes to compile, shapes inherited
     bash scripts/verify-once.sh                              # the shape step's seconds (lap "shapes")
-    bash scripts/verify-once.sh --bisect                     # on a red batch: the split
 
 The before figure is the 6797 s of batch 33's fourth run for 304 shapes. The after figure is the
 shape step's seconds of the run after the repair, and its count of compiled shapes; the plan prints
