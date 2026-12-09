@@ -36,9 +36,7 @@ use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{SourceInfo, TimestampHint};
 
 use super::{Overflow, SampleBody};
-use crate::sample_head::{
-    read_head, write_head, Head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES,
-};
+use crate::sample_head::{read_head, write_head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES};
 
 /// The link that names no chunk: the end of a queue.
 const NONE: u32 = u32::MAX;
@@ -112,11 +110,6 @@ fn link_of(id: Option<ChunkId>) -> u32 {
 /// The chunk a queue's link names.
 fn linked(link: u32) -> Option<ChunkId> {
     (link != NONE).then(|| ChunkId::from_index(link))
-}
-
-/// The sample's own header in its first chunk `first`; `None` for a chunk too short for it.
-fn sample_head(first: &[u8]) -> Option<&Head> {
-    first.get(S_SAMPLE..)?.first_chunk::<OWN_HEAD_BYTES>()
 }
 
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
@@ -420,9 +413,8 @@ impl ChunkQueue {
             let Some(head) = at else {
                 return;
             };
-            let first = chunk(table, head);
-            at = linked(get_u32(first, S_NEXT));
-            each(Kept { table, head, first });
+            at = linked(get_u32(chunk(table, head), S_NEXT));
+            each(Kept { table, head });
         }
     }
 
@@ -476,7 +468,11 @@ impl ChunkQueue {
 /// Let go of the buffer of shared memory the sample at `head` holds, if it holds one.
 fn drop_shared(table: &mut CacheTable, head: ChunkId) {
     #[cfg(feature = "transport-shm")]
-    if sample_head(chunk(table, head)).is_some_and(|sample| read_head(sample).shared) {
+    if chunk(table, head)
+        .get(S_SAMPLE..)
+        .and_then(<[u8]>::first_chunk::<OWN_HEAD_BYTES>)
+        .is_some_and(|sample| read_head(sample).shared)
+    {
         if let Some(at) = table.place(head) {
             // SAFETY: a kept sample that says it holds a handle holds one at this place, written by
             // `write_sample` on its alignment, and this is the only drop it gets: the sample's
@@ -607,28 +603,19 @@ impl Stream {
 pub(crate) struct Kept<'t> {
     table: &'t CacheTable,
     head: ChunkId,
-    first: &'t [u8],
 }
 
 impl<'t> Kept<'t> {
-    /// What the sample's header says: its kind, stamps, encoding and the lengths of its parts.
-    pub(crate) fn head(&self) -> Option<SampleHead> {
-        sample_head(self.first).map(read_head)
-    }
-
-    /// The parts `head` says the sample holds, where they lie across its chain: its encoding's
-    /// schema, when it named one, its payload (empty for a Del and for a buffer of shared memory)
-    /// and its attachment, when the put carried one.
-    pub(crate) fn parts(
-        &self,
-        head: &SampleHead,
-    ) -> (Option<ChainRun<'t>>, ChainRun<'t>, Option<ChainRun<'t>>) {
-        let schema_len = head.schema.unwrap_or(0);
-        let after_payload = schema_len.saturating_add(head.payload);
-        (
-            head.schema.map(|len| self.run(0, len)),
-            self.run(schema_len, head.payload),
-            head.attachment.map(|len| self.run(after_payload, len)),
+    /// The sample's header and its parts where they lie across its chain: no key, which is its
+    /// publisher's; its encoding's schema, when it named one, its payload (empty for a Del and for
+    /// a buffer of shared memory) and its attachment, when the put carried one.
+    pub(crate) fn record(&self) -> Option<RecordRuns<'t>> {
+        read_record(
+            Chunks::of(self.table),
+            self.head,
+            S_SAMPLE,
+            SAMPLE_HEAD_BYTES - LINK_BYTES,
+            0,
         )
     }
 
@@ -650,16 +637,49 @@ impl<'t> Kept<'t> {
                 .cast::<wz_session_core::extshm::ShmSendHandle>()
         })
     }
+}
 
-    /// The `len` bytes at `start` of the stream past the header.
-    fn run(&self, start: usize, len: usize) -> ChainRun<'t> {
-        ChainRun::of(
-            Chunks::of(self.table),
-            self.head,
-            start.saturating_add(SAMPLE_HEAD_BYTES - LINK_BYTES),
-            len,
-        )
-    }
+/// A record's header and where each of its parts lies across its chain: a sample a cache keeps
+/// and one a subscriber holds back, read alike.
+pub(crate) struct RecordRuns<'t> {
+    pub(crate) head: SampleHead,
+    /// Empty for a record that keeps no key; only a held-back one does.
+    #[cfg(feature = "advanced-recovery")]
+    pub(crate) keyexpr: ChainRun<'t>,
+    pub(crate) schema: Option<ChainRun<'t>>,
+    pub(crate) payload: ChainRun<'t>,
+    pub(crate) attachment: Option<ChainRun<'t>>,
+}
+
+/// The record whose chain `id` heads in `chunks`: its header at `head_at` of its first chunk, its
+/// stream from `stream_at` past that chunk's link, `key` bytes of key first, then the schema, the
+/// payload and the attachment its header says it holds; `None` for a chunk short of a header.
+// Out of line: a cached sample and a held-back one are read through this one body.
+#[inline(never)]
+pub(crate) fn read_record(
+    chunks: Chunks<'_>,
+    id: ChunkId,
+    head_at: usize,
+    stream_at: usize,
+    key: usize,
+) -> Option<RecordRuns<'_>> {
+    let head = read_head(
+        chunks
+            .bytes(id)
+            .get(head_at..)?
+            .first_chunk::<OWN_HEAD_BYTES>()?,
+    );
+    let run = |at: usize, len: usize| ChainRun::of(chunks, id, stream_at.saturating_add(at), len);
+    let after_schema = key.saturating_add(head.schema.unwrap_or(0));
+    let after_payload = after_schema.saturating_add(head.payload);
+    Some(RecordRuns {
+        #[cfg(feature = "advanced-recovery")]
+        keyexpr: run(0, key),
+        schema: head.schema.map(|len| run(key, len)),
+        payload: run(after_schema, head.payload),
+        attachment: head.attachment.map(|len| run(after_payload, len)),
+        head,
+    })
 }
 
 /// A part of a kept sample, lying across its chain: the slices it is cut into by the chunks, read

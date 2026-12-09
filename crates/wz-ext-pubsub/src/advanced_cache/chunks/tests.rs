@@ -72,7 +72,7 @@ fn keep(
 fn numbers(queue: &ChunkQueue, table: &CacheTable) -> Vec<u32> {
     let mut sns = Vec::new();
     queue.each(table, &mut |kept| {
-        let head = kept.head().expect("a header");
+        let head = kept.record().expect("a record").head;
         sns.push(head.source_info.map_or(u32::MAX, |si| si.sn));
     });
     sns
@@ -278,7 +278,7 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
     assert_eq!(numbers(&queue, &table), [2, 3]);
     let mut kinds = Vec::new();
     queue.each(&table, &mut |kept| {
-        kinds.push(kept.head().expect("a header").kind);
+        kinds.push(kept.record().expect("a record").head.kind);
     });
     assert_eq!(kinds, [SampleKind::Put, SampleKind::Del]);
     assert_eq!(
@@ -311,8 +311,13 @@ fn a_sample_across_chunks_is_read_whole_with_each_part() {
     keep(&queue, &mut table, put(b"short"), 43, Overflow::EvictOldest).expect("room");
     let mut read = Vec::new();
     queue.each(&table, &mut |kept| {
-        let head = kept.head().expect("a header");
-        let (schema, payload, attachment) = kept.parts(&head);
+        let RecordRuns {
+            head,
+            schema,
+            payload,
+            attachment,
+            ..
+        } = kept.record().expect("a record");
         read.push((
             head.kind,
             head.encoding,
@@ -416,7 +421,7 @@ mod shared {
         assert_eq!(Arc::strong_count(&page), 2, "the cache holds the buffer");
         let mut read = Vec::new();
         queue.each(&table, &mut |kept| {
-            let head = kept.head().expect("a header");
+            let head = kept.record().expect("a record").head;
             read.push(kept.shared(&head).map(|handle| handle.bytes().to_vec()));
         });
         assert_eq!(read, [Some(b"in shared memory".to_vec())]);

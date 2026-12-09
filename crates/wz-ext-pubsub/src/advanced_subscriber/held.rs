@@ -20,12 +20,16 @@ use core::ptr::NonNull;
 
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::chunks::{ChunkId, ChunkShare, LINK_BYTES};
-use wz_session_core::sample::{SourceInfo, TimestampHint};
+use wz_session_core::sample::TimestampHint;
 
 use super::state::sn_follows;
 use super::walked::WalkedSample;
-use crate::advanced_cache::chunks::{lent_table, ChainRun, Chunks, Stream, CHUNK_BYTES};
-use crate::sample_head::{read_head, write_head, Head, HeadIn, SampleHead, HEAD_BYTES};
+use crate::advanced_cache::chunks::{
+    lent_table, read_record, ChainRun, Chunks, RecordRuns, Stream, CHUNK_BYTES,
+};
+#[cfg(feature = "advanced-history")]
+use crate::sample_head::Head;
+use crate::sample_head::{write_head, HeadIn, HEAD_BYTES};
 
 // A record's first chunk, at these offsets.
 /// The record after this one in its source's chain ([`Chain`]), [`NONE`] at its end.
@@ -115,6 +119,7 @@ fn linked(link: u32) -> Option<ChunkId> {
 }
 
 /// The sample's header in a record's first chunk `first`.
+#[cfg(feature = "advanced-history")]
 fn head_of(first: &[u8]) -> Option<&Head> {
     first.get(R_HEAD..)?.first_chunk::<HEAD_BYTES>()
 }
@@ -367,27 +372,10 @@ impl Held {
     }
 
     /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
-    // Out of line: a record a chain holds, one kept for its turn and a get's key read through this
-    // one body.
-    #[inline(never)]
     fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
         let chunks: Chunks<'r> = self.chunks;
-        let first = chunks.bytes(id);
-        let head = read_head(head_of(first)?);
-        let key = get_u32(first, R_KEY) as usize;
-        let schema = head.schema.unwrap_or(0);
-        let start = RECORD_HEAD_BYTES - LINK_BYTES;
-        let run = |at: usize, len: usize| ChainRun::of(chunks, id, start.saturating_add(at), len);
-        let after_schema = key.saturating_add(schema);
-        let after_payload = after_schema.saturating_add(head.payload);
-        Some(HeldRuns {
-            keyexpr: run(0, key),
-            schema: head.schema.map(|len| run(key, len)),
-            payload: run(after_schema, head.payload),
-            attachment: head.attachment.map(|len| run(after_payload, len)),
-            source_info: head.source_info.clone(),
-            head,
-        })
+        let key = get_u32(chunks.bytes(id), R_KEY) as usize;
+        read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key).map(HeldRuns)
     }
 }
 
@@ -397,37 +385,36 @@ fn word(n: usize) -> u32 {
 }
 
 /// A record held back, read where its chain lies: its header and where each part lies.
-pub(crate) struct HeldRuns<'r> {
-    head: SampleHead,
-    source_info: Option<SourceInfo>,
-    keyexpr: ChainRun<'r>,
-    schema: Option<ChainRun<'r>>,
-    payload: ChainRun<'r>,
-    attachment: Option<ChainRun<'r>>,
-}
+pub(crate) struct HeldRuns<'r>(RecordRuns<'r>);
 
 impl HeldRuns<'_> {
     /// The record's timestamp, when it carries one.
     pub(crate) fn timestamp(&self) -> Option<TimestampHint> {
-        self.head.timestamp.clone()
+        self.0.head.timestamp.clone()
     }
 
     /// The record as a sample a subscriber hands on, each part lent where it lies: in one slice
     /// where it lies in one chunk, else walked.
     pub(crate) fn sample(&self) -> WalkedSample<'_> {
+        let RecordRuns {
+            head,
+            keyexpr,
+            schema,
+            payload,
+            attachment,
+        } = &self.0;
         WalkedSample {
-            keyexpr: self.keyexpr.as_run(),
-            payload: self.payload.as_run(),
-            kind: self.head.kind,
-            encoding: self
-                .head
+            keyexpr: keyexpr.as_run(),
+            payload: payload.as_run(),
+            kind: head.kind,
+            encoding: head
                 .encoding
-                .map(|packed_id| (packed_id, self.schema.as_ref().map(ChainRun::as_run))),
-            attachment: self.attachment.as_ref().map(ChainRun::as_run),
-            source_info: self.source_info.as_ref(),
-            timestamp: self.head.timestamp.clone(),
-            qos: self.head.qos,
-            reliability: self.head.reliability,
+                .map(|packed_id| (packed_id, schema.as_ref().map(ChainRun::as_run))),
+            attachment: attachment.as_ref().map(ChainRun::as_run),
+            source_info: head.source_info.as_ref(),
+            timestamp: head.timestamp.clone(),
+            qos: head.qos,
+            reliability: head.reliability,
         }
     }
 }
@@ -510,7 +497,7 @@ mod tests {
     use super::*;
     use alloc::vec::Vec;
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::sample::{QosLevel, SampleKind};
+    use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo};
     use wz_session_core::sink::SampleRef;
 
     /// Zeroed words of `chunks` chunks, on a chunk's alignment, and the share of every one of them.
