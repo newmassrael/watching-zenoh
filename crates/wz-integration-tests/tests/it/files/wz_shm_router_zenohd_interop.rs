@@ -169,6 +169,13 @@ fn wz_dials_router(
             )
         });
     let negotiated = session.info().transports().wait().any(|t| t.is_shm());
+    // Shared memory is negotiated only where both ends offer it, so a session that offered none
+    // and still reports it would make every control of this file prove nothing.
+    assert!(
+        offer_shm || !negotiated,
+        "a session that offered no shared memory negotiated it with the router:\n{}",
+        read_captured(&mut router.log)
+    );
     (session, negotiated)
 }
 
@@ -1103,12 +1110,7 @@ fn wz_getter_without_shared_memory_behind(kind: RouterKind) -> Option<(Vec<Vec<u
     }
     let mut router = spawn_router_of(kind)?;
     let (_queryable, _queryable_log) = queryable_behind(&router, Reader::SharedMemory)?;
-    let (session, negotiated) = wz_dials_router(&mut router, false, &Arc::default());
-    assert!(
-        !negotiated,
-        "a session that offered no shared memory negotiated it, so the reply it is handed is not \
-         the control of this leg"
-    );
+    let (session, _) = wz_dials_router(&mut router, false, &Arc::default());
     let mut replies = Vec::new();
     // The queryable's declaration may still be on its way to the router, so ask again until a
     // reply arrives.
