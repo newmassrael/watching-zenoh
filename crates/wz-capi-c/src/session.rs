@@ -380,6 +380,12 @@ pub unsafe extern "C" fn z_close(
         // SAFETY: the caller's contract, delegated.
         match unsafe { session_handle(session) } {
             Some(handle) => {
+                // A session the application drives is closed on its drive thread alone, where its
+                // links are called.
+                #[cfg(feature = "config-drive")]
+                if let Some(code) = handle.refuses_close() {
+                    return code;
+                }
                 handle.close();
                 Z_OK
             }

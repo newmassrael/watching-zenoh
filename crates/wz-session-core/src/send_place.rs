@@ -36,90 +36,24 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::Ordering;
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use sce_forge_runtime::codec::CodecError;
 
 use crate::byte_cells::CellFlag;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::frame_encode::{begin_frame, frame_flags};
 use crate::link::{LinkRoom, RoomAnswer, RoomWait};
 use crate::qos::Priority;
 use crate::runtime_cell::WordCell;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::send_wire_error::SendWireError;
 use crate::sn::{MulticastTxConduits, Sn, TxNumbers};
 use crate::transport_tx::GroupTxLimits;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::transport_tx::Outbound;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::tx_buf::{EncodeBuf, TxSink, WireWrite};
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::tx_deadline::{PushDeadline, PushOutcome};
 use crate::tx_ring::{Reservation, TxRing};
 
@@ -189,21 +123,7 @@ pub trait PlaceWire {
     /// fragment, may begin within `deadline`: asked once its first fragment is written and before
     /// that fragment is numbered. `None` where it may, and the push's answer where it may not. A
     /// transport that bounds its chains no further than by the reassembly bound admits every one.
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
     fn admit_chain(
         &self,
         priority: Priority,
@@ -219,18 +139,7 @@ pub trait PlaceWire {
     #[cfg(all(
         feature = "tx-fragment-credit",
         feature = "transport-fragmentation",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn take_fragment(&self) -> bool {
         true
@@ -250,18 +159,7 @@ pub trait PlaceWire {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         )),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn past_batch(&self) -> Result<PushOutcome, SendWireError> {
         Ok(PushOutcome::Refused(CodecError::BufferOverflow))
@@ -301,36 +199,14 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
 
     /// The answer of a push whose batch the lender lent no bytes for: the room it waits for is
     /// not there.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn unlent(&self) -> Result<PushOutcome, SendWireError> {
         Ok(PushOutcome::Congested)
     }
 
     /// The answer for a frame that did not fit bytes it was claimed that end before the batch
     /// does, the claim let go: a lender that lends only whole batches never gives one.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     fn fell_short(&self, wire: &W) -> Result<PushOutcome, SendWireError> {
         let _ = wire;
         self.unlent()
@@ -510,18 +386,7 @@ pub struct PlaceMessage {
     pub droppable: bool,
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl PlaceMessage {
     /// What the place reads of `outbound`.
     pub fn of(outbound: &Outbound) -> Self {
@@ -611,18 +476,7 @@ struct PlaceState {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     stop: Option<FrameHead>,
     /// The chain kept for the sender that comes back for it (`PushDeadline::keeps_chain`): no
@@ -648,54 +502,17 @@ struct KeptChain {
     sender: u64,
     // The lane and the digest are asked only by the sender that comes back with a message
     // (`PlaceState::resume_chain`), which a build without a body codec has none of.
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     lane: Lane,
     plan: crate::frame_encode::FragmentPlan,
-    #[cfg(any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    ))]
+    #[cfg(wz_data_send)]
     digest: u64,
 }
 
 /// The digest of the bytes `body` writes (FNV-1a, 64 bits), zero for a body that refuses its
 /// message: what a kept chain tells its message by (`KeptChain`), taken once as it is kept and
 /// once as its sender comes back.
-#[cfg(all(
-    feature = "alloc",
-    feature = "transport-fragmentation",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
 // Out of line: the chain that keeps its message and the return that asks for it each take the
 // digest, and the encode inlined at both cost more than the call.
 #[inline(never)]
@@ -723,41 +540,11 @@ fn message_digest(body: &dyn WireWrite) -> u64 {
 }
 
 /// The digest of no bytes (`message_digest`).
-#[cfg(all(
-    feature = "alloc",
-    feature = "transport-fragmentation",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
 const DIGEST_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// `digest` gone on over `bytes` (`message_digest`).
-#[cfg(all(
-    feature = "alloc",
-    feature = "transport-fragmentation",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(feature = "alloc", feature = "transport-fragmentation", wz_data_send))]
 fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(digest, |digest, byte| {
         (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
@@ -773,18 +560,7 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     feature = "alloc",
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
+    wz_data_send
 ))]
 struct MessageDigest {
     /// Bytes digested so far: the message position the encoder reads back.
@@ -796,18 +572,7 @@ struct MessageDigest {
     feature = "alloc",
     feature = "transport-fragmentation",
     feature = "transport-tx-lend",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
+    wz_data_send
 ))]
 impl crate::tx_buf::TxBuf for MessageDigest {
     type Error = CodecError;
@@ -841,21 +606,7 @@ trait PlaceIo {
     fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
     /// The lender's `BatchLend::release`.
     fn release(&mut self);
-    #[cfg(any(
-        feature = "transport-compression",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(any(feature = "transport-compression", wz_data_send))]
     fn written(&self, len: usize) -> &[u8];
     /// The wire's `PlaceWire::offer`.
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer;
@@ -865,18 +616,7 @@ trait PlaceIo {
 }
 
 /// What the body of a push reaches besides: the lender's bytes and claims, and the wire's room.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 trait PushIo: PlaceIo {
     fn capacity(&self) -> usize;
     fn bytes(&mut self) -> &mut [u8];
@@ -908,18 +648,7 @@ trait PushIo: PlaceIo {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn take_fragment(&self) -> bool;
     #[cfg(not(all(
@@ -933,57 +662,13 @@ trait PushIo: PlaceIo {
 /// the place's alone where it sends no network message. The body is generic over it, so a build
 /// with one place compiles it for that place's adapter, which inlines; a build with more hands it
 /// the adapter as one `dyn` type ([`as_body`]), so the body is compiled once for all of them.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 trait Io: PushIo {}
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<T: PushIo + ?Sized> Io for T {}
-#[cfg(not(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-)))]
+#[cfg(not(wz_data_send))]
 trait Io: PlaceIo {}
-#[cfg(not(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-)))]
+#[cfg(not(wz_data_send))]
 impl<T: PlaceIo + ?Sized> Io for T {}
 
 /// `io` as the place's body takes it: as the one `dyn` adapter where the build compiles more
@@ -1001,41 +686,13 @@ fn as_body<T>(io: &mut T) -> &mut T {
 }
 
 /// `sns` as the place's body takes them: as [`as_body`] takes its adapter.
-#[cfg(all(
-    wz_place_one_body,
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(wz_place_one_body, wz_data_send))]
 fn as_numbers<'a, S: TxNumbers + 'a>(sns: &'a mut S) -> &'a mut (dyn TxNumbers + 'a) {
     sns
 }
 
 /// `sns` as the place's body takes them: as [`as_body`] takes its adapter.
-#[cfg(all(
-    not(wz_place_one_body),
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(not(wz_place_one_body), wz_data_send))]
 fn as_numbers<S>(sns: &mut S) -> &mut S {
     sns
 }
@@ -1055,21 +712,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.lend.release(self.wire);
     }
 
-    #[cfg(any(
-        feature = "transport-compression",
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
-    ))]
+    #[cfg(any(feature = "transport-compression", wz_data_send))]
     fn written(&self, len: usize) -> &[u8] {
         self.lend.written(len)
     }
@@ -1091,18 +734,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
     }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
     fn capacity(&self) -> usize {
         self.lend.capacity()
@@ -1167,18 +799,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn take_fragment(&self) -> bool {
         self.wire.take_fragment()
@@ -1233,18 +854,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                         feature = "transport-fragmentation",
                         any(feature = "transport-tx-lend", feature = "alloc")
                     ),
-                    any(
-                        feature = "codec-push",
-                        feature = "codec-request",
-                        feature = "codec-response",
-                        feature = "codec-response-final",
-                        feature = "declare-keyexpr",
-                        feature = "declare-subscriber",
-                        feature = "declare-queryable",
-                        feature = "declare-token",
-                        feature = "declare-interest",
-                        feature = "liveliness-token",
-                    )
+                    wz_data_send
                 ))]
                 stop: None,
                 #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
@@ -1484,18 +1094,7 @@ impl PlaceState {
                 feature = "transport-fragmentation",
                 any(feature = "transport-tx-lend", feature = "alloc")
             ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
+            wz_data_send
         ))]
         {
             self.stop = None;
@@ -1545,18 +1144,7 @@ impl PlaceState {
                 feature = "transport-fragmentation",
                 any(feature = "transport-tx-lend", feature = "alloc")
             ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
+            wz_data_send
         ))]
         if let Some(stop) = self.stop.take() {
             self.send_stop(io, stop);
@@ -1567,18 +1155,7 @@ impl PlaceState {
                 feature = "transport-fragmentation",
                 any(feature = "transport-tx-lend", feature = "alloc")
             ),
-            any(
-                feature = "codec-push",
-                feature = "codec-request",
-                feature = "codec-response",
-                feature = "codec-response-final",
-                feature = "declare-keyexpr",
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "declare-token",
-                feature = "declare-interest",
-                feature = "liveliness-token",
-            )
+            wz_data_send
         )))]
         let _ = io;
     }
@@ -1677,18 +1254,7 @@ impl PlaceState {
     }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// Write `body`, a network message of `message`'s lane, into the batch, and send the batch
     /// unless the window holds it, its room waited for as the sender's `tx_queue` says.
@@ -1809,18 +1375,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 }
 
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 impl PlaceState {
     /// How a message the place's own window decides rides: in the window while it is open, and
     /// with no room held.
@@ -2362,18 +1917,7 @@ impl PlaceState {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     // Out of line: a chain cut for want of room owes it from each of its cuts, none of them a
     // path a frame that leaves takes.
@@ -2409,18 +1953,7 @@ impl PlaceState {
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
         ),
-        any(
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
-        )
+        wz_data_send
     ))]
     fn send_stop<I: Io + ?Sized>(&mut self, io: &mut I, stop: FrameHead) -> bool {
         use crate::frame_encode::write_stop_fragment;
@@ -2470,18 +2003,7 @@ impl PlaceState {
 
 /// The room `io`'s link has for a new frame of `lane`, waited for within `deadline`, which
 /// the wait spends.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 fn frame_room<I: Io + ?Sized>(io: &I, lane: Lane, deadline: &mut PushDeadline) -> LinkRoom {
     let answer = io.frame_room(lane.priority, lane.reliable, deadline.ask());
     deadline.spend(answer.waited_us);
@@ -2490,36 +2012,14 @@ fn frame_room<I: Io + ?Sized>(io: &I, lane: Lane, deadline: &mut PushDeadline) -
 
 /// The answer of a push whose link's writer went: refused before anything of it is written or
 /// numbered.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 fn writer_gone() -> SendWireError {
     SendWireError::TransportUnavailable
 }
 
 /// The QoS extension a frame of `priority` carries: none at the default priority, as a unicast
 /// frame carries none, and none in a build without per-priority conduits.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 fn ext_qos(priority: Priority) -> Option<Priority> {
     #[cfg(feature = "transport-qos")]
     {
@@ -2597,22 +2097,7 @@ impl<W: WordCell> Drop for Leave<'_, W> {
 // place itself moves between threads that way, so it is `Send`.
 unsafe impl<W: WordCell + Sync, B: Send, N: Send> Sync for SendCell<W, B, N> {}
 
-#[cfg(all(
-    test,
-    feature = "alloc",
-    any(
-        feature = "codec-push",
-        feature = "codec-request",
-        feature = "codec-response",
-        feature = "codec-response-final",
-        feature = "declare-keyexpr",
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "declare-token",
-        feature = "declare-interest",
-        feature = "liveliness-token",
-    )
-))]
+#[cfg(all(test, feature = "alloc", wz_data_send))]
 mod tests {
     use alloc::collections::VecDeque;
     use alloc::vec;

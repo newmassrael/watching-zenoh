@@ -94,6 +94,15 @@ pub(crate) struct ConfigState {
     /// of the document: the program's object, held by reference.
     #[cfg(feature = "time-base")]
     pub(crate) time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The transport the program supplies (`wz_capi_c_config_transport`), which the session
+    /// opened from this config opens its links over in place of the system's sockets. Not a key of
+    /// the document: the program's object, held by reference.
+    #[cfg(feature = "app-transport")]
+    pub(crate) transport: Option<crate::app_transport::HeldTransport>,
+    /// How the session opened from this config is driven (`wz_capi_c_config_drive`). Not a key
+    /// of the document: zenoh's has none.
+    #[cfg(feature = "config-drive")]
+    pub(crate) drive: crate::drive_mode::Drive,
 }
 
 /// An insert below the [`EXT_MEMBER`] whose path runs through a value that is not an object: a
@@ -381,6 +390,11 @@ impl ConfigState {
             // A copy names the same time base, and holds it too.
             #[cfg(feature = "time-base")]
             time_base: self.time_base.clone(),
+            // A copy names the same transport, and holds it too.
+            #[cfg(feature = "app-transport")]
+            transport: self.transport.clone(),
+            #[cfg(feature = "config-drive")]
+            drive: self.drive,
         }
     }
 
@@ -999,6 +1013,11 @@ unsafe fn install_parsed(this_: *mut z_owned_config_t, text: &str) -> ZResult {
         // A document names no time base: one is the program's object, given by its own door.
         #[cfg(feature = "time-base")]
         time_base: None,
+        // Nor a transport, nor a drive: each is given by its own door.
+        #[cfg(feature = "app-transport")]
+        transport: None,
+        #[cfg(feature = "config-drive")]
+        drive: crate::drive_mode::Drive::Library,
     };
     let zenoh = Json5Value::Object(zenoh);
     for (path, leaf) in zenoh.leaf_entries() {

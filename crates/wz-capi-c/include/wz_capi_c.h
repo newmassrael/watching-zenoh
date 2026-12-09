@@ -1802,6 +1802,246 @@ void wz_capi_c_internal_time_base_null(wz_capi_c_owned_time_base_t *this_);
 bool wz_capi_c_internal_time_base_check(
     const wz_capi_c_owned_time_base_t *this_);
 
+/* ------------------------------------------------------------------ *
+ * Revision 27: A TRANSPORT THE PROGRAM SUPPLIES, THE APPLICATION'S
+ * DRIVE AND ITS STEP.
+ *
+ * In builds with the `app-transport`, `config-drive` and `session-step`
+ * features, each OFF by default (zenoh-c has no such doors), on the
+ * cooperative engine (`os-host`) alone: a build of any of them with
+ * `engine-tokio` is refused by name. The pico ABI's zext_transport_*,
+ * zext_config_set_drive and zext_session_step are the same doors under
+ * that ABI's names, with the same numbers.
+ *
+ * THE TRANSPORT. A program with a network stack of its own gives the
+ * session that stack in place of the system's sockets: the session calls
+ * open, send and close; the program hands in what arrives
+ * (wz_capi_c_transport_received, _received_meta), what happens to a link
+ * (wz_capi_c_transport_event, _failed) and the streams it accepts
+ * (wz_capi_c_transport_accepted). The session names every link: open is
+ * handed the handle of the link it opens, which the transport holds
+ * before open is called. A handle is never reused; 0 names none.
+ *
+ * WHO OWNS WHAT. The program makes the transport
+ * (wz_capi_c_transport_new) and holds it, and the calls it makes name
+ * it. A config given it (wz_capi_c_config_transport) holds a reference,
+ * and so does a session opened from it; the program's own goes with
+ * wz_capi_c_transport_drop. drop(context), when it is not NULL, runs
+ * once, when the last reference goes.
+ *
+ * WHAT IT CARRIES. A session over the transport opens every connect and
+ * listen locator of its config over it. z_open of a config that scouts,
+ * or that names no locator, is refused with WZ_CAPI_C_E_UNSUPPORTED; one
+ * that names a locator no kind of link carries is refused with Z_EINVAL.
+ *
+ * THE DRIVE. A session is driven by its read task (the default), or by
+ * the application (WZ_CAPI_C_DRIVE_APPLICATION): then the session starts
+ * no thread, the thread that opened it is its drive thread, every call
+ * into the program's transport is made on it, z_open only begins the
+ * first dial, and the program completes the open by stepping the session
+ * (wz_capi_c_session_step) until faces_up is above 0. z_close, and a
+ * step, made on another thread are refused with
+ * WZ_CAPI_C_E_NOT_DRIVE_THREAD. A write made while no link is up is
+ * refused and counted (writes_not_sent).
+ *
+ * THE STRUCTS. Each carries its size first: struct_size is the
+ * program's sizeof. A struct the program hands is read no further than
+ * its size, and one the library fills is written no further; a member a
+ * later revision appends lies past the size of a program built before it.
+ * ------------------------------------------------------------------ */
+
+/* The codes of these doors, outside zenoh-c's Z_E* range as this ABI's
+ * other own codes are. */
+/* A capability the build or the transport does not carry. */
+#define WZ_CAPI_C_E_UNSUPPORTED (-105)
+/* A link the transport does not hold. */
+#define WZ_CAPI_C_E_LINK_UNKNOWN (-106)
+/* A link that is not up yet. */
+#define WZ_CAPI_C_E_LINK_NOT_OPEN (-107)
+/* A link closing or closed, still held. */
+#define WZ_CAPI_C_E_LINK_CLOSED (-108)
+/* A call a link of that kind does not take (bytes on a listener). */
+#define WZ_CAPI_C_E_LINK_KIND (-109)
+/* A link whose queue cannot take the bytes now: drained(context, link)
+ * follows once it can. */
+#define WZ_CAPI_C_E_LINK_FULL (-110)
+/* A step of a session whose read task runs. */
+#define WZ_CAPI_C_E_READ_TASK_RUNS (-111)
+/* A call off the drive thread of a session the application drives. */
+#define WZ_CAPI_C_E_NOT_DRIVE_THREAD (-112)
+/* A step made from inside a step or a call into the program's
+ * transport. */
+#define WZ_CAPI_C_E_STEP_REENTERED (-113)
+
+typedef uint64_t wz_capi_c_link_t;
+
+typedef uint8_t wz_capi_c_link_kind_t;
+#define WZ_CAPI_C_LINK_STREAM_DIAL 0
+#define WZ_CAPI_C_LINK_STREAM_LISTEN 1
+#define WZ_CAPI_C_LINK_DATAGRAM 2
+#define WZ_CAPI_C_LINK_GROUP 3
+#define WZ_CAPI_C_LINK_DATAGRAM_LISTEN 4
+
+typedef int8_t wz_capi_c_link_result_t;
+#define WZ_CAPI_C_LINK_OK 0
+#define WZ_CAPI_C_LINK_WOULD_BLOCK 1
+#define WZ_CAPI_C_LINK_CLOSED 2
+#define WZ_CAPI_C_LINK_FAILED 3
+
+typedef uint8_t wz_capi_c_link_event_t;
+#define WZ_CAPI_C_LINK_EVENT_CONNECTED 0
+#define WZ_CAPI_C_LINK_EVENT_CLOSED 1
+#define WZ_CAPI_C_LINK_EVENT_WRITABLE 2
+
+typedef uint32_t wz_capi_c_datagram_facts_t;
+#define WZ_CAPI_C_DATAGRAM_FACT_DESTINATION 1
+#define WZ_CAPI_C_DATAGRAM_FACT_INTERFACE 2
+
+/* open and send answer a wz_capi_c_link_result_t. */
+typedef int8_t (*wz_capi_c_transport_open_fn)(
+    void *context, wz_capi_c_link_t link, wz_capi_c_link_kind_t kind,
+    const char *locator);
+typedef int8_t (*wz_capi_c_transport_send_fn)(
+    void *context, wz_capi_c_link_t link, const uint8_t *data, size_t len,
+    size_t *written);
+typedef void (*wz_capi_c_transport_close_fn)(void *context,
+                                             wz_capi_c_link_t link);
+typedef void (*wz_capi_c_transport_drained_fn)(void *context,
+                                               wz_capi_c_link_t link);
+typedef void (*wz_capi_c_transport_drop_fn)(void *context);
+
+/* The calls the program supplies. open, send and close are required;
+ * drained and drop may be NULL. datagram_facts states what the program
+ * hands with every group datagram; reserved is 0. */
+typedef struct wz_capi_c_transport_t {
+  size_t struct_size;
+  void *context;
+  wz_capi_c_transport_open_fn open;
+  wz_capi_c_transport_send_fn send;
+  wz_capi_c_transport_close_fn close;
+  wz_capi_c_transport_drained_fn drained;
+  wz_capi_c_transport_drop_fn drop;
+  wz_capi_c_datagram_facts_t datagram_facts;
+  uint32_t reserved;
+} wz_capi_c_transport_t;
+
+/* What the program hands with one datagram: the locator it came from,
+ * the address it was sent to and the interface it arrived on, each
+ * NUL-terminated or NULL. */
+typedef struct wz_capi_c_datagram_meta_t {
+  size_t struct_size;
+  const char *source;
+  const char *destination;
+  const char *iface;
+} wz_capi_c_datagram_meta_t;
+
+typedef uint8_t wz_capi_c_link_cause_kind_t;
+#define WZ_CAPI_C_LINK_CAUSE_UNSTATED 0
+#define WZ_CAPI_C_LINK_CAUSE_REFUSED 1
+#define WZ_CAPI_C_LINK_CAUSE_RESET 2
+#define WZ_CAPI_C_LINK_CAUSE_TIMEOUT 3
+#define WZ_CAPI_C_LINK_CAUSE_UNREACHABLE 4
+#define WZ_CAPI_C_LINK_CAUSE_CLOSED_BY_PEER 5
+#define WZ_CAPI_C_LINK_CAUSE_OTHER 255
+
+/* Why a link went (wz_capi_c_transport_failed): a kind, and the stack's
+ * own number (errno, a Winsock code), 0 for none. reserved is 0. */
+typedef struct wz_capi_c_link_cause_t {
+  size_t struct_size;
+  wz_capi_c_link_cause_kind_t kind;
+  uint8_t reserved[3];
+  int32_t native;
+} wz_capi_c_link_cause_t;
+
+typedef struct wz_capi_c_owned_transport_t { void *_handle; } wz_capi_c_owned_transport_t;
+typedef struct wz_capi_c_loaned_transport_t { void *_handle; } wz_capi_c_loaned_transport_t;
+typedef struct wz_capi_c_moved_transport_t { wz_capi_c_owned_transport_t _this; } wz_capi_c_moved_transport_t;
+
+/* A transport over the calls in transport, read no further than its
+ * struct_size. this_ holds the gravestone on every error. Z_ENULL for a
+ * NULL this_, transport, open, send or close; Z_EINVAL for a size short
+ * of close or an unnamed fact; WZ_CAPI_C_E_UNSUPPORTED for a reserved
+ * that is not 0. */
+z_result_t wz_capi_c_transport_new(wz_capi_c_owned_transport_t *this_,
+                                   const wz_capi_c_transport_t *transport);
+
+/* The session opened from config opens its links over transport. The
+ * config holds a reference. */
+z_result_t wz_capi_c_config_transport(
+    z_loaned_config_t *config,
+    const wz_capi_c_loaned_transport_t *transport);
+
+/* len bytes arrived on link; source is the locator a datagram came from,
+ * or NULL. The bytes are copied before this returns. */
+z_result_t wz_capi_c_transport_received(
+    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
+    const uint8_t *data, size_t len, const char *source);
+
+/* wz_capi_c_transport_received with what the program hands with the
+ * datagram in meta. */
+z_result_t wz_capi_c_transport_received_meta(
+    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
+    const uint8_t *data, size_t len, const wz_capi_c_datagram_meta_t *meta);
+
+/* event happened to link. */
+z_result_t wz_capi_c_transport_event(
+    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
+    wz_capi_c_link_event_t event);
+
+/* link failed for cause; it is closed as WZ_CAPI_C_LINK_EVENT_CLOSED
+ * closes it, the bytes not yet read still read first. */
+z_result_t wz_capi_c_transport_failed(
+    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t link,
+    const wz_capi_c_link_cause_t *cause);
+
+/* The program accepted a stream on listener from remote (a locator);
+ * *out_link receives its handle, 0 on every error. */
+z_result_t wz_capi_c_transport_accepted(
+    const wz_capi_c_loaned_transport_t *transport, wz_capi_c_link_t listener,
+    const char *remote, wz_capi_c_link_t *out_link);
+
+const wz_capi_c_loaned_transport_t *wz_capi_c_transport_loan(
+    const wz_capi_c_owned_transport_t *this_);
+wz_capi_c_moved_transport_t *wz_capi_c_transport_move(
+    wz_capi_c_owned_transport_t *this_);
+void wz_capi_c_transport_drop(wz_capi_c_moved_transport_t *this_);
+void wz_capi_c_internal_transport_null(wz_capi_c_owned_transport_t *this_);
+bool wz_capi_c_internal_transport_check(
+    const wz_capi_c_owned_transport_t *this_);
+
+typedef uint8_t wz_capi_c_drive_t;
+#define WZ_CAPI_C_DRIVE_LIBRARY 0
+#define WZ_CAPI_C_DRIVE_APPLICATION 1
+
+/* The session opened from config is driven as drive says. Z_EINVAL for
+ * a value that is neither. */
+z_result_t wz_capi_c_config_drive(z_loaned_config_t *config,
+                                  wz_capi_c_drive_t drive);
+
+/* What a step did and left: when the session is next due, in
+ * milliseconds of its clock (UINT32_MAX with nothing due), the datagrams
+ * and the writes not sent since the last report, and the links up.
+ * reserved is 0. */
+typedef struct wz_capi_c_session_step_report_t {
+  size_t struct_size;
+  uint32_t next_due_ms;
+  uint32_t sends_not_made;
+  uint32_t writes_not_sent;
+  uint16_t faces_up;
+  uint16_t reserved;
+} wz_capi_c_session_step_report_t;
+
+/* Step session once on the calling thread, waiting for input at most
+ * timeout_ms, and write what it did and left to report when it is not
+ * NULL. WZ_CAPI_C_E_READ_TASK_RUNS while its read task runs;
+ * WZ_CAPI_C_E_NOT_DRIVE_THREAD off its drive thread;
+ * WZ_CAPI_C_E_STEP_REENTERED from inside a step or a call into the
+ * transport; Z_ESESSION_CLOSED for a closed session; Z_EINVAL for a
+ * report short of its struct. */
+z_result_t wz_capi_c_session_step(const z_loaned_session_t *session,
+                                  uint32_t timeout_ms,
+                                  wz_capi_c_session_step_report_t *report);
+
 #ifdef __cplusplus
 }
 #endif

@@ -109,12 +109,33 @@ const CAPABILITIES: &[Capability] = &[
         ],
     },
     Capability {
+        name: "app-transport",
+        doors: &[
+            "wz_capi_c_config_transport",
+            "wz_capi_c_internal_transport_check",
+            "wz_capi_c_internal_transport_null",
+            "wz_capi_c_transport_accepted",
+            "wz_capi_c_transport_drop",
+            "wz_capi_c_transport_event",
+            "wz_capi_c_transport_failed",
+            "wz_capi_c_transport_loan",
+            "wz_capi_c_transport_move",
+            "wz_capi_c_transport_new",
+            "wz_capi_c_transport_received",
+            "wz_capi_c_transport_received_meta",
+        ],
+    },
+    Capability {
         name: "clock-source",
         doors: &[
             "wz_capi_c_clock_report",
             "wz_capi_c_clock_source_register",
             "wz_capi_c_clock_source_unregister",
         ],
+    },
+    Capability {
+        name: "config-drive",
+        doors: &["wz_capi_c_config_drive"],
     },
     Capability {
         name: "config-verdict",
@@ -252,6 +273,10 @@ const CAPABILITIES: &[Capability] = &[
             "wz_capi_c_segment_sender_set",
             "wz_capi_c_segment_sender_split",
         ],
+    },
+    Capability {
+        name: "session-step",
+        doors: &["wz_capi_c_session_step"],
     },
     Capability {
         name: "supervision",
@@ -543,23 +568,68 @@ fn exported_functions() -> BTreeMap<String, BTreeSet<String>> {
     functions
 }
 
-/// The `wz_capi_c_*` doors the register of the library's own ABI numbers.
+/// The `wz_capi_c_*` doors the register of the library's own ABI numbers, and those the
+/// pending records of its family add, which the landing numbers into it
+/// (`scripts/lib/abi_register.py`, the catalog of its check 4).
 fn registered_doors() -> BTreeSet<String> {
     let path = project_root().join("docs/abi/capi-c/register.toml");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let doors: BTreeSet<String> = text
+    let mut doors: BTreeSet<String> = text
         .lines()
         .filter_map(|line| line.strip_prefix("name = \""))
         .filter_map(|rest| rest.strip_suffix('"'))
         .map(str::to_owned)
         .collect();
+    doors.extend(pending_additions());
     assert!(
         doors.len() > 100 && doors.iter().all(|door| door.starts_with(WZ_DOOR)),
         "{}: {} symbol row(s) read, not the register of the `{WZ_DOOR}*` doors",
         path.display(),
         doors.len()
     );
+    doors
+}
+
+/// The doors the pending records of the family add (`docs/abi/pending`): each
+/// entry of a record's `adds` list that names a door, in a record of
+/// `family = "capi-c"`. A tree with no pending record adds none.
+fn pending_additions() -> BTreeSet<String> {
+    let dir = project_root().join("docs/abi/pending");
+    let Ok(records) = std::fs::read_dir(&dir) else {
+        return BTreeSet::new();
+    };
+    let mut doors = BTreeSet::new();
+    for record in records {
+        let path = record
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        if !text
+            .lines()
+            .any(|line| line.trim() == "family = \"capi-c\"")
+        {
+            continue;
+        }
+        let mut in_adds = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with("adds = [") {
+                in_adds = true;
+            } else if in_adds && line.starts_with(']') {
+                in_adds = false;
+            } else if in_adds {
+                let name = line.trim_end_matches(',').trim_matches('"');
+                if name.starts_with(WZ_DOOR) {
+                    doors.insert(name.to_owned());
+                }
+            }
+        }
+    }
     doors
 }
 
@@ -763,8 +833,20 @@ fn a_wz_capi_c_library_without_advanced_exports_none_of_its_doors() {
 
 #[test]
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_app_transport_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("app-transport");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_clock_source_exports_none_of_its_doors() {
     the_default_library_exports_none_of("clock-source");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_config_drive_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("config-drive");
 }
 
 #[test]
@@ -819,6 +901,12 @@ fn a_wz_capi_c_library_without_rx_callback_offload_exports_none_of_its_doors() {
 #[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
 fn a_wz_capi_c_library_without_segment_sender_exports_none_of_its_doors() {
     the_default_library_exports_none_of("segment-sender");
+}
+
+#[test]
+#[ignore = "reads wz's default-form libwz_capi_c.so; run by run-ci Layer C1cc"]
+fn a_wz_capi_c_library_without_session_step_exports_none_of_its_doors() {
+    the_default_library_exports_none_of("session-step");
 }
 
 #[test]

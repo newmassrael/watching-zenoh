@@ -8,18 +8,7 @@
 
 use crate::network_message::NetworkMessage;
 use crate::qos::Priority;
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 use crate::transport_tx::{size_hint, OutboundMessage};
 
 /// An owned network message a transport sends, with how it is sent: the channel it rides and, for
@@ -257,18 +246,7 @@ pub fn response_final<R>(
 /// `f` handed the owned declaration `declare`, by its own QoS on the Control band as a session of
 /// `form` reads it: an `implied` Declare carries no `ext_qos` and is sent at the declaration's.
 #[cfg(feature = "codec-declare")]
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 pub fn declare<R>(
     declare: &crate::transport_profile::owned::DeclareOwned,
     form: crate::policy::DeclareQosExt,
@@ -289,18 +267,7 @@ pub fn declare<R>(
 }
 
 /// `f` handed the owned interest `interest`, by its own QoS on the Control band.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 pub fn interest<R>(
     interest: &crate::transport_profile::owned::InterestOwned,
     reliable: bool,
@@ -349,18 +316,7 @@ pub fn oam<R>(
 /// no owned form of (an undecoded body, an OAM where no link sends one), with `f` not called. A
 /// Declare is read as a session of `form` reads it (`declare`): the transport's own session's
 /// form, which wrote it.
-#[cfg(any(
-    feature = "codec-push",
-    feature = "codec-request",
-    feature = "codec-response",
-    feature = "codec-response-final",
-    feature = "declare-keyexpr",
-    feature = "declare-subscriber",
-    feature = "declare-queryable",
-    feature = "declare-token",
-    feature = "declare-interest",
-    feature = "liveliness-token",
-))]
+#[cfg(wz_data_send)]
 pub fn with_send<R>(
     send: &OwnedSend,
     form: crate::policy::DeclareQosExt,
