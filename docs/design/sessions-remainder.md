@@ -390,8 +390,11 @@ Read on main after both landed, before the bytes of either were read.
 - **What was left**, `local_declares` by kind: `local_declares` and `local_matches` scanned
   the one table of entities with a closure per plane, four scans in all; they read one out-of-line
   scan (`fn own_reach(`) that reads the plane's kind off each row and the origin only where it is
-  asked. Estimate: -100 to -300 B on a build that carries `key-matching-listener`, 0 to -150 B
-  on one that does not; read on the lane's landing.
+  asked. Read by the explain of the lane at `cb148545b8` on the client and the api twin
+  (`size_ledger_gate.py --explain`): their frames hold `put_filter` and `discard_write_filter`
+  but none of `own_reach`, `local_declares` or `local_matches`, so neither image links the scan
+  and the step is 0 B in both; it is one scan in place of four in the code, and bytes only where
+  a build links the scan.
 
 The bytes P2 and P1 took are read by `scripts/size-verdict.sh --base <parent> --head <commit>`
 on each, in that order, and written here when read.
