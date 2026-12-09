@@ -3496,6 +3496,157 @@ def units(plan: Plan, tree: Tree) -> list[dict]:
     return [unit(s, workspace_of(tree, s)) for s in order(plan.shapes)]
 
 
+# -- the verdicts of shapes, kept by their keys ------------------------------------------------------
+#
+# A shape's verdict is kept in the clone's receipt store (`gate_ledger.py`, "Build shapes") under
+# S(s, t), the key `lane_digest.build_record` makes of the cargo call it builds, the command it runs
+# and the runner's blob (docs/design/verify-incremental.md). A run compiles only the shapes with no
+# pass at their key: after a red, the failed ones and those the repair moved.
+
+
+def build_call(shape: Shape):
+    """The call `lane_digest` keys a build by, for what `shape` builds: its packages, its manifest
+    (one under the root read from the root), its directory and the features it asks (None for every
+    one)."""
+    import lane_digest
+
+    manifest = shape.manifest
+    if manifest is not None and manifest.startswith(ROOT):
+        manifest = manifest[len(ROOT):].lstrip("/")
+    return lane_digest.Call(shape.kind, tuple(shape.packages), manifest, shape.workspace, shape.cwd or None, "",
+                            None if shape.all_features else tuple(shape.features), not shape.no_default)
+
+
+def shape_keys(plan: Plan, tree, root: Path) -> list[dict]:
+    """Each unit's key, in the units' order: {"name", "digest", "lanes", "build"}. Raises what
+    `lane_digest` raises for a tree it cannot read."""
+    import lane_digest
+
+    out: list[dict] = []
+    for s in order(plan.shapes):
+        u = unit(s, workspace_of(tree, s))
+        call_ = build_call(s)
+        channel = s.toolchain[1:] if s.toolchain and s.toolchain.startswith("+") else None
+        digest = lane_digest.build_digest(root, tree.commit, call_, argv=u["argv"], runner=RUNNER, channel=channel)
+        out.append({"name": u["name"], "digest": digest, "lanes": sorted({site.split()[0] for site in plan.shapes[s]}),
+                    "build": {k: list(v) if isinstance(v, tuple) else v for k, v in call_._asdict().items()}})
+    return out
+
+
+class LedgerShapes:
+    """The verdicts of shapes in the clone's receipt store (`gate_ledger.py`, "Build shapes")."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def receipts(self, digest: str) -> list[dict]:
+        import gate_ledger
+
+        return gate_ledger.shape_receipts(self.root, digest)
+
+    def keep(self, record: dict) -> None:
+        import gate_ledger
+
+        gate_ledger.write_shape_receipt(self.root, record)
+
+
+class MemoryShapes:
+    """The verdicts of shapes held in memory, oldest first: what a selftest keeps them in."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, list[dict]] = {}
+
+    def receipts(self, digest: str) -> list[dict]:
+        return list(self.held.get(digest, []))
+
+    def keep(self, record: dict) -> None:
+        self.held.setdefault(record["digest"], []).append(record)
+
+
+def _standing(store, digest: str) -> tuple[str | None, dict | None]:
+    import gate_ledger
+
+    measured = [r for r in store.receipts(digest) if r.get("verdict") in ("pass", "fail")]
+    return gate_ledger.standing(gate_ledger.verdicts_of(measured)), (measured[-1] if measured else None)
+
+
+def select(store, units_: list[dict], keys: dict[str, dict], inherit: bool = True
+           ) -> tuple[list[str], list[dict], list[str]]:
+    """(one line a shape, the units to compile, the names of the flaky ones). A shape with a pass at
+    its key in `store` is inherited unless `inherit` is False; a key that passed and failed is
+    flaky, neither inherited nor compiled (no run at it can clear it, as for a lane); any other
+    compiles."""
+    lines: list[str] = []
+    run: list[dict] = []
+    flaky: list[str] = []
+    inherited = 0
+    for u in units_:
+        key = keys.get(u["name"])
+        if key is None:
+            run.append(u)
+            lines.append(f"RUN        {u['name']}  no key was made for it")
+            continue
+        stands, last = _standing(store, key["digest"])
+        if stands == "flaky":
+            flaky.append(u["name"])
+            lines.append(f"FLAKY      {u['name']}  passed and failed at key {key['digest'][:12]}; held")
+        elif stands == "pass" and inherit and last is not None:
+            inherited += 1
+            lines.append(f"INHERITED  {u['name']}  pass on {str(last.get('commit'))[:12]} (key {key['digest'][:12]})")
+        else:
+            run.append(u)
+            why = (f"fail on {str(last.get('commit'))[:12]} (exit {last.get('exit')})" if stands == "fail" and last
+                   else "compiled again: --no-inherit" if stands == "pass" else "no verdict")
+            lines.append(f"RUN        {u['name']}  {why} at key {key['digest'][:12]}")
+    lines.sort(key=lambda s: (not s.startswith("FLAKY"), not s.startswith("RUN"), s))
+    lines.append(f"{SAY} {len(units_)} shape(s): {len(run)} to compile, {inherited} inherited, {len(flaky)} flaky")
+    return lines, run, flaky
+
+
+def shape_receipts_of(head: str, units_: list[dict], keys: dict[str, dict], results_text: str,
+                      executor: dict, ended: str, tick: Callable[[], int]) -> list[dict]:
+    """A receipt per unit of `units_` (those compiled) from bx's results file, under its key: a pass,
+    a fail, or unmeasured (no result, a run bx did not take from the shape, or a machine with no
+    standard library for the shape's target). `tick` orders receipts of one key."""
+    import gate_ledger
+
+    rows: dict[str, dict] = {}
+    for line in results_text.splitlines():
+        if line.strip():
+            row = json.loads(line)
+            rows[str(row.get("name"))] = row
+    out: list[dict] = []
+    for u in units_:
+        key = keys.get(u["name"])
+        if key is None:
+            continue
+        row = rows.get(u["name"])
+        if row is None:
+            verdict, status, why = "unmeasured", None, "bx reported no unit of it"
+        else:
+            verdict, status, why = gate_ledger.run_verdict(row)
+            if status == NO_TARGET:
+                verdict, why = "unmeasured", "the machine has no standard library for its target"
+        out.append({
+            "schema": gate_ledger.SCHEMA, "unit": "shape", "name": u["name"], "digest": key["digest"],
+            "build": key.get("build"), "lanes": key.get("lanes"), "argv": list(u["argv"]),
+            "verdict": verdict, "exit": status, "unmeasured_why": why,
+            "host": row.get("host") if row and isinstance(row.get("host"), str) else None,
+            "executor": executor, "ended": ended, "commit": head, "recorded_ns": tick(),
+        })
+    return out
+
+
+def held_lanes(store, keys: dict[str, dict]) -> list[str]:
+    """The lanes that make a shape whose key stands failed or flaky: they wait for it to compile."""
+    held: set[str] = set()
+    for key in keys.values():
+        stands, _last = _standing(store, key["digest"])
+        if stands in ("fail", "flaky"):
+            held.update(key.get("lanes") or [])
+    return sorted(held)
+
+
 def compile_env_names(rs_texts: Iterable[tuple[str, str]]) -> frozenset[str]:
     """The environment variables a compile of the tree reads: every name an `env!` or
     `option_env!` names, and every upper-case string a build script holds (the names it reads,
@@ -4297,7 +4448,111 @@ def selftest() -> int:
     expect("a report puts a failure first", rc == 1 and lines[0].startswith("FAIL") and lines[1].startswith("PASS"), lines)
     lines, rc = report(json.dumps(u) + "\n", "")
     expect("a unit with no result is not measured", rc == UNMEASURED_EXIT and lines[0].startswith("UNMEASURED"), lines)
+
+    import lane_digest
+
+    rooted = call(["check", "--manifest-path", "@ROOT@/deploy/d/Cargo.toml", "--no-default-features",
+                   "--features", "a"], cwd="crates")
+    every = call(["clippy", "-p", "x", "--all-features"])
+    bc, be = build_call(rooted), build_call(every)
+    # Red when a shape's call is keyed by other packages or features than it builds: a manifest
+    # under @ROOT@ read from the shape's directory, the default set kept where it is turned off, or
+    # every feature narrowed to none.
+    expect("a shape's call is what it builds", isinstance(bc, lane_digest.Call)
+           and posixpath.normpath(posixpath.join(bc.cwd or "", bc.manifest or "")) == "deploy/d/Cargo.toml"
+           and bc.default is False and bc.features == ("a",) and isinstance(be, lane_digest.Call)
+           and be.packages == ("x",) and be.features is None and be.default, (bc, be))
+    store = MemoryShapes()
+    head = "c" * 40
+    su = [{"name": f"check:{n}:0000000{i}", "argv": ["python3", RUNNER, "--cwd", ".", "--", "cargo", "check"]}
+          for i, n in enumerate("abcd")]
+    sk = {x["name"]: {"name": x["name"], "digest": f"{i}" * 64, "lanes": [f"L{i}"], "build": {}}
+          for i, x in enumerate(su)}
+    ticks = itertools.count(1)
+
+    def keep(units_: list[dict], keys: dict[str, dict], *rows: tuple[int, object]) -> list[dict]:
+        made = shape_receipts_of(head, units_, keys, "".join(json.dumps({"name": su[i]["name"], "exit": e}) + "\n"
+                                                             for i, e in rows),
+                                 {"kind": "author"}, "t", lambda: next(ticks))
+        for rec in made:
+            store.keep(rec)
+        return made
+
+    _lines, run, flaky = select(store, su, sk)
+    # Red when a shape with no receipt at its key is inherited.
+    expect("with no receipt every shape compiles", run == su and flaky == [], [x["name"] for x in run])
+    made = keep(su, sk, (0, 0), (1, 101), (2, NO_TARGET))
+    # Red when a run with no standard library for its target, or no result, is read as a verdict.
+    expect("a pass, a fail, and unmeasured for no target and for no result",
+           [r["verdict"] for r in made] == ["pass", "fail", "unmeasured", "unmeasured"]
+           and all(r["digest"] == sk[r["name"]]["digest"] and r["commit"] == head for r in made), made)
+    _lines, run, flaky = select(store, su, sk)
+    # Red when a pass is not kept by its key, or a fail is reused.
+    expect("a shape with a pass at its key is inherited; a failed, unmeasured or unrun one compiles",
+           [x["name"] for x in run] == [su[1]["name"], su[2]["name"], su[3]["name"]], [x["name"] for x in run])
+    moved = {**sk, su[0]["name"]: {**sk[su[0]["name"]], "digest": "e" * 64}}
+    _lines, run, _f = select(store, su, moved)
+    # Red when a pass is reused by the shape's name and not its key: the repair moved it.
+    expect("a shape whose key moved compiles again", su[0] in run, [x["name"] for x in run])
+    _lines, run, _f = select(store, su, sk, inherit=False)
+    expect("without inheritance every shape compiles", run == su)
+    # Red when the lanes held are not those of a failed shape: an unmeasured shape holds none.
+    expect("the lanes of a failed shape are held, and no other", held_lanes(store, sk) == ["L1"],
+           held_lanes(store, sk))
+    keep(su[:1], sk, (0, 1))
+    lines, run, flaky = select(store, su, sk)
+    # Red when a key that passed and failed is inherited or compiled again: no run clears it.
+    expect("a key that passed and failed is flaky: neither inherited nor compiled",
+           flaky == [su[0]["name"]] and su[0] not in run and held_lanes(store, sk) == ["L0", "L1"]
+           and lines[0].startswith("FLAKY"), (flaky, held_lanes(store, sk)))
+    expect("the summary counts each state", lines[-1].endswith("4 shape(s): 3 to compile, 0 inherited, 1 flaky"),
+           lines[-1])
     print(f"preflight_shapes selftest: {cases} cases pass")
+    return 0
+
+
+def _json_lines(path: str) -> list[dict]:
+    p = Path(path)
+    return [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()] if p.is_file() else []
+
+
+def verdicts_main(root: Path, ns: argparse.Namespace) -> int:
+    """`select`, `receipts` and `held`: the shapes' verdicts in the clone's receipt store."""
+    import gate_ledger
+
+    store = LedgerShapes(root)
+    keys = {k["name"]: k for k in _json_lines(ns.keys)}
+    if ns.cmd == "held":
+        print(",".join(held_lanes(store, keys)))
+        return 0
+    units_ = _json_lines(ns.units)
+    if ns.cmd == "select":
+        lines, run, flaky = select(store, units_, keys, inherit=not ns.no_inherit)
+        print("\n".join(line for line in lines if not line.startswith("INHERITED")))
+        if ns.run_out is not None:
+            Path(ns.run_out).write_text("".join(json.dumps(u, separators=(",", ":")) + "\n" for u in run),
+                                        encoding="utf-8")
+        return 1 if flaky else 0
+    try:
+        moved = gate_ledger.resolve(root, "HEAD") != ns.head or not gate_ledger.tree_is_clean(root)
+    except gate_ledger.LedgerError as err:
+        print(f"{SAY} {err}; no verdict of a shape is kept", file=sys.stderr)
+        return 1
+    if moved:
+        print(f"{SAY} the checkout is not the clean {ns.head[:12]} the shapes were keyed at; no verdict of a "
+              f"shape is kept", file=sys.stderr)
+        return 1
+    results = Path(ns.results)
+    made = shape_receipts_of(ns.head, units_, keys, results.read_text(encoding="utf-8") if results.is_file() else "",
+                             {"kind": "author", "clone": gate_ledger.clone_id(root)}, gate_ledger.now(),
+                             gate_ledger.recorded_ns)
+    for rec in made:
+        store.keep(rec)
+    counts: dict[str, int] = {}
+    for rec in made:
+        counts[rec["verdict"]] = counts.get(rec["verdict"], 0) + 1
+    print(f"{SAY} kept the verdict of {len(made)} shape(s) by key: "
+          + (", ".join(f"{n} {v}" for v, n in sorted(counts.items())) or "none"))
     return 0
 
 
@@ -4313,6 +4568,9 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--lanes", default=None,
                         help="the lanes to read, comma-separated, a part (`C1h:2`) as its lane "
                              "(default: every lane)")
+        if name == "units":
+            sp.add_argument("--keys-out", default=None,
+                            help="write each unit's key S(s, t) here, one JSON object a line")
         if name != "units":
             sp.add_argument("--history", default=None,
                             help="the shapes' past times (`record`); the plan says the time the shapes "
@@ -4323,7 +4581,21 @@ def main(argv: list[str] | None = None) -> int:
     hp = sub.add_parser("record")
     hp.add_argument("--results", required=True)
     hp.add_argument("--history", required=True)
+    sel = sub.add_parser("select")
+    sel.add_argument("--units", required=True)
+    sel.add_argument("--keys", required=True)
+    sel.add_argument("--run-out", default=None, help="write the units to compile here (JSON Lines)")
+    sel.add_argument("--no-inherit", action="store_true", help="compile every shape, a pass at its key or not")
+    kp = sub.add_parser("receipts")
+    kp.add_argument("--units", required=True)
+    kp.add_argument("--keys", required=True)
+    kp.add_argument("--results", required=True)
+    kp.add_argument("--head", required=True)
+    held_p = sub.add_parser("held")
+    held_p.add_argument("--keys", required=True)
     ns = ap.parse_args(args)
+    if ns.cmd in ("select", "receipts", "held"):
+        return verdicts_main(root, ns)
     if ns.cmd == "record":
         results = Path(ns.results)
         rows = history_rows(results.read_text(encoding="utf-8") if results.is_file() else "",
@@ -4349,12 +4621,24 @@ def main(argv: list[str] | None = None) -> int:
     if ns.cmd == "units":
         from git_tree import GitTree
 
-        made = units(plan, GitTree(root, "HEAD"))
+        tree = GitTree(root, "HEAD")
+        made = units(plan, tree)
         problems = bx_name_problems(made)
         for problem in problems:
             print(f"{SAY} no plan: {problem}", file=sys.stderr)
         if problems:
             return 2
+        if ns.keys_out is not None:
+            import lane_digest
+
+            try:
+                keys = shape_keys(plan, tree, root)
+            except (lane_digest.DigestError, lane_digest.GitError, lane_digest.lane_graph.GraphError) as err:
+                print(f"{SAY} no key of the shapes: {err}", file=sys.stderr)
+                return 2
+            lane_digest.keep_stores()
+            Path(ns.keys_out).write_text("".join(json.dumps(k, separators=(",", ":")) + "\n" for k in keys),
+                                         encoding="utf-8")
         for u in made:
             print(json.dumps(u, separators=(",", ":")))
         return 0
