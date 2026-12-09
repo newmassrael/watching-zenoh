@@ -926,9 +926,10 @@ unsafe fn handle_of<'a>(this_: *const zext_loaned_replay_subscriber_t) -> Option
 }
 
 /// The defaults [`zext_replay_subscriber_options_default`] writes.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::sized::<zext_replay_subscriber_options_t>(&[
-    preset!(zext_replay_subscriber_options_t, depth: usize = 1),
-]);
+static SUBSCRIBER_DEFAULTS: Defaults =
+    Defaults::sized::<zext_replay_subscriber_options_t>(crate::option_defaults::image!(&[
+        preset!(zext_replay_subscriber_options_t, depth: usize = 1),
+    ]));
 
 /// Fill in the default subscriber options: no storage, a depth of 1, the querier's bound, stream
 /// 0, the library's clock, and no deadlines (the program states them).

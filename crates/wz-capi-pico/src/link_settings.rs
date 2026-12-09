@@ -216,10 +216,12 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
 
 /// The defaults [`zext_link_settings_default`] writes.
 static SETTINGS_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_link_settings_t>(&[
-        crate::option_defaults::preset!(zext_link_settings_t, sn_resolution: zext_sn_resolution_t = ZEXT_SN_RESOLUTION_SESSION),
-        crate::option_defaults::preset!(zext_link_settings_t, carrier: zext_link_carrier_t = ZEXT_LINK_CARRIER_CONFIG),
-    ]);
+    crate::option_defaults::Defaults::sized::<zext_link_settings_t>(
+        crate::option_defaults::image!(&[
+            crate::option_defaults::preset!(zext_link_settings_t, sn_resolution: zext_sn_resolution_t = ZEXT_SN_RESOLUTION_SESSION),
+            crate::option_defaults::preset!(zext_link_settings_t, carrier: zext_link_carrier_t = ZEXT_LINK_CARRIER_CONFIG),
+        ]),
+    );
 
 /// Fill in the default statement: the session's width, the config's carrier, the derived origin;
 /// no further than the program's `struct_size` (`crate::option_defaults::write_defaults`).

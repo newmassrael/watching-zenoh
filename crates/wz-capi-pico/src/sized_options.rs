@@ -17,16 +17,16 @@ use core::mem::size_of;
 #[cfg(test)]
 use core::ptr;
 
-use crate::option_defaults::{Defaults, Preset};
+use crate::option_defaults::Defaults;
 use crate::sized_in::SizedIn;
 
 impl Defaults {
-    /// The defaults of `T`, a struct the program sizes: zero, and `set` laid over the zeroes, no
-    /// further than the `struct_size` the program declares and nothing below `T::BASE`.
-    pub(crate) const fn sized<T: SizedIn>(set: &'static [Preset]) -> Self {
+    /// The defaults of `T`, a struct the program sizes: `image`, and zero past it, no further than
+    /// the `struct_size` the program declares and nothing below `T::BASE`.
+    pub(crate) const fn sized<T: SizedIn>(image: &'static [u8]) -> Self {
         Self {
             base: Some(T::BASE),
-            ..Self::of::<T>(set)
+            ..Self::of::<T>(image)
         }
     }
 }

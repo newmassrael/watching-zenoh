@@ -6053,10 +6053,12 @@ const _: () = assert!(
 
 /// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(&[
-    #[cfg(feature = "locality-options-sub")]
-    crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
-]);
+static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(
+    crate::option_defaults::image!(&[
+        #[cfg(feature = "locality-options-sub")]
+        crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
+    ]),
+);
 
 /// Fill default subscriber options (pico `z_subscriber_options_default`).
 ///
@@ -6070,10 +6072,11 @@ pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber
 
 /// The defaults [`z_open_options_default`] writes: with `multi-thread` the read task started and
 /// the lease task not, no task attributes, and no admin space.
-static OPEN_DEFAULTS: Defaults = Defaults::of::<z_open_options_t>(&[
-    #[cfg(feature = "multi-thread")]
-    crate::option_defaults::preset!(z_open_options_t, auto_start_read_task: bool = true),
-]);
+static OPEN_DEFAULTS: Defaults =
+    Defaults::of::<z_open_options_t>(crate::option_defaults::image!(&[
+        #[cfg(feature = "multi-thread")]
+        crate::option_defaults::preset!(z_open_options_t, auto_start_read_task: bool = true),
+    ]));
 
 /// Fill default open options (pico `z_open_options_default`): the read task
 /// starts and the lease task does not (`vendor/zenoh-pico/src/api/api.c` @

@@ -67,7 +67,7 @@ use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
-use crate::option_defaults::{preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure,
@@ -309,7 +309,8 @@ const CACHE_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_publisher_cache_options_default`] writes.
-static CACHE_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_cache_options_t>(CACHE_SET);
+static CACHE_DEFAULTS: Defaults =
+    Defaults::of::<ze_advanced_publisher_cache_options_t>(image!(CACHE_SET));
 
 /// Fill default cache options (pico `ze_advanced_publisher_cache_options_default`,
 /// `src/api/advanced_publisher.c:101-108`). Note `is_enabled = true` HERE and
@@ -332,7 +333,7 @@ const SAMPLE_MISS_SET: &[Preset] = &[
 
 /// The defaults [`ze_advanced_publisher_sample_miss_detection_options_default`] writes.
 static SAMPLE_MISS_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_publisher_sample_miss_detection_options_t>(SAMPLE_MISS_SET);
+    Defaults::of::<ze_advanced_publisher_sample_miss_detection_options_t>(image!(SAMPLE_MISS_SET));
 
 /// Fill default sample-miss-detection options
 /// (pico `..._sample_miss_detection_options_default`, `advanced_publisher.c:110-115`).
@@ -346,8 +347,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_sample_miss_detection_options_def
 
 /// The defaults [`ze_advanced_publisher_options_default`] writes: each embedded block as its own
 /// default writes it, then both sub-option blocks disabled.
-static PUBLISHER_DEFAULTS: Defaults = Defaults {
-    within: &[
+static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_options_t>(image!(
+    within [
         (
             core::mem::offset_of!(ze_advanced_publisher_options_t, publisher_options),
             crate::pubsub::PUBLISHER_SET,
@@ -361,11 +362,11 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults {
             SAMPLE_MISS_SET,
         ),
     ],
-    ..Defaults::of::<ze_advanced_publisher_options_t>(&[
+    &[
         preset!(ze_advanced_publisher_options_t, cache.is_enabled: bool = false),
         preset!(ze_advanced_publisher_options_t, sample_miss_detection.is_enabled: bool = false),
-    ])
-};
+    ]
+));
 
 /// Fill default advanced-publisher options
 /// (pico `ze_advanced_publisher_options_default`, `advanced_publisher.c:117-125`).
@@ -383,13 +384,13 @@ pub unsafe extern "C" fn ze_advanced_publisher_options_default(
 
 /// The defaults [`ze_advanced_publisher_put_options_default`] writes: its put options as their
 /// own default writes them.
-static PUT_DEFAULTS: Defaults = Defaults {
-    within: &[(
+static PUT_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_put_options_t>(image!(
+    within[(
         core::mem::offset_of!(ze_advanced_publisher_put_options_t, put_options),
         crate::pubsub::PUBLISHER_PUT_SET,
     )],
-    ..Defaults::of::<ze_advanced_publisher_put_options_t>(&[])
-};
+    &[]
+));
 
 /// Fill default advanced-publisher put options.
 #[no_mangle]
@@ -898,7 +899,7 @@ const HISTORY_SET: &[Preset] =
 
 /// The defaults [`ze_advanced_subscriber_history_options_default`] writes.
 static HISTORY_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_subscriber_history_options_t>(HISTORY_SET);
+    Defaults::of::<ze_advanced_subscriber_history_options_t>(image!(HISTORY_SET));
 
 /// Fill default history options (pico
 /// `ze_advanced_subscriber_history_options_default`, `advanced_subscriber.c:1956`).
@@ -918,7 +919,7 @@ const LAST_SAMPLE_MISS_SET: &[Preset] = &[
 /// The defaults [`ze_advanced_subscriber_last_sample_miss_detection_options_default`] writes.
 static LAST_SAMPLE_MISS_DEFAULTS: Defaults = Defaults::of::<
     ze_advanced_subscriber_last_sample_miss_detection_options_t,
->(LAST_SAMPLE_MISS_SET);
+>(image!(LAST_SAMPLE_MISS_SET));
 
 /// Fill default last-sample-miss-detection options
 /// (`advanced_subscriber.c:1963-1966`).
@@ -938,16 +939,17 @@ const RECOVERY_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_subscriber_recovery_options_default`] writes.
-static RECOVERY_DEFAULTS: Defaults = Defaults {
-    within: &[(
-        core::mem::offset_of!(
-            ze_advanced_subscriber_recovery_options_t,
-            last_sample_miss_detection
-        ),
-        LAST_SAMPLE_MISS_SET,
-    )],
-    ..Defaults::of::<ze_advanced_subscriber_recovery_options_t>(RECOVERY_SET)
-};
+static RECOVERY_DEFAULTS: Defaults =
+    Defaults::of::<ze_advanced_subscriber_recovery_options_t>(image!(
+        within[(
+            core::mem::offset_of!(
+                ze_advanced_subscriber_recovery_options_t,
+                last_sample_miss_detection
+            ),
+            LAST_SAMPLE_MISS_SET,
+        )],
+        RECOVERY_SET
+    ));
 
 /// Fill default recovery options (`advanced_subscriber.c:1968-1972`). Note the
 /// same fill-then-clear shape the publisher options use: the nested
@@ -962,8 +964,8 @@ pub unsafe extern "C" fn ze_advanced_subscriber_recovery_options_default(
 
 /// The defaults [`ze_advanced_subscriber_options_default`] writes: each embedded block as its own
 /// default writes it, then the history and the recovery disabled.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults {
-    within: &[
+static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_subscriber_options_t>(image!(
+    within [
         (
             core::mem::offset_of!(ze_advanced_subscriber_options_t, history),
             HISTORY_SET,
@@ -980,11 +982,11 @@ static SUBSCRIBER_DEFAULTS: Defaults = Defaults {
             RECOVERY_SET,
         ),
     ],
-    ..Defaults::of::<ze_advanced_subscriber_options_t>(&[
+    &[
         preset!(ze_advanced_subscriber_options_t, history.is_enabled: bool = false),
         preset!(ze_advanced_subscriber_options_t, recovery.is_enabled: bool = false),
-    ])
-};
+    ]
+));
 
 /// Fill default advanced-subscriber options (`advanced_subscriber.c:1975-1987`).
 #[no_mangle]

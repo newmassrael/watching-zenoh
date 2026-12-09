@@ -944,10 +944,10 @@ unsafe fn get_counts(
 /// The defaults [`zext_channel_options_default`] writes.
 static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::sized::<
     zext_channel_options_t,
->(&[
+>(crate::option_defaults::image!(&[
     crate::option_defaults::preset!(zext_channel_options_t, capacity: usize = DEFAULT_CAPACITY),
     crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
-]);
+]));
 
 /// The defaults of a channel's options: 256 places, refusing when full, no bound in bytes.
 ///
