@@ -343,6 +343,9 @@ impl HeldRuns<'_> {
     }
 
     /// The record as a sample a subscriber hands on, each part lent where it lies along its chain.
+    // Out of line: the machine's walk of a source's chain and an outlet's pass each read a held
+    // record as a sample, and the sample is laid field by field.
+    #[inline(never)]
     pub(crate) fn sample(&self) -> WalkedSample<'_> {
         let RecordRuns {
             head,
