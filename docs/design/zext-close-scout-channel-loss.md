@@ -175,6 +175,9 @@ across a reconnect, read for unicast links only: a group's member reads
   the session's, not a link's: no link's life resets it. It is counted where the engine records a
   departure, whether or not a listener is declared, so a link lost before the program declared
   its listener is counted too.
+  It is an operating observation, not a test's verdict: a test judges link lives by a harness
+  that causes them and watches them, and a product that wants a count from its own start
+  subtracts the value it read then.
 
 A link's life is the time from its placing to its departure. On the cooperative engine every link
 the session dials or accepts gets its own transmit half when it is placed, so a link that comes
