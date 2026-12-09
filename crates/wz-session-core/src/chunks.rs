@@ -515,7 +515,9 @@ impl<const N: usize> ChunkTable<N> {
 /// index times their size. A chunk is reached only by the holder of the chain it is of.
 #[derive(Clone, Copy)]
 pub struct ChunkSpan<'t> {
-    first: NonNull<u8>,
+    /// The first byte of the first chunk, as its pool holds it: null for a span of no chunk,
+    /// which reaches none.
+    first: *mut u8,
     size: usize,
     count: usize,
     _span: PhantomData<&'t [u8]>,
@@ -531,7 +533,7 @@ unsafe impl Sync for ChunkSpan<'_> {}
 impl<'t> ChunkSpan<'t> {
     /// The span of no chunk.
     pub const NONE: Self = Self {
-        first: NonNull::dangling(),
+        first: core::ptr::null_mut(),
         size: 0,
         count: 0,
         _span: PhantomData,
@@ -540,7 +542,7 @@ impl<'t> ChunkSpan<'t> {
     /// The chunks of `pool`, standing while it is borrowed.
     pub fn of(pool: &'t ChunkPool) -> Self {
         Self {
-            first: NonNull::new(pool.first).unwrap_or(NonNull::dangling()),
+            first: pool.first,
             size: pool.size(),
             count: pool.capacity(),
             _span: PhantomData,
@@ -552,7 +554,7 @@ impl<'t> ChunkSpan<'t> {
     pub fn over_bytes(span: &'t mut [u8], size: usize) -> Self {
         Self {
             count: span.len().checked_div(size).unwrap_or(0),
-            first: NonNull::from(span).cast::<u8>(),
+            first: span.as_mut_ptr(),
             size,
             _span: PhantomData,
         }
@@ -574,15 +576,17 @@ impl<'t> ChunkSpan<'t> {
 
     /// Whether `address` lies in the chunks.
     pub fn holds(&self, address: usize) -> bool {
-        let start = self.first.as_ptr() as usize;
+        let start = self.first as usize;
         (start..start.saturating_add(self.count.saturating_mul(self.size))).contains(&address)
     }
 
     /// The first byte of chunk `id`; `None` for an index of no chunk.
     fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        // SAFETY: the index is below the count, so the chunk lies in the span.
-        (id.index() < self.count)
-            .then(|| unsafe { self.first.add(id.index().wrapping_mul(self.size)) })
+        // SAFETY: the index is below the count, so the span is of a chunk at least, its first byte
+        // not null, and the chunk lies in it.
+        (id.index() < self.count).then(|| unsafe {
+            NonNull::new_unchecked(self.first.add(id.index().wrapping_mul(self.size)))
+        })
     }
 
     /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
