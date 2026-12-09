@@ -12071,6 +12071,18 @@ layer_c1ch_capi_c_config_surface() {
     _c1ch_release_build() {
         (cd crates && cargo build -p wz-capi-c --release --quiet --features "$plane")
     }
+    # The doors of a capability the c ABI carries on its cooperative engine alone
+    # (`coop_only_abis` in deploy/wz-config.toml) are the contract of the build of `os-host`
+    # with it, which the tokio build above refuses by name: that build is made here, both
+    # profiles, in a target of its own so neither engine's artifact replaces the other's, with
+    # the features the pin reads from the declaration.
+    local coop_target="$WZ_ARTIFACTS/crates/target/capi-c-coop/target"
+    _c1ch_coop_build() {
+        local coop
+        coop="$(python3 scripts/lib/capi_c_abi_pin.py --coop-features)" || return 1
+        (cd crates && cargo build -p wz-capi-c "$@" --quiet --no-default-features \
+            --features "os-host,$coop" --target-dir "$coop_target")
+    }
     _c1ch_nm() {
         command -v nm >/dev/null 2>&1 || {
             echo "  C1ch FAIL: nm is absent, so the wz door set cannot be read"
@@ -12123,6 +12135,15 @@ layer_c1ch_capi_c_config_surface() {
         python3 scripts/lib/capi_c_abi_pin.py \
         "$WZ_ARTIFACTS/crates/target/debug/libwz_capi_c.so" \
         "$WZ_ARTIFACTS/crates/target/release/libwz_capi_c.so"
+    # The pin above holds the tokio artifacts to exporting none of the cooperative engine's own
+    # doors; this leg holds the cooperative artifacts to exporting each of them, pinned.
+    _runci_leg coop-debug-build -- _c1ch_coop_build
+    _runci_leg coop-release-build -- _c1ch_coop_build --release
+    _runci_leg capi_c_abi_pin.coop \
+        --after coop-debug-build,coop-release-build,nm,capi_c_abi_pin.selftest -- \
+        python3 scripts/lib/capi_c_abi_pin.py --coop \
+        "$coop_target/debug/libwz_capi_c.so" \
+        "$coop_target/release/libwz_capi_c.so"
     _runci_legs_close
 }
 
