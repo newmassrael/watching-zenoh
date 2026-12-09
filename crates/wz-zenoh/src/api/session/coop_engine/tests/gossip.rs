@@ -36,6 +36,7 @@ fn node(listen: &str, connect: &str, gossip: &str) -> String {
         r#"{{ mode: "peer",
               listen: {{ endpoints: [{listen}] }},
               connect: {{ endpoints: [{connect}] }},
+              transport: {{ link: {{ tx: {{ queue: {{ batching: {{ time_limit: 0 }} }} }} }} }},
               scouting: {{ gossip: {gossip} }} }}"#
     )
 }
