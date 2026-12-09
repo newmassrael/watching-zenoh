@@ -26,16 +26,17 @@ note counts the send path by body, in layers, and the stages below are sized aga
 | L3 per-link writes | one message over one link: `LinkLeg::send_as` 2,128, `ControlMsg`'s `send_to` 1,502, `send_owed` 1,163, `GetSend`'s 1,083, the answer's 1,162, `send_interest` 296, beside the transport's `PlaceState` and `TxRoute` | 19,376 | 10,834 | `_z_transport_tx_send_n_msg` 1,365 and the batch, fragment and link sends: 3,736 |
 | L4 encoders | the lent writers: `RequestWriter::write_layout` 4,434, `LentDeclaration::lay` 1,664, `lay_push` 1,658, `MsgPutWire::write_printed` 1,647, the response writer 2,735 | 21,048 | 7,935 | `_z_*_encode` |
 
-L4 is the codec lane's (C01 section 6, codec row). The lock form is the coordinator's to decide,
-after the performance lane reads the cells that lose with `wz_one_lock`: it exists where
-`threads` builds without the one-lock form (`crates/wz-capi-coop/build.rs`, `wz_plans` and
-`wz_finals_kept`), and the client, which has neither, carries none of it. This lane takes L1, L2
-and the session's half of L3.
+L4 is the new codec lane's. The lock form stays: the owner's delegated ruling of 2026-12-01
+(`docs/design/u1-one-session-core.md`, 3.8 and 3.8.1) keeps a send lock per face and refused one
+send lock per transport for its head-of-line blocking across faces, and fixed the mechanism: the
+route decided into a bounded plan under the session's lock, the lock let go of, and each face's
+leg written under that face's own send lock. Its size is not a reason to fold it. What this lane
+takes out of it is what the form holds twice or by accident (section 4a). This lane takes L1, L2,
+the session's half of L3 and that part of the lock form.
 
-**What this lane can reach.** Stages 1 to 5 below sum to about -6,300 to -10,000 on the api case
-and -200 to -1,000 on the client [estimate]: under a tenth of the sessions area's C01 share
-(-96,459). The larger parts of the send gap are the lock form (22,786) and the encoders (21,048),
-which are not this lane's.
+**What this lane can reach.** Stages 1 to 5 and L1 to L4 of section 4a sum to about -8,500 to
+-13,000 on the api case and -200 to -1,000 on the client [estimate]: about a tenth of the
+sessions area's C01 share (-96,459). The encoders (21,048) are not this lane's.
 
 ## 3. Target structure
 
@@ -74,7 +75,7 @@ moves, and read by the size ledger once it lands; its reading replaces the estim
 |---|---|---|---:|---:|
 | 1 | **One body tells a group a change.** `tell_group` takes the group's send part as `&dyn GroupPush` and is held out of line, so a change told now (`GroupFace::tell`) and one a plan's write tells (`GroupTx::tell`) run one body; today the second is a copy inlined into `write_leg` (1,219 B of lines the two share [measured]) | `engine/group.rs`, `engine.rs` (two signatures) | -1,000 to -1,300 | 0 (no group) |
 | 2 | **One write of a session message to a link.** One value of the four kinds and one `send_to` over a link's actions that asks the room and reads its refusal once, in place of five bodies that each set the room ask, take the refusal and restore both | `engine/replay.rs`, `engine/direct.rs` (`send_owed`, `send_final_reserved`), `engine.rs` (`GetSend`, `LinkLeg`) | -1,500 to -2,500 | -200 to -500 |
-| 3 | **One room wait.** `until_room` one body over the pass it is handed, which the put's walk and the plan's write each copy inline today (the lines of `room_wait.rs`, `handed.rs` and `faces.rs` both hold) | `engine/room_wait.rs` | -800 to -1,200 | 0 to -200 |
+| 3 | **One room wait.** `until_room` one body over the pass it is handed, which the put's walk and the plan's write each copy inline today: `write_plan` and `put_on_faces` hold 1,882 B of the same lines [measured] (`room_wait.rs`, `handed.rs`, `faces.rs`) | `engine/room_wait.rs` | -1,300 to -1,800 | 0 to -200 |
 | 4 | **One leg body for every face a get asks.** A get's legs to its links, its groups and the session's own queryables written through one leg body, as `hold_leg` already holds each | `engine.rs` (`get_on`) | -2,000 to -3,000 | 0 (no query) |
 | 5 | **A put's tail after its take in one body.** The groups' send, the plan kept and the prepared put kept, after the take that decides a put (`put_on_faces`) | `engine.rs` (`put_on_faces`) | -1,000 to -2,000 | 0 to -300 |
 
@@ -83,11 +84,21 @@ performance lane's put cells before it lands, and the stage is dropped if a cell
 Stages 4 and 5 are sized from the bodies' totals; each is read line by line before its commit,
 and its row here is revised then.
 
-Where the lock form stays, a plan copies each change into its slot and reads it back
-(`told_of`, `Told::delta`): two instances of one walk of the change's texts
-(`wz_session_control::change`, 266 B of lines both hold [measured]), which one walk over a
-`&mut dyn` holder would make one (-300 to -500 [estimate]). That stage waits for the decision on
-the lock form.
+## 4a. The lock form: what it holds twice
+
+Inside the ruling's structure, these are copies of one fact or of one mechanism, each read from the
+listing by the lines two bodies both hold [measured]. None changes what is decided under the
+session's lock, what is written under a face's send lock, or the order of either.
+
+| step | what is held twice | files | api [estimate] |
+|---|---|---|---:|
+| L1 | **The look for the next owed place.** `OwedAnswers::next_place` is 1,204 B, 1,002 of them the one `.min()` over the heads (`owed.rs` line 296), unrolled by the compiler over every head the store can hold; a plain walk of the `count` heads held answers the same | `engine/owed.rs` | -800 to -950 |
+| L2 | **The send of the held replies.** `send_owed_at` and `send_owed_before` each carry the loop that sends a place's held replies in order (609 B of lines both hold); one body takes the place, the link's actions, the room ask and, for the second, the query to stop at | `engine/direct.rs` | -450 to -600 |
+| L3 | **Three holders of a Final owed to a face.** A Final unsent in its query's row (`QueryPlane::send_unsent`), the Final of a Request refused for want of a row in its face's send place (`RowSend::refused`, with `RefusedMark` and the store's `refused_rows` count), and the held replies. Their sends repeat one sequence (the face's place held, the room ask from `owed_spent`, `answers_unsent`, a group's `offer_final` or `send_final_reserved`, the expiry counted) in `send_owed_at` and `send_unsent_final`: first one body sends an owed Final; then the refused Request's Final becomes a head of the owed store with no bytes, so the mark, its count and the place's field go | `engine/direct.rs`, `engine/owed.rs` | -300 to -600, then -800 to -1,500 |
+| L4 | **The copy into a plan and its read back.** `told_of` (3,798) and `Told::delta` (2,172) walk the same change's texts each its own way (585 B of lines both hold); the plan keeps its owned copy, as the ruling has it, through one walk of the texts over a `&mut dyn` holder | `engine/replay.rs` | -300 to -500 |
+
+L1 and L2 run on the read's path to an owed place only, which a session reaches when a link had
+no room; L3 the same. L4 runs once per change an operation plans.
 
 ## 5. Files shared with the read lane
 
