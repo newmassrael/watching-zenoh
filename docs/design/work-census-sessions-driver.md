@@ -109,8 +109,16 @@ owner's decision, which this note does not take. One row is a seam defect inside
 - **A1'.** One table of the ports' rows (`ListenRows`), a row for each port the configuration
   lists at the port's place in the list (`PortRow`: free, the port, or kept apart to listen on
   again): a port is reached by its row, let go of by freeing it, and never moved, so no retain,
-  remove or find is compiled for it, and the open lends one table, not two. Measured against
-  `99eaca8f46` (A1's base); reverted with A1 if the peer image does not fall.
+  remove or find is compiled for it, and the open lends one table, not two.
+- **A1', read** (pc5, one compiler, against `99eaca8f46`): the peer image 261,193 to 261,001 B
+  (-192; -346 against A1 alone), api 580,290 to 580,249, the client and on-use cases unchanged.
+  By body: the on-use column -1,009 (`drop_column` -60, `take_column` -27, the rest inlined);
+  `listen_row` -299; `session_turn` -659 with the refusal of a port taken out of it
+  (`port_refused_at`, 394 B, a body of its own now), -265 the pair; no `retain_rows_at`,
+  `remove_row_at` or erased shell; the supervisor's bodies as they were (`ports_again_us` +38,
+  `seen` -7). What is left is the open's lend of the one table (`listen_rows` 184,
+  `assemble` +164): the cost every lent table pays in its own plan body and its own lend, which
+  M1 (one description of a table's place) is the candidate for.
 
 ## 3. Where the work both do is larger (P), by its structure
 
