@@ -48,6 +48,13 @@ over UDP) drops both.
 **Reproduce.** mps2/an385 on QEMU under user networking; send the board a 2,048-byte UDP datagram and a
 100-byte one right after it; the socket reads the 100-byte one first, every time.
 
+**Measured.** A zenoh subscriber on the board, 3,072-byte samples sent at about 42 a second, each a
+2,048-byte datagram (two IP fragments) and a 1,110-byte one right after it: on daad7c59 with the two
+smsc911x fixes above, every datagram reached UDP and the subscriber took 0 to 10 samples of the hundreds
+sent in a cell, the few that arrived being those whose datagrams happened to come apart in time; with
+this fix as well, every cell took every sample, about 42 a second, in 23 of 24 repetitions (the 24th
+was one the emulator could not carry, with no drop in the guest).
+
 **Fix.** Queue a reassembled datagram at the head of its traffic class's RX queue, the place of the
 fragment that completed it (deploy/zephyr-patches/0003). A class processed at once already delivers it
 in order.
