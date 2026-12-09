@@ -2309,7 +2309,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["unstable-api"]
-help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
+help = "What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors)."
 
 [[capability]]
 id = "rx-callback-offload"

@@ -1160,17 +1160,25 @@ impl<T: TransportFaces> TransportState<T> {
         // on the link is counted. What is written in the row goes again if the making is refused
         // after it.
         let at = row.session;
-        // The width the link offers and the origin it announces, where its endpoint states them
-        // apart from the session's (`link-settings`): the width in the parameters its handshake
-        // reads, the origin among its handshake's facts, read where the Open's origin is decided.
+        // The width, batch, lease and keep-alive the link offers and the origin it announces,
+        // where its endpoint states them apart from the session's (`link-settings`): the offers in
+        // the parameters its handshake reads, the origin among its handshake's facts, read where
+        // the Open's origin is decided. The open judged the batch at most the session's.
         #[cfg(feature = "link-settings")]
         let stated = self.link_settings_of(endpoint);
         #[cfg(feature = "link-settings")]
-        let params = SessionInitParams {
-            seq_num_res: stated
-                .and_then(|stated| stated.sn_resolution)
-                .unwrap_or(params.seq_num_res),
-            ..params
+        let params = match stated {
+            Some(stated) => SessionInitParams {
+                seq_num_res: stated.width(params.seq_num_res),
+                batch_size: stated.batch(params.batch_size),
+                lease_ms: stated.lease(params.lease_ms),
+                keep_alive: wz_session_core::session_init_params::KeepAliveConf {
+                    per_lease: stated.keep_alive.unwrap_or(params.keep_alive.per_lease),
+                    ..params.keep_alive
+                },
+                ..params
+            },
+            None => params,
         };
         // The request-id resolution the session's offer states, in the parameters both the
         // InitSyn a link dials with and the InitAck a link it takes answers are written from.
