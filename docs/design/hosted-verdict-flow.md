@@ -262,11 +262,17 @@ caused it. Ranges do not make `main` green; they make the first red range of a l
 Decided (coordinator, 2026-12-08, on the owner's rule of 2026-12-07: the long-term, textbook
 structure, cost not a reason to defer):
 
-1. **The range is derived, not recorded.** A push run that ran judges `(H', H]`: `H` its head,
-   `H'` the head of the push run on `main` before it that ran (a run that ended `cancelled`
-   with no job was replaced waiting, the rule `night_dispatch.newest_ran` reads). The replaced
-   commits are the first-parent commits of that range; a record of them would be a second copy of
-   what git and the run list already hold, free to disagree with them.
+1. **The range is derived, and its verdict is published on each commit.** A push run that ran
+   judges `(H', H]`: `H` its head, `H'` the head of the push run on `main` before it that ran (a
+   run that ended `cancelled` with no job was replaced waiting, the rule
+   `night_dispatch.newest_ran` reads). The replaced commits are the first-parent commits of that
+   range. No list of them is kept beside git and the run list; but a replaced commit read alone
+   showed only its `cancelled` run, and a verdict it inherits must be in the record a reader of
+   that commit reads (coordinator, 2026-12-09). So when the run ends, `push-range-verdict.yml`
+   sets its verdict on every commit of the range as a commit status of one context
+   (`hosted_ranges.py --publish`): the head's as its own run's, every other's naming the run and
+   the head that judged it in its place. The statuses are written from the derivation when the
+   run ends and say which run they come from; a reader that doubts one derives the range again.
 2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
    dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
    sets on its commit. A replaced run costs a run record and one skipped job of each
