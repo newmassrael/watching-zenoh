@@ -1660,7 +1660,6 @@ def cmd_selftest() -> int:
     expect("past the cell's spare attempts the repetition stays one the emulator did not carry",
            cell["status"] == "invalid" and cell["attempts"] == 3 and len(cell["invalid_attempts"]) == 2
            and spare == 0)
-    filled = {"held": {"ratio_at_most": 1.0}, "debt": "a debt"}
     key = "m/st/put/64/instr_per_put"
     spares = {"W": INVALID_RETRIES, "P": INVALID_RETRIES}
     cells = []
@@ -1668,8 +1667,10 @@ def cmd_selftest() -> int:
         for rep in (1, 2, 3):
             cell, spares[arm] = retried(attempts_of(plan_of.get(rep, ["measured"]), value), spares[arm])
             cells.append(dict(cell, arm=arm, threads="st", workload="put", size=64, rep=rep))
+    # The row the gate prints to paste, from this run's reading, is the row the next run is judged by.
+    filled = pm.fill_row(readings(cells, "m")[key])
     expect("a cell one repetition of which the emulator did not carry is measured three times of three",
-           readings(cells, "m")[key].state == "ratio"
+           readings(cells, "m")[key].state == "ratio" and filled is not None
            and [j.outcome for j in pm.judge(readings(cells, "m"), {key: filled}, 0.05) if j.key == key] == ["PASS"])
     cells = []
     for arm, value in (("W", 1.0), ("P", 2.0)):
