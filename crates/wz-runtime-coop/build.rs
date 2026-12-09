@@ -10,11 +10,36 @@
 //! item is declared. The session core's build script says it (`links = "wz_session_core"`), and
 //! Cargo hands what it says to this direct dependent as `DEP_WZ_SESSION_CORE_WRAP_ACTIONS`;
 //! without the session core in the build the variable is absent and the cfg off.
+//!
+//! The other way round, it states which of its own features an item an engine implements or
+//! writes is under ([`IMPLEMENTED_ITEMS`]): a method of `faces::FaceSession`, an item of
+//! `faces::WireParts`, a field of `transport::state::TransportState`; and whether
+//! `udp_link::DatagramSocket` declares `Waits`, the heap form's alone (`alloc` without
+//! `session-slot`), under the key `heap_waits`. An engine's or a shell's own features cannot say
+//! it for the same reason, since any crate of the graph can turn this crate's on; a direct
+//! dependent reads each as `DEP_WZ_RUNTIME_COOP_<KEY>` (`1` declared, `0` not).
 
 const WRAP_ACTIONS: &str = "DEP_WZ_SESSION_CORE_WRAP_ACTIONS";
 
+/// The features of this crate an item an engine implements or writes is under, and the metadata
+/// key each is stated as.
+const IMPLEMENTED_ITEMS: [(&str, &str); 3] = [
+    // `FaceSession::message_reading`, `WireParts::Count` and `MessageCount::reading`.
+    ("CARGO_FEATURE_RESOURCE_SNAPSHOT", "resource_snapshot"),
+    // `TransportState::peer_links`.
+    ("CARGO_FEATURE_TRANSPORT_MULTILINK", "transport_multilink"),
+    // `TransportState::shm`.
+    ("CARGO_FEATURE_TRANSPORT_SHM", "transport_shm"),
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    let set = |feature: &str| std::env::var_os(feature).is_some();
+    for (feature, key) in IMPLEMENTED_ITEMS {
+        println!("cargo:{key}={}", u8::from(set(feature)));
+    }
+    let heap_waits = set("CARGO_FEATURE_ALLOC") && !set("CARGO_FEATURE_SESSION_SLOT");
+    println!("cargo:heap_waits={}", u8::from(heap_waits));
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {
