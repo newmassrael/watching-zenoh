@@ -410,6 +410,12 @@ enum Command {
     /// whatever key the Interest asks: a peer that keeps no rule of the protocol's.
     #[cfg(feature = "liveliness-get")]
     StrayToken(u64, &'static str),
+    /// Hold each token `.0` names, id and key, and tell them in one batch window as declarations
+    /// of the initial interest, then that interest's Final: what a zenoh-pico peer sends a peer it
+    /// meets (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`).
+    #[cfg(feature = "liveliness-get")]
+    InitialTokens(&'static [(u64, &'static str)]),
     /// Push `.1` on the key as the advanced publisher of identity `(zid 2, eid 7)` would, with
     /// sequence number `.2`.
     #[cfg(all(
@@ -1365,6 +1371,22 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(feature = "liveliness-get")]
             Command::StrayToken(id, key) => self.stray.set(Some((id, key))),
+            #[cfg(feature = "liveliness-get")]
+            Command::InitialTokens(tokens) => {
+                use wz_session_core::extbound::INITIAL_INTEREST_ID;
+                use wz_session_core::response_sink::DeclareReplySink;
+                let _ = self.actions.batch_start();
+                for &(id, key) in tokens {
+                    let _ = self
+                        .observer
+                        .borrow_mut()
+                        .with_app(|app| app.local_tokens.register(id, key));
+                    self.actions
+                        .send_declare_token_reply(id, key, INITIAL_INTEREST_ID);
+                }
+                self.actions.send_declare_final_reply(INITIAL_INTEREST_ID);
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "liveliness")]
             Command::HoldToken(id, key) => {
                 let _ = self
