@@ -16872,10 +16872,10 @@ layer_c1st_abi_stamp() {
         cmp "$work/$first/wz-target-manifest.json" "$work/$second/wz-target-manifest.json" \
             || { echo "  C1st FAIL: $what"; return 1; }
     }
-    _c1st_node_file() {
-        mkdir -p "$work/decl" && cp deploy/nodes/slot-answerer.toml "$work/decl/" || return 1
-        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc \
-            --artifact declared-node --node-file "$work/decl/slot-answerer.toml" --out "$work/nf" || return 1
+    _c1st_declaration_file() {
+        mkdir -p "$work/decl" && cp deploy/nodes/slot-answerer.toml "$work/decl/"
+    }
+    _c1st_node_file_same() {
         cmp "$work/na/wz-target-manifest.json" "$work/nf/wz-target-manifest.json" \
             || { echo "  C1st FAIL: a registered node and the same declaration given as a file differ"; return 1; }
     }
@@ -16953,7 +16953,11 @@ layer_c1st_abi_stamp() {
         python3 scripts/lib/facility_trace.py --judge "$work/na"
     # The same declaration given as a file from outside the registry (a consumer's way in) is the same
     # node: the package carries the same declaration bytes, so the two manifests are the same bytes.
-    _runci_leg package-node-file --after package-node -- _c1st_node_file
+    _runci_leg declaration-file -- _c1st_declaration_file
+    _runci_leg package-node-file --after elf-facts.selftest,wz-package.selftest,build-declared-node.release,declaration-file -- \
+        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc \
+        --artifact declared-node --node-file "$work/decl/slot-answerer.toml" --out "$work/nf"
+    _runci_leg package-node-file-same-bytes --after package-node,package-node-file -- _c1st_node_file_same
     # A registered profile as the input (T13): the two libraries built from a profile's capabilities,
     # twice, the same manifest bytes, then verified, which resolves the profile again and holds each
     # library to what it turns on and leaves off. The interpreter is provisioned here (the script is
@@ -17013,18 +17017,19 @@ layer_c1sp_cross_platforms() {
     # its own), each verified and the first also packaged twice. A platform is never asked for what the
     # entry refuses it by name.
     local arts nodes node first
-    _c1sp_workdir() {
-        work="$(_runci_lane_mktemp -d)"
-    }
+    # The platform's plan, read whole first so a plan that cannot be read is this leg's failure,
+    # and a directory for its packages.
     _c1sp_plan() {
-        local plan_line
+        local plan plan_line
         arts=() nodes=()
+        work="$(_runci_lane_mktemp -d)" || return 1
+        plan="$(python3 scripts/lib/wz_package.py --lane-plan "$1")" || return 1
         while IFS= read -r plan_line; do
             case "$plan_line" in
                 "artifact "*) arts+=(--artifact "${plan_line#artifact }") ;;
                 "node "*) nodes+=("${plan_line#node }") ;;
             esac
-        done < <(python3 scripts/lib/wz_package.py --lane-plan "$1")
+        done <<<"$plan"
     }
     # The platform's artifacts packaged twice with the same manifest bytes, the first verified.
     _c1sp_package() {
@@ -17065,16 +17070,15 @@ layer_c1sp_cross_platforms() {
     }
     _runci_legs_open C1sp || return 1
     for id in $ready; do
-        _runci_leg "workdir.$id" -- _c1sp_workdir
         _runci_leg "plan.$id" -- _c1sp_plan "$id"
-        _runci_leg "package.$id" --after "workdir.$id,plan.$id" -- _c1sp_package "$id" "$work" "${arts[@]}"
+        _runci_leg "package.$id" --after "plan.$id" -- _c1sp_package "$id" "$work" "${arts[@]}"
         # What the row bundles from its SDK (T5) is read from the SDK here, whether or not an artifact
         # needs it today: each library is found by the platform's linker, is the library it names and
         # needs only what the row assumes or bundles.
         _runci_leg "sdk-bundle.$id" -- _c1sp_sdk_bundle "$id"
         first=1
         for node in "${nodes[@]}"; do
-            _runci_leg "node.$id.$node" --after "workdir.$id,plan.$id" -- _c1sp_node "$id" "$work" "$node" "$first"
+            _runci_leg "node.$id.$node" --after "plan.$id" -- _c1sp_node "$id" "$work" "$node" "$first"
             first=0
         done
     done
