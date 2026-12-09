@@ -3491,7 +3491,7 @@ def pico_header_conflicts(decl: dict, abi: str, text: str) -> list[str]:
 
 
 def read_config(decl: dict, text: str) -> set[str]:
-    """The capabilities a `.config` or pico header turns ON. Unmentioned means off.
+    """The capabilities a `.config` or pico header turns ON. Unmentioned in a `.config` means off.
 
     A capability's pico switches are the `maps` rows to it (`pico_switches`): it is on when one
     of them is (the advanced plane, which either advanced switch asks for), or when all are where
@@ -3500,7 +3500,9 @@ def read_config(decl: dict, text: str) -> set[str]:
     pico has both the liveliness and the query plane). A capability the header states by its
     `ZEXT_FEATURE_*` macro is as the macro says, whatever its switches: one of wz's own, which no
     switch states, and one whose switch the port of the header's platform has not, which the
-    header states at 0 (`wz_own_header_features`).
+    header states at 0 (`wz_own_header_features`). One zenoh-pico has with no switch, which no
+    macro states either, is on in a header that states a zenoh-pico switch: the header is of a
+    zenoh-pico build, which has it whatever it is configured with (`pico_unswitched_caps`).
     """
     by_kconfig = {c["kconfig"]: cid for cid, c in decl["caps"].items()}
     on: set[str] = set()
@@ -3508,11 +3510,13 @@ def read_config(decl: dict, text: str) -> set[str]:
         m = CONFIG_RE.match(line)
         if m and m.group(1) in by_kconfig:
             on.add(by_kconfig[m.group(1)])
-    flags_on, _ = pico_flag_states(text)
+    flags_on, flags_off = pico_flag_states(text)
     for cid in decl["caps"]:
         flags, combine = pico_switches(decl, cid)
         if flags and (all if combine == "all" else any)(f in flags_on for f in flags):
             on.add(cid)
+    if flags_on or flags_off:
+        on |= pico_unswitched_caps(decl)
     wz_stated = wz_feature_states(text)
     for cid in decl["caps"]:
         stated = wz_stated.get(wz_feature_macro(cid))
@@ -3521,6 +3525,18 @@ def read_config(decl: dict, text: str) -> set[str]:
         elif stated == 0:
             on.discard(cid)
     return on
+
+
+def pico_unswitched_caps(decl: dict) -> set[str]:
+    """The capabilities of the pico ABI that zenoh-pico's own build has with no switch to leave
+    them out (`upstream_on` names zenoh-pico, `pico_switches` is empty): behaviours of its
+    transport, such as the Close its lease task sends, that every zenoh-pico build carries. A
+    header zenoh-pico's own build installs states them by nothing and is a build that has them;
+    a header of wz's states each by its `ZEXT_FEATURE_*` macro (`wz_own_header_features`)."""
+    return {cid for cid in decl["order"]
+            if "pico" in decl["caps"][cid]["abis"]
+            and upstream_default(decl["caps"][cid], "zenoh-pico") is True
+            and not pico_switches(decl, cid)[0]}
 
 
 def features_for(decl: dict, abi: str, on: set[str]) -> list[str]:
@@ -8628,8 +8644,17 @@ def cmd_selftest() -> int:
     expect("a .config reads y and ignores n and comments",
            read_config(decl, "CONFIG_WZ_CAP_QUERY=y\n# CONFIG_WZ_CAP_PEER is not set\n"
                              "CONFIG_WZ_CAP_GROUP=n\nCONFIG_OTHER=y\n") == {"query"})
+    unswitched = pico_unswitched_caps(decl)
     expect("a pico header reads 1 and not 0",
-           read_config(decl, "#define Z_FEATURE_QUERY 1\n#define Z_FEATURE_QUERYABLE 0\n") == {"query"})
+           read_config(decl, "#define Z_FEATURE_QUERY 1\n#define Z_FEATURE_QUERYABLE 0\n")
+           == {"query"} | unswitched)
+    expect("a behaviour zenoh-pico has with no switch is one, and on in a header of its build",
+           "lease-expiry-close" in unswitched and "query" not in unswitched
+           and unswitched <= read_config(decl, "/* #undef Z_FEATURE_QUERY */\n"))
+    expect("a header's macro states a switchless behaviour off, and a .config leaves it off unnamed",
+           not unswitched & read_config(decl, "#define Z_FEATURE_QUERY 1\n" + "".join(
+               f"#define {wz_feature_macro(cid)} 0\n" for cid in unswitched))
+           and read_config(decl, "CONFIG_WZ_CAP_QUERY=y\n") == {"query"})
     # The wrap of generated docs and Kconfig help: a code span is one word whatever spaces it
     # holds, and a hyphenated word is not broken after its hyphen. The control is textwrap's
     # own wrap of the same text, which breaks both.
@@ -8748,8 +8773,8 @@ def cmd_selftest() -> int:
            == (["Z_FEATURE_LIVELINESS", "Z_FEATURE_QUERY"], "all")
            and pico_switches(decl, "gossip") == ([], "all"))
     expect("a bare #define is on and a #cmakedefine's #undef is off",
-           read_config(decl, "#define Z_FEATURE_UNSTABLE_API\n") == {"unstable-api"}
-           and read_config(decl, "/* #undef Z_FEATURE_UNSTABLE_API */\n") == set())
+           read_config(decl, "#define Z_FEATURE_UNSTABLE_API\n") == {"unstable-api"} | unswitched
+           and read_config(decl, "/* #undef Z_FEATURE_UNSTABLE_API */\n") == unswitched)
     expect("advanced and connectivity pull the unstable API in pico",
            "unstable-api" in features_for(decl, "pico", {"advanced"})
            and "unstable-api" in features_for(decl, "pico", {"connectivity"}))
@@ -8770,8 +8795,8 @@ def cmd_selftest() -> int:
     expect("an n/a switch is left at upstream's default", "Z_FEATURE_BATCH_TX_MUTEX" not in bare)
     built = set(features_for(decl, "pico", {"peer"}))
     header = "".join(f"#define {s} {v}\n" for s, v in pico_reference(decl, built).items())
-    expect("the reference reads back as the build it was derived from",
-           read_config(decl, header) == closure(decl["caps"], {"peer"}))
+    expect("the reference reads back as the build it was derived from, with zenoh-pico's own",
+           read_config(decl, header) == closure(decl["caps"], {"peer"}) | unswitched)
     # --pico-config-h: a value outside a #cmakedefine with nothing to render is refused; a
     # #cmakedefine without one is CMake's #undef; a limit the environment states is the value.
     try:
@@ -9192,6 +9217,17 @@ def cmd_selftest() -> int:
                          "Z_FEATURE_UNICAST_PEER", "Z_FEATURE_LIVELINESS")}
                == {"Z_FEATURE_ADVANCED_PUBLICATION": 0, "Z_FEATURE_CONNECTIVITY": 0,
                    "Z_FEATURE_UNSTABLE_API": 0, "Z_FEATURE_UNICAST_PEER": 1, "Z_FEATURE_LIVELINESS": 1})
+        # Layer E's default arm is zenoh-pico configured with no switch, and wz's build of it is the
+        # build zenoh-pico's defconfig resolves to: the header that configuration installs reads so.
+        import upstream_switch_map as usm
+        own = usm.render_config(
+            (PICO_SOURCE / "include" / "zenoh-pico" / "config.h.in").read_text(encoding="utf-8"),
+            usm.cmake_defaults(usm.pico_cmake_text(PICO_SOURCE)))
+        expect("zenoh-pico's own default header reads as the build its defconfig resolves to",
+               engine_features("pico", decl["base"]["pico"],
+                               features_for(decl, "pico", engine_provided(decl, read_config(decl, own))),
+                               manifest_features(MANIFESTS["pico"]))
+               == original_features("zenoh-pico"))
         # Every bench of the pico library builds that preset: the cargo words the rtt, thr, nodrop,
         # profile and tids modes and the batch arm build from name its list and nothing else.
         expect("a bench's cargo words name the preset's features on its engine, and what is asked over them",
