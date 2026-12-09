@@ -201,6 +201,8 @@ mod tests {
     impl DatagramSocket for Queued {
         type Error = ();
 
+        type Waits = wz_runtime_coop::session_drive::NoWaits;
+
         type Net = ();
 
         fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
