@@ -496,10 +496,13 @@ opt-level = 3
 # (`scripts/lib/capability_cost_gate.py`). It is linked as one program (`fat`, one codegen unit):
 # a generic instantiated in several crates is kept once and what no export reaches is not
 # carried, where thin LTO left 201 same-named copies (43,573 bytes) in the Windows x64 DLL with
-# `std`. A panic still unwinds inside Rust, as in `release`, but no ABI door catches it: a panic
-# that reaches an `extern "C"` frame aborts there (`ffi::catch` is a plain call, the owner's
-# panic policy for the C libraries). The panic strategy row stays until the C libraries' packages
-# move onto `capi-nostd` (std-heap SH3). Selected with `cargo build --profile ship`.
+# `std`. A panic unwinds, as in `release`. The zenoh-c ABI's doors catch it and answer an error
+# code (`wz-capi-c`'s `ffi::guarded` and `guard_val` are `catch_unwind`), which needs the
+# unwinding; the pico ABI's doors are plain calls (`wz-capi-pico`'s `ffi::catch`), so a panic that
+# reaches one aborts at its `extern "C"` frame. The profile moves to `panic = "abort"` once no door
+# of a shipped library reaches a panic (decision Q5 of docs/c-abi-engine-and-memory.md), which
+# `scripts/lib/no_panic_gate.py` reads from each library's call graph. Selected with
+# `cargo build --profile ship`.
 [profile.ship]
 inherits = "release"
 lto = "fat"
@@ -507,8 +510,9 @@ codegen-units = 1
 
 # The C ABI libraries for a deployer who wants the smallest binary, selected with
 # `cargo build --profile capi-small`. A panic ABORTS the process without unwinding. Under `ship`
-# a panic aborts at the C boundary too, as no ABI door catches one (`ffi::catch` is a plain
-# call); what this profile drops beyond that is the unwind tables and the std backtrace support.
+# a panic of the pico ABI aborts at the C boundary too (its `ffi::catch` is a plain call) and one of
+# the zenoh-c ABI is caught and answered with an error code (`ffi::guarded`); what this profile
+# drops beyond that is the unwinding, its tables and the std backtrace support.
 # zenoh-pico is C, where the same bug is an assertion or a fault, so for the pico-class client
 # this is the like-for-like build. Moving the C libraries' packages onto an aborting profile is
 # std-heap SH3's, not this comment's. The size gate grades both profiles
