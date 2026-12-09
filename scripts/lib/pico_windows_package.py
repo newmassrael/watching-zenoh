@@ -316,6 +316,9 @@ on a finding.
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
   and notice files it ships, which are copied. A package that names no licence at all is refused.
+  One whose manifest takes its licence from its workspace (`license.workspace = true`) ships the
+  texts at the root of that workspace its expression names, and is refused when a licence or
+  exception the expression names has no text there (`package_texts`).
   The Rust standard library, which the compiler links, is noticed from the toolchain's own
   `COPYRIGHT-library.html`; the zenoh-pico headers from the vendored tree's `LICENSE` and notice.
   The crates of the core's own workspace are the library itself and have no row.
@@ -813,6 +816,31 @@ CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 LICENSE_FILE_RE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.IGNORECASE)
 # A directory of licence texts (the REUSE layout).
 LICENSE_DIRS = ("LICENSES",)
+# The base words of a licence file (`LICENSE_FILE_RE`) that state copyright or notices, which a
+# package ships whatever licence its expression names.
+NOTICE_WORDS = ("copyright", "notice")
+# The extensions a licence text is written with, which name no licence.
+TEXT_EXTENSIONS = (".md", ".markdown", ".txt", ".rst", ".html")
+# The operators of an SPDX licence expression (all upper or all lower case, SPDX annex D).
+SPDX_OPERATORS = frozenset({"AND", "OR", "WITH", "and", "or", "with"})
+# What an SPDX identifier carries around the name of its licence or exception: the prefix of one
+# its user defines, and the version range of a GNU licence.
+SPDX_ID_PREFIXES = ("LicenseRef-", "AdditionRef-")
+SPDX_ID_SUFFIXES = ("-only", "-or-later", "+")
+# The keys of a package's manifest that state its licence, each of which it can take from its
+# workspace (`license.workspace = true`).
+LICENCE_KEYS = ("license", "license-file")
+# A manifest's line that opens a table or an element of an array of tables, and the key it opens.
+MANIFEST_HEADER_RE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]")
+# A line of `[package]` that takes a licence key from the workspace, as a dotted key or an inline
+# table, and one of `[package.<key>]` that does.
+INHERITED_KEY_RE = re.compile(r"^\s*(license|license-file)\s*(?:\.\s*workspace\s*=\s*true\b"
+                              r"|=\s*\{[^}]*\bworkspace\s*=\s*true\b)")
+INHERITED_TABLE_RE = re.compile(r"^\s*workspace\s*=\s*true\b")
+# The line of `[package]` that names the root of its workspace (`package.workspace`).
+WORKSPACE_PATH_RE = re.compile(r'^\s*workspace\s*=\s*"([^"]*)"')
+# A manifest that is the root of a workspace: one with a `[workspace]` table, or a table under it.
+WORKSPACE_TABLE_RE = re.compile(r"^\s*\[\s*workspace\s*[\].]", re.MULTILINE)
 # A copy of a crates.io package carried under `third-party/` with one changed arm says how here.
 PATCH_NOTE = "PATCH-NOTE.md"
 CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
@@ -1362,20 +1390,177 @@ def source_of(pkg: dict, roots: tuple[pathlib.Path, ...]) -> str:
     return source
 
 
-def license_texts(pkg_dir: pathlib.Path, license_file: str | None) -> list[pathlib.Path]:
-    """The files a package ships that state its licence, copyright or notices, and its patch note
-    when it is a modified copy, as paths relative to the package's directory, in order."""
+def license_texts(pkg_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The files a directory holds that state a licence, copyright or notices, and its patch note
+    when it is a package's modified copy, as paths relative to the directory, in order."""
     found: set[pathlib.Path] = set()
     for entry in pkg_dir.iterdir():
         if entry.is_file() and (LICENSE_FILE_RE.match(entry.name) or entry.name == PATCH_NOTE):
             found.add(pathlib.Path(entry.name))
         elif entry.is_dir() and entry.name in LICENSE_DIRS:
             found.update(p.relative_to(pkg_dir) for p in entry.rglob("*") if p.is_file())
-    if license_file:
-        named = pkg_dir / license_file
-        if named.is_file():
-            found.add(pathlib.Path(os.path.normpath(license_file)))
     return sorted(found, key=lambda p: p.as_posix())
+
+
+def spdx_components(expression: str) -> list[str]:
+    """The licences and exceptions an SPDX expression names, each once, in the order it first names
+    them: its words but the operators and the parentheses, cargo's older `/` read as `OR`."""
+    out: list[str] = []
+    for word in re.split(r"[\s()/]+", expression):
+        if word and word not in SPDX_OPERATORS and word not in out:
+            out.append(word)
+    return out
+
+
+def without_extension(name: str) -> str:
+    """A text's file name without the extension it is written with (`TEXT_EXTENSIONS`); a name
+    with another stays whole, as `LICENSE-AGPL-3.0` does."""
+    for extension in TEXT_EXTENSIONS:
+        if name.lower().endswith(extension):
+            return name[:-len(extension)]
+    return name
+
+
+def id_words(component: str) -> frozenset[str]:
+    """The words of the name an SPDX identifier gives its licence or exception, in lower case,
+    without a user-defined one's prefix and a GNU licence's version range (`SPDX_ID_PREFIXES`,
+    `SPDX_ID_SUFFIXES`): `AGPL-3.0-only` is agpl and 3.0, `LicenseRef-X-Commercial` x and
+    commercial."""
+    name = component.rsplit(":", 1)[-1]
+    for prefix in SPDX_ID_PREFIXES:
+        name = name.removeprefix(prefix)
+    for suffix in SPDX_ID_SUFFIXES:
+        name = name.removesuffix(suffix)
+    return frozenset(word for word in re.split(r"[-_]", name.lower()) if word)
+
+
+def text_words(name: str) -> frozenset[str]:
+    """The words a licence file's name adds to its base word (`LICENSE_FILE_RE`), in lower case and
+    without its extension: `LICENSE-AGPL-3.0.md` is agpl and 3.0, `LICENSE.MIT` mit; none for a
+    file of its base word alone (`LICENSE`, `COPYING.md`) and for one that is no licence file."""
+    match = LICENSE_FILE_RE.match(name)
+    rest = without_extension(match.group(2) or "") if match else ""
+    return frozenset(word for word in re.split(r"[-_]", rest[1:].lower()) if word)
+
+
+def names_component(text: pathlib.Path, component: str) -> bool:
+    """Whether the licence text `text` (a path relative to the directory that holds it) is the text
+    of `component`, a licence or exception of an SPDX expression: a REUSE text by the identifier it
+    is named with (`LICENSES/<id>.txt`), any other by the words its name adds to its base word, each
+    a word of the identifier's (`text_words`, `id_words`), as `LICENSE-APACHE` is the text of
+    `Apache-2.0`."""
+    if len(text.parts) == 2 and text.parts[0] in LICENSE_DIRS:
+        return without_extension(text.name).lower() == component.lower()
+    words = text_words(text.name) if len(text.parts) == 1 else frozenset()
+    return bool(words) and words <= id_words(component)
+
+
+def general_text(text: pathlib.Path) -> bool:
+    """Whether a licence file at the root of a directory states no one licence: the licence in
+    general (its base word alone, as `LICENSE`), or copyright or notices (`NOTICE_WORDS`)."""
+    match = LICENSE_FILE_RE.match(text.name) if len(text.parts) == 1 else None
+    return bool(match) and (not text_words(text.name) or match.group(1).lower() in NOTICE_WORDS)
+
+
+def manifest_inheritance(text: str) -> tuple[frozenset[str], str | None]:
+    """What a package's manifest (the text of its `Cargo.toml`) says of where its licence is stated:
+    the keys of `LICENCE_KEYS` it takes from its workspace, as a dotted key, an inline table or a
+    table of its own, and the path its `package.workspace` names the root of its workspace by, or
+    None. Read by line, for these keys alone: the floor's python has no TOML reader, and
+    `wz_config.read_decl_toml` refuses the shapes a package's manifest has."""
+    table = ""
+    inherited: set[str] = set()
+    workspace: str | None = None
+    for line in text.splitlines():
+        header = MANIFEST_HEADER_RE.match(line)
+        if header:
+            table = re.sub(r"[\s\"']", "", header.group(1))
+            continue
+        if table == "package":
+            key = INHERITED_KEY_RE.match(line)
+            path = WORKSPACE_PATH_RE.match(line)
+            if key:
+                inherited.add(key.group(1))
+            elif path:
+                workspace = path.group(1)
+        elif table.startswith("package.") and table[len("package."):] in LICENCE_KEYS \
+                and INHERITED_TABLE_RE.match(line):
+            inherited.add(table[len("package."):])
+    return frozenset(inherited), workspace
+
+
+def is_workspace_root(directory: pathlib.Path) -> bool:
+    manifest = directory / "Cargo.toml"
+    return manifest.is_file() and bool(WORKSPACE_TABLE_RE.search(
+        manifest.read_text(encoding="utf-8", errors="replace")))
+
+
+def workspace_root(pkg_dir: pathlib.Path, workspace: str | None) -> pathlib.Path | None:
+    """The root of the workspace a package is part of, as cargo finds it: the directory its
+    `package.workspace` names, or else the nearest from the package's own directory up whose
+    manifest has a `[workspace]` table; None when that is no root of a workspace or there is none.
+    Paths are joined and not resolved, so a checkout whose files are links stays itself."""
+    if workspace is not None:
+        named = pathlib.Path(os.path.normpath(pkg_dir / workspace))
+        return named if is_workspace_root(named) else None
+    here = pathlib.Path(os.path.normpath(pkg_dir.absolute()))
+    return next((directory for directory in (here, *here.parents) if is_workspace_root(directory)), None)
+
+
+def package_texts(pkg: dict) -> tuple[dict[pathlib.Path, pathlib.Path], list[str]]:
+    """The texts a package of `cargo metadata` ships, each by the path it ships under in its
+    directory of `licenses/` and the file it is copied from, and the problems that keep them from
+    covering its licence. The texts are its own directory's (`license_texts`), and its
+    `license-file`; when its manifest takes its licence from its workspace (`manifest_inheritance`),
+    also the texts at the root of that workspace that name a licence or exception its expression
+    names (`names_component`) or state no one licence (`general_text`), and every one its
+    expression names must have a text, as a crate that states only its workspace's licence carries
+    none of its own. A `license-file` that is not there, or that lies outside the package and the
+    workspace it takes it from, is a problem, as is a path two different files would ship under."""
+    label = f"{pkg['name']} {pkg['version']}"
+    manifest = pathlib.Path(pkg["manifest_path"])
+    pkg_dir = pathlib.Path(os.path.normpath(manifest.parent))
+    inherited, workspace = manifest_inheritance(
+        manifest.read_text(encoding="utf-8", errors="replace") if manifest.is_file() else "")
+    root = workspace_root(pkg_dir, workspace) if inherited else None
+    if inherited and root is None:
+        return {}, [f"{label}: takes its {' and '.join(sorted(inherited))} from its workspace, and its "
+                    f"manifest is part of no workspace"]
+    texts: dict[pathlib.Path, pathlib.Path] = {}
+    problems: list[str] = []
+
+    def ship(rel: pathlib.Path, origin: pathlib.Path) -> None:
+        held = texts.get(rel)
+        if held is not None and held.read_bytes() != origin.read_bytes():
+            problems.append(f"{label}: ships two different files as {rel.as_posix()}")
+        texts.setdefault(rel, origin)
+
+    for rel in license_texts(pkg_dir):
+        ship(rel, pkg_dir / rel)
+    license_file = pkg.get("license_file")
+    if license_file:
+        named = pathlib.Path(os.path.normpath(pkg_dir / license_file))
+        holder = next((base for base in (pkg_dir, root if "license-file" in inherited else None)
+                       if base is not None and named.is_relative_to(base)), None)
+        if not named.is_file():
+            problems.append(f"{label}: its license-file {license_file} is not there")
+        elif holder is None:
+            problems.append(f"{label}: its license-file {license_file} lies outside the package"
+                            + (" and the workspace it takes it from" if "license-file" in inherited else ""))
+        else:
+            ship(named.relative_to(holder), named)
+    expression = pkg.get("license")
+    if root is not None and "license" in inherited and expression:
+        components = spdx_components(expression)
+        for rel in license_texts(root):
+            if general_text(rel) or any(names_component(rel, component) for component in components):
+                ship(rel, root / rel)
+        missing = [component for component in components
+                   if not any(names_component(rel, component) for rel in texts)]
+        if missing:
+            problems.append(f"{label}: takes its licence `{expression}` from its workspace, and no licence "
+                            f"text there or in the package names " + ", ".join(f"`{c}`" for c in missing))
+    return texts, problems
 
 
 def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.Path, ...],
@@ -1408,14 +1593,15 @@ def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.
         if not expression and not license_file:
             problems.append(f"{key[0]} {key[1]}: names no licence (neither `license` nor `license-file`)")
             continue
-        pkg_dir = pathlib.Path(pkg["manifest_path"]).parent
+        texts, more = package_texts(pkg)
+        problems += more
         rows.append({
             "name": pkg["name"],
             "version": pkg["version"],
             "license": expression or f"see {license_file}",
             "source": source_of(pkg, roots),
-            "dir": pkg_dir,
-            "texts": license_texts(pkg_dir, license_file),
+            "texts": sorted(texts, key=lambda p: p.as_posix()),
+            "origins": texts,
         })
     return rows, problems
 
@@ -1461,7 +1647,9 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         f"{graphs} built with the features of {built_as} for `{target}` (`cargo tree`),",
         "each package joined with its manifest (`cargo metadata`) for its licence expression and its",
         "source. The texts are the licence, copyright and notice files each package ships, copied under",
-        "`licenses/`; a copy of a package carried in the library's source with a changed arm ships its",
+        "`licenses/`; a package whose licence its workspace states ships the texts at the root of that",
+        "workspace its expression names, with the general licence and notice files there; and",
+        "a copy of a package carried in the library's source with a changed arm ships its",
         f"`{PATCH_NOTE}`, which says what changed.",
         "",
         f"## Linked packages ({len(linked)})",
@@ -3172,7 +3360,7 @@ def pico_notice(stage: pathlib.Path) -> dict:
 def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
     for row in rows:
         for text in row["texts"]:
-            copy(row["dir"] / text, stage / text_dir(row) / text)
+            copy(row["origins"][text], stage / text_dir(row) / text)
 
 
 @dataclass(frozen=True)
@@ -5025,7 +5213,7 @@ def selftest() -> int:
 
         def pkg(name: str, version: str, where: pathlib.Path, files: dict[str, str], **fields) -> dict:
             where.mkdir(parents=True)
-            (where / "Cargo.toml").write_text("", encoding="utf-8")
+            (where / "Cargo.toml").write_text(fields.get("manifest", ""), encoding="utf-8")
             for rel, body in files.items():
                 (where / rel).parent.mkdir(parents=True, exist_ok=True)
                 (where / rel).write_text(body, encoding="utf-8")
@@ -5141,6 +5329,113 @@ def selftest() -> int:
                "repository's notices, and a published crate of the same name keeps its row",
                problems == [] and [(row["name"], row["version"]) for row in rows] == [("core-crate", "0.2.0")])
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
+
+        # A vendored workspace whose crates take their licence from it: the texts are at its root, beside
+        # texts of what else it ships, and none is in a crate's own directory.
+        engine_licence = "AGPL-3.0-only WITH AdditionRef-Engine-Linking-Exception OR LicenseRef-Engine-Commercial"
+        engine = root / "vendor" / "engine"
+        engine.mkdir(parents=True)
+        (engine / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\n'
+                                           f'license = "{engine_licence}"\n', encoding="utf-8")
+        for name in ("LICENSE", "LICENSE-AGPL-3.0.md", "LICENSE-EXCEPTION.md", "LICENSE-COMMERCIAL.md",
+                     "LICENSE-GENERATED.md", "LICENSE-THIRD-PARTY.md", "README.md"):
+            (engine / name).write_text(name, encoding="utf-8")
+        engine_texts = ["LICENSE", "LICENSE-AGPL-3.0.md", "LICENSE-COMMERCIAL.md", "LICENSE-EXCEPTION.md"]
+        dotted = '[package]\nname = "engine-part"\nlicense.workspace = true\n\n[lib]\npath = "src/lib.rs"\n'
+        part = pkg("engine-part", "0.1.0", engine / "crates" / "part", {}, license=engine_licence, manifest=dotted)
+        rows, problems = notice_rows({("engine-part", "0.1.0")}, {"workspace_members": [], "packages": [part]},
+                                     (root,))
+        expect("a crate that takes its licence from its workspace ships the texts at the workspace's root its "
+               "expression names and the general licence there, not the root's texts of what else it ships",
+               problems == [] and [t.as_posix() for t in rows[0]["texts"]] == engine_texts)
+        expect("an inherited text is copied from the workspace's root, under the crate's directory of texts",
+               all(rows[0]["origins"][t] == engine / t for t in rows[0]["texts"]))
+        copy_texts(pathlib.Path(tmp) / "texts", rows)
+        expect("copying an inherited text writes the root's file under the crate's name and version",
+               (pathlib.Path(tmp) / "texts" / "licenses" / "engine-part-0.1.0" / "LICENSE-COMMERCIAL.md")
+               .read_text(encoding="utf-8") == "LICENSE-COMMERCIAL.md")
+        inherited_notices = render_notices("p", "i686-pc-windows-msvc", rows, [],
+                                           {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
+                                            "notice": "COPYRIGHT-library.html"},
+                                           {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"},
+                                           licensing)
+        expect("the notices give an inherited licence as the crate's expression states it, with its texts",
+               f"| engine-part | 0.1.0 | {engine_licence} | path vendor/engine/crates/part | "
+               "`licenses/engine-part-0.1.0/LICENSE`, `licenses/engine-part-0.1.0/LICENSE-AGPL-3.0.md`, "
+               "`licenses/engine-part-0.1.0/LICENSE-COMMERCIAL.md`, "
+               "`licenses/engine-part-0.1.0/LICENSE-EXCEPTION.md` |" in inherited_notices
+               and "ship no licence text" not in inherited_notices)
+        expect("a manifest takes its licence from its workspace as a dotted key, an inline table or a table "
+               "of its own",
+               manifest_inheritance(dotted) == (frozenset({"license"}), None)
+               and manifest_inheritance('[package]\nlicense = { workspace = true }\n'
+                                        'license-file.workspace = true\n')[0] == frozenset(LICENCE_KEYS)
+               and manifest_inheritance('[package]\nname = "x"\n\n[package.license]\nworkspace = true\n')[0]
+               == frozenset({"license"}))
+        expect("a licence the manifest states, and a workspace key of another table, are not taken from the "
+               "workspace",
+               manifest_inheritance('[package]\nlicense = "MIT"\n\n[lints]\nworkspace = true\n\n'
+                                    '[dependencies]\nlicense = { workspace = true }\n') == (frozenset(), None))
+        inline = pkg("engine-inline", "0.1.0", root / "beside" / "inline", {}, license=engine_licence,
+                     manifest='[package]\nworkspace = "../../vendor/engine"\nlicense = { workspace = true }\n')
+        texts, problems = package_texts(inline)
+        expect("a crate whose `package.workspace` names its workspace's root takes the texts there",
+               problems == [] and sorted(t.as_posix() for t in texts) == engine_texts)
+        astray = pkg("engine-astray", "0.1.0", root / "astray", {}, license=engine_licence,
+                     manifest='[package]\nworkspace = ".."\nlicense.workspace = true\n')
+        _, problems = package_texts(astray)
+        expect("a crate that takes its licence from a workspace that is none is refused",
+               problems == ["engine-astray 0.1.0: takes its license from its workspace, and its manifest is "
+                            "part of no workspace"])
+        lacking_root = pathlib.Path(tmp) / "lacking"
+        lacking_root.mkdir()
+        (lacking_root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+        for name in ("LICENSE", "LICENSE-AGPL-3.0.md"):
+            (lacking_root / name).write_text(name, encoding="utf-8")
+        lacking = pkg("engine-lacking", "0.1.0", lacking_root / "part", {}, license=engine_licence, manifest=dotted)
+        _, problems = notice_rows({("engine-lacking", "0.1.0")}, {"workspace_members": [], "packages": [lacking]},
+                                  (pathlib.Path(tmp),))
+        expect("a crate that takes its licence from its workspace is refused, each by name, for a licence or "
+               "exception of its expression that has no text there",
+               len(problems) == 1 and problems[0].startswith("engine-lacking 0.1.0: takes its licence")
+               and problems[0].endswith("names `AdditionRef-Engine-Linking-Exception`, "
+                                        "`LicenseRef-Engine-Commercial`"))
+        filed_part = pkg("engine-filed", "0.1.0", engine / "crates" / "filed", {}, license_file="../../LICENSE",
+                         manifest="[package]\nlicense-file.workspace = true\n")
+        texts, problems = package_texts(filed_part)
+        expect("a license-file taken from the workspace ships by its path from the workspace's root",
+               problems == [] and texts == {pathlib.Path("LICENSE"): engine / "LICENSE"})
+        (reg / "LICENSE").write_text("x", encoding="utf-8")
+        escaping = pkg("escaping", "1.0.0", reg / "escaping-1.0.0", {}, source=crates_io, license_file="../LICENSE")
+        lost = pkg("lost", "1.0.0", reg / "lost-1.0.0", {}, source=crates_io, license_file="TERMS.txt")
+        expect("a license-file outside a package that does not take it from its workspace is refused",
+               package_texts(escaping) == ({}, ["escaping 1.0.0: its license-file ../LICENSE lies outside "
+                                                "the package"]))
+        expect("a license-file that is not there is refused",
+               package_texts(lost) == ({}, ["lost 1.0.0: its license-file TERMS.txt is not there"]))
+        own = pkg("engine-own", "0.1.0", engine / "crates" / "own", {"LICENSE": "another"}, license=engine_licence,
+                  manifest=dotted)
+        same = pkg("engine-same", "0.1.0", engine / "crates" / "same", {"LICENSE": "LICENSE"},
+                   license=engine_licence, manifest=dotted)
+        expect("a crate's own text and its workspace's of one name are refused when their bytes differ",
+               package_texts(own)[1] == ["engine-own 0.1.0: ships two different files as LICENSE"]
+               and package_texts(same)[1] == [])
+        expect("an SPDX expression's components are its licences and exceptions, each once, without its "
+               "operators and parentheses",
+               spdx_components("(MIT OR Apache-2.0) AND Unicode-3.0 AND (MIT)") == ["MIT", "Apache-2.0", "Unicode-3.0"]
+               and spdx_components("MIT/Apache-2.0") == ["MIT", "Apache-2.0"]
+               and spdx_components(engine_licence) == ["AGPL-3.0-only", "AdditionRef-Engine-Linking-Exception",
+                                                       "LicenseRef-Engine-Commercial"])
+        expect("a licence text names a component by its REUSE name or by the words its name adds to its base "
+               "word, each a word of the identifier's",
+               names_component(pathlib.Path("LICENSE-APACHE"), "Apache-2.0")
+               and names_component(pathlib.Path("LICENSE-MIT.txt"), "MIT")
+               and names_component(pathlib.Path("COPYING.GPL-2.0"), "GPL-2.0+")
+               and names_component(pathlib.Path("LICENSES/MIT.txt"), "MIT")
+               and not names_component(pathlib.Path("LICENSE"), "MIT")
+               and not names_component(pathlib.Path("LICENSE-MIT"), "Apache-2.0")
+               and not names_component(pathlib.Path("LICENSE-THIRD-PARTY.md"), "LicenseRef-Engine-Commercial")
+               and not names_component(pathlib.Path("docs/LICENSE-MIT"), "MIT"))
 
         stage = pathlib.Path(tmp) / "out" / "wz-capi-pico-x"
         (stage / "include" / "zenoh-pico").mkdir(parents=True)
