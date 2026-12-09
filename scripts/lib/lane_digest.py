@@ -7224,7 +7224,7 @@ def selftest() -> int:
                stored_output(key) == "out\n" and stored_output(keys[1]) == 2 and stored_output(keys[2]) is None
                and stored_output("not a key") is None)
         PROGRAMS_STORE = None
-    fcalls = cargo_calls('cargo test -p a --features "x y" -F z,w --no-default-features -- --features q\n'
+    fcalls = cargo_calls('cargo test -p wz-capi-core --features "x y" -F z,w --no-default-features -- --features advanced\n'
                          'cargo build -p b --all-features\ncargo build -p c --features "$F"\ncargo build -p d\n'
                          "F2=m\ncargo test -p e --features=$F2\n")
     # Red if a computed or an all-features value narrows a build, or words after `--` are read.
