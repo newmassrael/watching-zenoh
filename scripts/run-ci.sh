@@ -23326,9 +23326,13 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # both directions, so the node is judged by a peer it shares no code with. Two legs: a put is
     # kept and the answer follows the latest; another key is not kept, a payload over the
     # declared size is cut, and a delete empties the answer.
-    local decl_pkg="" decl_node
+    local decl_pkg=""
     _z_decl_dir() {
         decl_pkg="$(_runci_lane_mktemp -d)"
+    }
+    _z_decl_package() {
+        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
+            --node "$1" --out "$decl_pkg/$1"
     }
     _z_decl_executable() {
         [ -x "$decl_pkg/$1/bin/declared-node" ] && return 0
@@ -23336,12 +23340,16 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
         return 1
     }
     _runci_leg decl.dir -- _z_decl_dir
-    for decl_node in slot-recorder slot-reporter slot-asker slot-beacon slot-server; do
-        _runci_leg "decl.$decl_node" --after decl.dir -- python3 scripts/lib/wz_package.py \
-            --platform linux-x86_64-glibc --artifact declared-node --node "$decl_node" \
-            --out "$decl_pkg/$decl_node"
-        _runci_leg "decl.$decl_node.executable" --after "decl.$decl_node" -- _z_decl_executable "$decl_node"
-    done
+    _runci_leg decl.slot-recorder --after decl.dir -- _z_decl_package slot-recorder
+    _runci_leg decl.slot-recorder.executable --after decl.slot-recorder -- _z_decl_executable slot-recorder
+    _runci_leg decl.slot-reporter --after decl.dir -- _z_decl_package slot-reporter
+    _runci_leg decl.slot-reporter.executable --after decl.slot-reporter -- _z_decl_executable slot-reporter
+    _runci_leg decl.slot-asker --after decl.dir -- _z_decl_package slot-asker
+    _runci_leg decl.slot-asker.executable --after decl.slot-asker -- _z_decl_executable slot-asker
+    _runci_leg decl.slot-beacon --after decl.dir -- _z_decl_package slot-beacon
+    _runci_leg decl.slot-beacon.executable --after decl.slot-beacon -- _z_decl_executable slot-beacon
+    _runci_leg decl.slot-server --after decl.dir -- _z_decl_package slot-server
+    _runci_leg decl.slot-server.executable --after decl.slot-server -- _z_decl_executable slot-server
     wz_test_args wz-integration-tests wz_declared_node_zenohd_interop
     _runci_leg zdecl --after decl.slot-recorder.executable -- _runci_guarded_test Zdecl env WZ_ZENOHD_BIN="$zenohd" \
         WZ_DECLARED_NODE_RECORDER="$decl_pkg/slot-recorder/bin/declared-node" \
