@@ -70,10 +70,14 @@ arm and target at once and the records of one landing together:
     no probe reads: it needs no change of the surface and covers none.
 The default build of the pico C library, the one a build that names nothing makes, is a surface
 too: abi_stamp_gate.py pins its stamp (EXPECTED, the one list of what each family's default build
-states), and its layout since the merge base is held here by the same rules. A capability it stated
-on and states off, a key gone or another value moved is a break; one turned on or a key added is an
-addition. This gate keeps no copy of that pin: it reads abi_stamp_gate.py's text at both revisions
-(pinned_layouts).
+states), and each baseline records the stamp pinned when it was written (its key `stamp`), so the
+pin is held here against the last recorded baseline by the same rules, whatever the merge base
+pins: a break that landed with no record is still one, and can be recorded late, and a break a
+landing has written into the baselines is no change, so it cannot be recorded twice. A capability
+it stated on and states off, a key gone or another value moved is a break; one turned on or a key
+added is an addition, which the baselines record as well. This gate keeps no copy of that pin: it
+reads abi_stamp_gate.py's text (pinned_layouts), and for a baseline written before baselines
+recorded the stamp, that text at the commit that last wrote the baseline.
 The numbers a landing writes from the register (ZEXT_ABI_REVISION, ZEXT_ABI_MAJOR) and the
 interface minor that moves with an addition are no change a record declares. A meaning and a
 break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
@@ -172,6 +176,7 @@ the compiler's words. Neither is seen by a compile-only check: the failure is th
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import json
 import os
 import pathlib
@@ -181,7 +186,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -257,7 +262,7 @@ MACRO_PREFIXES = ("Z_", "ZP_", "ZEXT_")
 STRUCT_SIZE = "struct_size"
 KINDS = ("functions", "types", "macros")
 # The keys of a baseline, in the order --write writes them; a baseline holding another is a finding.
-DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", *KINDS)
+DOC_KEYS = ("format", "version", "major", "revision", "open_enums", "changes", "stamp", *KINDS)
 # A probe's facts carry their format 1 spelling under this key, beside the kinds (section Formats).
 NOTATION_1 = "notation_1"
 NOTATION_CHANGE = "format 2: notation"
@@ -1410,21 +1415,55 @@ def stamp_change(old: dict | None, new: dict | None) -> tuple[list[str], list[st
     return adds, breaks
 
 
-def stamp_since(since: str | None) -> tuple[list[str], list[str]]:
-    """stamp_change of the default build's pin from the revision 'since' to the checkout; nothing
-    where there is no such revision or the file was not there."""
+def pinned_stamp() -> dict | None:
+    """The layout abi_stamp_gate.py pins for the default build in the checkout; None where it pins
+    none."""
     import abi_stamp_gate
 
-    if not since:
-        return [], []
+    return abi_stamp_gate.pinned_layouts(STAMP_GATE.read_text(encoding="utf-8")).get(STAMP_FAMILY)
+
+
+@functools.cache
+def pinned_stamp_at(rev: str) -> dict | None:
+    """The layout abi_stamp_gate.py pinned for the default build at the revision 'rev'; None where
+    the file was not there or pinned none."""
+    import abi_stamp_gate
+
     rel = STAMP_GATE.relative_to(ROOT).as_posix()
-    done = subprocess.run(["git", "show", f"{since}:{rel}"], cwd=ROOT, capture_output=True,
+    done = subprocess.run(["git", "show", f"{rev}:{rel}"], cwd=ROOT, capture_output=True,
                           text=True)
     if done.returncode != 0:
-        return [], []
-    old = abi_stamp_gate.pinned_layouts(done.stdout).get(STAMP_FAMILY)
-    new = abi_stamp_gate.pinned_layouts(STAMP_GATE.read_text(encoding="utf-8")).get(STAMP_FAMILY)
-    return stamp_change(old, new)
+        return None
+    return abi_stamp_gate.pinned_layouts(done.stdout).get(STAMP_FAMILY)
+
+
+def pinned_when_written(path: pathlib.Path, rev: str = "HEAD") -> dict | None:
+    """The default build's stamp pinned at the commit that last wrote the baseline at 'path' as of
+    the revision 'rev'; None for a baseline no commit wrote."""
+    rel = path.relative_to(ROOT).as_posix()
+    done = subprocess.run(["git", "log", "-1", "--format=%H", rev, "--", rel], cwd=ROOT,
+                          capture_output=True, text=True)
+    written = done.stdout.strip() if done.returncode == 0 else ""
+    return pinned_stamp_at(written) if written else None
+
+
+def recorded_stamp(base: dict, when_written: Callable[[], dict | None]) -> dict | None:
+    """The default build's stamp a baseline records: the one it holds, or, for a baseline written
+    before baselines recorded it, the pin when it was written ('when_written', asked only then)."""
+    return base["stamp"] if "stamp" in base else when_written()
+
+
+def stamp_against(recorded: Iterable[dict | None], pinned: dict | None
+                  ) -> tuple[list[str], list[str]]:
+    """stamp_change from each stamp the baselines record to the one pinned now, each line once: the
+    baselines a landing writes together record one stamp, so one change is one line."""
+    adds: list[str] = []
+    breaks: list[str] = []
+    for stamp in recorded:
+        more_adds, more_breaks = stamp_change(stamp, pinned)
+        adds += [line for line in more_adds if line not in adds]
+        breaks += [line for line in more_breaks if line not in breaks]
+    return adds, breaks
 
 
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
@@ -1475,10 +1514,12 @@ def major_of(base: dict) -> int:
     return int(stated.group(1))
 
 
-def document(major: int, rev: int, open_enums: list[str], changes: list[dict], facts: dict) -> dict:
-    """A baseline as --write writes it: the keys of DOC_KEYS, in that order."""
+def document(major: int, rev: int, open_enums: list[str], changes: list[dict], facts: dict,
+             stamp: dict | None = None) -> dict:
+    """A baseline as --write writes it: the keys of DOC_KEYS, in that order, 'stamp' the default
+    build's stamp pinned as it is written."""
     return {"format": FORMAT, "version": FORMAT_VERSION, "major": major, "revision": rev,
-            "open_enums": open_enums, "changes": changes, **current(facts)}
+            "open_enums": open_enums, "changes": changes, "stamp": stamp, **current(facts)}
 
 
 def document_findings(base: dict, major: int, rev: int) -> list[str]:
@@ -1565,16 +1606,21 @@ def erratum_of(breaks: list[str], reason: str | None,
 
 
 def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str | None,
-                prove=None, *, released: Collection[int]) -> tuple[dict, list[str]]:
+                prove=None, *, released: Collection[int], stamp: dict | None = None,
+                recorded: dict | None = None) -> tuple[dict, list[str]]:
     """The baseline --write makes from 'facts' (a probe's) at the source's ABI major 'major' and
     revision 'rev', and the refusals that keep it from writing (section The ABI major). 'released'
     is the majors a release has shipped: a break of one of them moves the major, a break of any
     other the revision alone. 'prove' reads the guards of removed functions for an erratum
-    (guard_prover)."""
+    (guard_prover). 'stamp' is the default build's stamp the baseline records, 'recorded' the one
+    'old' records (recorded_stamp): a change between them is an addition or a break as a change of
+    the headers is (stamp_change)."""
     if old is None:
-        return document(major, rev, sorted(OPEN_ENUMS), [], facts), []
+        return document(major, rev, sorted(OPEN_ENUMS), [], facts, stamp), []
     was = major_of(old)
     adds, breaks = classify(old, in_notation(old, facts), set(old.get("open_enums", [])))
+    stamp_adds, stamp_breaks = stamp_change(recorded, stamp)
+    adds, breaks = adds + stamp_adds, breaks + stamp_breaks
     refusals, erratum, held = [], [], []
     if major < was:
         refusals.append(f"WZ_CAPI_PICO_ABI_MAJOR is {major}, below the major {was} the baseline "
@@ -1611,15 +1657,17 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
     elif breaks and reason:
         changes.append({"major": major, "revision": rev, "reason": reason, "breaks": breaks})
     open_enums = sorted(set(old.get("open_enums", [])) | OPEN_ENUMS)
-    return document(major, rev, open_enums, changes, facts), refusals
+    return document(major, rev, open_enums, changes, facts, stamp), refusals
 
 
 def judge_history(before: dict | None, after: dict, facts: dict | None = None,
-                  prove=None, *, released: Collection[int]) -> list[str]:
+                  prove=None, *, released: Collection[int],
+                  recorded: dict | None = None) -> list[str]:
     """A committed baseline's own change, judged as --write judges one at the major and revision
     the baseline records. A change of format is judged against 'facts', the probe of the headers
     the baseline is for (Unjudged without it), since only that reading holds both notations;
-    'prove' reads an erratum's guards."""
+    'prove' reads an erratum's guards; 'recorded' is the default build's stamp 'before' records
+    (recorded_stamp), which 'after' records too unless it holds one of its own."""
     if before is None:
         return []
     if set(before.get("open_enums", [])) - set(after.get("open_enums", [])):
@@ -1643,7 +1691,8 @@ def judge_history(before: dict | None, after: dict, facts: dict | None = None,
     else:
         read = facts
     return judge_write(before, read, major_of(after), after.get("revision", 0), reason, prove,
-                       released=released)[1]
+                       released=released, stamp=recorded_stamp(after, lambda: recorded),
+                       recorded=recorded)[1]
 
 
 def committed(path: pathlib.Path, rev: str) -> dict | None:
@@ -1720,6 +1769,7 @@ def cmd_check(against: str | None) -> int:
     records = declared()
     seen_adds: list[str] = []
     seen_breaks: list[str] = []
+    stamps: list[dict | None] = []
     no_arms = interpreter()
     if REQUIRED and (why_not or no_arms):
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms or why_not}")
@@ -1741,15 +1791,19 @@ def cmd_check(against: str | None) -> int:
         if base is None:
             findings.append(f"{path.relative_to(ROOT)}: no baseline for arm {arm} on {target}")
             continue
+        stamps.append(recorded_stamp(base, lambda path=path: pinned_when_written(path)))
         findings += [f"{path.name}: {line}" for line in undeclared_enums(base, OPEN_ENUMS)]
         findings += [f"{path.name}: {line}" for line in document_findings(base, major, rev)]
         if since:
+            before = committed(path, since)
+            was = None if before is None else recorded_stamp(
+                before, lambda path=path: pinned_when_written(path, since))
             try:
                 findings += [f"{path.name} since {since[:10]}: {r}"
-                             for r in judge_history(committed(path, since), base,
-                                                    facts.get((arm, target)),
+                             for r in judge_history(before, base, facts.get((arm, target)),
                                                     guard_prover(spec["headers"][target], target,
-                                                                 why_not), released=released)]
+                                                                 why_not), released=released,
+                                                    recorded=was)]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1770,12 +1824,14 @@ def cmd_check(against: str | None) -> int:
             findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
                             f"(first: {adds[0]}), and no pending record declares them: a change of "
                             "the headers lands with one (docs/abi/pending/)")
-    stamp_adds, stamp_breaks = stamp_since(since)
+    stamp_adds, stamp_breaks = stamp_against(stamps, pinned_stamp())
     if records and facts:
         findings += kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, records)
     if not records:
-        findings += [f'{line}, and no pending record declares change = "break"'
-                     for line in stamp_breaks]
+        findings += [f'{line}, which the baselines do not record, and no pending record declares '
+                     'change = "break"' for line in stamp_breaks]
+        findings += [f'{line}, which the baselines do not record, and no pending record declares '
+                     'change = "addition"' for line in stamp_adds]
     if facts:
         findings += cxx_findings(every, facts, deferred)
         findings += rule_lines(facts)
@@ -1820,16 +1876,21 @@ def cmd_write(reason: str | None) -> int:
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
+    pinned = pinned_stamp()
+    recorded: dict[pathlib.Path, dict | None] = {}
     if facts:
-        seen_adds, seen_breaks = stamp_since(merge_base())
+        seen_adds: list[str] = []
+        seen_breaks: list[str] = []
         for (arm, target), read in sorted(facts.items()):
             path = baseline_path(arm, target)
             old = load(path)
             if old is not None:
+                recorded[path] = recorded_stamp(old, lambda path=path: pinned_when_written(path))
                 adds, breaks = classify(old, in_notation(old, read), set(old.get("open_enums", [])))
                 seen_adds += [f"{path.name}: {line}" for line in adds]
                 seen_breaks += [f"{path.name}: {line}" for line in breaks]
-        undeclared = kind_findings(seen_adds, seen_breaks, declared())
+        stamp_adds, stamp_breaks = stamp_against(recorded.values(), pinned)
+        undeclared = kind_findings(seen_adds + stamp_adds, seen_breaks + stamp_breaks, declared())
         for line in undeclared:
             print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
         if undeclared:
@@ -1844,7 +1905,8 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], major, rev, reason,
-                               guard_prover(spec["headers"][target], target, None), released=released)
+                               guard_prover(spec["headers"][target], target, None), released=released,
+                               stamp=pinned, recorded=recorded.get(path))
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -2098,6 +2160,25 @@ def kind_arms(expect) -> None:
     expect("declared: the stamp's break under an addition is refused",
            says(kind_findings([name, *shrunk[0]], shrunk[1], [addition]),
                 'declares change = "break"'))
+
+    def unasked() -> dict:
+        raise AssertionError("a baseline that records its stamp asks for no pin from history")
+
+    off = {**stated, "unstable_api": False}
+    on_record = recorded_stamp({"stamp": stated}, unasked)
+    expect("stamp: one the merge base pins as the checkout does, shrunk against what the last "
+           "baseline records, is a break",
+           stamp_change(off, dict(off)) == ([], []) and stamp_against([on_record], off) == shrunk)
+    expect("stamp: a baseline written before baselines recorded it reads the pin when written",
+           recorded_stamp({}, lambda: stated) == stated)
+    expect("stamp: baselines that record one stamp give each line once",
+           stamp_against([on_record, dict(stated)], off) == shrunk)
+    filed = stamp_against([recorded_stamp({"stamp": off}, unasked)], off)
+    expect("declared: a break the baselines already record is refused as a second record",
+           filed == ([], []) and says(kind_findings(numbers + filed[0], filed[1], [broke]),
+                                      'b: change = "break"'))
+    expect("declared: a break that landed with no record is recorded late against the baselines",
+           kind_findings(numbers, stamp_against([on_record], off)[1], [broke]) == [])
 
 
 def cmd_selftest() -> int:
@@ -2376,6 +2457,24 @@ def cmd_selftest() -> int:
     base, why = judge_write(None, first, 1, 1, None, released=shipped)
     expect("a first baseline is written under the source's major, with the keys --write writes",
            not why and base["major"] == 1 and tuple(base) == DOC_KEYS)
+    stated = {"multi_thread": True, "unstable_api": True}
+    off = {**stated, "unstable_api": False}
+    on = {**base, "stamp": stated}
+    doc, why = judge_write(on, first, 1, 2, "fixture", released=(), stamp=off, recorded=stated)
+    expect("a stamp's break is written with its reason, the revision moved, and the stamp recorded",
+           not why and doc["stamp"] == off
+           and doc["changes"][-1]["breaks"] == ["abi_stamp_gate.py: the default build's stamp "
+                                                "unstable_api: True -> False"])
+    expect("a stamp's break is refused without a reason, or with the revision unmoved",
+           judge_write(on, first, 1, 2, None, released=(), stamp=off, recorded=stated)[1]
+           and judge_write(on, first, 1, 1, "fixture", released=(), stamp=off,
+                           recorded=stated)[1])
+    expect("a stamp unmoved is no change of the baseline",
+           not judge_write(on, first, 1, 1, None, released=(), stamp=stated, recorded=stated)[1])
+    expect("a baseline whose stamp was changed by hand, with no reason, is refused",
+           judge_history(on, {**on, "stamp": off}, released=(), recorded=stated) != [])
+    expect("a baseline written by --write with the stamp's break is accepted",
+           judge_history(on, doc, released=(), recorded=stated) == [])
     base["open_enums"] = ["z_open_e"]
 
     def refused(header: str, rev: int = 2, reason: str | None = None, major: int = 1) -> bool:

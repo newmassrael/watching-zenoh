@@ -105,7 +105,8 @@ EXPECTED = {
 def pinned_layouts(text: str) -> dict[str, dict]:
     """The layout `EXPECTED` pins for each family, read from the text of this file at any revision:
     `capi_abi_baseline_gate.py` judges a change of the pico ABI's default build by it against the
-    merge base's, so the pin is kept here alone and read the same way then and now. A family whose
+    stamp the last written baselines record, so the pin is kept here alone and read the same way
+    at any revision. A family whose
     layout is not written as a literal, and a text with no `EXPECTED`, pins none."""
     try:
         body = ast.parse(text).body
