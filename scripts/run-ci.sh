@@ -25517,20 +25517,25 @@ layer_e8t_router_hat_hlc_stamp_pico() {
 layer_e10_close_frame_on_teardown() {
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
     local -x WZ_PICO_LIBRARY_FORM=reference
-    (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    _e10_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E10 || return 1
+    _runci_leg demo -- _e10_cargo build -p wz-ap-demo --quiet
     if [[ ! -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_put ]]; then
-        _pico_cli_unavailable "Layer E10" || return 1
-        return 0
+        _runci_leg pico-cli -- _pico_cli_unavailable "Layer E10"
+    else
+        # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
+        # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
+        # that read a library an earlier lane of its job left behind would judge nothing on its own.
+        _runci_leg pico-coop-reference -- pico_build_coop_reference
+        wz_test_args wz-integration-tests close_frame_on_teardown
+        _runci_leg close-frame-on-teardown --after demo,pico-coop-reference -- _runci_guarded_test "E10 close frame on teardown" \
+            cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
+            --exact "${WZ_TEST_PREFIX}who_sends_a_session_close_at_teardown"
     fi
-    # The C ABI's closer is the drop-in of the pico CLI it is measured beside, so it links the
-    # build of the same reference header, as Layer E's drop-in legs do; built here, since a lane
-    # that read a library an earlier lane of its job left behind would judge nothing on its own.
-    pico_build_coop_reference || return 1
-    wz_test_args wz-integration-tests close_frame_on_teardown
-    _runci_guarded_test "E10 close frame on teardown" \
-        cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 \
-        --exact "${WZ_TEST_PREFIX}who_sends_a_session_close_at_teardown" || return 1
+    _runci_legs_close
 }
 
 layer_e9_apfull_preset_pico() {
