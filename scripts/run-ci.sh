@@ -6023,56 +6023,61 @@ layer_c0i_impact_ref_gate() {
 # at 30m20s. 1500s = 83% must pass; 1700s = 94% must fail.
 layer_c0b_job_budget_margin() {
     local script="scripts/lib/job-budget-margin.sh"
-    local stamp
-    stamp="$(mktemp)"
-    # shellcheck disable=SC2064
-    trap "rm -f '$stamp'" RETURN
-    echo 1000000 >"$stamp"
+    # Each call reads its start stamp from a pipe of its own. A stamp file the legs shared would
+    # need a RETURN trap to remove it, and `run_layer` runs a lane with functrace on, so that
+    # trap would fire as the first leg returned and leave the rest an unreadable stamp, which
+    # every refusing arm would read as a pass.
 
     # POSITIVE — inside the margin, the gate gets out of the way.
-    if ! WZ_JOB_BUDGET_NOW=1001500 bash "$script" "$stamp" 1800 90 >/dev/null; then
+    _c0b_inside_the_margin() {
+        WZ_JOB_BUDGET_NOW=1001500 bash "$script" <(echo 1000000) 1800 90 >/dev/null && return 0
         echo "  Layer C0b FAIL: 1500s of a 1800s budget (83%) was REFUSED — the gate now" \
             "reds runs that are comfortably inside their budget" >&2
         return 1
-    fi
+    }
 
     # NEGATIVE — the shape that actually happened must be caught.
-    if WZ_JOB_BUDGET_NOW=1001700 bash "$script" "$stamp" 1800 90 >/dev/null 2>&1; then
+    _c0b_near_the_ceiling() {
+        WZ_JOB_BUDGET_NOW=1001700 bash "$script" <(echo 1000000) 1800 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: 1700s of a 1800s budget (94%) was ACCEPTED — that is inside" \
             "the band that produced the run 31711867852 cancel, and a cancel grades nothing" >&2
         return 1
-    fi
+    }
 
     # NEGATIVE — an unreadable stamp is NOT green. A gate that cannot read its
     # input must not report green; this is the arm that fires if the stamp step
     # is ever dropped from the job.
-    if bash "$script" "$stamp.absent" 1800 90 >/dev/null 2>&1; then
+    _c0b_missing_stamp() {
+        bash "$script" "$(mktemp -u)" 1800 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: a MISSING start stamp was accepted — the margin was unknown" \
             "and the gate called it green" >&2
         return 1
-    fi
+    }
 
     # NEGATIVE — a malformed budget must refuse rather than divide by zero.
-    if bash "$script" "$stamp" 0 90 >/dev/null 2>&1; then
+    _c0b_zero_budget() {
+        bash "$script" <(echo 1000000) 0 90 >/dev/null 2>&1 || return 0
         echo "  Layer C0b FAIL: a zero budget was accepted" >&2
         return 1
-    fi
+    }
 
     # R311y794 — THE FLOOR, the other direction. A budget nothing can approach is
     # a ceiling that cannot fire, which is what every job here had before y791.
     # 900s of 1800s = 50% must pass a floor of 30 and fail a floor of 60; the
     # PAIR is the arm, because a floor that always fails would pass the second
     # test alone and a floor that never fires would pass the first.
-    if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 30 >/dev/null; then
-        echo "  Layer C0b FAIL: 50% of budget was refused by a floor of 30%" >&2
-        return 1
-    fi
-    if WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 >/dev/null 2>&1; then
-        echo "  Layer C0b FAIL: 50% of budget was ACCEPTED by a floor of 60% -- an" \
-            "oversized budget is a ceiling that cannot fire, and the floor is what" \
-            "says so" >&2
-        return 1
-    fi
+    _c0b_floor() {
+        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 30 >/dev/null; then
+            echo "  Layer C0b FAIL: 50% of budget was refused by a floor of 30%" >&2
+            return 1
+        fi
+        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 >/dev/null 2>&1; then
+            echo "  Layer C0b FAIL: 50% of budget was ACCEPTED by a floor of 60% -- an" \
+                "oversized budget is a ceiling that cannot fire, and the floor is what" \
+                "says so" >&2
+            return 1
+        fi
+    }
 
     # R2069 — THE FLOOR MUST NOT FIRE ON A JOB THAT DIED. Its own message opens
     # "Nothing failed", and until this round the script had no way to know that:
@@ -6086,22 +6091,28 @@ layer_c0b_job_budget_margin() {
     # status. Only the status differs between the two calls, so neither a floor
     # that stopped firing nor a status check that ignores its argument can
     # satisfy both.
-    if WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 success >/dev/null 2>&1; then
-        echo "  Layer C0b FAIL: floor 60 ACCEPTED 50% on a SUCCESSFUL job -- the" \
-            "status argument has disarmed the floor outright" >&2
-        return 1
-    fi
-    if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" "$stamp" 1800 90 60 failure >/dev/null 2>&1; then
-        echo "  Layer C0b FAIL: floor 60 refused 50% on a FAILED job -- the short" \
-            "elapsed time belongs to the failure, and reporting it as an oversized" \
-            "budget puts a second red under one cause" >&2
-        return 1
-    fi
+    _c0b_floor_by_status() {
+        if WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 success >/dev/null 2>&1; then
+            echo "  Layer C0b FAIL: floor 60 ACCEPTED 50% on a SUCCESSFUL job -- the" \
+                "status argument has disarmed the floor outright" >&2
+            return 1
+        fi
+        if ! WZ_JOB_BUDGET_NOW=1000900 bash "$script" <(echo 1000000) 1800 90 60 failure >/dev/null 2>&1; then
+            echo "  Layer C0b FAIL: floor 60 refused 50% on a FAILED job -- the short" \
+                "elapsed time belongs to the failure, and reporting it as an oversized" \
+                "budget puts a second red under one cause" >&2
+            return 1
+        fi
+    }
 
-    echo "  job-budget-margin gate: OK (passes 83%, refuses 94%, refuses a missing stamp" \
-        "and a zero budget; floor 30 passes 50%, floor 60 refuses it on a green job" \
-        "and stands down on a failed one)"
-    return 0
+    _runci_legs_open C0b || return 1
+    _runci_leg inside-the-margin -- _c0b_inside_the_margin
+    _runci_leg near-the-ceiling -- _c0b_near_the_ceiling
+    _runci_leg missing-stamp -- _c0b_missing_stamp
+    _runci_leg zero-budget -- _c0b_zero_budget
+    _runci_leg floor -- _c0b_floor
+    _runci_leg floor-by-status -- _c0b_floor_by_status
+    _runci_legs_close
 }
 
 # ─── Layer C0g — the apt ceiling discriminates BOTH ways ──────────────────
