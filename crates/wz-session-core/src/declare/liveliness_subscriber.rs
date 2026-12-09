@@ -189,6 +189,15 @@ pub trait LocalLivelinessSubscribers {
         let admits = move |links: RowLinks| links.admits(face);
         self.fire_matching(keyexpr, from.historical, admits, deliver)
     }
+
+    /// The id a row is told a peer token's news under ([`Self::fire_news`]), the token being
+    /// `token_id` on the link of its face: that id where the rows hear one peer's table. A half
+    /// several faces share tells a key and not a token, so its every `Put` and `Delete` carries
+    /// `0`, the id its history replay names a key by, and a subscriber that pairs a `Delete`
+    /// with the `Put` it was told finds the one whichever face's token made it.
+    fn token_id_told(&self, token_id: u64) -> u64 {
+        token_id
+    }
 }
 
 /// A table lent exclusively is told as the table, its own news rule kept: what a set of tables
@@ -233,6 +242,10 @@ impl<L: LocalLivelinessSubscribers> LocalLivelinessSubscribers for &mut L {
         D: FnMut(Self::RowId, RowAccess<'_, Self::Sink>),
     {
         (**self).fire_news(keyexpr, holding, from, deliver)
+    }
+
+    fn token_id_told(&self, token_id: u64) -> u64 {
+        (**self).token_id_told(token_id)
     }
 }
 
@@ -476,6 +489,7 @@ where
     L::Sink: LivelinessDelivered<X, L::RowId>,
 {
     let kind = holding.kind();
+    let token_id = subs.token_id_told(token_id);
     subs.fire_news(keyexpr, holding, from, |id, row| {
         L::Sink::tell_held(
             cx,

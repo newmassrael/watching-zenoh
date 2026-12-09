@@ -1135,13 +1135,8 @@ fn retry(a: &mut Reader) -> (Option<(zext_retry_t, bool)>, Option<ZResult>) {
     } else {
         raw_delay
     };
-    let refusal = if cut {
-        Some(Z_EINVAL)
-    } else if !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms) {
-        Some(Z_EINVAL)
-    } else {
-        None
-    };
+    let refusal = (cut || !(1..=255).contains(&attempts) || !(1..=65_535).contains(&delay_ms))
+        .then_some(Z_EINVAL);
     (Some((zext_retry_t { attempts, delay_ms }, cut)), refusal)
 }
 

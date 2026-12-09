@@ -14383,9 +14383,23 @@ layer_z8_upstream_suite() {
     fi
     local rows=()
     local part="${WZ_Z8_PART:-}"
+    # A hosted matrix names its shard by an index and a count (`WZ_Z8_SHARD`, `WZ_Z8_SHARDS`, held
+    # to the matrix's list by `shard_matrix_binding`), which is the part `shard-K-of-N`; part-rows
+    # refuses an index that is not under the count.
+    if [[ -n "${WZ_Z8_SHARD:-}${WZ_Z8_SHARDS:-}" ]]; then
+        if [[ -z "${WZ_Z8_SHARD:-}" || -z "${WZ_Z8_SHARDS:-}" ]]; then
+            echo "  Z8 FAIL: WZ_Z8_SHARD and WZ_Z8_SHARDS name a shard together, and only one is set" >&2
+            return 1
+        fi
+        if [[ -n "$part" ]]; then
+            echo "  Z8 FAIL: WZ_Z8_PART ($part) and WZ_Z8_SHARD/WZ_Z8_SHARDS both name the part to run" >&2
+            return 1
+        fi
+        part="shard-${WZ_Z8_SHARD}-of-${WZ_Z8_SHARDS}"
+    fi
     if [[ "${WZ_Z8_ALL_ROWS:-0}" -eq 1 ]]; then
         if [[ -n "$part" ]]; then
-            echo "  Z8 FAIL: WZ_Z8_PART (a part of the lane's rows) and WZ_Z8_ALL_ROWS (every row) are both set" >&2
+            echo "  Z8 FAIL: a part of the lane's rows ($part) and WZ_Z8_ALL_ROWS (every row) are both asked for" >&2
             return 1
         fi
         rows=(--all)
@@ -14418,6 +14432,8 @@ layer_z8_upstream_suite() {
         # shellcheck disable=SC2086
         _runci_leg examples -- python3 scripts/lib/z8_upstream_suite.py examples-run $scenarios
         _runci_leg examples-expectation --after examples -- python3 scripts/lib/z8_expectation_gate.py --check-examples "${Z8_EXAMPLES_OUT:-$WZ_ARTIFACTS/target/z8-examples}/report.tsv"
+    elif [[ -n "$part" ]]; then
+        echo "Layer Z8: part $part runs no scenario of the examples bridge (the part \`examples\` runs them)"
     else
         echo "Layer Z8: the examples bridge has no row in the lane (docs/z8-examples-expected.tsv); WZ_Z8_ALL_ROWS=1 runs them all"
     fi
@@ -31862,6 +31878,18 @@ layer_fz_fuzz_regress() {
     bash scripts/fuzz.sh regress
 }
 
+# ─── Layer Fzl — the fuzz workspace through clippy, at the landing ──
+# Every package of `crates/wz-fuzz`, all its targets, in the features its build
+# takes (the pico targets' are the release profile's, resolved), through clippy
+# with every warning denied (`fuzz.sh lint`). Layer Fz builds the same targets
+# instrumented on their pinned nightly and runs them, which costs too much for
+# every landing; this compiles them only, on the product's toolchain, so a
+# capability the release profile gains that no row of the pico package forwards,
+# or a door that moves out from under a target, is red on the landing that does it.
+layer_fzl_fuzz_lint() {
+    bash scripts/fuzz.sh lint
+}
+
 # ─── Layers Vcov, Vtsan, Vasan, Vmiri — measured verification of the engine's crates ──
 # What the tests reach and whether the code they run is sound, measured over the crates of the
 # cooperative engine (wz-session-core, wz-session-mcu, wz-runtime-coop, wz-capi-coop, wz-capi-pico
@@ -32131,6 +32159,7 @@ run_layer E17 layer_e17_stats_registry_writes_upstreams_document || overall=1
 run_layer E18 layer_e18_zenoh_family_conformance || overall=1
 run_layer F layer_f_codec_footprint || overall=1
 run_layer Fz layer_fz_fuzz_regress || overall=1
+run_layer Fzl layer_fzl_fuzz_lint || overall=1
 run_layer Vcov layer_vcov_coverage || overall=1
 run_layer Vtsan layer_vtsan_thread_sanitizer || overall=1
 run_layer Vasan layer_vasan_address_sanitizer || overall=1

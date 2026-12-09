@@ -2351,7 +2351,7 @@ jobs:
   # nothing another job compiles is reusable here, and nothing here is reusable
   # there. The nightly runs that FIND inputs are .github/workflows/fuzz.yml.
   fuzz-regress:
-    name: fuzz seeds and reproducers (Layer Fz)
+    name: fuzz seeds and reproducers (Layers Fzl, Fz)
     if: (github.event_name == 'workflow_dispatch' && inputs.night)
     runs-on: ubuntu-22.04
     timeout-minutes: 30
@@ -2380,6 +2380,11 @@ jobs:
       # room for another rust-cache class, and the targets build cold in about
       # a minute on a build machine. scripts/fuzz.sh installs the pinned
       # nightly itself.
+      # Layer Fzl gates each landing that moves its inputs in the fleet; here the night judges main.
+      - name: Layer Fzl — the fuzz workspace through clippy, warnings denied
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: bash scripts/run-ci.sh --layer Fzl
+
       - name: Layer Fz — every seed and reproducer through its fuzz target
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: bash scripts/run-ci.sh --layer Fz
