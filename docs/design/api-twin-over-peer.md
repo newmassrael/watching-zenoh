@@ -411,6 +411,62 @@ reverted if it does not shrink: AX-2c-1 the three sinks one writer over a place;
 -3,500 B of the 6,086. It is begun after D3 2.6 lands, whose reply door becomes this writer's one
 caller, and its Final is the one AX-2a''s log orders, so the two are read together.
 
+### 4.6 The advanced plane by line (R3): the same three parts
+
+The same rule as section 4.5 chooses 114 bodies (53,761 B); the `_time` range's bodies
+(`age_seconds_text`, `parse`, `duration`, `resolve`, `bound`, 2,784 B) and the `@adv` keys'
+(`parse_pico_adv_key`, `write_entity_adv_ke`, 1,282 B) join them, their lines being the
+decimal writer's and the key splitter's. zenoh-pico's plane is the bodies whose lines are a quarter
+or more in its `advanced_*` files (101 bodies, 29,957 B, none in its peer image); its time range is
+base code its peer image already holds (2,078 B).
+
+| part | wz | zenoh-pico | added | wz, largest | zenoh-pico, largest |
+|---|---:|---:|---:|---|---|
+| subscriber | 33,119 | 20,321 | +12,798 | `declare_subscriber_state` 6,225, `hand_machine` 4,834, `walk_machine` 3,642, `State::admit` 2,218, `Outlet::hold_back` 2,093 | `ze_declare_advanced_subscriber` 3,297, `__unsafe_ze_advanced_subscriber_handle_sample` 2,769, `_ze_advanced_subscriber_populate_query_params` 1,201, the liveliness callback 1,116 |
+| publisher | 11,696 | 6,111 | +5,585 | `declare_advanced_in` 4,798, `Block::publish` 2,878, `declare_advanced_publisher` 828, `Block::retract` 673 | `ze_declare_advanced_publisher` 2,657, `_ze_advanced_publisher_heartbeat_handler` 519, `ze_advanced_publisher_put` 507 |
+| cache | 8,946 | 2,837 | +6,109 | `RecordRing::keep_at` 1,592, `CacheRows::answer_in` 1,261, `ring::held_in` 819, `answer_from_ring` 849 | `_ze_advanced_cache_query_handler` 1,617, `_ze_advanced_cache_new` 878 |
+| `_time` | 2,784 | 0 (2,078 in its base) | +2,784 | `age_seconds_text` 1,744 | `_z_time_range_to_str` 378, its parsers |
+| `@adv` keys | 1,282 | 688 | +594 | `parse_pico_adv_key` 800 | `_ze_advanced_subscriber_parse_liveliness_keyexpr` 638 |
+| the plane | 57,827 | 29,957 | +27,870 | | |
+
+**(a) The plane's cost: 32,035 B**, zenoh-pico's plane and the time range its base pays. Every
+job has its counterpart: the declarations (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`z_result_t ze_declare_advanced_subscriber(`, `vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`z_result_t ze_declare_advanced_publisher(`), the sample's walk
+(`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`static z_result_t __unsafe_ze_advanced_subscriber_handle_sample(`), the late publishers and the
+heartbeat (`_ze_advanced_subscriber_liveliness_callback(`,
+`_ze_advanced_subscriber_heartbeat_callback(`), the cache's answer
+(`vendor/zenoh-pico/src/collections/advanced_cache.c` @ `_ze_advanced_cache_query_handler(`),
+and the `_time` text (`vendor/zenoh-pico/src/utils/time_range.c` @ `_z_time_range_to_str(`,
+whose seconds the C library's `snprintf` writes, outside the plane).
+
+**(b) What zenoh-pico does not do: 1,386 B.** The `zext_` doors: a history the program gives the
+storage for (`zext_declare_advanced_subscriber`, `zext_declare_advanced_publisher`, the storage
+sizes), and the session's history queryables (`zext_session_set_history_queryables`). They are
+wz's extension for an image without a heap, not the preset's contract.
+
+**(c) The forms: 24,406 B, every part of it owned already.**
+
+- *The subscriber* (+11,808 after (b)): one state walked by two machines (`hand_machine` and
+  `walk_machine`, 8,476 B, against the one walk and two callbacks of zenoh-pico's, 4,713 B), and
+  a declaration twice zenoh-pico's (6,225 against 3,297): `advanced-as-kind.md` 10's S5 and U4
+  (AV-2 of `arch-api-adv.md`).
+- *The publisher* (+5,189 after (b)): a second door that declares the plain entities and lays
+  the cache (`declare_advanced_in`, 4,798 B; P1 of `advanced-as-kind.md` 7) and the keep
+  written in the put (`Block::publish`, 2,878 B, against `ze_advanced_publisher_put` 507 and
+  `_ze_advanced_cache_add` 166): B8's writer.
+- *The cache* (+6,109): one record form written twice and read twice (B8, `advanced-as-kind.md`
+  10.2), its answer handed through `&mut dyn ReplyOut` closures, each compiled twice, as itself and
+  as its vtable's shim (`answer_cache_with`'s three closures, 392 B of copies), which go with B8's
+  one reader and D3 2.6's `ReplyOut`.
+- *`_time`* (+706 over its base's): AV-3. *The `@adv` keys* (+594): the key splitter's and
+  the decimal writer's lines, read with U4.
+
+This plane gives no new step: its forms are B8, S5, U4, P1 and AV-3, behind AV-1 (`m2b-1209`'s
+growth taken back), as `arch-api-adv.md` orders them. R3 confirms their order by size: the
+subscriber's two machines first, then the publisher's second door, then the cache's form.
+
 ## 5. The overlap map
 
 | step | bodies | lanes with unlanded work on them (2026-12-10) | waits on |
@@ -438,8 +494,8 @@ AX-1a is read. Of the rest, AX-2a', AX-2b, AX-2c and AX-4 each wait on a lane na
   `common` there; AX-1a's lines placed those of the eight turn bodies (section 4.1), and the rest of
   `common` is still an upper bound.
 - The estimates of AX-2a', AX-2b and AX-2c are from the bodies named, not from a build.
-- Section 4.5 chooses wz's bodies by their lines (a quarter of a body or more on the query's) and
+- Sections 4.5 and 4.6 choose wz's bodies by their lines (a quarter of a body or more on the query's) and
   zenoh-pico's by name; a body under a quarter stays outside although it holds query lines (the
   turn bodies', placed by AX-1a). Its (a) is zenoh-pico's bytes whole, so a job wz writes in fewer
   bytes (the querier) is netted inside (c), and (c)'s parts are upper bounds of what a step can
-  take.
+  take. Section 4.6 chooses zenoh-pico's by the same rule over its `advanced_*` files.
