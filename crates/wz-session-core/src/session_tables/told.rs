@@ -25,8 +25,26 @@ use core::mem::MaybeUninit;
 
 use crate::bounded::ZeroEmpty;
 use crate::caps;
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+use crate::declare_form::{DeclaredKind, GroupDeclaration};
 use crate::get_legs::{clear_bit, first_bit_from, owed_bit, set_bit};
-use crate::wire_id::EntityId;
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+use crate::locality::Locality;
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+use crate::named_key::NamedKey;
+use crate::wire_id::{EntityId, ExprId};
 
 use core::num::NonZeroU32;
 
@@ -36,8 +54,8 @@ use crate::row_callback::ListenerKind;
 use crate::slot_map::RawHandle;
 
 use super::{
-    DeclaredRow, DeclaredTable, KeyexprHandle, KeyexprStage, Retracting, RowCallbacks,
-    SessionTables, SubscriberRow, FILTER_ROWS, SUBSCRIBER_ROWS,
+    DeclaredRow, DeclaredTable, FilterInterest, KeyexprHandle, KeyexprStage, Retracting,
+    RowCallbacks, SessionTables, SubscriberRow, WireForm, FILTER_ROWS, SUBSCRIBER_ROWS,
 };
 
 /// The faces a row's peers hold it on: a bit for each place of the engine's face table, `WORDS`
@@ -592,13 +610,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }) {
             return Some(Owed::Declared(DeclaredRow::of(handle)));
         }
-        if let Some((handle, _)) = self.entity_rows().find(|(handle, row)| {
+        if let Some((handle, row)) = self.entity_rows().find(|(handle, row)| {
             told_entity(row.callback().kind(), untold_entity(row))
                 && row.links.admits(link)
                 && !told(ToldTable::Entities, handle.erase())
         }) {
             return Some(Owed::Declared(DeclaredRow {
-                table: DeclaredTable::Subscribers,
+                table: DeclaredTable::of_listener(row.callback().kind()),
                 row: handle.to_bits(),
             }));
         }
@@ -717,6 +735,203 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Drop every debt, whoever is owed it: the session's close ends what the peers hold.
     pub fn end_debts(&mut self) {
         while self.told.take_any().is_some() {}
+    }
+}
+
+/// What a face is told of what it is owed ([`SessionTables::owed_change`]), its texts borrowed
+/// from the tables: the parts of each kind's message, which the control plane makes its change of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwedChange<'t> {
+    /// A key expression declared as this id.
+    Keyexpr {
+        /// The id.
+        id: ExprId,
+        /// The key.
+        key: &'t str,
+    },
+    /// A subscriber, a queryable or a token; `key` is `None` for a key the tables name no more.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    Entity {
+        /// Its kind.
+        kind: DeclaredKind,
+        /// Its id.
+        id: EntityId,
+        /// Its key, with the form the wire names it by.
+        key: Option<NamedKey<'t>>,
+        /// Whether a queryable answers for the whole of its key.
+        complete: bool,
+        /// The traffic it takes.
+        origin: Locality,
+    },
+    /// A liveliness subscriber's Interest.
+    Ask {
+        /// Its id.
+        id: EntityId,
+        /// Its key.
+        key: &'t str,
+        /// The form the wire names the key by.
+        form: WireForm<'t>,
+        /// Whether it asks for the tokens alive now.
+        history: bool,
+    },
+    /// A write filter's Interest.
+    Interest(FilterInterest<'t>),
+    /// The key expression declaration of this id is retracted.
+    KeyexprGone(ExprId),
+    /// An entity is retracted, with the declaration and the rest of the key its retraction names,
+    /// and its key whole.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    EntityGone {
+        /// Its kind.
+        kind: DeclaredKind,
+        /// Its id.
+        id: EntityId,
+        /// The declaration and the rest of the key its retraction names.
+        names: Option<(ExprId, &'t str)>,
+        /// Its key whole, where its row handed it.
+        key: Option<&'t str>,
+    },
+    /// The Interest of this id ends: a write filter's or a liveliness subscriber's.
+    InterestEnds(EntityId),
+}
+
+impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// What `owed` tells a face ([`Self::next_owed`]): `None` for a row that stands no more, or of a
+    /// kind the build declares to no peer, which the face takes as told.
+    pub fn owed_change(&self, owed: Owed) -> Option<OwedChange<'_>> {
+        match owed {
+            Owed::KeyexprGone(handle) => self
+                .keyexpr(handle)
+                .map(|row| OwedChange::KeyexprGone(row.id())),
+            Owed::Debt(index) => {
+                let debt = self.owed_debt(index)?;
+                if matches!(
+                    debt.table,
+                    DeclaredTable::Interests | DeclaredTable::LivelinessSubscribers
+                ) {
+                    return Some(OwedChange::InterestEnds(debt.id));
+                }
+                Self::entity_gone(debt)
+            }
+            Owed::Declared(row) => self.declared_change(row),
+        }
+    }
+
+    /// What the declaration `row` names tells a face.
+    fn declared_change(&self, row: DeclaredRow) -> Option<OwedChange<'_>> {
+        match row.table {
+            DeclaredTable::Keyexprs => {
+                let row = self.keyexpr(KeyexprHandle::from_bits(row.row)?)?;
+                Some(OwedChange::Keyexpr {
+                    id: row.id(),
+                    key: row.key(),
+                })
+            }
+            DeclaredTable::Interests => self
+                .kept_write_filter(row.handle()?)?
+                .interest()
+                .map(OwedChange::Interest),
+            DeclaredTable::LivelinessSubscribers => {
+                let found = self
+                    .subscriber(super::SubscriberHandle::from_bits(row.row)?)?
+                    .liveliness()?;
+                Some(OwedChange::Ask {
+                    id: found.id(),
+                    key: found.key().as_str(),
+                    form: self.wire_of(found.key()),
+                    history: found.history(),
+                })
+            }
+            _ => self.entity_change(row),
+        }
+    }
+
+    /// What the retraction `debt` of an entity tells a face.
+    fn entity_gone(debt: &Debt<P::Key>) -> Option<OwedChange<'_>> {
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        return Some(OwedChange::EntityGone {
+            kind: declared_kind(debt.table)?,
+            id: debt.id,
+            names: debt.facts.as_ref().and_then(Retracting::names),
+            key: debt.facts.as_ref().map(Retracting::key),
+        });
+        #[cfg(not(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )))]
+        {
+            let _ = debt;
+            None
+        }
+    }
+
+    /// What the entity `row` names tells a face.
+    fn entity_change(&self, row: DeclaredRow) -> Option<OwedChange<'_>> {
+        #[cfg(not(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        )))]
+        {
+            let _ = row;
+            None
+        }
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        {
+            let found = self.declaration_of(row)?;
+            let (kind, complete) = match found.what {
+                GroupDeclaration::Subscriber => (declared_kind(DeclaredTable::Subscribers)?, false),
+                GroupDeclaration::Queryable { complete } => {
+                    (declared_kind(DeclaredTable::Queryables)?, complete)
+                }
+                GroupDeclaration::Token => (declared_kind(DeclaredTable::Tokens)?, false),
+            };
+            Some(OwedChange::Entity {
+                kind,
+                id: found.id,
+                key: self.named(found.key),
+                complete,
+                origin: found.origin,
+            })
+        }
+    }
+}
+
+#[cfg(any(
+    feature = "declare-subscriber",
+    feature = "declare-queryable",
+    feature = "declare-token"
+))]
+/// The kind an entity of the rows of `table` is told and retracted as: `None` for a table of no
+/// entity a peer is told, and for a kind the build declares none of.
+fn declared_kind(table: DeclaredTable) -> Option<DeclaredKind> {
+    match table {
+        #[cfg(feature = "declare-subscriber")]
+        DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
+        #[cfg(all(feature = "declare-subscriber", feature = "declaration-aggregation"))]
+        DeclaredTable::Aggregates => Some(DeclaredKind::Subscriber),
+        #[cfg(feature = "declare-queryable")]
+        DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
+        #[cfg(feature = "declare-token")]
+        DeclaredTable::Tokens => Some(DeclaredKind::Token),
+        _ => None,
     }
 }
 

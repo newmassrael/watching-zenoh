@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::built_tables::{of_build, Built};
+#[cfg(feature = "declare-subscriber")]
+use crate::declare_form::DeclaredKind;
 use crate::locality::Locality;
 use crate::session_tables::{kind, Declared, KeyForm, Plane, Present, Unpublished};
 
@@ -278,4 +280,65 @@ fn tables_that_keep_nothing_owe_nothing() {
     );
     assert!(tables.owed_debt(0).is_none());
     assert_eq!(core::mem::size_of::<Untold<()>>(), 0);
+}
+
+/// What a face is told of each thing it is owed is read off the rows: a key's declaration and its
+/// retraction by its id, an entity under its kind, id and key, its retraction under its id, and a
+/// write filter's retraction as its Interest's end. The CONTROL is the key's declaration. Turned red
+/// by `owed_change` reading another row, or a retraction told as another kind's.
+#[test]
+#[cfg(feature = "declare-subscriber")]
+fn what_a_face_is_told_is_read_off_the_rows() {
+    let mut tables: Tables = of_build();
+    let key = tables.declare_keyexpr("demo/told").expect("a key");
+    let sub = subscribe(&mut tables, "demo/told/a");
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/told/b", false)
+        .expect("a filter");
+    assert_eq!(
+        tables.owed_change(Owed::Declared(DeclaredRow::of(key.handle))),
+        Some(OwedChange::Keyexpr {
+            id: key.id,
+            key: "demo/told"
+        }),
+        "CONTROL"
+    );
+    match tables.owed_change(Owed::Declared(DeclaredRow::of(sub.handle))) {
+        Some(OwedChange::Entity { kind, id, key, .. }) => {
+            assert_eq!((kind, id), (DeclaredKind::Subscriber, sub.id));
+            assert_eq!(key.map(|key| key.text()), Some("demo/told/a"));
+        }
+        other => panic!("a subscriber's declaration, not {other:?}"),
+    }
+    assert!(matches!(
+        tables.owed_change(Owed::Declared(DeclaredRow::of(filter.handle))),
+        Some(OwedChange::Interest(_))
+    ));
+    tell_all(&mut tables, 0);
+    assert_eq!(retract(&mut tables, &sub), Ok(()));
+    match tables.owed_change(Owed::Debt(0)) {
+        Some(OwedChange::EntityGone { kind, id, .. }) => {
+            assert_eq!((kind, id), (DeclaredKind::Subscriber, sub.id));
+        }
+        other => panic!("the subscriber's retraction, not {other:?}"),
+    }
+    tables.settle_owed(0, Owed::Debt(0));
+    let interest = filter.interest.expect("an Interest").id;
+    let gone = tables
+        .undeclare_write_filter_quietly(filter.handle)
+        .expect("a filter");
+    assert_eq!(gone.interest_final, Some(interest));
+    assert_eq!(
+        tables.owe_retraction(DeclaredRow::of(filter.handle), interest, None),
+        Ok(())
+    );
+    assert_eq!(
+        tables.owed_change(Owed::Debt(0)),
+        Some(OwedChange::InterestEnds(interest))
+    );
+    assert_eq!(tables.let_go_of_keyexpr(key.handle), None);
+    assert_eq!(
+        tables.owed_change(Owed::KeyexprGone(key.handle)),
+        Some(OwedChange::KeyexprGone(key.id))
+    );
 }
