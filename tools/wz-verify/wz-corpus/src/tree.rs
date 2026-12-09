@@ -19,6 +19,7 @@ use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
+use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
 use crate::syntax::Syntax;
 use crate::trace::{Read, Tracer, LOCATION};
@@ -161,6 +162,7 @@ pub struct SourceFile {
     lines: OnceLock<LineIndex>,
     syntax: OnceLock<Result<Syntax>>,
     tables: OnceLock<Result<Tables>>,
+    shapes: OnceLock<Result<Shapes>>,
     toml: OnceLock<Result<toml::Table>>,
     json: OnceLock<Result<serde_json::Value>>,
     sha256: OnceLock<String>,
@@ -183,6 +185,7 @@ impl SourceFile {
             lines: OnceLock::new(),
             syntax: OnceLock::new(),
             tables: OnceLock::new(),
+            shapes: OnceLock::new(),
             toml: OnceLock::new(),
             json: OnceLock::new(),
             sha256: OnceLock::new(),
@@ -274,6 +277,20 @@ impl SourceFile {
         self.tables
             .get_or_init(|| {
                 Tables::parse(text).map_err(|e| {
+                    Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
+                })
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// What the file's types and statics hold, and its aliases ([`Shapes`]); an error when the
+    /// grammar reads no Rust in it.
+    pub fn shapes(&self) -> Result<&Shapes> {
+        let text = self.text()?;
+        self.shapes
+            .get_or_init(|| {
+                Shapes::parse(text).map_err(|e| {
                     Error::new(format!("{}: the grammar reads no Rust: {e}", self.path))
                 })
             })

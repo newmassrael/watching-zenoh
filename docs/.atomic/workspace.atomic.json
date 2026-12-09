@@ -14788,6 +14788,145 @@
         "Layer E judges fragment 3 on main after this batch.",
         "A handshake extension the session does not run is to be skipped."
       ]
+    },
+    "Round 5001": {
+      "decision_summary": "Three branches land as one batch on main.\nLanes run every check as a leg and report every red.\nThe formal tools are supplied from one store the hosts share.\nThe C1cs night reds are repaid at their causes.",
+      "changes_bullets": [
+        "legs-all-1209b: legs g1, g2 and g3 merged; RATCHET falls to 24 and 26.",
+        "legs-g3-keep: the kept-chain cfg is reverted for main's alias.",
+        "tlc-store-1209: bx.toml declares jre and tlc in one store per machine.",
+        "c1cs-night2-1209: the size ledger places three new crates' bytes.",
+        "c1cs-night2-1209: a bound with no value is not handed to the build.",
+        "c1cs-night2-1209: a loaned key's slot is read in one body."
+      ],
+      "verification_bullets": [
+        "legs-all-1209b: merge_keeps_parents_gate passes over eight merges.",
+        "legs-all-1209b: runci_leg_ledger_gate passes with 8 tests.",
+        "tlc-store-1209: formal_tools selftest and check pass.",
+        "c1cs-night2-1209: the size ledger places every byte; other is 6 B.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The four nights are asked of this commit at once.",
+        "The hosts are provisioned with jre and tlc after this landing."
+      ]
+    },
+    "Round 5002": {
+      "decision_summary": "Five branches land as one batch on main.\nA hold fails when the gate it runs does not pass.\nA release DLL row is held to what its build compiles and to the pinned toolchain.\nThe DLL states the maker's copyright only when the package gives it.",
+      "changes_bullets": [
+        "vpins-1209: hold_within fails on a gate run that exits non-zero.",
+        "vpins-1209: the SCE pin copies are held by one table against their source.",
+        "vpins-1209: the formal tools are needed by the determinism lane alone.",
+        "gate-holes-1209b: gate holes the lanes found are closed.",
+        "dllcopy-1209: the version resource carries LegalCopyright from the package.",
+        "winpin-1209: a Windows row is keyed by its build digest, not the whole statement.",
+        "winpin-1209: a Windows row read off the pinned toolchain is refused in C0.",
+        "t9demo-1209: C1ch compiles each drop-in form per engine as its own leg.",
+        "t9demo-1209: the admin space tests run on the simulated world."
+      ],
+      "verification_bullets": [
+        "vpins-1209: a hold over a red gate now fails, and over a green gate passes.",
+        "winpin-1209: pico_windows_package selftest and check pass on MSVC 14.52.",
+        "t9demo-1209: the coop and tokio drop-in forms pass clippy with warnings denied.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The legs of g2 and g3 land in the next batch with one ratchet commit.",
+        "The default build's narrowed exports are recorded once the gate reads the baseline's stamp.",
+        "The Windows rows are read again by the next Platform run of this tree."
+      ]
+    },
+    "Round 5003": {
+      "decision_summary": "Land seven lane branches from 2026-12-09 as one batch: night reds, Windows toolset pin, pico upstream lane, handshake sieve, DLL product name, owed mark, scouting address reader; lane reuse and the two CI leg ledger branches wait for a rebase.\nThe pico serializer and byte writer hold their state in a process pool kind of their own (WRITER=23); the payload pools move to 24-26 and ZEXT_OBJECT_POOL_KINDS to 27, recorded as an ABI break under the owner ruling that the ABI follows the ultimate structure.\nThe pico DLL takes its file name from the product version its package gives: 0.x names it by major and minor, from 1.0 by major alone; the manifest format moves to 10.\nThe face's owes mark is the one owner of whether its place owes an answer; OwedAnswers no longer carries a second copy.",
+      "changes_bullets": [
+        "Night reds and the pico writer pool kind: branch nightred-1209, 12 commit(s), tip 71b9896923.",
+        "Windows toolset pin: branch winpin-1209b, 1 commit(s), tip 115da016c5.",
+        "Nightly zenoh-pico program lane: branch pupl-1209, 2 commit(s), tip 49961908bf.",
+        "Handshake sieve for long handshakes: branch unkext2-1209, 12 commit(s), tip f587ed18d9.",
+        "DLL named by product version: branch dllname-1209, 2 commit(s), tip c0540ec7e8.",
+        "Face owes mark: branch zsize-1209, 1 commit(s), tip f0e60e40a2.",
+        "Scouting address reader: branch c1cs-night2-1209, 1 commit(s), tip 6926c04ffb."
+      ],
+      "verification_bullets": [
+        "Each lane ran its own named tests and one-crate clippy through bx; counts are in the lane commits.",
+        "The coordinator ran the static gate set, lanes_gate, runci_plan and lane_verdicts checks; lane_digest --check is red on main before this batch (a test-file line moves every unit) and its fix waits in lane-reuse-1209 on the merged tree.",
+        "merge_keeps_parents_gate passed on the merged range.",
+        "Size readings for the owed mark and the writer pool are queued; the ratchet is read by the integrator."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size reading of f0e60e40a2 and the writer pool cell on pico-api-coop-nostd.",
+        "Twin build fails on the Refusal size assertion in wz-capi-port for the host multi-thread profile; a lane is on it.",
+        "gzip metrics in the zenoh preset only (owner 2026-12-09) is in the zcoop-world lane."
+      ]
+    },
+    "Round 5004": {
+      "decision_summary": "- Land eleven lane tips as one integration round, each merged with --no-ff so every lane keeps its parents.\n- Hold back the diagnostics-keep branch until the CI workflow fits under its size ceiling.\n- Hold back the gzip and world-test branch until its new build script is declared for offline builds.\n- Send four conflicting branches back to their lanes to rebase on the new main.",
+      "changes_bullets": [
+        "A crossed-dial interop lane counts the links two nodes keep against zenohd.",
+        "The packager ships the licence texts a workspace states for its crates.",
+        "A publish goes only to the faces its own take reached, and a leg keeps its gate generation.",
+        "Locator metadata keys no reader knows are passed over by one judging function for every scheme.",
+        "A fact owner gate holds each session fact to the layer that owns it, and the admin rows move to the admin crate.",
+        "The lane gates accept a plan job every run needs, and the Linux pico upstream night is planned.",
+        "Out-of-checkout build roots are keyed by the tree they build, and the open-plan build script is declared.",
+        "The pico preset session takes the zenoh-pico send lock form.",
+        "A scouting interface address is read with the repository address reader.",
+        "Night red repayments and fuzz target fixes from two lanes land with them."
+      ],
+      "verification_bullets": [
+        "The integration tree passed the static gates the coordinator runs before landing.",
+        "Each lane ran its own named tests and clippy of the crates it touched on its tip.",
+        "The merge keeps parents gate checks that no lane commit was rewritten."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The diagnostics-keep branch waits for a CI workflow that fits its size ceiling.",
+        "The gzip and world-test branch waits for its crc32fast build script row.",
+        "The legs merge, NEG split, rule-word and UDP truncation branches rebase on this main."
+      ]
+    },
+    "Round 5005": {
+      "decision_summary": "- Land the seven items of batch 24 that merged cleanly on main 38ed7c45b.\n- Hold the failed-lane evidence item; it conflicts with main in ci.yml and is being rebuilt.\n- Land the S-form send-lock bound tests without the detector commit that fails six S-form tests.",
+      "changes_bullets": [
+        "Size repay of the five overruns on main.",
+        "Coop send-lock form: bound its takes by a stall and a mark (tests).",
+        "Session timers hold a link's due during a handshake, ending the coop lease stall.",
+        "The zenoh-c preset gzips its metrics as zenoh-c does; offline build declares crc32fast.",
+        "UDP: a cut datagram is told and refused; the zenoh preset receives into zenoh's UDP MTU.",
+        "Storage drain keeps a stream's error and drains its receive side.",
+        "Lane digest keeps plan commits out of the object store; tree-keyed roots are marked for bx.",
+        "Shipped C texts carry no design-rule words; the manual leaves the C library package."
+      ],
+      "verification_bullets": [
+        "Each item: its lane's named tests and per-crate clippy passed on its tip.",
+        "Merged tree: the coordinator's pre-land static gate set passed with no red.",
+        "Lease stall: two new tests turn red when the handshake hold line is removed.",
+        "Not run locally: Windows compile of the UDP change; hosted platform jobs judge it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Failed-lane evidence item: rebuild on main and land in the next batch.",
+        "S-form send-lock detector: six S-form failures to attribute before it lands.",
+        "Windows compile of the UDP change: read the next hosted platform run."
+      ]
     }
   },
   "inventory_entries": {

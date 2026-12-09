@@ -627,7 +627,7 @@ fn a_build_without_filter_links_answers_no_filter_by_link() {
 /// A publish on a set goes to the dial role's face only when the set names slot 0. The CONTROL is
 /// the publish on every link, which reaches the router after the one on slot 1 was sent, so the
 /// one on slot 1 would have reached it first. Turned red by a fan-out that reads no set
-/// (`FaceWires::up_wires_on`, `Session::mark_faces_up`).
+/// (`FaceWires::up_wires_on`, `Session::faces_reached`).
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() {
@@ -656,6 +656,31 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
     assert_eq!(
         router.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>()),
         vec![b"dialled".to_vec(), b"every".to_vec()]
+    );
+}
+
+/// A publish is handed a leg on the faces its own take reached, whatever a take after it reached
+/// before its walk: a publish on a set of no face the session holds is handed none, though the
+/// next take, of a publish on every link, reached the dial role's face. The CONTROL is that next
+/// take's walk, which hands the dial role's face its leg. Turned red by a walk that reads which
+/// faces a take reached off a word of the face's row, which the later take wrote
+/// (`Session::faces_reached`, `DirectFace::reached_by`).
+#[cfg(all(feature = "link-sets", wz_face_places))]
+#[test]
+fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reached() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let away = engine.faces_reached_on(slots([1]));
+    let every = engine.faces_reached_on(LinkRestriction::Any);
+    assert_eq!(
+        engine.legs_of_take(&every),
+        1,
+        "CONTROL: the take on every link reached the dial role's face"
+    );
+    assert_eq!(
+        engine.legs_of_take(&away),
+        0,
+        "the take on slot 1 reached no face, and its walk hands out no leg"
     );
 }
 

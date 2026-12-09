@@ -17,7 +17,10 @@ first-parent history, never recorded, so it cannot disagree with either.
 A lane is a step of a job that runs `bash scripts/run-ci.sh --layer <lane>` (`step_lanes`,
 read from the workflow at the run's head); a job with no such step is one unit of its own,
 `job:<name>`. A step that succeeded is a pass and one that failed a fail; a step skipped is no
-verdict (`masked`), and is said so, never read as either. A lane step runs whatever an earlier lane
+verdict (`masked`), and is said so, never read as either, unless the run's plan reused a pass for
+it (its `lane-plan` artifact, `scripts/lib/lane_verdicts.py`): a step or a job the plan skipped
+because a hosted run passed it at the same key is that pass, named with the run it is from
+(`reuse_of`, `Observation.reused`). A lane step runs whatever an earlier lane
 of its job found and is skipped only when a prerequisite of its job failed (the job's `ready` step,
 `lanes_gate.py` MASK); in a run of a tree before that rule, an earlier lane's red skipped it too.
 Shards of a lane across jobs fold into one verdict (`fold`). Each attempt of a run is an
@@ -173,6 +176,18 @@ class Observation(NamedTuple):
     attempt: int
     commit: str
     units: dict[str, str | None]
+    #: the units whose pass is one the run's plan reused, to the run and commit it is from
+    reused: dict[str, str] = {}
+
+
+class Reuse(NamedTuple):
+    """What a run's plan reused: lane steps by (job name, step name), job units by job name, each
+    to the run and commit whose pass it is."""
+    steps: dict[tuple[str, str], str]
+    jobs: dict[str, str]
+
+
+NO_REUSE = Reuse({}, {})
 
 
 # ---------------------------------------------------------------------------
@@ -231,23 +246,61 @@ def fold(verdicts: list[str | None]) -> str | None:
     return "pass" if judged else None
 
 
-def unit_verdicts(jobs: list[dict], lanes: dict[str, str]) -> dict[int, dict[str, str | None]]:
+def reuse_of(plan: dict | None) -> Reuse:
+    """What the plan of a run (its `lane-plan.json`) reused; nothing for a run with no plan."""
+    steps: dict[tuple[str, str], str] = {}
+    held: dict[str, str] = {}
+    for u in (plan or {}).get("units") or []:
+        source = u.get("reused")
+        if not source:
+            continue
+        said = f"run {source.get('run')} at {str(source.get('commit') or '')[:12]}"
+        if u.get("lane"):
+            steps[(str(u.get("job_name")), str(u.get("name")))] = said
+        else:
+            held[str(u.get("job_name"))] = said
+    return Reuse(steps, held)
+
+
+def unit_verdicts(jobs: list[dict], lanes: dict[str, str], reuse: Reuse = NO_REUSE
+                  ) -> dict[int, dict[str, str | None]]:
     """Per attempt, each unit's verdict: a lane's from its steps, a job with no lane step as
-    `job:<name>`. A step skipped or cancelled is None: it was not judged."""
+    `job:<name>`. A step skipped or cancelled is None: it was not judged; one the run's plan
+    skipped for a reused pass (`reuse`) is that pass, and so is each lane step of a job the plan
+    skipped whole, which the run lists with no steps."""
     seen: dict[int, dict[str, list[str | None]]] = {}
     for job in jobs:
         attempt = int(job.get("run_attempt") or 1)
         units = seen.setdefault(attempt, {})
+        name = str(job.get("name"))
         any_lane = False
-        for step in job.get("steps") or []:
+        steps = job.get("steps") or [{"name": step, "conclusion": "skipped"}
+                                     for (held_job, step) in reuse.steps if held_job == name]
+        for step in steps:
             lane = lanes.get(str(step.get("name")))
             if lane is None:
                 continue
             any_lane = True
-            units.setdefault(lane, []).append(STEP_VERDICT.get(str(step.get("conclusion"))))
+            verdict = STEP_VERDICT.get(str(step.get("conclusion")))
+            if verdict is None and str(step.get("conclusion")) == "skipped" and (name, str(step.get("name"))) in reuse.steps:
+                verdict = "pass"
+            units.setdefault(lane, []).append(verdict)
         if not any_lane:
-            units.setdefault(f"job:{job.get('name')}", []).append(JOB_VERDICT.get(str(job.get("conclusion"))))
+            verdict = JOB_VERDICT.get(str(job.get("conclusion")))
+            if verdict is None and str(job.get("conclusion")) == "skipped" and name in reuse.jobs:
+                verdict = "pass"
+            units.setdefault(f"job:{name}", []).append(verdict)
     return {attempt: {unit: fold(vs) for unit, vs in units.items()} for attempt, units in seen.items()}
+
+
+def reused_sources(jobs: list[dict], lanes: dict[str, str], reuse: Reuse) -> dict[str, str]:
+    """Each unit a reused pass stands for, to the run and commit it is from."""
+    out = {f"job:{job}": said for job, said in reuse.jobs.items()}
+    for (_, step), said in reuse.steps.items():
+        lane = lanes.get(step)
+        if lane is not None:
+            out.setdefault(lane, said)
+    return out
 
 
 def flaky(observations: list[Observation]) -> dict[str, set[str]]:
@@ -523,10 +576,27 @@ def lanes_at(commit: str) -> dict[str, str]:
     return _LANES[blob]
 
 
+def read_plan(repo: str, run_id: int) -> dict | None:
+    """The plan a run kept (its `lane-plan` artifact), or None for a run that kept none."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="hosted-ranges-plan-") as tmp:
+        try:
+            gh("run", "download", str(run_id), "--repo", repo, "--name", "lane-plan", "--dir", tmp)
+        except subprocess.CalledProcessError:
+            return None
+        path = Path(tmp) / "lane-plan.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
 def observe(repo: str, run: dict, commit: str) -> list[Observation]:
     lanes = lanes_at(commit)
-    return [Observation(int(run["id"]), attempt, commit, units)
-            for attempt, units in sorted(unit_verdicts(read_jobs(repo, int(run["id"])), lanes).items())]
+    jobs = read_jobs(repo, int(run["id"]))
+    reuse = reuse_of(read_plan(repo, int(run["id"])))
+    sources = reused_sources(jobs, lanes, reuse)
+    return [Observation(int(run["id"]), attempt, commit, units,
+                        {u: s for u, s in sources.items() if units.get(u) == "pass"})
+            for attempt, units in sorted(unit_verdicts(jobs, lanes, reuse).items())]
 
 
 def asked_runs(repo: str) -> list[tuple[dict, str]]:
@@ -569,7 +639,8 @@ def unread_doc(entry: dict) -> dict:
     return {"step": "unread", "what": entry["unread"], "why": entry["why"]}
 
 
-def range_doc(rng: Range, commits: list[str], units: dict[str, str | None] | None) -> dict:
+def range_doc(rng: Range, commits: list[str], units: dict[str, str | None] | None,
+              reused: dict[str, str] | None = None) -> dict:
     doc = {"run": rng.run["id"], "head": rng.run["head_sha"], "status": rng.run.get("status"),
            "conclusion": rng.run.get("conclusion"), "created_at": rng.run.get("created_at"),
            "base": rng.base["id"] if rng.base else None,
@@ -580,6 +651,8 @@ def range_doc(rng: Range, commits: list[str], units: dict[str, str | None] | Non
         doc["unread_between"] = list(rng.unread)
     if units is not None:
         doc["red"] = sorted(unit for unit, verdict in units.items() if verdict == "fail")
+    if reused:
+        doc["reused"] = dict(sorted(reused.items()))
     return doc
 
 
@@ -601,7 +674,7 @@ def cmd_list(repo: str, since: dt.date, as_json: bool) -> int:
                 say_unread(entry, as_json)
             unread += missed
             units = seen[-1].units if seen else ({} if not missed else None)
-        doc = range_doc(rng, commits, units)
+        doc = range_doc(rng, commits, units, seen[-1].reused if seen else None)
         if as_json:
             print(json.dumps(doc, sort_keys=True))
         else:
@@ -816,6 +889,23 @@ def selftest() -> int:
     check("a failed lane step is a fail, a skipped one no verdict, a job of no lane its own unit",
           got.get(1) == {"C1": "fail", "C2": None, "job:win": "fail"}, got)
     check("each attempt is its own observation", got.get(2) == {"C1": "pass"}, got)
+    plan = {"units": [{"lane": "C2", "job_name": "j", "name": "Layer C2", "reused": {"run": 5, "commit": "c" * 40}},
+                      {"lane": "C1", "job_name": "whole", "name": "Layer C1", "reused": {"run": 6, "commit": "d" * 40}},
+                      {"lane": "", "job_name": "mac", "name": "", "reused": {"run": 7, "commit": "e" * 40}},
+                      {"lane": "C1", "job_name": "j", "name": "Layer C1", "reused": None}]}
+    reuse = reuse_of(plan)
+    skipped = jobs[:1] + [{"name": "whole", "run_attempt": 1, "conclusion": "skipped", "steps": []},
+                          {"name": "mac", "run_attempt": 1, "conclusion": "skipped", "steps": []},
+                          {"name": "linux", "run_attempt": 1, "conclusion": "skipped", "steps": []}]
+    got = unit_verdicts(skipped, lanes, reuse)
+    # Red if a pass the plan reused reads as no verdict, or a step skipped for another reason as a pass.
+    check("a step or a job the plan skipped for a reused pass is that pass; a run's own red still counts",
+          got.get(1) == {"C1": "fail", "C2": "pass", "job:mac": "pass", "job:linux": None}, got)
+    check("a reused pass names the run and the commit it is from",
+          reused_sources(skipped, lanes, reuse) == {"C2": "run 5 at cccccccccccc", "C1": "run 6 at dddddddddddd",
+                                                    "job:mac": "run 7 at eeeeeeeeeeee"})
+    check("a run with no plan reused nothing", reuse_of(None) == NO_REUSE and unit_verdicts(jobs, lanes, reuse_of(None))
+          == unit_verdicts(jobs, lanes))
     check("a lane's shards fold: one fail is a fail", fold(["pass", "fail", None]) == "fail")
     check("every judged shard passed is a pass", fold(["pass", None]) == "pass")
     check("no shard judged is no verdict", fold([None, None]) is None)

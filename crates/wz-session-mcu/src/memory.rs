@@ -528,7 +528,8 @@ mod tests {
             accepting.sink().foreign(),
             ForeignCounts {
                 strays: 2,
-                refused: 1
+                refused: 1,
+                cut: 0
             }
         );
     }

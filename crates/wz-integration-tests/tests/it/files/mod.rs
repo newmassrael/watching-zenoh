@@ -79,6 +79,7 @@ mod wz_client_adminspace_zenohd_interop;
 mod wz_client_and_multicast_peer_sessions_in_one_process_zenohd;
 mod wz_compose_zenohd_interop;
 mod wz_compression_zenohd_interop;
+mod wz_crossed_dials_zenohd_interop;
 mod wz_datagram_carrier_loss_netns;
 mod wz_declared_commander_zenohd_interop;
 mod wz_declared_commander_zenohd_target_matrix;

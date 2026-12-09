@@ -74,9 +74,9 @@ impl Datagrams {
         let Some((bytes, from)) = self.0.datagrams.borrow_mut().pop_front() else {
             return Ok(None);
         };
-        let n = bytes.len().min(buf.len());
-        buf[..n].copy_from_slice(&bytes[..n]);
-        Ok(Some((n, from)))
+        let got = Received::copied(bytes.len(), buf.len(), from);
+        buf[..got.len].copy_from_slice(&bytes[..got.len]);
+        Ok(Some(got))
     }
 }
 

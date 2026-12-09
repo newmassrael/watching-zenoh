@@ -318,6 +318,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `expired_blocker_lint` |  |  |  |  |  | .rs text | wired |
 | `ext_identity_gate` |  |  |  |  |  | .rs text, git | wired |
 | `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | wired |
+| `fact_owner_gate` |  |  |  | JSON, MD |  | .rs text | wired |
 | `facility_trace` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `family_notice_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo (via), ELF tools (via) | not |
 | `feature_closure` |  | yes |  |  |  | cargo | not |
@@ -464,6 +465,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `totality_debt_gate` | yes |  |  | MD |  | .rs text | wired |
 | `transport_stats_surface_gate` |  |  |  |  |  | .rs text | wired |
 | `tree_citation_gate` |  |  |  | MD | yes | .rs text, git | wired |
+| `tree_root` |  |  |  |  |  | git | not |
 | `unguarded_test_filter_lint` |  | yes |  |  |  | cargo | wired |
 | `unhonoured_kind_evidence_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `unsequenced_probe_lint` |  |  |  |  |  | .rs text | wired |

@@ -832,12 +832,25 @@ impl KeyMaker<KeyRef> for LentKeys {
         keys.key(text).map_err(|_| KeyUnkept::NoRoom)
     }
 
-    type Found<'t> = Option<KeyRef>;
+    type Found<'t> = Option<TextFound<'t>>;
 
-    /// The key the arena keeps `text` as already, one holder more ([`KeySpace::kept`]); none
-    /// for a text it keeps no block of, which no row holds, and for a table handed no arena.
-    fn lookup(&self, text: &str) -> Option<KeyRef> {
-        self.0.as_ref().and_then(|keys| keys.kept(text))
+    /// What the arena keeps of `text` ([`KeySpace::find`]): its block, one holder more, or none
+    /// for a text it keeps no block of, which no row holds; nothing for a table handed no arena.
+    fn lookup<'t>(&self, text: &'t str) -> Option<TextFound<'t>> {
+        self.0.as_ref().map(|keys| keys.find(text))
+    }
+
+    /// The key of what [`Self::lookup`] found, under the bounds of [`Self::key`]: the block the
+    /// arena keeps its text in, or a new block made with no second search of the blocks
+    /// ([`KeySpace::key_found`]).
+    fn key_found(&self, found: Option<TextFound<'_>>) -> Result<KeyRef, KeyUnkept> {
+        let (Some(keys), Some(found)) = (&self.0, found) else {
+            return Err(KeyUnkept::NoRoom);
+        };
+        if !keys.holds_key(found.text().len()) {
+            return Err(KeyUnkept::TooLong);
+        }
+        keys.key_found(found).map_err(|_| KeyUnkept::NoRoom)
     }
 }
 
@@ -956,7 +969,7 @@ impl ByteBacking for ArenaBytes {
 }
 
 use interned::BlockKind;
-pub use interned::KeyRef;
+pub use interned::{KeyRef, TextFound};
 
 /// The one way a block of a key's text is made and a key of the arena named: a text the arena keeps
 /// is one block, which every key of that text shares, so two keys of one arena are of one text
@@ -997,12 +1010,32 @@ mod interned {
         /// `text` kept in the arena as a key: the block that keeps it already, one holder more,
         /// whoever holds it ([`Self::kept`]), or else a new block of it, refused, taking nothing
         /// and counted, as [`Self::bytes`] refuses. The one way a block of a key's text is made,
-        /// so a text the arena keeps is one block.
+        /// with [`Self::key_found`], so a text the arena keeps is one block.
         #[inline]
         pub fn key(&self, text: &str) -> Result<KeyRef, KeysExhausted> {
-            match self.kept(text) {
+            self.key_found(self.find(text))
+        }
+
+        /// What the arena keeps of `text` now: its block, one holder more ([`Self::kept`]), or
+        /// none, with the text looked for, for [`Self::key_found`] to make a key of.
+        #[inline]
+        pub fn find<'t>(&self, text: &'t str) -> TextFound<'t> {
+            TextFound {
+                kept: self.kept(text),
+                text,
+            }
+        }
+
+        /// The key of what [`Self::find`] found: the block it found, or else a new block of its
+        /// text, refused, taking nothing and counted, as [`Self::bytes`] refuses. No second search:
+        /// the arena is behind its owner's one lock, and a holder makes no key and lets go of none
+        /// between its find and this, so a text found in no block is in none here either.
+        pub fn key_found(&self, found: TextFound<'_>) -> Result<KeyRef, KeysExhausted> {
+            match found.kept {
                 Some(kept) => Ok(kept),
-                None => self.block(text.as_bytes(), BlockKind::TEXT).map(KeyRef),
+                None => self
+                    .block(found.text.as_bytes(), BlockKind::TEXT)
+                    .map(KeyRef),
             }
         }
 
@@ -1114,21 +1147,33 @@ mod interned {
         }
     }
 
-    /// The key of the arena a find of a text's row found
-    /// ([`KeyMaker::lookup`](crate::bounded::KeyMaker::lookup)): a row of the text holds its
-    /// block, and no other.
-    impl KeyFound<KeyRef> for Option<KeyRef> {
+    /// What a find of a text in the arena found ([`KeySpace::find`]): the block that keeps the
+    /// text, one holder more, or none, and the text looked for. A key is made of it alone
+    /// ([`KeySpace::key_found`]), so a new block is made only of a text a find found in none.
+    pub struct TextFound<'t> {
+        kept: Option<KeyRef>,
+        text: &'t str,
+    }
+
+    impl<'t> TextFound<'t> {
+        /// The text looked for.
+        pub fn text(&self) -> &'t str {
+            self.text
+        }
+    }
+
+    /// What a find of a text's row compares each row's key with
+    /// ([`KeyMaker::lookup`](crate::bounded::KeyMaker::lookup)): a row of the text holds the
+    /// block found, and no other; nothing found, or no arena, is held by no row.
+    impl KeyFound<KeyRef> for Option<TextFound<'_>> {
         fn holds(&self, key: &KeyRef) -> bool {
             self.as_ref()
+                .and_then(|found| found.kept.as_ref())
                 .is_some_and(|kept| kept.0.at == key.0.at && kept.0.store == key.0.store)
         }
 
         fn held_by_none(&self) -> bool {
-            self.is_none()
-        }
-
-        fn into_kept(self) -> Option<KeyRef> {
-            self
+            !matches!(self, Some(TextFound { kept: Some(_), .. }))
         }
     }
 
@@ -1319,6 +1364,61 @@ mod tests {
         let none = keys_of(0);
         assert!(none.key("k").is_err(), "an arena of no bytes holds no key");
         assert_eq!(none.key("").map(|k| k.block_bytes()), Ok(0));
+    }
+
+    /// A key made of what a find of its text found is the block found, with the one holder the
+    /// find took; of a find that found none, a new block, which the next find finds; with no room
+    /// left, refused and counted once; and with no arena, refused. Turned red by a making that
+    /// searches the blocks again (a second holder, so a block outlives its keys), or makes a block
+    /// of a text a find found.
+    #[test]
+    fn a_key_is_made_of_what_a_find_of_its_text_found() {
+        let block = block_bytes(8).expect("short");
+        let keys = keys_of(2 * block);
+        let lent = LentKeys::from(keys);
+        let nothing = KeyMaker::lookup(&lent, "aaaaaaaa");
+        assert!(nothing.held_by_none(), "a text the arena keeps no block of");
+        let a = KeyMaker::key_found(&lent, nothing).expect("room for one");
+        assert_eq!(keys.counts().used, block, "one block made");
+        let again = KeyMaker::lookup(&lent, "aaaaaaaa");
+        assert!(
+            !again.held_by_none() && again.holds(&a),
+            "the next find finds it"
+        );
+        let shared = KeyMaker::key_found(&lent, again).expect("a found block asks no room");
+        assert!(shared == a);
+        assert_eq!(
+            keys.counts().used,
+            block,
+            "a found text takes no second block"
+        );
+        let b = keys.key("bbbbbbbb").expect("room for two");
+        let full = KeyMaker::lookup(&lent, "cccccccc");
+        assert_eq!(
+            KeyMaker::key_found(&lent, full).err(),
+            Some(KeyUnkept::NoRoom)
+        );
+        assert_eq!(keys.counts().refused, 1, "the refusal is counted once");
+        drop(a);
+        assert_eq!(
+            keys.counts().used,
+            2 * block,
+            "the found key still holds the block"
+        );
+        drop(shared);
+        assert_eq!(
+            keys.counts().used,
+            block,
+            "its last holder gave the block back"
+        );
+        assert_eq!(&*b, "bbbbbbbb");
+        let unlent = LentKeys::default();
+        let none = KeyMaker::lookup(&unlent, "aaaaaaaa");
+        assert!(none.held_by_none());
+        assert_eq!(
+            KeyMaker::key_found(&unlent, none).err(),
+            Some(KeyUnkept::NoRoom)
+        );
     }
 
     /// A dropped key's block is taken by the next key of its length, at the same offset; when every

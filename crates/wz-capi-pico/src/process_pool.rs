@@ -46,7 +46,7 @@
 //! pending `MAX_PENDING_QUERIES` and `MAX_PENDING_LIVELINESS_GETS`),
 //! `HELD_SAMPLES`,
 //! `HELD_REPLIES`, `HELD_QUERIES` and `HELD_ENCODINGS` of the values it holds, `HELD_CONFIGS`
-//! configs, `HELD_HELLOS` kept hellos, and `HELD_SMALL_PAYLOAD_BLOCKS`,
+//! configs, `HELD_HELLOS` kept hellos, `HELD_WRITERS` bytes writers and serializers, and `HELD_SMALL_PAYLOAD_BLOCKS`,
 //! `HELD_MEDIUM_PAYLOAD_BLOCKS` and `HELD_LARGE_PAYLOAD_BLOCKS` payload blocks. An open's
 //! refusal is judged by the held values alone: a session's own objects that still lie here (its
 //! declared keys) are held to the region's count at each take, as a pool holds any object.
@@ -168,6 +168,9 @@ pub(crate) struct Counts {
     pub(crate) configs: usize,
     /// Hellos a program keeps (`z_hello_clone`).
     pub(crate) hellos: usize,
+    /// Bytes writers and serializers a program holds (`z_bytes_writer_empty`,
+    /// `ze_serializer_empty`), each to its finish or its drop.
+    pub(crate) writers: usize,
     /// The blocks of each pool of payload blocks, small, middle and largest
     /// ([`PAYLOAD_BLOCKS`]).
     pub(crate) payload_blocks: [usize; PAYLOAD_CLASSES],
@@ -192,6 +195,7 @@ impl Counts {
         queries: 0,
         configs: 0,
         hellos: 0,
+        writers: 0,
         payload_blocks: [0; PAYLOAD_CLASSES],
         encodings: 0,
         gets: 0,
@@ -215,7 +219,7 @@ struct HeldRow {
 }
 
 /// How many values a program holds apart from any session.
-pub(crate) const HELD: usize = 8;
+pub(crate) const HELD: usize = 9;
 
 /// Every value a program holds apart from any session, in the order of [`Held`]'s counts: one
 /// table a statement's name is found in and its count bounded by, so the doors that read one
@@ -251,6 +255,12 @@ const HELD_ROWS: [HeldRow; HELD] = [
         id: "HELD_HELLOS",
         build: caps::HELD_HELLOS,
         pool: HELLO_POOL,
+    },
+    HeldRow {
+        #[cfg(any(test, feature = "config-limits"))]
+        id: "HELD_WRITERS",
+        build: caps::HELD_WRITERS,
+        pool: Kind::Writer as usize,
     },
     HeldRow {
         #[cfg(any(test, feature = "config-limits"))]
@@ -327,8 +337,8 @@ const fn payload_pool(class: usize) -> usize {
 }
 
 /// The counts of the values a program holds apart from any session, one for each row of
-/// [`HELD_ROWS`] and in its order: samples, replies, queries, encodings, hellos, and the small,
-/// middle and largest payload blocks, as [`Counts::payload_blocks`].
+/// [`HELD_ROWS`] and in its order: samples, replies, queries, encodings, hellos, writers, and the
+/// small, middle and largest payload blocks, as [`Counts::payload_blocks`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Held([usize; HELD]);
 
@@ -536,6 +546,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
         } else {
             0
         },
+        writers: stated.writers,
         payload_blocks: stated.payload_blocks,
         encodings: stated.encodings,
         gets: planned!(bounded(
@@ -567,7 +578,7 @@ pub(crate) const fn resolve(stated: &Counts, bounds: &Bounds) -> Result<Counts, 
 
 /// How many kinds of object have a pool: the variants of `Kind`, those a build has none of
 /// included, so each keeps its index in every build.
-const KINDS: usize = 23;
+const KINDS: usize = 24;
 
 /// How many pools there are: one for each kind, then the pools of payload blocks, smallest first.
 const POOLS: usize = KINDS + PAYLOAD_CLASSES;
@@ -704,6 +715,7 @@ impl Plan {
             plan = plan.with::<crate::scout::KeptHello>(Kind::Hello, objects.hellos);
         }
         plan = plan.with::<crate::encoding::HeldEncoding>(Kind::Encoding, objects.encodings);
+        plan = plan.with::<crate::serde::WriterState>(Kind::Writer, objects.writers);
         plan
     }
 
@@ -1316,7 +1328,8 @@ const fn built_counts() -> Result<Counts, Unplanned> {
 /// counted, those the build lays no pool of included: the reckoning [`open_plan`] is held to.
 #[cfg(test)]
 const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplanned> {
-    let Held([samples, replies, queries, encodings, hellos, small, middle, largest]) = *held;
+    let Held([samples, replies, queries, encodings, hellos, writers, small, middle, largest]) =
+        *held;
     let bounds = Bounds {
         gets: each::<{ caps::MAX_PENDING_QUERIES }>(limits.max_pending_queries()),
         liveliness_gets: each::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
@@ -1337,6 +1350,7 @@ const fn counts_of(limits: &SessionLimits, held: &Held) -> Result<Counts, Unplan
         queries,
         configs: caps::HELD_CONFIGS,
         hellos,
+        writers,
         payload_blocks: [small, middle, largest],
         encodings,
         // At the bound of their limits.
@@ -1546,6 +1560,7 @@ impl Counts {
             queries,
             configs,
             hellos,
+            writers,
             payload_blocks,
             encodings,
             gets,
@@ -1561,6 +1576,7 @@ impl Counts {
             queries: each(queries),
             configs: each(configs),
             hellos: each(hellos),
+            writers: each(writers),
             payload_blocks: payload_blocks.map(each),
             encodings: each(encodings),
             gets: each(gets),
@@ -1790,8 +1806,8 @@ pub(crate) const KIND_NUMBERS: usize = KINDS + PAYLOAD_CLASSES;
 
 #[cfg(any(test, feature = "object-pool"))]
 const _: () = assert!(
-    KINDS == 23 && PAYLOAD_CLASSES == 3,
-    "the header numbers the pools of payload blocks 23, 24 and 25"
+    KINDS == 24 && PAYLOAD_CLASSES == 3,
+    "the header numbers the pool of writers 23 and the pools of payload blocks 24, 25 and 26"
 );
 
 /// A pool as the index of the pools, where this build lays it out: `None` for [`POOLS`], the
@@ -1860,10 +1876,11 @@ pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
         16 => LIVELINESS_GET_POOL,
         20 => ADVANCED_POOLS[0],
         21 => ADVANCED_POOLS[1],
+        23 => Kind::Writer as usize,
         // The pools of payload blocks follow the kinds, by the class their counts are stated in.
-        23 => payload_pool(0),
-        24 => payload_pool(1),
-        25 => payload_pool(2),
+        24 => payload_pool(0),
+        25 => payload_pool(1),
+        26 => payload_pool(2),
         _ => return Err(KindNotReported::NoSuchKind),
     };
     kept(pool).ok_or(KindNotReported::NotKept)
@@ -1956,6 +1973,7 @@ mod tests {
             queries: 9,
             configs: 10,
             hellos: 11,
+            writers: 12,
             payload_blocks: [14, 15, 16],
             encodings: 17,
             gets: 18,
@@ -1972,6 +1990,7 @@ mod tests {
                 queries: 27,
                 configs: 30,
                 hellos: 33,
+                writers: 36,
                 payload_blocks: [42, 45, 48],
                 encodings: 51,
                 gets: 54,
@@ -2185,6 +2204,7 @@ mod tests {
             queries: 7,
             configs: 9,
             hellos: 10,
+            writers: 15,
             payload_blocks: [11, 13, 14],
             encodings: 12,
             gets: 1,
@@ -2206,6 +2226,7 @@ mod tests {
         assert_eq!(objects.hellos, if scouts { 10 } else { 0 });
         assert_eq!(objects.payload_blocks, [11, 13, 14]);
         assert_eq!(objects.encodings, 12);
+        assert_eq!(objects.writers, 15);
     }
 
     /// A bounded count left at zero whose limit holds no bound is refused, in a build that has an
@@ -2270,17 +2291,24 @@ mod tests {
         let objects = Counts {
             samples: 3,
             configs: 2,
+            writers: 4,
             ..counts()
         };
-        let plan = Plan::of(&objects).expect("three samples and two configs");
+        let plan = Plan::of(&objects).expect("three samples, two configs and four writers");
         let sample_size = slot_size::<crate::pubsub::KeptSample>();
         let config_size = slot_size::<crate::config::ConfigState>();
+        let writer_size = slot_size::<crate::serde::WriterState>();
         assert_eq!(plan.slots()[Kind::Sample as usize], 3);
         assert_eq!(plan.sizes()[Kind::Sample as usize], sample_size);
         assert_eq!(plan.slots()[Kind::Config as usize], 2);
         assert_eq!(plan.sizes()[Kind::Config as usize], config_size);
-        assert_eq!(plan.slots().iter().sum::<usize>(), 5);
-        assert_eq!(plan.bytes(), Ok(3 * sample_size + 2 * config_size));
+        assert_eq!(plan.slots()[Kind::Writer as usize], 4);
+        assert_eq!(plan.sizes()[Kind::Writer as usize], writer_size);
+        assert_eq!(plan.slots().iter().sum::<usize>(), 9);
+        assert_eq!(
+            plan.bytes(),
+            Ok(3 * sample_size + 2 * config_size + 4 * writer_size)
+        );
     }
 
     /// Two kinds whose objects share a size keep the counts stated for each: a full pool of one
@@ -2763,6 +2791,7 @@ mod tests {
             ]
         );
         assert_eq!(objects.encodings, caps::HELD_ENCODINGS);
+        assert_eq!(objects.writers, caps::HELD_WRITERS);
     }
 
     /// Each pool of the build's plan takes as many objects as its count and refuses, counted, the
@@ -3166,6 +3195,7 @@ mod tests {
             "HELD_QUERIES" => objects.queries,
             "HELD_ENCODINGS" => objects.encodings,
             "HELD_HELLOS" => objects.hellos,
+            "HELD_WRITERS" => objects.writers,
             "HELD_SMALL_PAYLOAD_BLOCKS" => objects.payload_blocks[0],
             "HELD_MEDIUM_PAYLOAD_BLOCKS" => objects.payload_blocks[1],
             "HELD_LARGE_PAYLOAD_BLOCKS" => objects.payload_blocks[2],

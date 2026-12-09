@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The place of an object a program holds through this ABI and no session holds for it: a session,
-//! an owned sample, reply or query, a payload, an encoding, a config, and a hello the program
-//! keeps. A subscriber, a queryable, a liveliness token, a liveliness subscriber, a matching
+//! an owned sample, reply or query, a payload, an encoding, a config, a bytes writer or a
+//! serializer, and a hello the program keeps. A subscriber, a queryable, a liveliness token, a liveliness subscriber, a matching
 //! listener and a declaration watch have none: their handles are their engine and their row
 //! (`crate::entity_handle`); nor have a publisher and a querier, whose handles are their engine
 //! and their write filter's row (`crate::pubsub::PublisherHandle`, `crate::querier::QuerierHandle`),
@@ -76,6 +76,9 @@ pub(crate) enum Kind {
     #[cfg(feature = "advanced")]
     AdvancedSubscriber = 21,
     // 22 was a link events listener's, whose handle is a transport events listener's.
+    /// A bytes writer or a serializer the program holds (`crate::serde::WriterState`), from its
+    /// empty to its finish or its drop.
+    Writer = 23,
 }
 
 /// The place of one `T`, taken and not yet filled. Dropped unfilled, it is given back.
@@ -781,6 +784,21 @@ pub(crate) unsafe fn release<T>(object: *mut T) {
             drop_of::<T>(),
             core::alloc::Layout::new::<T>(),
         )
+    }
+}
+
+/// The object at `object`, read out of its place, and the place given back: what a door that moves
+/// an object out of its handle into a value of its own takes, the object not dropped.
+///
+/// # Safety
+/// As [`release`]'s: `object` is a live handle made for a `T`, and is not used again.
+pub(crate) unsafe fn take_out<T>(object: *mut T) -> T {
+    // SAFETY: the caller's: the object is read out once, then its place, which is not null and
+    // holds no live value any more, is given back once.
+    unsafe {
+        let value = core::ptr::read(object);
+        give_back(NonNull::new_unchecked(object.cast::<MaybeUninit<T>>()));
+        value
     }
 }
 

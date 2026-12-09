@@ -474,6 +474,7 @@ impl RouterDeclarations {
     }
 
     /// The view's `tokens`.
+    #[cfg(feature = "routing-token-tables")]
     pub fn tokens(&self) -> Declared {
         self.view.tokens()
     }

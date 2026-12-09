@@ -52,6 +52,16 @@
 "wz-admin:*:cbabfdf7 adminspace-router-linkstate" = ""
 "wz-admin:*:cbabfdf7 adminspace-write" = ""
 "wz-admin:*:cbabfdf7 session-unicast" = ""
+"wz-admin:*:d473a624" = "wz-admin|hook||"
+"wz-admin:*:d473a624 adminspace-config-hotreload" = ""
+"wz-admin:*:d473a624 adminspace-core" = ""
+"wz-admin:*:d473a624 adminspace-introspection-handlers" = ""
+"wz-admin:*:d473a624 adminspace-metrics" = ""
+"wz-admin:*:d473a624 adminspace-plugins-handlers" = ""
+"wz-admin:*:d473a624 adminspace-router-linkstate" = ""
+"wz-admin:*:d473a624 adminspace-write" = ""
+"wz-admin:*:d473a624 metrics-gzip" = ""
+"wz-admin:*:d473a624 session-unicast" = ""
 
 # S9b, row R7: the admin surface on the core's fixed backing with the Err reply, the build
 # the core's own row of that name ran it in, and the proof file `tests/admin_reply_fits.rs`,
@@ -232,20 +242,6 @@
 # touching the row; the `cfg(not(..))` twin it replaces runs in the default build.
 "wz-capi-c:--test=session_roles:3bd2a72b" = "wz-capi-c|hook|--test=session_roles|"
 "wz-capi-c:--test=session_roles:3bd2a72b router-node" = ""
-"wz-capi-c:admin_space:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
-"wz-capi-c:admin_space:abcec67a -default" = ""
-"wz-capi-c:admin_space:abcec67a os-host" = ""
-
-# The runtime admin space on the cooperative engine, which a build with the queryable answers:
-# a peer's root document lists the client it stands on, a space not read or not enabled answers
-# nothing beside a queryable that does, and a build without the queryable refuses one. The
-# filter is the tests' module, so a test added to it is claimed whatever it is called.
-"wz-capi-c:admin_space:d065ffef" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
-"wz-capi-c:admin_space:d065ffef -default" = ""
-"wz-capi-c:admin_space:d065ffef os-host" = ""
-"wz-capi-c:admin_space:d065ffef peer" = ""
-"wz-capi-c:admin_space:d065ffef query" = ""
-"wz-capi-c:admin_space:d065ffef queryable" = ""
 
 # The program's transport through this ABI's doors (`app-transport`, on the cooperative engine of
 # `os-host` alone): the doors' refusals and codes, the numbers shared with the pico ABI, the
@@ -468,6 +464,28 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
 
+# The runtime admin space on the cooperative engine, which a build with the queryable answers:
+# a peer's root document lists the client it stands on, a space not read or not enabled answers
+# nothing beside a queryable that does, and a build without the queryable refuses one. Its
+# sessions meet in the simulated world behind the ABI (`sim_world`), which the program's
+# transport, the drive and the step make. The filter is the tests' module, so a test added to
+# it is claimed whatever it is called.
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::46149011 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69" = "wz-capi-c|hook|session::coop_engine::tests::admin_space::|"
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 -default" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 peer" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 query" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 queryable" = ""
+"wz-capi-c:session::coop_engine::tests::admin_space:::ce28be69 session-step" = ""
+
 # The keep-alives beside the read on the cooperative engine (`os-host`, with the listener
 # `peer` builds): a callback that blocks past the lease leaves the peers hearing the session,
 # and the control whose keep-alives are the read's falls silent. The tests are compiled only on
@@ -492,12 +510,15 @@
 
 # One transport to a node on the cooperative engine under the session's `link-admission`: a peer
 # that dials two ports of one listener holds one transport over one link to it, the second link
-# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
-# MEASURED: 1 passed, 1.6 s.
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 -default" = ""
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 link-admission" = ""
-"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 os-host" = ""
+# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1), the
+# two peers in the simulated world behind the ABI (`sim_world`).
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da -default" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da link-admission" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da os-host" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::593af7da session-step" = ""
 
 # The link of QUIC datagrams alone (`transport_quic_datagram`): a put each way over `rel=0`,
 # beside the streamed link's tests, in the module of both.
@@ -590,6 +611,16 @@
 "wz-capi-c:session_step::tests:::46149011 config-drive" = ""
 "wz-capi-c:session_step::tests:::46149011 os-host" = ""
 "wz-capi-c:session_step::tests:::46149011 session-step" = ""
+
+# The simulated world behind the ABI itself (`sim_world::`): a stream accepted and not read is no
+# rest, and a dial reaches the listener of its locator alone.
+"wz-capi-c:sim_world:::8c5de7a0" = "wz-capi-c|hook|sim_world::|"
+"wz-capi-c:sim_world:::8c5de7a0 -default" = ""
+"wz-capi-c:sim_world:::8c5de7a0 app-transport" = ""
+"wz-capi-c:sim_world:::8c5de7a0 config-drive" = ""
+"wz-capi-c:sim_world:::8c5de7a0 os-host" = ""
+"wz-capi-c:sim_world:::8c5de7a0 peer" = ""
+"wz-capi-c:sim_world:::8c5de7a0 session-step" = ""
 
 # The structs the doors of the program's transport and of the step read and write no further
 # than the program's size (`sized`). The filter is the module.
@@ -2259,6 +2290,7 @@
 # the form with all of them, beside the merged executable's leg of the same list.
 "wz-capi-pico:*:24b1f6a5" = "wz-capi-pico|hook||"
 "wz-capi-pico:*:24b1f6a5 accept-cookie" = ""
+"wz-capi-pico:*:24b1f6a5 accept-pending-close" = ""
 "wz-capi-pico:*:24b1f6a5 advanced" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-miss-self-retract" = ""
 "wz-capi-pico:*:24b1f6a5 advanced-node-clock" = ""
@@ -2284,6 +2316,7 @@
 "wz-capi-pico:*:24b1f6a5 interest-answer" = ""
 "wz-capi-pico:*:24b1f6a5 interest-future" = ""
 "wz-capi-pico:*:24b1f6a5 link-admission" = ""
+"wz-capi-pico:*:24b1f6a5 listen-in-background" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-beside-unicast" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-locator-keys" = ""
 "wz-capi-pico:*:24b1f6a5 multicast-send-hold" = ""
@@ -2370,6 +2403,7 @@
 # leg above (`wz-capi-pico:*:24b1f6a5`), so its files run in that form as well.
 "wz-capi-pico:--test-target=it:80ccec16" = "wz-capi-pico|hook|--test-target=it|"
 "wz-capi-pico:--test-target=it:80ccec16 accept-cookie" = ""
+"wz-capi-pico:--test-target=it:80ccec16 accept-pending-close" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-miss-self-retract" = ""
 "wz-capi-pico:--test-target=it:80ccec16 advanced-node-clock" = ""
@@ -2395,6 +2429,7 @@
 "wz-capi-pico:--test-target=it:80ccec16 interest-answer" = ""
 "wz-capi-pico:--test-target=it:80ccec16 interest-future" = ""
 "wz-capi-pico:--test-target=it:80ccec16 link-admission" = ""
+"wz-capi-pico:--test-target=it:80ccec16 listen-in-background" = ""
 "wz-capi-pico:--test-target=it:80ccec16 multicast-beside-unicast" = ""
 "wz-capi-pico:--test-target=it:80ccec16 multicast-locator-keys" = ""
 "wz-capi-pico:--test-target=it:80ccec16 multicast-send-hold" = ""
@@ -4357,6 +4392,13 @@
 # scouting window's sockets asking, reading and waiting.
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
+
+# The host's interface walk read from Linux's routing socket (`interface-list-no-heap`): the
+# walk and the `getifaddrs` table read the same entries in the same order, and each question
+# of the host's list answers as the table's, so the two readings are held to each other.
+"wz-runtime-posix:interfaces::tests::posix:::5290b278" = "wz-runtime-posix|hook|interfaces::tests::posix::|"
+"wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
+"wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
 
 # Each group link's datagrams read with where they were sent (`group-destinations`), which a
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
@@ -7059,6 +7101,60 @@
 "zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 transport_udp" = ""
 
+# A peer's gossip on the cooperative engine (`coop_engine::tests::gossip`): the leaves a hub
+# introduces, its gossip off, and a target refused. The peers meet in the simulated world over the
+# program's transport (`app-transport`), turned by their drivers (`program-driver`). The filter is
+# the module, so a test added to it is run.
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504" = "zenoh|hook|api::session::coop_engine::tests::gossip::|"
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 -default" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 time-base" = ""
+"zenoh:api::session::coop_engine::tests::gossip:::3057e504 transport_tcp" = ""
+
+# The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
+# cooperative engine in the simulated world (`app-transport`, `program-driver`). The filter is the
+# module.
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560" = "zenoh|hook|api::session::coop_engine::tests::handshake::|"
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 -default" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 internal" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 time-base" = ""
+"zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
+
+# One transport to a node on the cooperative engine, its links listed (`unstable`), in the
+# simulated world (`app-transport`, `program-driver`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::links:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::links::|"
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 -default" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 time-base" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::links:::5da6be58 unstable" = ""
+
+# The NICs the host's stack names for a link of the cooperative engine over the host's loopback
+# (`unstable`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 -default" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
+
+# More than one link to a peer on the cooperative engine (`unstable`), in the simulated world
+# (`app-transport`, `program-driver`). The filter is the module.
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::multilink::|"
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 -default" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 app-transport" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 program-driver" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 time-base" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 unstable" = ""
+
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
 # put, a declared publisher's put, a value and a reply in shared memory each way, a large one
@@ -7127,6 +7223,17 @@
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e" = "zenoh|hook|api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine|"
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e program-driver" = ""
 
+# The admin space a router of the cooperative engine answers, judged against the fixed bytes in
+# the simulated world (`app-transport`, `program-driver`); the tokio engine's half runs in the
+# default build. The filter is the module.
+"zenoh:api::session::tests::admin_bytes:::3057e504" = "zenoh|hook|api::session::tests::admin_bytes::|"
+"zenoh:api::session::tests::admin_bytes:::3057e504 -default" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 app-transport" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 engine-coop" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 program-driver" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 time-base" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 transport_tcp" = ""
+
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
 # on, beside the span witness's leg.
 "zenoh:api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on:95a1ff24" = "zenoh|hook|api::session::tests::the_faces_of_a_session_opened_in_a_span_run_in_it_exactly_when_the_feature_is_on|"
@@ -7140,3 +7247,20 @@
 # `the_members_`.
 "zenoh:api::session::tests::the_members_:821ad718" = "zenoh|hook|api::session::tests::the_members_|"
 "zenoh:api::session::tests::the_members_:821ad718 shared-key-ids" = ""
+
+# The simulated world the cooperative engine's tests meet in (`api::sim_world`): a stream accepted
+# and not read is no rest, a dial reaches its locator's listener alone, an open over the
+# program's transport refuses what it cannot carry, and a peer fallen silent is let go of on the
+# world's time alone. The filter is the module.
+"zenoh:api::sim_world:::3057e504" = "zenoh|hook|api::sim_world::|"
+"zenoh:api::sim_world:::3057e504 -default" = ""
+"zenoh:api::sim_world:::3057e504 app-transport" = ""
+"zenoh:api::sim_world:::3057e504 engine-coop" = ""
+"zenoh:api::sim_world:::3057e504 program-driver" = ""
+"zenoh:api::sim_world:::3057e504 time-base" = ""
+"zenoh:api::sim_world:::3057e504 transport_tcp" = ""
+
+# The time a program supplies in place of the system's clock (`time-base`): the build that runs
+# the tokio engine refuses an open handed one by the door's name.
+"zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
+"zenoh:api::time_base::tests:::0a17fd74 time-base" = ""

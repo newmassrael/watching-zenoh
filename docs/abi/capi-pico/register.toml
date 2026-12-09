@@ -684,6 +684,41 @@ build's value; the count is already in the header, so the record describes itsel
 may choose how fine a histogram it writes under the build's.
 '''
 
+[[revision]]
+revision = 41
+major = 1
+records = ["pico-default-build-is-zenoh-picos", "pico-object-pool-kind-of-writers"]
+summary = '''
+The pico C library a build that names nothing makes is zenoh-pico's own: each capability, axis,
+limit and policy is zenoh-pico's default, so its config.h leaves Z_FEATURE_UNSTABLE_API off and the
+library no longer exports the unstable doors and the extension doors that build had on. Its ABI
+stamp states unstable_api false where it stated true. The arms the release packages build (the
+zenoh-pico preset and the pico profiles) name what they turn on and are unchanged.
+A break, approved by the coordinator (main session), 2026-12-09: the default build's stamp turned off a capability it stated on, so a program built against that build loses the doors of it
+
+The pico C library keeps the state of each bytes writer and serializer a program holds
+(z_bytes_writer_empty, ze_serializer_empty) in a pool of its own among the process pools, where it
+took a block of the heap at each empty. The pool is kind 23, ZEXT_OBJECT_POOL_KIND_WRITER, so the
+pools of payload blocks, which zext.h numbers after every kind as its last three numbers, move from
+23, 24 and 25 to 24, 25 and 26, and ZEXT_OBJECT_POOL_KINDS from 26 to 27. The counts struct
+zext_object_pool_counts_t gains writers at its end: a program that reserves its own pools states
+how many writers it holds, and one whose struct_size ends before writers holds none. Its count
+is HELD_WRITERS, which the limits key states as it states the other held values.
+A break, approved by the coordinator (main session), 2026-12-09: the numbers of the pools of payload blocks moved up by one to keep them the last numbers after the new kind of writers, so a program built against the old numbers reads another pool
+'''
+
+[[revision]]
+revision = 42
+major = 1
+records = ["interface-list-no-heap"]
+summary = '''
+The host's interface list read without the heap (the interface-list-no-heap capability): on Linux
+the interface walk reads the kernel's routing socket into a buffer of its own, so a link made after
+a session opens takes nothing from any heap. Off, as in the zenoh-pico preset, the walk reads
+getifaddrs' list from the C library's heap, as zenoh-pico's link does. No door and no layout
+changes; the release profiles turn it on.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -1360,3 +1395,8 @@ since = 39
 id = 122
 name = "serialize-quota"
 since = 40
+
+[[capability]]
+id = 123
+name = "interface-list-no-heap"
+since = 42

@@ -97,8 +97,58 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  # THE PLAN (docs/design/hosted-verdict-flow.md, 2.7; scripts/lib/lane_verdicts.py). Every other job
+  # needs it: a job runs only when the plan names it, and a lane step is skipped when the plan reuses
+  # a hosted pass at its key; the step summary names each reuse and the run it reuses. A plan that
+  # cannot be made names every job. lane-verdicts.yml records the run's outcomes against it.
+  plan:
+    name: what this run reuses (lane reuse plan)
+    runs-on: ubuntu-22.04
+    # In front of every push job, so the push's 60 minutes hold it (soft_job_gate.py, PUSH_TIME):
+    # 8 is what pico-dll-windows's 52 leaves.
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      statuses: write
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      reuse: ${{ steps.plan.outputs.reuse }}
+      matrices: ${{ steps.plan.outputs.matrices }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Restore the manifest of hosted passes
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-verdicts-store
+          key: lane-verdicts-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lane-verdicts-
+
+      - name: Plan the run against the manifest
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
+        run: >-
+          python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan
+          --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+          --apply --audit
+
+      - name: Keep the plan for the record
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-plan
+          path: lane-verdicts-plan/lane-plan.json
+          retention-days: 30
+
   leg:
     name: leg (${{ matrix.os }})
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'leg') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -317,6 +367,8 @@ jobs:
   # job.
   interop:
     name: interop (${{ matrix.os }})
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'interop') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -553,6 +605,8 @@ jobs:
   # job's: it is the owner's decision whether the platform tags may claim the C ABI.
   capi:
     name: C ABI (${{ matrix.os }})
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -898,6 +952,8 @@ jobs:
   # consecutive hosted runs read it green on both hosts.
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-coop') }}
     runs-on: ${{ matrix.os }}
     # The sum of its steps' bounds, since each step runs after a red one before it.
     timeout-minutes: 210
@@ -1228,6 +1284,8 @@ jobs:
   # a release whose examples do not hold their checks is not one to ship.
   capi-examples:
     name: C ABI examples (${{ matrix.os }})
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-examples') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -1521,9 +1579,10 @@ jobs:
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1675,15 +1734,16 @@ jobs:
   # check program, each in Visual Studio's Release and Debug configurations. A gate, as `package-windows` is: a red row fails the run. It was
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
-  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
-  # ceiling's rows hold the multi-threaded release DLL, and the single-threaded library's rows are
-  # not declared yet (docs/release-proof-pico-windows.md W04). No Rust cache, as for
+  # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads the library's
+  # size as `package-windows` reads the release DLL's, by its own rows (docs/release-proof-pico-windows.md
+  # W04); its like-for-like rows are the multi-threaded arm's alone. No Rust cache, as for
   # `package-windows`.
   package-windows-single-thread:
     name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
@@ -1731,6 +1791,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The single-threaded library against zenoh-pico built as the same build in that arm, held to
+      # its width's row (`pico-release-st-windows-<width>`) by the step `package-windows` runs, the
+      # arm read from the package's build statement. After the uploads, so a size red never keeps the
+      # package from them.
+      - name: the single-threaded library against zenoh-pico built as the same build, held to its ceiling row (gated)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        uses: ./.github/actions/pico-size-ceiling
+        with:
+          arch: ${{ matrix.arch }}
+          directory: ${{ steps.package.outputs.directory }}
+
   # zenoh-pico's preset as a Windows package (`pico_windows_package.py --build OUT --preset zenoh-pico`):
   # the library of the build the host benches measure as arm W, configs/zenoh-pico_defconfig alone,
   # resolved by the pinned Kconfig interpreter, for x64, the one width deploy/pico_perf_ceiling_windows.json
@@ -1742,9 +1813,10 @@ jobs:
   # and no release carries it. No Rust cache, as for `package-windows`.
   package-windows-preset:
     name: pico library package x64 zenoh-pico preset (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
@@ -1783,9 +1855,10 @@ jobs:
   # and 6; `perf_matrix.py windows-plan` takes it beside the preset's package).
   package-windows-preset-udp:
     name: pico library package x64 zenoh-pico preset with udp-listen (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
@@ -1831,9 +1904,10 @@ jobs:
   # for `package-windows`.
   package-windows-pinned-library:
     name: pico library package x64 of a pinning repository's name (windows-latest)
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 120
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
@@ -1897,7 +1971,7 @@ jobs:
   # profile's library without `std` on a Linux host.
   pico-upstream-windows:
     name: zenoh-pico's programs on the release DLL ${{ matrix.arch }} (windows-latest)
-    needs: package-windows
+    needs: [plan, package-windows]
     runs-on: windows-latest
     # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
     # the restore and routed cases among them minutes each.
@@ -1906,7 +1980,7 @@ jobs:
     # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
     # and a skip here would hide these programs behind it. Where no package was uploaded the
     # download below fails.
-    if: ${{ !cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows') && (!cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -1953,11 +2027,11 @@ jobs:
   # both widths PASS.
   pico-upstream-windows-single-thread:
     name: zenoh-pico's single-threaded programs on the release DLL ${{ matrix.arch }} (windows-latest)
-    needs: package-windows-single-thread
+    needs: [plan, package-windows-single-thread]
     runs-on: windows-latest
     timeout-minutes: 150
     continue-on-error: true
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'pico-upstream-windows-single-thread') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:

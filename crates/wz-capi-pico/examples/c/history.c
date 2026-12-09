@@ -83,7 +83,7 @@ static struct {
 static int payload_of(unsigned long long n, char *out, size_t cap) { return snprintf(out, cap, "reading-%llu", n); }
 
 /* The subscriber's callback: one frame at a time, in the order its receiver judged them, inside
- * the subscriber's lock, so it calls no door of its own subscriber. The frame is valid only for
+ * the subscriber's lock, so it calls no function of its own subscriber. The frame is valid only for
  * the call. */
 static void on_frame(const zext_replay_sample_t *sample, void *context) {
     (void)context;
@@ -120,10 +120,10 @@ static int handed_count(void) {
     return n;
 }
 
-/* The refusal a door wrote, printed and dropped; nothing for the null state. */
-static void show_refusal(const char *door, z_owned_string_t *refusal) {
+/* The refusal a function wrote, printed and dropped; nothing for the null state. */
+static void show_refusal(const char *function, z_owned_string_t *refusal) {
     if (!z_internal_string_check(refusal)) return;
-    printf("%s: %s refused: %.*s\n", EXAMPLE_NAME, door, (int)z_string_len(z_string_loan(refusal)),
+    printf("%s: %s refused: %.*s\n", EXAMPLE_NAME, function, (int)z_string_len(z_string_loan(refusal)),
            z_string_data(z_string_loan(refusal)));
     z_string_drop(z_string_move(refusal));
 }

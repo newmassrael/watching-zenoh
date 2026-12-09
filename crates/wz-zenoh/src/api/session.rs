@@ -809,6 +809,22 @@ impl Engine {
         if turned_by == TurnedBy::Driver {
             return Err(no_driver_on_the_tokio_engine());
         }
+        // Refused for the same reason: its links would be the system's sockets all the same.
+        #[cfg(feature = "app-transport")]
+        if config.transport().is_some() {
+            bail!(
+                "`Config::set_transport`: the program's transport is the cooperative engine's, \
+                 and this build runs the tokio engine"
+            );
+        }
+        // Refused for the same reason: its timers would read the system's clock all the same.
+        #[cfg(feature = "time-base")]
+        if config.time_base().is_some() {
+            bail!(
+                "`Config::set_time_base`: the program's time is the cooperative engine's, and \
+                 this build runs the tokio engine"
+            );
+        }
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();
@@ -6401,7 +6417,19 @@ mod tests {
 
     use super::*;
 
+    // The reference bytes and their judge, which the cooperative engine's half reads in the
+    // simulated world and the tokio engine's over the host.
+    #[cfg(any(
+        feature = "engine-tokio",
+        all(
+            feature = "app-transport",
+            feature = "program-driver",
+            feature = "time-base"
+        )
+    ))]
     mod admin_bytes;
+    #[cfg(feature = "engine-tokio")]
+    mod admin_bytes_host;
     #[cfg(feature = "declaration-watch")]
     mod declaration_watch;
 

@@ -144,14 +144,15 @@ impl Receiver {
         // SAFETY: every buffer `msg` names is live and writable for the length it gives; no
         // overlapped call.
         let rc = unsafe { (self.0)(socket, &mut msg, &mut got, core::ptr::null_mut(), None) };
-        let got = if rc == ws::SOCKET_ERROR {
+        // A datagram longer than the buffer fills it, and the receive says so with `WSAEMSGSIZE`.
+        let (got, cut) = if rc == ws::SOCKET_ERROR {
             match last_error() {
                 ws::WSAEWOULDBLOCK | ws::WSAEINTR | ws::WSAETIMEDOUT => return Ok(None),
-                ws::WSAEMSGSIZE => data.len,
+                ws::WSAEMSGSIZE => (data.len, true),
                 other => return Err(other),
             }
         } else {
-            got
+            (got, false)
         };
         let from = socket_addr_of(&name).ok_or(ws::WSAEAFNOSUPPORT)?;
         let written = usize::try_from(msg.Control.len)
@@ -169,6 +170,7 @@ impl Receiver {
         Ok(Some(Arrival {
             len: usize::try_from(got).unwrap_or(usize::MAX),
             from,
+            cut,
             to,
             interface,
         }))
@@ -302,7 +304,25 @@ mod tests {
         assert_eq!(whole.to, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
         assert!(whole.interface.is_some(), "the interface it arrived on");
         let cut = take(&mut [0u64; 1]);
-        assert_eq!(cut.len, 5, "the bytes are whole");
+        assert_eq!((cut.len, cut.cut), (5, false), "the bytes are whole");
         assert_eq!((cut.to, cut.interface), (None, None), "no destination");
+        let mut short = [0u8; 3];
+        write.send_to(b"where", to).expect("sent");
+        let long = (0..200)
+            .find_map(|_| {
+                let got = receiver
+                    .recv_within(socket, &mut short, false, &mut [0u64; CONTROL_WORDS])
+                    .expect("a datagram longer than the buffer is no failed receive");
+                if got.is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                got
+            })
+            .expect("the datagram arrived");
+        assert_eq!(
+            (long.len, long.cut),
+            (3, true),
+            "cut to the buffer, and told so"
+        );
     }
 }

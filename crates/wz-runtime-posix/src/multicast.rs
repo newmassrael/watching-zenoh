@@ -40,7 +40,7 @@ use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::group_transport::{GroupRx, GroupSend, GroupTransport, ReadyRead};
 use wz_runtime_coop::udp_link::unspecified_like;
 #[cfg(feature = "host-multicast")]
-use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
+use wz_runtime_coop::udp_link::{Received, UDP_RX_CAPACITY};
 use wz_session_core::address_text::{read_ipv4_addr, read_ipv6_addr};
 #[cfg(feature = "host-multicast")]
 use wz_session_core::byte_cells::ByteBuf;
@@ -835,6 +835,8 @@ struct Keeping {
     /// Whether the datagram the last receive read was sent to no group of this link's.
     #[cfg(feature = "group-destinations")]
     dropped: bool,
+    /// How many datagrams the socket cut to the receive buffer, which the reader drops unread.
+    cut: u32,
 }
 
 #[cfg(feature = "host-multicast")]
@@ -845,6 +847,7 @@ impl Keeping {
             destinations,
             foreign: 0,
             dropped: false,
+            cut: 0,
         }
     }
 
@@ -852,7 +855,21 @@ impl Keeping {
     #[cfg(not(feature = "group-destinations"))]
     fn of(destinations: Destinations) -> Self {
         let _ = destinations;
-        Self {}
+        Self { cut: 0 }
+    }
+
+    /// How many datagrams the socket cut to the receive buffer and the reader dropped unread.
+    fn cut(&self) -> u32 {
+        self.cut
+    }
+
+    /// `got`, counted when the socket cut it to the buffer, which the reader drops for that
+    /// whoever sent it: none of it is read.
+    fn counted(&mut self, got: Option<Received>) -> Option<Received> {
+        if got.is_some_and(|got| got.cut) {
+            self.cut = self.cut.saturating_add(1);
+        }
+        got
     }
 
     /// How many datagrams were dropped as sent to no group of this link's.
@@ -886,8 +903,9 @@ impl Keeping {
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
-        Ok(socket.try_recv_to(buf)?.map(|arrival| self.judge(&arrival)))
+    ) -> Result<Option<Received>, S::Error> {
+        let got = socket.try_recv_to(buf)?.map(|arrival| self.judge(&arrival));
+        Ok(self.counted(got))
     }
 
     /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`, judging the datagram by where it
@@ -897,21 +915,27 @@ impl Keeping {
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
-        Ok(socket
+    ) -> Result<Option<Received>, S::Error> {
+        let got = socket
             .recv_waiting_to(buf)?
-            .map(|arrival| self.judge(&arrival)))
+            .map(|arrival| self.judge(&arrival));
+        Ok(self.counted(got))
     }
 
-    /// The length and source of the datagram `arrival` tells of, noting whether the destinations
-    /// drop it and counting it when they do: the rule says which, the link counts what it drops.
+    /// The datagram `arrival` tells of, noting whether the destinations drop it and counting it
+    /// when they do: the rule says which, the link counts what it drops. A cut one is dropped as
+    /// cut, and counted so ([`Self::counted`]), whatever it was sent to.
     #[cfg(feature = "group-destinations")]
-    fn judge(&mut self, arrival: &Arrival) -> (usize, SocketAddr) {
-        self.dropped = !self.destinations.keeps(arrival);
+    fn judge(&mut self, arrival: &Arrival) -> Received {
+        self.dropped = !arrival.cut && !self.destinations.keeps(arrival);
         if self.dropped {
             self.foreign = self.foreign.saturating_add(1);
         }
-        (arrival.len, arrival.from)
+        Received {
+            len: arrival.len,
+            from: arrival.from,
+            cut: arrival.cut,
+        }
     }
 
     /// [`DatagramSocket::try_recv`] of `socket` into `buf`, as it is; on a socket whose
@@ -926,14 +950,16 @@ impl Keeping {
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
-        if S::COMPLETES_INTO_BUFFER {
+    ) -> Result<Option<Received>, S::Error> {
+        let got = if S::COMPLETES_INTO_BUFFER {
             // SAFETY: the buffer is handed to every receive of the socket as above, which is the
             // contract a receive posted into it holds the caller to; the socket's drop ends the
             // receive before the buffer goes.
-            return unsafe { socket.recv_posted(buf) };
-        }
-        socket.try_recv(buf)
+            unsafe { socket.recv_posted(buf) }?
+        } else {
+            socket.try_recv(buf)?
+        };
+        Ok(self.counted(got))
     }
 
     /// [`DatagramSocket::recv_waiting`] of `socket` into `buf`, as it is.
@@ -942,8 +968,9 @@ impl Keeping {
         &mut self,
         socket: &S,
         buf: &mut [u8],
-    ) -> Result<Option<(usize, SocketAddr)>, S::Error> {
-        socket.recv_waiting(buf)
+    ) -> Result<Option<Received>, S::Error> {
+        let got = socket.recv_waiting(buf)?;
+        Ok(self.counted(got))
     }
 }
 
@@ -1407,7 +1434,8 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
     /// from `write`, the two [`bind_link`] makes, receiving into `rx` when
     /// its session lent a buffer, which is then as long as the group's batch, and otherwise into
     /// one of its own that reads a datagram up to the largest UDP payload whole. A datagram longer
-    /// than the buffer is cut by the stack, which the session reads as a bad frame.
+    /// than the buffer is told cut by the socket, and the reader drops it unread and counts it
+    /// ([`Self::cut`]).
     pub fn new(read: S, write: S, group: SocketAddr, rx: Option<ByteBuf>) -> Self {
         let rx = GroupRx::lent_or_own(rx, || alloc::vec![0; UDP_RX_CAPACITY]);
         Self::with_rx(read, write, group, rx, Destinations::unjudged())
@@ -1463,6 +1491,14 @@ impl<S: MulticastSocket> HostGroupTransport<S> {
         self.receive
             .as_ref()
             .map_or(0, |receive| receive.keeping.foreign())
+    }
+
+    /// How many datagrams the reader dropped unread because the socket cut them to the receive
+    /// buffer.
+    pub fn cut(&self) -> u32 {
+        self.receive
+            .as_ref()
+            .map_or(0, |receive| receive.keeping.cut())
     }
 
     /// The group and port this transport sends to.
@@ -1548,14 +1584,15 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
                 self.armed_ms = Some(ms);
             }
             match self.keeping.recv_waiting(socket, self.rx.as_mut_slice()) {
-                Ok(Some((_, from)))
-                    if self.keeping.dropped()
-                        || self.own.is_some_and(|own| sent_by_own(own, from)) =>
+                Ok(Some(got))
+                    if got.cut
+                        || self.keeping.dropped()
+                        || self.own.is_some_and(|own| sent_by_own(own, got.from)) =>
                 {
                     left_us = deadline_us.saturating_sub(now_us());
                 }
-                Ok(Some((len, from))) => {
-                    self.kept = Some((len, from));
+                Ok(Some(got)) => {
+                    self.kept = Some((got.len, got.from));
                     return true;
                 }
                 // The time ran out, or a signal cut the wait short: the read goes on.
@@ -1587,13 +1624,16 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
             return ReadyRead::Unread;
         };
         match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-            Ok(Some((len, from))) => {
+            Ok(Some(got)) => {
                 // The buffer no longer holds what the last receive lent.
                 self.lent = None;
-                if self.keeping.dropped() || self.own.is_some_and(|own| sent_by_own(own, from)) {
+                if got.cut
+                    || self.keeping.dropped()
+                    || self.own.is_some_and(|own| sent_by_own(own, got.from))
+                {
                     ReadyRead::Nothing
                 } else {
-                    self.kept = Some((len, from));
+                    self.kept = Some((got.len, got.from));
                     ReadyRead::Kept
                 }
             }
@@ -1627,11 +1667,16 @@ impl<S: MulticastSocket> HostGroupReceive<S> {
         let own = self.own;
         loop {
             match self.keeping.try_recv(socket, self.rx.as_mut_slice()) {
-                Ok(Some((_, from)))
-                    if self.keeping.dropped() || own.is_some_and(|own| sent_by_own(own, from)) => {}
-                Ok(Some((len, from))) => {
-                    f(self.rx.as_slice().get(..len).unwrap_or_default(), from);
-                    self.lent = Some((len, from));
+                Ok(Some(got))
+                    if got.cut
+                        || self.keeping.dropped()
+                        || own.is_some_and(|own| sent_by_own(own, got.from)) => {}
+                Ok(Some(got)) => {
+                    f(
+                        self.rx.as_slice().get(..got.len).unwrap_or_default(),
+                        got.from,
+                    );
+                    self.lent = Some((got.len, got.from));
                     return true;
                 }
                 // Nothing queued, or a signal cut the read short: the next step reads again.
@@ -3189,7 +3234,7 @@ mod tests {
             let outside = transport.room_wait().expect("a wait from outside");
             assert_eq!(transport.try_send_to_group(b"datagram"), GroupSend::Sent);
             let mut got = [0u8; 16];
-            let (len, _) = peer
+            let Received { len, .. } = peer
                 .recv_waiting(&mut got)
                 .expect("no error")
                 .expect("the datagram arrived");
@@ -3589,6 +3634,37 @@ mod tests {
         );
     }
 
+    /// A member's datagram longer than the reader's buffer is told cut by the socket: the reader
+    /// counts it as cut, lends none of it, and reads on to the next member's datagram, which it
+    /// lends whole (the CONTROL). Turned red by a reader that lends the head of a cut datagram, or
+    /// counts it as another group's.
+    #[cfg(all(
+        feature = "host-multicast",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    #[test]
+    fn a_group_reader_lends_none_of_a_datagram_cut_to_its_buffer() {
+        use wz_runtime_coop::group_transport::GroupTransport;
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("its sending socket");
+        let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+        let to = read.local();
+        let rx = GroupRx::lent_or_own(None, || alloc::vec![0; 8]);
+        let mut link = HostGroupTransport::with_rx(read, write, to, rx, Destinations::unjudged());
+        member.send_to(to, b"longer than eight").expect("sent");
+        member.send_to(to, b"member").expect("sent");
+        let mut seen = None;
+        for _ in 0..100 {
+            if link.recv_with(&mut |bytes, _| seen = Some(bytes.to_vec())) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(seen.as_deref(), Some(&b"member"[..]), "CONTROL");
+        assert_eq!((link.cut(), link.foreign()), (1, 0));
+    }
+
     /// A group link's reader keeps a datagram sent to its own group's address and drops, counting
     /// it, one sent to another address; one whose destination the host did not tell is dropped
     /// too. Over unicast datagrams on the loopback address, whose destination the reader judges as
@@ -3635,11 +3711,11 @@ mod tests {
         let untold = Destinations::of_groups([IpAddr::V4(Ipv4Addr::LOCALHOST)], None);
         let from = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9);
         assert!(
-            !untold.keeps(&Arrival::untold(1, from)),
+            !untold.keeps(&Arrival::untold(1, from, false)),
             "no destination, not kept"
         );
         assert!(
-            Destinations::unjudged().keeps(&Arrival::untold(1, from)),
+            Destinations::unjudged().keeps(&Arrival::untold(1, from, false)),
             "CONTROL"
         );
     }

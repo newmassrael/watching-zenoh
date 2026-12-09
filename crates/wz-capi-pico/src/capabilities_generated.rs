@@ -126,6 +126,7 @@ capabilities! {
     120 "tls-empty-roots-refused"
     121 "link-accessors"
     122 "serialize-quota"
+    123 "interface-list-no-heap"
 }
 
 retired_capabilities! {

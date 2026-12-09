@@ -239,14 +239,18 @@ needed_by = ["--layer Cmut"]
 # (`ARM_GNU_TOOLCHAIN_REV` of its installer), because deploy/c11/footprint.tsv holds wz's units to
 # the compiler SCE's own C11 gate weighs with, and a distribution's arm-none-eabi-gcc of the same
 # name is another build (Ubuntu 22.04 carries 10.3). `needed_by` is the lane's own argument.
+# The release and the digests are read from `scripts/arm-gnu-toolchain.pins`, a copy of the
+# installer's, because bx reads a version from a file of this repository and the installer is the
+# submodule's (bx-provision refused this entry while it named the installer);
+# `sce_pin_copies.py --check` (Layer C0) holds the copy to it.
 [tools.arm-gnu-toolchain]
-version_file = "vendor/sce/scripts/install_arm_gnu_toolchain.sh"
+version_file = "scripts/arm-gnu-toolchain.pins"
 version_pattern = '^ARM_GNU_TOOLCHAIN_REV="([0-9]+\.[0-9]+\.rel[0-9]+)"'
 path = "~/.local/share/arm-gnu-toolchain/{version}/bin/arm-none-eabi-gcc"
 check = "Arm GNU Toolchain {version}"
 prefix_link = "~/.local/share/arm-gnu-toolchain/{version}"
 install = "ARM_GNU_TOOLCHAIN_ROOT={prefix} bash scripts/install-arm-gnu-toolchain.sh"
-install_inputs = ["scripts/install-arm-gnu-toolchain.sh", "vendor/sce/scripts/install_arm_gnu_toolchain.sh"]
+install_inputs = ["scripts/install-arm-gnu-toolchain.sh", "scripts/arm-gnu-toolchain.pins"]
 needed_by = ["--layer Bc"]
 
 # THE RUST RELEASE the pinned upstream zenoh and zenoh-c declare, which the upstream oracles are
@@ -344,6 +348,39 @@ install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provi
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt"]
 packages        = ["python3-venv"]
 needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
+
+# THE JAVA RUNTIME AND TLC the trace checker of docs/formal/api-trace runs on
+# (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
+# verdict without it (exit 2), and Layer C0det runs that selftest twice on whatever machine takes the
+# lane (`python_selftest_determinism`), where a machine without them read NOT-MEASURED (2026-12-09,
+# a build machine of the fleet). The runtime's entry is the place and the release SCE's own
+# `[platform.linux.tools.jre]` declares, `~/.local/jre/<version>`, so a machine holds one runtime for
+# both repositories; TLC's is `~/.local/tlc/<version>`, its jar and `bin/tlc`, which answers
+# `--version` by itself and runs the jar on that runtime (`formal_tools.py`, which reads both
+# places). The versions and digests are SCE's toolchain's, copied to `scripts/formal-tools.json`
+# because bx reads a version from a file of this repository and the toolchain is the submodule's;
+# `sce_pin_copies.py --check` (Layer C0) holds the copy to it. The install is that module's
+# `--store`, which fetches the release the pin names and admits it by its digest.
+# `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
+# lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
+[tools.jre]
+version_file    = "scripts/formal-tools.json"
+version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
+path            = "~/.local/jre/{version}/bin/java"
+prefix_link     = "~/.local/jre/{version}"
+install         = "python3 scripts/lib/formal_tools.py --store java --prefix {prefix}"
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
+
+[tools.tlc]
+version_file    = "scripts/formal-tools.json"
+version_pattern = '^  "tlc": \{"version": "([0-9.]+)"'
+path            = "~/.local/tlc/{version}/bin/tlc"
+check           = "tlc {version}"
+prefix_link     = "~/.local/tlc/{version}"
+install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {prefix}"
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on

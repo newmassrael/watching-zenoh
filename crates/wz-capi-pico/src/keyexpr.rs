@@ -286,8 +286,12 @@ pub(crate) unsafe fn write_row_loan(
 /// What `ke` lends ([`Lent`]): the one reading of slot 3 every door that copies, extends or
 /// names a caller's key goes through.
 ///
+/// Out of line: each door that inlined it carried its own copy of both readings, the kept key's
+/// and the row's, with the engine's lookup of the row.
+///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+#[inline(never)]
 unsafe fn lent_of<'a>(ke: *const z_loaned_keyexpr_t) -> Lent<'a> {
     if ke.is_null() || (*ke)._state.is_null() {
         return Lent::VIEW;

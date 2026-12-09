@@ -371,7 +371,14 @@ takes from the configuration declaration rather than from a list of its own.
 - `--profile-file PATH` in the place of `--profile ID`: the combination of extensions the library
   turns on, a profile kept in the shipping repository (`<ID>.conf`), read and refused as a
   registered profile is. wz's own defaults are zenoh-pico's, so which extensions a shipped library
-  carries is that repository's input, as its name is.
+  carries is that repository's input, as its name is;
+- `--product-version MAJOR.MINOR.PATCH`, default none: the version the one library's DLL is named
+  and versioned by, `<NAME>-<major>.dll` from 1.0 on and `<NAME>-0_<minor>.dll` before it, in place
+  of the ABI major's `<NAME>-<abi major>.dll` (zext-conventions V5). It must be the version of
+  `--crate`, which the package's name and its release tag carry, and the split form refuses it.
+  The core's build is given it (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the DLL's version resource
+  states it and the file name; the manifest states it as `product_version`, beside `core`'s ABI
+  major and revision.
 
 What follows the arguments:
 

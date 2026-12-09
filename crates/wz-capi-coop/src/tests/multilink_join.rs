@@ -746,8 +746,10 @@ fn a_face_ended_beside_a_joined_link_tells_the_link_went_before_the_face() {
 /// still holds the link while the place is held, and lets it go after. The CONTROL is the join
 /// before the cut. Turned red by a loss that lets the joined link go at once under the session's
 /// lock: the row would hold no link while the place is still held. A debug build's: the hold of
-/// the place a test takes is compiled there (`Session::holding_the_send_place_of`).
-#[cfg(all(wz_joins_apart, debug_assertions))]
+/// the place a test takes is compiled there (`Session::holding_the_send_place_of`). A build of the
+/// send-lock form holds a face's place only under the session's send lock, which the loss takes
+/// before it lets the link go, so the test is of each face's own place (`wz_face_places`).
+#[cfg(all(wz_joins_apart, wz_face_places, debug_assertions))]
 #[test]
 fn a_lost_joined_link_goes_only_once_its_faces_place_is_let_go_of() {
     use std::time::{Duration, Instant};
@@ -896,8 +898,8 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
     );
     assert_eq!(
         cfg!(wz_face_places),
-        !cfg!(wz_one_lock) && cfg!(any(feature = "threads", feature = "face-send-places")),
-        "a build that joins links keeps each face's place apart outside the one-lock form"
+        !cfg!(wz_one_lock) && cfg!(feature = "face-send-places"),
+        "a build that joins links keeps each face's place apart where it names the switch"
     );
     let remote = || PublishOptions::put().with_locality(Locality::Remote);
     let retry = AdmissionRetry {

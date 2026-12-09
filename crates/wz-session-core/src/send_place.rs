@@ -1505,13 +1505,43 @@ impl PlaceState {
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
     /// batch holds none: whether it holds them now.
     fn claim<I: Io + ?Sized>(&mut self, io: &mut I, lane: Lane, kind: BatchKind) -> bool {
+        let want = self.batch(io);
+        self.claim_up_to(io, lane, kind, want)
+    }
+
+    /// Claim the lender's bytes for the one fragment `span` names, which leaves alone in its
+    /// batch: as many as the fragment can take on the wire (`FragmentSpan::wire_bound`), no more
+    /// than the batch. A lender that keeps bytes of several sizes lends the fragment bytes of its
+    /// size, so the short last fragment of a chain does not hold a batch-sized slot that a
+    /// fragment of the same chain then waits for.
+    #[cfg(all(
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc")
+    ))]
+    fn claim_fragment<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        span: &crate::frame_encode::FragmentSpan,
+    ) -> bool {
+        let want = core::cmp::min(span.wire_bound(), self.batch(io));
+        self.claim_up_to(io, lane, BatchKind::Fragment, want)
+    }
+
+    /// [`Self::claim`] of `want` bytes.
+    fn claim_up_to<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        lane: Lane,
+        kind: BatchKind,
+        want: usize,
+    ) -> bool {
         if !self.claimed {
             let what = BatchFor {
                 priority: lane.priority,
                 reliable: lane.reliable,
                 kind,
             };
-            let want = self.batch(io);
             self.claimed = io.claim(want, what);
         }
         self.claimed
@@ -1809,7 +1839,7 @@ impl PlaceState {
                         reliable: lane.reliable,
                         kind: BatchKind::Fragment,
                     });
-                } else if !self.claim(io, lane, BatchKind::Fragment) {
+                } else if !self.claim_fragment(io, lane, &span) {
                     return io.unlent();
                 }
             } else {
@@ -1860,7 +1890,7 @@ impl PlaceState {
                     self.owe_stop(io, sns, lane, span.sn);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
                 }
-                if !self.claim(io, lane, BatchKind::Fragment) {
+                if !self.claim_fragment(io, lane, &span) {
                     #[cfg(feature = "tx-fragment-credit")]
                     self.owe_stop(io, sns, lane, span.sn);
                     return io.unlent();
@@ -1958,7 +1988,8 @@ impl PlaceState {
     fn send_stop<I: Io + ?Sized>(&mut self, io: &mut I, stop: FrameHead) -> bool {
         use crate::frame_encode::write_stop_fragment;
 
-        if !self.claim(io, stop.lane, BatchKind::Fragment) {
+        let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
+        if !self.claim_fragment(io, stop.lane, &span) {
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -3606,6 +3637,8 @@ mod tests {
         out: bool,
         /// What each claim was for, in turn.
         claimed_for: Vec<BatchFor>,
+        /// What each claim that lent asked for and how many bytes, in turn.
+        wants: Vec<(BatchKind, usize)>,
         /// How many of its bytes a claim is lent, which may end before the batch does.
         lent: usize,
     }
@@ -3619,6 +3652,7 @@ mod tests {
                 releases: 0,
                 out: false,
                 claimed_for: Vec::new(),
+                wants: Vec::new(),
                 lent: 64,
             }
         }
@@ -3645,12 +3679,13 @@ mod tests {
     }
 
     impl BatchLend<Socket> for Lender {
-        fn claim(&mut self, _wire: &Socket, _want: usize, what: BatchFor) -> bool {
+        fn claim(&mut self, _wire: &Socket, want: usize, what: BatchFor) -> bool {
             assert!(!self.out, "a claim while the bytes are claimed");
             self.claimed_for.push(what);
             if self.lends {
                 self.claims += 1;
                 self.out = true;
+                self.wants.push((what.kind, want));
             }
             self.lends
         }
@@ -3741,6 +3776,44 @@ mod tests {
         assert_eq!(
             place.lend.claimed_for[..2],
             [lane(false, BatchKind::Batch), lane(true, BatchKind::Frame)]
+        );
+    }
+
+    /// A fragment after the first claims the bytes it can take on the wire, no more than the
+    /// batch, and not the batch: the short last fragment of a chain asks for fewer bytes than a
+    /// batch, so a lender with slots of several sizes lends it a slot of its size. Turned red by a
+    /// fragment that claims the whole batch, which held a batch-sized slot for every fragment and
+    /// left a chain waiting for one more such slot than its link lends.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_fragment_claims_its_own_bytes_and_not_the_batch() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let socket = Socket::with_room(16);
+        let mut place = SendPlace::new(Lender::new(true), limits(24), false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), LONG),
+            PushOutcome::Pushed
+        );
+        let fragments: Vec<usize> = place
+            .lend
+            .wants
+            .iter()
+            .filter(|(kind, _)| *kind == BatchKind::Fragment)
+            .map(|&(_, want)| want)
+            .collect();
+        assert!(fragments.len() >= 2, "a chain past its first fragment");
+        assert!(
+            fragments.iter().all(|&want| want <= 24),
+            "no fragment asks past the batch: {fragments:?}"
+        );
+        let (last, full) = fragments.split_last().expect("fragments");
+        assert!(
+            full.iter().all(|&want| want == 24),
+            "a whole chunk with its header fills the batch: {fragments:?}"
+        );
+        assert!(
+            *last < 24,
+            "the last fragment asks for its own bytes: {fragments:?}"
         );
     }
 

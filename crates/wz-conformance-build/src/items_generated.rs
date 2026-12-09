@@ -151,6 +151,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("udp-listen", &["core", "pico"]),
     ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
+    ("interface-list-no-heap", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico"]),
@@ -262,6 +263,7 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         20,
     ),
     ("HELD_ENCODINGS", "WZ_LIMIT_HELD_ENCODINGS", 16),
+    ("HELD_WRITERS", "WZ_LIMIT_HELD_WRITERS", 16),
     (
         "MAX_ENCODING_SCHEMA_BYTES",
         "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES",

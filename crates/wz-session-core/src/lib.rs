@@ -712,6 +712,11 @@ pub mod handshake_axes;
 // session advertises. Unconditional constants, read by every engine that sizes a link's buffers.
 pub mod handshake_bound;
 
+// A handshake message longer than a link's buffer read through, the extensions the session does
+// not run passed over as they arrive. Unconditional with the bound it reads by: it reads header
+// bytes alone, and every engine whose links take a peer's handshake reaches it.
+pub mod handshake_sieve;
+
 // R311ed — session `CloseReason` discriminator (byte-valued enum whose
 // discriminants are upstream's close-reason wire values; the session FSM's
 // four close-reason mutators set four of them). Pure no_std

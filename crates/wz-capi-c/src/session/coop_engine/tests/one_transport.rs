@@ -8,46 +8,39 @@
 //! (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `close::reason::MAX_LINKS`).
 //! Neither end asks for more than one link to a node (`transport/unicast/max_links` left at its
 //! default), so the second link is refused in its handshake and the first stays up at both ends.
+//! The two peers meet in the simulated world behind this ABI (`crate::sim_world`), each over a
+//! transport the program supplies, driven by the application and stepped by the world's turns, so
+//! both handshakes are carried through before anything is read, with no wait on a clock.
 
 use std::ffi::CString;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use super::*;
 use crate::abi::{
-    z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_owned_bytes_t,
-    z_owned_subscriber_t, z_view_keyexpr_t,
+    z_moved_bytes_t, z_moved_subscriber_t, z_owned_bytes_t, z_owned_subscriber_t, z_view_keyexpr_t,
 };
 use crate::events::{
     z_closure_link, z_closure_transport, z_info_links, z_info_transports, z_moved_closure_link_t,
     z_moved_closure_transport_t, z_owned_closure_link_t, z_owned_closure_transport_t,
 };
 use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+use crate::sim_world::{Node, World};
 
 type Listed = Mutex<Vec<[u8; 16]>>;
 
-/// A peer of this engine stating `endpoints` under `role` (`listen` or `connect`).
-unsafe fn peer(role: &str, endpoints: &[u16]) -> z_owned_session_t {
-    let listed: Vec<String> = endpoints
-        .iter()
-        .map(|port| format!("\"tcp/127.0.0.1:{port}\""))
-        .collect();
-    // SAFETY: the session is handed back by move.
-    unsafe {
-        let (code, session) = open_stating(&[
-            ("mode", "\"peer\"".to_owned()),
-            (
-                if role == "listen" {
-                    "listen/endpoints"
-                } else {
-                    "connect/endpoints"
-                },
-                format!("[{}]", listed.join(", ")),
-            ),
-        ]);
-        assert_eq!(code, Z_OK, "the peer that is to {role} opens");
-        session
-    }
+/// A peer of the world stating the world's first two locators under `role` (`listen` or
+/// `connect`).
+fn peer(world: &std::sync::Arc<World>, role: &str) -> Node {
+    let endpoints = format!("[\"{}\", \"{}\"]", World::locator(0), World::locator(1));
+    let key = if role == "listen" {
+        "listen/endpoints"
+    } else {
+        "connect/endpoints"
+    };
+    world.opened(
+        &[("mode", "\"peer\"".to_owned()), (key, endpoints)],
+        &format!("the peer that is to {role} opens"),
+    )
 }
 
 /// The zid of the remote node of each link `session` lists.
@@ -98,35 +91,14 @@ unsafe fn transports_of(session: &z_owned_session_t) -> Vec<[u8; 16]> {
     }
 }
 
-/// What `session` lists, its transports and its links, once a link is up and the list has not
-/// changed for half a second, within a bound that only names a stall: the second link is dialled
-/// after the first, and is refused or joins only once its handshake ends.
-unsafe fn settled(session: &z_owned_session_t) -> (Vec<[u8; 16]>, Vec<[u8; 16]>) {
-    // SAFETY: the session is the test's, live for this call.
-    unsafe {
-        assert!(
-            within_stall(|| !links_of(session).is_empty()),
-            "a link comes up"
-        );
-        let stall = Instant::now() + Duration::from_secs(5);
-        let mut seen = (transports_of(session), links_of(session));
-        let mut since = Instant::now();
-        while Instant::now() < stall {
-            std::thread::sleep(Duration::from_millis(50));
-            let now = (transports_of(session), links_of(session));
-            if now != seen {
-                seen = now;
-                since = Instant::now();
-            } else if since.elapsed() >= Duration::from_millis(500) {
-                break;
-            }
-        }
-        seen
-    }
-}
-
-/// A put on `key` that `from` makes reaches a subscriber of it on `to`.
-unsafe fn crosses(from: &z_owned_session_t, to: &z_owned_session_t, key: &str) -> bool {
+/// A put on `key` that `from` makes reaches a subscriber of it on `to` once: the subscriber's
+/// declaration carried to `from` before the put is made, and the put carried before it is read.
+unsafe fn crosses(
+    world: &World,
+    from: &z_owned_session_t,
+    to: &z_owned_session_t,
+    key: &str,
+) -> usize {
     // SAFETY: the subscriber and the payloads are locals handed on by move; `heard` is 'static.
     unsafe {
         let heard: &'static Heard = Box::leak(Box::default());
@@ -135,62 +107,68 @@ unsafe fn crosses(from: &z_owned_session_t, to: &z_owned_session_t, key: &str) -
         assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
         let ke = z_view_keyexpr_loan(&view);
         let mut subscriber = subscribe(to, ke, heard);
-        let crossed = send_until_heard(heard, || {
-            let mut payload = payload_of(5);
+        world.turns_to_rest();
+        let mut payload = payload_of(5);
+        assert_eq!(
             crate::put::z_put(
                 z_session_loan(from),
                 ke,
                 (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
                 std::ptr::null_mut(),
-            )
-        });
+            ),
+            Z_OK
+        );
+        world.turns_to_rest();
         assert_eq!(
             crate::sub::z_undeclare_subscriber(
                 (&mut subscriber as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
             ),
             Z_OK
         );
-        crossed
+        heard.samples.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 /// A peer that dials both ports another peer listens on holds one transport to it over one link,
-/// and the listener one to the dialler, and a put crosses each way. The second link is the one
-/// refused: turned red by a session that makes a second face of it, which both ends then list as a
-/// second transport and a second link to the same node.
+/// and the listener one to the dialler, and a put crosses each way. Both ports were dialled and
+/// the listener took both streams, the second of which its handshake refused and closed. Turned
+/// red by a session that makes a second face of it, which both ends then list as a second
+/// transport and a second link to the same node, with both streams up.
 #[test]
 fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
-    let ports = [
-        wz_host_test_support::free_port(),
-        wz_host_test_support::free_port(),
-    ];
-    // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+    let world = World::new();
+    let listener = peer(&world, "listen");
+    let dialler = peer(&world, "connect");
+    world.turns_to_rest();
+    // SAFETY: every handle is a session of the world's, used on this thread.
     unsafe {
-        let mut listener = peer("listen", &ports);
-        let mut dialler = peer("connect", &ports);
-        let listener_zid = crate::zid::z_info_zid(z_session_loan(&listener)).id;
-        let dialler_zid = crate::zid::z_info_zid(z_session_loan(&dialler)).id;
-
+        let listener_zid = crate::zid::z_info_zid(z_session_loan(&*listener)).id;
+        let dialler_zid = crate::zid::z_info_zid(z_session_loan(&*dialler)).id;
         assert_eq!(
-            settled(&listener),
+            world.streams(),
+            (2, 1),
+            "both ports were dialled, and one stream stays up"
+        );
+        assert_eq!(
+            (transports_of(&listener), links_of(&listener)),
             (vec![dialler_zid], vec![dialler_zid]),
             "the listener holds one transport and one link, to the dialler"
         );
         assert_eq!(
-            settled(&dialler),
+            (transports_of(&dialler), links_of(&dialler)),
             (vec![listener_zid], vec![listener_zid]),
             "the dialler holds one transport and one link, to the listener"
         );
-        assert!(
-            crosses(&dialler, &listener, "wz/coop/one-transport/up"),
+        assert_eq!(
+            crosses(&world, &dialler, &listener, "wz/coop/one-transport/up"),
+            1,
             "the dialler's put reaches the listener"
         );
-        assert!(
-            crosses(&listener, &dialler, "wz/coop/one-transport/down"),
+        assert_eq!(
+            crosses(&world, &listener, &dialler, "wz/coop/one-transport/down"),
+            1,
             "the listener's put reaches the dialler"
         );
-
-        z_session_drop((&mut dialler as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        z_session_drop((&mut listener as *mut z_owned_session_t).cast::<z_moved_session_t>());
     }
+    world.end([dialler, listener]);
 }

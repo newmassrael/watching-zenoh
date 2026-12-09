@@ -50,10 +50,12 @@ use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_slice_t,
     z_owned_string_t,
 };
-use crate::bytes::{bytes_ref, store_owned_bytes, store_owned_slice, store_owned_string, ByteBuf};
+use crate::bytes::{
+    bytes_ref, store_owned_bytes, store_owned_slice, store_owned_string, ByteBuf, NoRoom,
+};
 use crate::codec::{decode_zint, encode_zint_into, VLE_LEN};
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::*;
+use crate::object_slot::{Kind, Slot};
 #[cfg(feature = "serialize-quota")]
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
@@ -105,12 +107,17 @@ fn past_the_quota<S>(quota: &Quota<S>, n: usize) -> Option<ZResult> {
     }
 }
 
-/// The handle of a fresh writer state, or the code of the heap's refusal of its box.
-fn boxed_state(state: WriterState) -> Result<*mut c_void, ZResult> {
-    match crate::bytes::try_box(state) {
-        Ok(state) => Ok(Box::into_raw(state) as *mut c_void),
-        Err(no_room) => Err(no_room.code()),
-    }
+/// The handle of a fresh writer state, placed in a slot of the process's pool of writers
+/// (`HELD_WRITERS`), or the code of the refusal of a pool with none free: pico's writer lies in
+/// the program's own struct and asks no allocation of its own, and a state placed in the pools
+/// asks none after the first object either.
+fn placed_state(state: WriterState) -> Result<*mut c_void, ZResult> {
+    let Some(slot) = Slot::<WriterState>::take(Kind::Writer) else {
+        return Err(NoRoom.code());
+    };
+    // SAFETY: the place is a free slot sized and aligned for a `WriterState`, written whole here.
+    let at = unsafe { slot.fill_in_place(|at| at.write(state)) };
+    Ok(at.cast())
 }
 
 /// Owned bytes writer (pico `z_owned_bytes_writer_t`, 40 B measured).
@@ -144,9 +151,10 @@ impl z_owned_bytes_writer_t {
 }
 
 /// # Safety
-/// `h` must be a live `Box::into_raw::<WriterState>` pointer.
+/// `h` must be a live handle [`placed_state`] made.
 unsafe fn free_writer(h: *mut c_void) {
-    drop(Box::from_raw(h as *mut WriterState));
+    // SAFETY: the caller's: a state placed for a writer, let go once.
+    unsafe { crate::object_slot::release(h.cast::<WriterState>()) }
 }
 
 impl_handle_ownership7!(
@@ -241,7 +249,7 @@ pub unsafe extern "C" fn z_bytes_writer_empty(writer: *mut z_owned_bytes_writer_
             return Z_ERR_NULL;
         }
         *writer = z_owned_bytes_writer_t::null_value();
-        let handle = match boxed_state(Quota::unbounded(ByteBuf::new())) {
+        let handle = match placed_state(Quota::unbounded(ByteBuf::new())) {
             Ok(handle) => handle,
             Err(code) => return code,
         };
@@ -362,7 +370,9 @@ unsafe fn take_writer_handle(moved: *mut c_void) -> Option<WriterState> {
         return None;
     }
     *slot = core::ptr::null_mut();
-    Some(*Box::from_raw(handle as *mut WriterState))
+    // SAFETY: the handle is a live state [`placed_state`] made, which the null written above
+    // leaves no handle of.
+    Some(unsafe { crate::object_slot::take_out(handle.cast::<WriterState>()) })
 }
 
 // --- serializer ------------------------------------------------------------
@@ -375,7 +385,7 @@ pub unsafe extern "C" fn ze_serializer_empty(serializer: *mut ze_owned_serialize
             return Z_ERR_NULL;
         }
         *serializer = ze_owned_serializer_t::null_value();
-        let handle = match boxed_state(Quota::of_process(ByteBuf::new())) {
+        let handle = match placed_state(Quota::of_process(ByteBuf::new())) {
             Ok(handle) => handle,
             Err(code) => return code,
         };
@@ -1288,7 +1298,8 @@ mod tests {
     /// A serializer's state under a quota of `quota` bytes, behind a serializer's handle.
     #[cfg(feature = "serialize-quota")]
     fn serializer_under(quota: usize) -> ze_owned_serializer_t {
-        let handle = boxed_state(Quota::new(ByteBuf::new(), quota)).expect("the heap has room");
+        let handle =
+            placed_state(Quota::new(ByteBuf::new(), quota)).expect("the pool of writers has room");
         ze_owned_serializer_t {
             handle,
             _pad: [core::ptr::null_mut(); 4],
@@ -1817,6 +1828,47 @@ mod tests {
                 Z_ERR_NULL,
                 "no destination is refused"
             );
+        }
+    }
+
+    /// A serializer's state and a writer's lie in the process's pool of writers, so a round of
+    /// either, from its empty to its finish into a payload, asks the heap for nothing once the
+    /// pools are reserved: with every allocation refused it answers as it does with a heap. Turned
+    /// red by a state boxed on the heap, which the refused heap answers with
+    /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` and a null handle.
+    #[test]
+    fn a_writer_round_asks_the_heap_for_nothing() {
+        unsafe {
+            // A round with the heap first: the first object reserves the pools.
+            let mut warm = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut warm), Z_OK);
+            let state = core::ptr::NonNull::new(warm.handle.cast::<u8>()).expect("a state");
+            assert!(
+                crate::process_pool::lies_in_pools(state),
+                "the state lies in the pools"
+            );
+            ze_serializer_drop(ze_serializer_move(&mut warm));
+            crate::test_heap::refused(|| {
+                let mut serializer = ze_owned_serializer_t::null_value();
+                assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
+                let loaned = &mut serializer as *mut _ as *mut ze_loaned_serializer_t;
+                assert_eq!(
+                    ze_serializer_serialize_buf(loaned, [7u8; 16].as_ptr(), 16),
+                    Z_OK
+                );
+                let mut bytes = core::mem::zeroed();
+                ze_serializer_finish(
+                    &mut serializer as *mut _ as *mut ze_moved_serializer_t,
+                    &mut bytes,
+                );
+                let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
+                assert_eq!(buf.as_slice().len(), 17, "the length and the sixteen bytes");
+                crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
+                let mut writer = z_owned_bytes_writer_t::null_value();
+                assert_eq!(z_bytes_writer_empty(&mut writer), Z_OK);
+                assert!(z_internal_bytes_writer_check(&writer), "a writer is made");
+                z_bytes_writer_drop(z_bytes_writer_move(&mut writer));
+            });
         }
     }
 }

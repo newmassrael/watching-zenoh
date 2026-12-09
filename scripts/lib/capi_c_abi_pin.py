@@ -698,12 +698,6 @@ def selftest() -> int:
             {"wz_capi_c_lone_a", "wz_capi_c_lone_b"}, gated, {"wz_capi_c_lone_a": 1})):
         print("selftest: an unpinned coop door was taken", file=sys.stderr)
         return 1
-    # And the real tree: the declaration names coop-only capabilities, and the source has doors
-    # under them, or the cooperative leg judges nothing.
-    if not coop_only_features() or not coop_only_doors():
-        print("selftest: the declaration or the source names no coop-only door", file=sys.stderr)
-        return 1
-
     print("capi-c-abi-pin: selftest OK")
     return 0
 

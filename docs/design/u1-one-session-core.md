@@ -198,6 +198,10 @@ Invariants the step keeps, each a behaviour a test holds today:
 
 ### 3.8 One reader per link, legs written from a plan (the owner's ruling of 2026-12-01)
 
+Scope (2026-12-09): the ruling holds in a build that names `face-send-places`. A build of the
+zenoh-pico preset takes zenoh-pico's structure, its sends under one lock
+(`docs/design/session-pico-preset.md`, stage 1).
+
 The owner ruled, delegated as the textbook long-term form, against one transport-wide send lock
 (one lock for every face's sends would put each face behind every other face's congestion:
 head-of-line blocking across faces). Each face keeps its own locks and the order stays one fixed
@@ -258,8 +262,9 @@ faces it is owed by, written by the get rows' lane): the K2 relation chained by 
 
 (b) Plans and legs.
 - An operation takes the session's lock. The core changes the session's state and writes a bounded plan:
-  - the faces the operation's legs go to, a column of the face table numbered by the take, as a
-    publish's `up_at_take` is now;
+  - the faces the operation's legs go to, a column of the face table numbered by the take (a
+    publish keeps its own set of faces instead, `Session::faces_reached`: a column one take
+    writes is read by every take before it);
   - the leg each face is owed, a value with no heap: the message with its ids and key form resolved
     per face.
 - The operation lets the session's lock go. For each face in the table's order, it takes that face's

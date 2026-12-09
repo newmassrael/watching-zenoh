@@ -282,6 +282,16 @@ called `wz_artifact_root_init`, `artifact("<rel>")` in a gate or a test helper.
 Layer Ero runs Ewire and its pico oracle build in a read-only mount of the
 checkout to measure it.
 
+A root a lane picks for itself outside the checkout (Layer Ero's artifact root,
+Layer C1ob's stage) is named by the tree it builds, never by the checkout's
+path. One path holds many trees: every bx slot of a repository runs at the same
+path, and a worktree changes branch in place. Cargo judges a path dependency
+fresh by times, so a root keyed by the path keeps a build script output another
+tree made there. `scripts/lib/tree_root.py` names the root by the identity of
+the tree (the HEAD tree, the changed and untracked files by content, each
+submodule the same way), holds the root's lock while it is used, and retires the
+roots used least recently; `artifact_root_lint` fails a root keyed by the path.
+
 ### Giving test executables back from a shared target
 
 `scripts/lib/nondefault-tests-gate.sh` builds a test executable per test

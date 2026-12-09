@@ -801,6 +801,7 @@ struct Inner<const N: usize, const Q: usize> {
     pcb: NonNull<udp_pcb>,
     rx_queue: Queue<Queued<N>, Q>,
     rx_drops: u32,
+    rx_cut: u32,
     /// `rx-hold`: whether a frame a MAC lent in place is held in the queue as
     /// the pbuf it arrived in ([`LwipUdpSocket::hold_lent_rx`]).
     #[cfg(feature = "rx-hold")]
@@ -852,6 +853,7 @@ impl<const N: usize, const Q: usize> Inner<N, Q> {
                 pcb: _,
                 rx_queue: _,
                 rx_drops: _,
+                rx_cut: _,
                 #[cfg(feature = "rx-hold")]
                     hold_lent: _,
                 _pin: _,
@@ -866,6 +868,7 @@ impl<const N: usize, const Q: usize> Inner<N, Q> {
             ptr::write(addr_of_mut!((*at).pcb), NonNull::dangling());
             ptr::write(addr_of_mut!((*at).rx_queue), Queue::new());
             ptr::write(addr_of_mut!((*at).rx_drops), 0);
+            ptr::write(addr_of_mut!((*at).rx_cut), 0);
             #[cfg(feature = "rx-hold")]
             ptr::write(addr_of_mut!((*at).hold_lent), false);
             ptr::write(addr_of_mut!((*at)._pin), PhantomPinned);
@@ -1074,10 +1077,11 @@ unsafe extern "C" fn recv_thunk<const N: usize, const Q: usize>(
     // tot_len is the total chained payload length in bytes.
     let len = unsafe { (*p).tot_len as usize };
 
-    // A datagram longer than the socket takes is dropped whole and counted: cut to `N`, it would
-    // reach the reader as a frame the reader cannot read.
+    // A datagram longer than the socket takes is dropped whole and counted as cut, apart from
+    // the queue's back-pressure: cut to `N`, it would reach the reader as a frame the reader
+    // cannot read. `tot_len` is the whole datagram's length, so no read is needed to know it.
     if len > N {
-        inner.rx_drops = inner.rx_drops.saturating_add(1);
+        inner.rx_cut = inner.rx_cut.saturating_add(1);
         // SAFETY: caller-owned pbuf, freed exactly once on this path.
         unsafe { pbuf_free(p) };
         return;
@@ -1419,11 +1423,18 @@ impl<const N: usize, const Q: usize> LwipUdpSocket<N, Q> {
         }
     }
 
-    /// Number of datagrams dropped when the callback fired: the receive queue was full, or
-    /// the datagram was longer than the socket takes (`N`). R311az-pre D4 overflow
-    /// accounting.
+    /// Number of datagrams dropped when the callback fired because the receive queue was
+    /// full. R311az-pre D4 overflow accounting; a datagram too long for the socket is
+    /// counted apart, by [`rx_cut_count`](Self::rx_cut_count).
     pub fn rx_drop_count(&self) -> u32 {
         self.inner.rx_drops
+    }
+
+    /// Number of datagrams dropped whole when the callback fired because each was longer
+    /// than the socket takes (`N`): read in part, each would be a frame its reader cannot
+    /// read.
+    pub fn rx_cut_count(&self) -> u32 {
+        self.inner.rx_cut
     }
 }
 
@@ -1667,6 +1678,7 @@ mod smoke {
         std::assert_eq!(dg.src_port, port);
         std::assert_eq!(dg.src_addr, ipv4_addr_loopback());
         std::assert_eq!(sock.rx_drop_count(), 0);
+        std::assert_eq!(sock.rx_cut_count(), 0);
     }
 
     /// A datagram longer than the socket takes is refused whole on the way out, and dropped
@@ -1692,7 +1704,12 @@ mod smoke {
         link.poll_loopback();
         link.check_timeouts();
         std::assert!(small.try_recv().is_none(), "a cut datagram was queued");
-        std::assert_eq!(small.rx_drop_count(), 1);
+        std::assert_eq!(small.rx_cut_count(), 1);
+        std::assert_eq!(
+            small.rx_drop_count(),
+            0,
+            "a long datagram is not back-pressure"
+        );
         std::assert!(wide.try_recv().is_none(), "the refused send left");
 
         small
@@ -1704,7 +1721,8 @@ mod smoke {
         link.check_timeouts();
         let got = small.try_recv().expect("CONTROL: exactly N arrives");
         std::assert_eq!(&got.data[..], &[2; 16]);
-        std::assert_eq!(small.rx_drop_count(), 1);
+        std::assert_eq!(small.rx_cut_count(), 1);
+        std::assert_eq!(small.rx_drop_count(), 0);
         let got = wide.try_recv().expect("CONTROL: the 16 bytes sent arrive");
         std::assert_eq!(&got.data[..], &[3; 16]);
     }

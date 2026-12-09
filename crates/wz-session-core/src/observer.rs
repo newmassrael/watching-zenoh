@@ -188,7 +188,9 @@ enum AppHalf {
 #[cfg(feature = "shared-application-half")]
 impl AppHalf {
     fn own() -> Self {
-        Self::Own(SlotObserver::new())
+        let mut app = SlotObserver::new();
+        app.keep_to_one_face();
+        Self::Own(app)
     }
 
     /// Run `f` over the half, held for the call where it is shared.
@@ -3288,6 +3290,41 @@ mod shared_half_tests {
             vec![
                 (LivelinessSampleKind::Put, 0),
                 (LivelinessSampleKind::Delete, 0)
+            ]
+        );
+    }
+
+    /// An observer made alone tells a peer token's `Put` and `Delete` under the id its peer gave
+    /// the token, `5`, as a session in a build that shares no half tells them: the half is its
+    /// one face's and names no key for other faces. Red on a half that tells every news under the
+    /// id `0` a shared half names a key by (`keep_to_one_face` not called by `AppHalf::own`).
+    #[test]
+    fn an_observer_made_alone_tells_its_peer_token_under_its_id() {
+        let limits = crate::limits::SessionLimits::defaults();
+        let mut alone = ApplicationLayerObserver::with_limits(&limits);
+        let told: Told = Arc::new(Mutex::new(Vec::new()));
+        alone
+            .with_parts(|app, face| {
+                app.liveliness_subscribers.register(
+                    face.remote.tokens(),
+                    9,
+                    "t/a",
+                    false,
+                    recorder(&told),
+                )
+            })
+            .expect("a table of the build's bound has room");
+        crate::driver_loop::deliver_frame(&token(5), |event| {
+            alone.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        crate::driver_loop::deliver_frame(&retracted(5), |event| {
+            alone.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
+        });
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![
+                (LivelinessSampleKind::Put, 5),
+                (LivelinessSampleKind::Delete, 5)
             ]
         );
     }

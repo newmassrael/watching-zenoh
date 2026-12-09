@@ -25,6 +25,7 @@ use wz_runtime_coop::udp_link::unspecified_like;
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::group::MulticastSocket;
 use wz_runtime_posix::scouting::{ReadableAmong, ScoutMembers};
+use wz_session_core::address_text::read_ip_addr;
 use wz_session_core::policy::MulticastLoopback;
 #[cfg(feature = "scout-survey")]
 use wz_session_core::scouting_host::hello_list::HelloList;
@@ -288,13 +289,15 @@ pub(crate) fn named(text: &str) -> Vec<IpAddr> {
 /// The addresses `text` names, as [`AskSockets::interface`] reads it: each comma-separated item an
 /// address of either family or an interface's name, which stands for its interface's first IPv4
 /// address; one the host does not know names none, with a warning. Read one item at a time, with
-/// nothing collected.
+/// nothing collected, by the image's one address reader
+/// ([`wz_session_core::address_text::read_ip_addr`]): `core::net`'s reader and `str::trim`'s
+/// Unicode tables would link a second grammar for a key that is ASCII text.
 fn named_addresses(text: &str) -> impl Iterator<Item = IpAddr> + '_ {
-    text.split(',')
-        .map(str::trim)
-        .filter_map(|name| match name.parse::<IpAddr>() {
-            Ok(address) => Some(address),
-            Err(_) => {
+    wz_session_core::locator_grammar::split_byte(text, b',')
+        .map(str::trim_ascii)
+        .filter_map(|name| match read_ip_addr(name.as_bytes()) {
+            Some(address) => Some(address),
+            None => {
                 let found = wz_runtime_posix::interfaces::interface_ipv4_of_name(name);
                 if found.is_none() {
                     wz_session_core::diag_warn!("scout: no interface {name} to ask by");
@@ -477,7 +480,8 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
 /// can state (RFC 768), so no Hello is cut short whatever the link carries, as zenoh's scout reads
 /// into a buffer of that size (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `const RCV_BUF_SIZE: usize = u16::MAX as usize;`). The one size every survey's buffer is made
-/// with: a session's autoconnect, zenoh-c's `z_scout` and the Rust preset's `scout`.
+/// with: a session's autoconnect, zenoh-c's `z_scout` and the Rust preset's `scout`, and a found
+/// node's read of the Scouts it answers.
 #[cfg(feature = "scout-survey")]
 pub const DATAGRAM_BYTES: usize = u16::MAX as usize;
 

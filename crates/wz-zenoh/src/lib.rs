@@ -931,6 +931,17 @@ pub mod config {
     // each value came from.
     #[cfg(feature = "open-policies")]
     pub use wz_session_core::policy_document::{Origin, Provenance, Resolved};
+    // A wz-only door: the transport a program supplies in place of the system's sockets
+    // (`Config::set_transport`), and what its port and its calls name a link and its state by.
+    #[cfg(feature = "app-transport")]
+    pub use crate::api::program_transport::{
+        AppLinkKind, AppPort, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
+        ProgramTransport,
+    };
+    // A wz-only door: the time a program supplies in place of the system's clock
+    // (`Config::set_time_base`), and the read it is made of.
+    #[cfg(feature = "time-base")]
+    pub use crate::api::time_base::{ProgramTime, TimeBase};
 }
 
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they

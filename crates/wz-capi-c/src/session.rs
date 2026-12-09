@@ -49,9 +49,10 @@ mod udp_mtu {
     /// (`io/zenoh-links/zenoh-link-udp/src/lib.rs` @
     /// `const UDP_MAX_MTU: BatchSize = u16::MAX - 8 - 40;` and the `UDP_MTU_LIMIT` beside it):
     /// what a group member's link reports as its MTU, in the link doors and in the session's
-    /// admin space.
+    /// admin space. Where zenoh's limit is its `UDP_MAX_MTU`, it is the one the session core
+    /// declares, which the zenoh preset's datagram links receive into.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    pub(crate) const ZENOH_UDP_MTU: u16 = u16::MAX - 8 - 40;
+    pub(crate) const ZENOH_UDP_MTU: u16 = wz_session_core::link::UDP_MAX_MTU;
     #[cfg(target_os = "macos")]
     pub(crate) const ZENOH_UDP_MTU: u16 = 9_216;
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]

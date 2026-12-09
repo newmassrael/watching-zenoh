@@ -9673,6 +9673,90 @@ mod lease_expiry {
         frames[before..].to_vec()
     }
 
+    /// A step in a state with a handshake deadline holds the link's due it read, as a step outside
+    /// one does: a driver that waits on the link's word with the handshake's deadline beside it
+    /// waits for the earlier of the two, not for a word left to be read anew, which it would find
+    /// due at every step until a time that then never comes. The CONTROL is the word before the
+    /// step: to be read. Turned red by a step in a handshake that reads the deadlines and holds
+    /// nothing, at the opening's step or at the wait's reading.
+    #[test]
+    fn a_step_in_a_handshake_holds_the_links_due() {
+        let (actions, _link) = bundle();
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [E::OutboundStart, E::LinkOpened] {
+            step_session(&mut engine, event);
+        }
+        assert!(
+            engine.get_current_state() == S::SentInitSyn,
+            "CONTROL: the session waits for its InitAck"
+        );
+        assert_eq!(
+            actions.link.held_due_ms(),
+            None,
+            "CONTROL: the word is to be read"
+        );
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let opening_ms = SessionTimeouts::spec_defaults().opening_ms;
+        assert_eq!(
+            timers.next_due_ms(&engine, &*actions, 10),
+            Some(10 + 1 + opening_ms),
+            "the wait is the opening's deadline"
+        );
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "and the wait's reading held the link's due: no duty armed"
+        );
+        actions.link.rearm();
+        timers.fire_due(&mut engine, &*actions, 20, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "the step held the link's due it read"
+        );
+    }
+
+    /// A session the lease's expiry left in Closing holds its link's due, which has no duty armed
+    /// once Established is left: its driver waits for the closing's deadline. Turned red by a step
+    /// in Closing that leaves the word to be read anew, which a driver that reads the word finds
+    /// due at once, at every step, while the closing's time never comes.
+    #[cfg(feature = "lease-expiry-close")]
+    #[test]
+    fn a_closing_session_holds_its_links_due() {
+        let (actions, link, mut engine) = established();
+        let _ = expire(&actions, &link, &mut engine);
+        assert!(
+            engine.get_current_state() == S::Closing,
+            "CONTROL: the expiry closes the session"
+        );
+        let now = actions
+            .link
+            .fact_established_at(|slot| *slot)
+            .expect("CONTROL: Established stamped its instant")
+            + 1
+            + actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        timers.fire_due(&mut engine, &*actions, now, &mut |_: IterationEvent<
+            '_,
+            '_,
+        >| {});
+        assert_eq!(
+            actions.link.held_due_ms(),
+            Some(u64::MAX),
+            "the step held the link's due: nothing is armed in Closing"
+        );
+        assert_eq!(
+            timers.next_due_ms(&engine, &*actions, now),
+            Some(now + 1 + SessionTimeouts::spec_defaults().closing_ms),
+            "the wait is the closing's deadline"
+        );
+    }
+
     /// Established's exit ran once: the lease was stopped, and the keep-alive in a build that has
     /// one.
     fn left_established(actions: &Actions) {

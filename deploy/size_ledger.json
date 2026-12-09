@@ -81,7 +81,8 @@
       "wz_runtime_coop::kept": "driver",
       "wz_runtime_coop::link_cells": "driver",
       "wz_capi_pico::process_pool": "doors",
-      "wz_capi_pico::object_slot": "doors"
+      "wz_capi_pico::object_slot": "doors",
+      "wz_heap": null
     },
     "pico": {
       "allocator": null
@@ -128,14 +129,14 @@
       {"job": "multicast", "owner": "multicast|group|::join\\b|member|datagram_peer|wz_session_mcu|join_decode|host_group"},
       {"job": "keyexpr", "owner": "keyexpr_canon|keyexpr_match|named_key"},
       {"job": "codec", "owner": "^wz_codecs|^sce_forge_runtime|lent_control|lent_response|lent_request|lent_push|lent_layout|network_message|inbound|ext_admit|ext_view|ext_chain|ext_header|frame_encode|handshake_encode|tx_buf::encode|codec_owned|wire_id|vle\\b|extpatch|declare_ext_keyexpr|encoding_ids|init_body"},
-      {"job": "heap", "owner": "^wz_runtime_coop::(kept|link_cells)(::|$)|^wz_session_core::byte_cells(::|$)|^wz_capi_pico::(process_pool|object_slot)(::|$)"},
+      {"job": "heap", "owner": "^wz_runtime_coop::(kept|link_cells)(::|$)|^wz_session_core::byte_cells(::|$)|^wz_capi_pico::(process_pool|object_slot)(::|$)|^wz_heap(::|$)"},
       {"job": "system", "owner": "wz_host_sync|^wz_platform(::|$)|plane_lock|wz_capi_pico::sync|portable_atomic|wz_capi_pico::os|^wz_cdylib_runtime(::|$)|wz_capi_pico::platform|runtime_coop::time|^wz_runtime_posix$|wz_runtime_posix::(time|clock)|^core::sync|alloc::sync|^wz_runtime_coop::cs(::|$)|runtime_cell"},
       {"job": "text", "owner": "text_out|address_text|locator_grammar|locator_text|interfaces|endpoint|zid_hex|credential_identity|wz_capi_pico::config|wz_capi_pico::zid|string_array|core::net|session_zid"},
-      {"job": "session", "owner": "^wz_capi_port|^wz_capi_coop"},
+      {"job": "session", "owner": "^wz_capi_port|^wz_capi_coop|^wz_session_control(::|$)"},
       {"job": "multicast", "owner": "^wz_runtime_coop::transport::state$", "name": "\\bopen_group\\b", "places_in": ["pico-api-coop-nostd"]},
       {"job": "tasks", "owner": "wz_runtime_coop::(faces|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
       {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
-      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission"},
+      {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission|^wz_link_cause(::|$)"},
       {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|^sce_portable_bytes"},
       {"job": "doors", "family": "advanced", "owner": "^wz_capi_pico", "name": "ze_|advanced|Advanced", "places_in": ["pico-client-coop-nostd", "pico-client-coop-nostd-on-use", "pico-peer-coop", "pico-api-coop-nostd"]},
       {"job": "doors", "family": "connectivity", "owner": "^wz_capi_pico", "name": "z_info_(links|transports)|z_links?_|z_transports?_|z_closure_(link|transport)|connectivity|link_events|transport_events", "places_in": ["pico-api-coop-nostd"]},
@@ -220,6 +221,9 @@
         "wz_platform": "driver",
         "wz_ext_pubsub": "doors",
         "wz_capi_coop": "sessions",
+        "wz_session_control": "sessions",
+        "wz_link_cause": "driver",
+        "wz_heap": "heap",
         "wz_session_core": "sessions",
         "wz_session_core::keyexpr_canon": "keyexpr",
         "wz_keyexpr_match": "keyexpr",

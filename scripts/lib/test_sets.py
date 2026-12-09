@@ -649,15 +649,35 @@ def _code(line: str) -> str:
     return line if m is None else line[:m.start()]
 
 
+def code_lines(text: str) -> list[tuple[int, str]]:
+    """The lines of `text` without their comments, a line a backslash continues joined to the next
+    and numbered by its first, so a command written over lines is read as one."""
+    out: list[tuple[int, str]] = []
+    start, held = 0, ""
+    for n, line in enumerate(text.splitlines(), 1):
+        code = _code(line)
+        if not held:
+            start = n
+        if code.rstrip().endswith("\\"):
+            held += code.rstrip()[:-1] + " "
+            continue
+        out.append((start, held + code))
+        held = ""
+    if held:
+        out.append((start, held))
+    return out
+
+
 def guard_findings(path: str, text: str) -> list[str]:
     passed_count = _PASSED_COUNT_PY if path.endswith(".py") else _PASSED_COUNT
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
-        code = _code(line)
+    for n, code in code_lines(text):
         for m in _GUARD_CALL.finditer(code):
             if _COUNT_ARG.match(m.group(2)):
                 out.append(f"{path}:{n}: _runci_guarded_test is given a count ({m.group(2)}); the "
                            "leg is judged by the names its harness lists (scripts/lib/test_sets.py)")
+    for n, line in enumerate(text.splitlines(), 1):
+        code = _code(line)
         if not path.endswith(".py") and _LISTED_COUNT.search(code):
             out.append(f"{path}:{n}: a listing's tests are counted against a number; run the command "
                        "through _runci_guarded_test, which holds it to the names it lists")
@@ -1124,6 +1144,17 @@ def selftest() -> int:
     expect("a count before the command, a matched number of passed tests and a listing counted "
            "against a positive number are refused; a listing held to none is not",
            [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11", "12", "13"], found)
+    continued = (f'    {count} "C1cc $leg" \\\n'
+                 "        55 cargo test -p a\n"
+                 f'    {count} "C1cc b" \\\n'
+                 '        "$n" \\\n'
+                 "        cargo test -p a\n"
+                 f'    {count} "C1cc c" \\\n'
+                 "        cargo test -p a -- 55\n")
+    found = guard_findings("x.sh", continued)
+    expect("a count on a line the label's line continues is refused, at the call's first line",
+           [f.split(":")[1] for f in found] == ["1", "3"] and "(55)" in found[0]
+           and '("$n")' in found[1], found)
     labels = ("layer_a() {\n"
               f'    {count} "C1a one" cargo test -p a\n'
               f'    {count} "C1a one" cargo test -p b\n'

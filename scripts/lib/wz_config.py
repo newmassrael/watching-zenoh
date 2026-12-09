@@ -84,6 +84,8 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   arguments of ABI, on the ABI's engine
     --drop-in-features c HEADER   the cargo arguments of the wz-capi-c build a program compiled
                                   against an installed zenoh-c's zenoh_configure.h links
+    --drop-in-forms c             every build of the zenoh-c drop-in a header can select, on each
+                                  engine, one a line: a name, a tab, its cargo arguments
     --default-on-engine c ENGINE  the cargo arguments of wz-capi-c's default build on ENGINE (tokio,
                                   the manifest's default, or coop, its features that do not turn
                                   the tokio engine on, on os-host); with the words of
@@ -3544,6 +3546,32 @@ def drop_in_features(decl: dict, text: str) -> str:
     wz-capi-c alone and one of several packages; empty for the default build."""
     added = drop_in_arm(decl, text) + drop_in_capabilities(decl, text)
     return f"--features {','.join(ZENOH_C_DROP_IN + f for f in added)}" if added else ""
+
+
+def drop_in_forms(decl: dict, table: dict) -> list[tuple[str, str]]:
+    """Every build of the zenoh-c drop-in a program's header can select, on each engine of the ABI:
+    for each set of the zenoh-c macros a row names, the features `drop_in_arm` and
+    `drop_in_capabilities` add for a header that states exactly that set, over that engine's
+    default (`default_on_engine`, `table` the manifest's `[features]`). Each as its name, the
+    engine and what the header added, and its cargo arguments, once per distinct build: what a lane
+    compiles so no combination a header turns on first meets the compiler in an installed
+    zenoh-c's build."""
+    macros = sorted({row["macro"] for row in decl["switches"]
+                     if row.get("original") == "zenoh-c" and "macro" in row})
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for engine in C_ENGINE_FEATURES:
+        base = default_on_engine(table, engine)
+        for subset in range(1 << len(macros)):
+            text = "".join(f"#define {m}\n" for i, m in enumerate(macros) if subset >> i & 1)
+            added = drop_in_arm(decl, text) + drop_in_capabilities(decl, text)
+            args = cargo_args_of(base + [f for f in added if f not in base])
+            if args in seen:
+                continue
+            seen.add(args)
+            words = [f.removeprefix("zenoh-c-") for f in added] or ["default"]
+            out.append((".".join([engine] + words), args))
+    return out
 
 
 def pico_header_conflicts(decl: dict, abi: str, text: str) -> list[str]:
@@ -8045,6 +8073,35 @@ def statement_digest(body: dict) -> str:
     return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+# What a size row of a library is held to (`pico_host_ceiling.BUILD_DIGEST`): not the statement's
+# `digest`, which names every capability, limit and policy of the catalogue, so that an entry the
+# catalogue gains off moves it, but what the build compiles: its ABI, engine and platform, the layout
+# switches and capabilities on, each limit at another value than the catalogue's default and each
+# policy at another value than the original's own build of the same capabilities runs (the
+# statement's `upstream`). An entry the catalogue gains off, at its default or at the original's own
+# value leaves it as it was; one turned on, or set to another value, is another build.
+BUILD_DIGEST_FORMAT = "build-inputs"
+BUILD_DIGEST_FORMAT_VERSION = 1
+
+
+def build_digest(statement: dict) -> str:
+    """SHA-256 over the canonical JSON of what the build `statement` states compiles (above)."""
+    identity = {
+        "format": BUILD_DIGEST_FORMAT,
+        "format_version": BUILD_DIGEST_FORMAT_VERSION,
+        "abi": statement["abi"],
+        "engine": statement["engine"],
+        "platform": statement["platform"],
+        "arm": sorted(a["id"] for a in statement["arm"] if a["on"]),
+        "capabilities": sorted(c["id"] for c in statement["capabilities"] if c["supported"]),
+        "limits": sorted([x["id"], x["value"]] for x in statement["limits"] if x["value"] != x["default"]),
+        "policies": sorted([p["id"], p["value"]] for p in statement["policies"]
+                           if p["value"] != p["upstream"]),
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
 def resolved_statement(decl: dict, abi: str, kconf, derived_from: dict) -> dict:
     """The conformance statement of the `abi` build a resolved configuration gives."""
     return conformance_statement(
@@ -8790,6 +8847,21 @@ def cmd_selftest() -> int:
            and drop_in_capabilities(decl, "#define Z_FEATURE_TRANSPORT_TCP\n") == []
            and drop_in_arm(decl, "// #define Z_FEATURE_UNSTABLE_API\n#define Z_FEATURE_SHARED_MEMORY\n")
            == ["zenoh-c-shared-memory", "zenoh-c-no-unstable-api"])
+    forms_decl = {"switches": [
+        {"original": "zenoh-c", "macro": "Z_FEATURE_U", "sense": "inverse",
+         "anchor": ZENOH_C_DROP_IN + "no-u", "carries": ["x"]},
+        {"original": "zenoh-c", "macro": "Z_FEATURE_S", "anchor": ZENOH_C_DROP_IN + "s"},
+    ]}
+    forms_table = {"default": ["engine-tokio", "a"], "engine-tokio": [], "a": [], "os-host": [],
+                   "no-u": [], "s": [], "x": []}
+    forms = dict(drop_in_forms(forms_decl, forms_table))
+    expect("the drop-in's forms are every set of the macros' states on each engine, each the "
+           "arm and what the switches carry over that engine's default",
+           len(forms) == 8
+           and forms["tokio.no-u"] == "--no-default-features --features engine-tokio,a,no-u"
+           and forms["coop.x"] == "--no-default-features --features os-host,a,x"
+           and forms["coop.no-u.s"] == "--no-default-features --features os-host,a,no-u,s"
+           and forms["coop.s.x"] == "--no-default-features --features os-host,a,s,x")
     sub_only = "#define Z_FEATURE_ADVANCED_PUBLICATION 0\n#define Z_FEATURE_ADVANCED_SUBSCRIPTION 1\n"
     expect("a header that asks for the advanced plane with the unstable API stated off is refused",
            any("unstable-api" in c for c in pico_header_conflicts(
@@ -9406,6 +9478,41 @@ def cmd_selftest() -> int:
     expect("the build script's digest form gives the fixture the digest this one does",
            statement_digest(fixture)
            == "sha256:dfa69c02112cb5a58e9a3218eda38afcf07323ca53c4941b3d2c338fefe5e740")
+    # A size row is held to what the build compiles (`build_digest`), so the catalogue gaining a
+    # capability off, a limit at its default or a policy at the original's own value leaves it.
+    gained = {**stated,
+              "capabilities": stated["capabilities"] + [{"id": "selftest-cap", "supported": False}],
+              "limits": stated["limits"] + [{"id": "SELFTEST_LIMIT", "value": 7, "default": 7}],
+              "policies": stated["policies"] + [{"id": "selftest-policy", "value": "a", "upstream": "a"}]}
+    expect("a statement whose catalogue gained an entry off, at its default or at the original's "
+           "own value is another statement of the same build",
+           statement_digest(gained) != stated["digest"] and build_digest(gained) == build_digest(stated))
+    turned = [
+        {**gained, "capabilities": stated["capabilities"] + [{"id": "selftest-cap", "supported": True}]},
+        {**gained, "limits": stated["limits"] + [{"id": "SELFTEST_LIMIT", "value": 8, "default": 7}]},
+        {**gained, "policies": stated["policies"] + [{"id": "selftest-policy", "value": "b", "upstream": "a"}]},
+        {**gained, "arm": stated["arm"] + [{"id": "selftest-arm", "on": True}]},
+        {**gained, "engine": "selftest-engine"},
+    ]
+    expect("a build with one more capability or layout switch on, a limit off its default, a policy "
+           "off the original's own value or another engine is another build",
+           len({build_digest(s) for s in turned} | {build_digest(stated)}) == len(turned) + 1)
+    expect("the build digest does not follow the order a statement lists its entries in",
+           build_digest({**stated, "capabilities": stated["capabilities"][::-1],
+                         "limits": stated["limits"][::-1], "policies": stated["policies"][::-1]})
+           == build_digest(stated))
+    # The rows of deploy/pico_host_ceiling.json hold digests of this form: a change of the form is a
+    # lock of every such row again, so the form is pinned on a fixture.
+    build_fixture = {"abi": "pico", "engine": "tokio", "platform": "host",
+                     "arm": [{"id": "x-arm", "on": True}, {"id": "y-arm", "on": False}],
+                     "capabilities": [{"id": "a-cap", "supported": True}, {"id": "b-cap", "supported": False}],
+                     "limits": [{"id": "L_ONE", "value": 256, "default": 16},
+                                {"id": "L_TWO", "value": 0, "default": 0}],
+                     "policies": [{"id": "p-one", "value": "on", "upstream": "off"},
+                                  {"id": "p-two", "value": "os-default", "upstream": "os-default"}]}
+    expect("the build digest's form gives its fixture the digest the size rows were locked with",
+           build_digest(build_fixture)
+           == "sha256:522c11b50e0c45aace1a01d5939d4079922253dffcb58d48cba07bc53bf09be4")
     on_coop = conformance_statement(decl, "pico", coop, defaults, upstream, {})
     on_zephyr = conformance_statement(
         decl, "pico", ["os-zephyr"] + [f for f in coop if f != "os-host"], defaults,
@@ -12748,7 +12855,7 @@ def usage() -> int:
 MODE_FLAGS = (
     "--check", "--selftest", "--write", "--emit", "--features", "--check-presets",
     "--check-equivalence", "--resolve-build", "--resolve-features", "--env", "--drop-in-features",
-    "--default-on-engine", "--original-features", "--original-env", "--resolve-env",
+    "--default-on-engine", "--drop-in-forms", "--original-features", "--original-env", "--resolve-env",
     "--resolve-linked-env", "--resolve-conformance-statement", "--original-conformance-statement",
     "--conformance-statement", "--bench-engine", "--print-preset-features", "--build-cargo-args",
     "--bench-cargo-args", "--bench-config-h", "--pico-config-h",
@@ -12882,6 +12989,13 @@ def main() -> int:
         # zenoh-c calls, rather than keeping a copy of it.
         decl = load_decl()
         print(drop_in_features(decl, pathlib.Path(w[1]).read_text(encoding="utf-8")))
+        return 0
+    elif args.drop_in_forms:
+        if w != ["c"]:
+            return usage()
+        # Every build a header can select, one a line: its name, a tab, its cargo arguments.
+        for name, cargo in drop_in_forms(load_decl(), manifest_features(MANIFESTS["c"])):
+            print(f"{name}\t{cargo}")
         return 0
     elif args.default_on_engine:
         if len(w) != 2 or w[0] != "c":

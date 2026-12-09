@@ -21,53 +21,41 @@
 //! The levels a test has a session's InitSyn announce (`Config::state_handshake_offer`) and the
 //! axes each face's handshake settled (`Session::negotiated_axes`): a dialler that lowers its
 //! patch level and its request-id resolution settles both ends of the link on them, and one that
-//! states nothing settles both on wz's own.
-
-use std::time::{Duration, Instant};
+//! states nothing settles both on wz's own. The sessions meet in the simulated world
+//! (`crate::api::sim_world`).
 
 use wz_session_core::extpatch::{CURRENT_PATCH, NO_PATCH};
 use wz_session_core::handshake_axes::{HandshakeOffer, NegotiatedAxes};
 use zenoh_config::wrappers::ZenohId;
-use zenoh_core::Wait;
 
-use super::free_port;
 use crate::api::config::Config;
+use crate::api::sim_world::World;
 
-/// A peer that looks for nobody and listens on `endpoint`.
-fn listener(endpoint: &str) -> Config {
+/// A peer that listens on the world's first locator.
+fn listener() -> String {
+    format!(
+        r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }} }}"#,
+        World::locator(0)
+    )
+}
+
+/// A client that dials the world's first locator.
+fn client() -> Config {
     Config::from_json5(&format!(
-        r#"{{ mode: "peer", listen: {{ endpoints: [{endpoint}] }},
-              scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        r#"{{ mode: "client", connect: {{ endpoints: ["{}"] }} }}"#,
+        World::locator(0)
     ))
     .expect("a configuration zenoh reads")
 }
 
-/// A client that dials `endpoint` once.
-fn client(endpoint: &str) -> Config {
-    Config::from_json5(&format!(
-        r#"{{ mode: "client", connect: {{ endpoints: [{endpoint}] }},
-              scouting: {{ multicast: {{ enabled: false }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
-}
-
-/// The axes `session` lists for the peer `peer`, waited for while its link comes up.
+/// The axes `session` lists for the peer `peer`, once the world rests.
 fn axes_with(session: &crate::Session, peer: ZenohId) -> NegotiatedAxes {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some((_, axes)) = session
-            .negotiated_axes()
-            .into_iter()
-            .find(|(zid, _)| *zid == peer)
-        {
-            return axes;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "no axes listed for the peer within 5 s"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    session
+        .negotiated_axes()
+        .into_iter()
+        .find(|(zid, _)| *zid == peer)
+        .map(|(_, axes)| axes)
+        .expect("axes listed for the peer")
 }
 
 /// A dialler that states no offer settles its link on wz's own levels, at both ends; one that
@@ -77,18 +65,18 @@ fn axes_with(session: &crate::Session, peer: ZenohId) -> NegotiatedAxes {
 /// the CONTROL's levels), and by a record of the session's own levels in place of the settled ones.
 #[test]
 fn a_dialled_offer_settles_both_ends_on_its_levels() {
-    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let listening = crate::open(listener(&endpoint))
-        .wait()
-        .expect("a peer that listens opens");
+    let world = World::new();
+    let listening = world.opened(&listener(), "a peer that listens opens");
+    world.turns_to_rest();
     assert!(
         listening.negotiated_axes().is_empty(),
         "a session that holds no link lists no axes"
     );
 
-    let plain = crate::open(client(&endpoint))
-        .wait()
+    let plain = world
+        .open(client())
         .expect("CONTROL: a client that states no offer opens");
+    world.turns_to_rest();
     let own = axes_with(&plain, listening.zid());
     assert!(
         own.patch_was_negotiated(),
@@ -105,18 +93,20 @@ fn a_dialled_offer_settles_both_ends_on_its_levels() {
         own,
         "CONTROL: both ends"
     );
-    plain.close().wait().expect("the CONTROL closes");
+    drop(plain);
+    world.turns_to_rest();
 
-    let mut offering = client(&endpoint);
+    let mut offering = client();
     offering.state_handshake_offer(
         HandshakeOffer::new()
             .with_patch(NO_PATCH)
             .and_then(|offer| offer.with_req_id_res(1))
             .expect("levels the build carries"),
     );
-    let lowered = crate::open(offering)
-        .wait()
+    let lowered = world
+        .open(offering)
         .expect("a client that lowers its levels opens");
+    world.turns_to_rest();
     let dialled = axes_with(&lowered, listening.zid());
     assert!(dialled.patch_was_negotiated());
     assert_eq!(dialled.negotiated_patch(), NO_PATCH);

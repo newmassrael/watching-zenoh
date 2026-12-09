@@ -32,7 +32,9 @@ declaration nothing reads. Findings, each a word the reader can grep:
               which of the two runs it belongs to (`PUSH_RUN` or `NIGHTLY_RUN`), so the
               night would repeat it or the push run would carry a nightly lane; or a schedule
               starts such a workflow too: its night is a dispatch with `NIGHT_INPUT`
-              (night-dispatch.yml), and a scheduled run would run what no `if` names
+              (night-dispatch.yml), and a scheduled run would run what no `if` names. A job
+              that runs no lane and that a job of each run needs (the run's plan) belongs to
+              every run and says neither: skipping it on one run would skip that run's jobs
   MASK        a job of a hosted workflow whose lanes do not each give their own verdict: it has no
               step `id: ready` before its first lane (the end of its prerequisites) or no
               step that says, when a prerequisite failed, that none of its lanes ran; or a step from
@@ -190,6 +192,24 @@ def job_cadence(pushed: bool, night: bool, job: dict) -> str | None:
     return "push" if push else "nightly"
 
 
+def _needed_by_every_run(name: str, job: dict, jobs: dict, pushed: bool, night: bool) -> bool:
+    """Whether a job whose `if` names no run is a prerequisite of both runs: it runs no lane, and
+    a job of the push run and a job of the night each name it in `needs`. Such a job (the run's
+    plan) cannot be given either run's word, for the other run's jobs would then be skipped."""
+    if _job_lanes(job):
+        return False
+    runs: set[str] = set()
+    for other in jobs.values():
+        if not isinstance(other, dict):
+            continue
+        needs = other.get("needs")
+        if name in ([needs] if isinstance(needs, str) else needs or []):
+            cadence = job_cadence(pushed, night, other)
+            if cadence is not None:
+                runs.add(cadence)
+    return runs == {"push", "nightly"}
+
+
 def _job_lanes(job: dict) -> list[str]:
     """The lanes a job's steps run, in the one form `runci_plan.LANE` reads."""
     out: list[str] = []
@@ -214,10 +234,13 @@ def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dic
             out.append(f"CADENCE {path}: a push and a schedule both start the workflow: its night is a "
                        f"dispatch with `{NIGHT_INPUT}` (night-dispatch.yml), and a scheduled run would "
                        "run what no job's `if` names")
-        for name, job in (doc.get("jobs") or {}).items():
+        jobs = doc.get("jobs") or {}
+        for name, job in jobs.items():
             if not isinstance(job, dict):
                 continue
             cadence = job_cadence(pushed, night, job)
+            if cadence is None and _needed_by_every_run(name, job, jobs, pushed, night):
+                continue
             if cadence is None:
                 out.append(f"CADENCE {path} [{name}]: a push starts the workflow and it has a night, and the "
                            f"job's `if` holds neither {PUSH_RUN!r} nor {NIGHTLY_RUN!r}, so it says no run it "
@@ -416,6 +439,7 @@ def _selftest_cadence() -> int:
         "settle": job(None, f"always() && {NIGHTLY_RUN}"),
         "report": job(None, f"{PUSH_ONLY} && github.ref == 'refs/heads/main'"),
     }}
+    planned = {"a": {**job("A", PUSH_RUN), "needs": "plan"}, "b": {**job("B", NIGHTLY_RUN), "needs": ["plan"]}}
     cases = 0
     # Each case: the workflows, whether a CADENCE finding is wanted, and the rule it exercises.
     for flows, want, rule in (
@@ -433,6 +457,13 @@ def _selftest_cadence() -> int:
          "a push lane in a workflow only a push starts"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B")}}}, True,
          "a job of a push workflow with a night whose `if` says no run"),
+        # Red if the plan every run needs must say one run, which would skip the other's jobs.
+        ({"ci.yml": {**clean, "jobs": {"plan": job(None), **planned}}}, False,
+         "a lane-less job a job of each run needs"),
+        ({"ci.yml": {**clean, "jobs": {"plan": job(None), "a": planned["a"]}}}, True,
+         "a lane-less job only the push run needs"),
+        ({"ci.yml": {**clean, "jobs": {"plan": job("A"), **planned}}}, True,
+         "a job each run needs that runs a lane itself"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B", PUSH_RUN)}}}, True,
          "a nightly lane on the push run"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "a": job("A", NIGHTLY_RUN)}}}, True,

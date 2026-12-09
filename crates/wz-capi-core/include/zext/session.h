@@ -38,8 +38,8 @@ typedef uint8_t zext_declaration_kind_t;
  *
  * This section states the order in which a program that runs its own
  * scheduler calls zenoh-pico's run API on the pico C ABI, and what each call
- * does on each engine (the example periodic.c runs it). Its one door of this
- * library's own, declared at its end, steps a session the program opened
+ * does on each engine (the example periodic.c runs it). Its one function of
+ * this library's own, declared at its end, steps a session the program opened
  * without its read task.
  *
  *   1 open       z_open. Multi-threaded arm: the read task starts with the
@@ -237,10 +237,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * and on that thread runs it until it is told to stop (zp_stop_read_task,
  * z_close, the session's drop), which waits for the run to return; a program
  * that could not make its thread withdraws the arm. Once run has returned the
- * library holds nothing of the thread. Every door answers ZEXT_ERR_NULL for a
- * NULL session or out, Z_EINVAL for an index past the count, and
+ * library holds nothing of the thread. Every function answers ZEXT_ERR_NULL
+ * for a NULL session or out, Z_EINVAL for an index past the count, and
  * ZEXT_ERR_UNSUPPORTED on the tokio engine.
- * Requires (each door): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
+ * Requires (each function): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
     defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
@@ -298,7 +298,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_session_set_history_queryables(
  *
  * One entity of a session opened with its declarations: kind names which
  * member of data it reads, each that kind's moved closure, options (NULL for
- * the kind's defaults) and owned handle as its declare door takes them. A
+ * the kind's defaults) and owned handle as its declare function takes them. A
  * publisher and a token take no closure. Sized by the program as the structs
  * above are: every element of an array states sizeof the struct it was
  * compiled with, the same in every element. */
@@ -322,7 +322,7 @@ typedef struct zext_declaration_publisher_t {
 } zext_declaration_publisher_t;
 
 /* zenoh-pico declares a token's options only in a build with liveliness, so
- * the token's member is declared where they are (rule H1a). */
+ * the token's member is declared where they are. */
 #if defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
 typedef struct zext_declaration_token_t {
   const z_liveliness_token_options_t *options;
@@ -353,7 +353,7 @@ typedef struct zext_declaration_t {
   zext_declaration_data_t data;
 } zext_declaration_t;
 
-/* What zext_open adds to z_open (rule N1), sized by the program:
+/* What zext_open adds to z_open, sized by the program:
  * declarations, an array of count elements, are declared into the session
  * before any of its links is opened. */
 typedef struct zext_open_options_t {
@@ -387,7 +387,7 @@ zext_close_options_default(zext_close_options_t *options);
  * that fails undoes every step before it, the last first, and the session is
  * not opened: every entity is left null, every callback dropped, the config
  * consumed, and the answer is the failed step's (z_open's, or the kind's
- * declare door's). Before anything is taken, the config consumed:
+ * declare function's). Before anything is taken, the config consumed:
  * Z_EINVAL for an ext whose struct_size is short of the struct;
  * ZEXT_ERR_UNSUPPORTED for a longer one with a byte set past this library's;
  * ZEXT_ERR_NULL for a NULL session, a NULL array of a count, a NULL keyexpr or
@@ -403,20 +403,20 @@ ZEXT_API z_result_t ZEXT_CALL zext_open(z_owned_session_t *session,
                                         const zext_open_options_t *ext);
 
 /* z_close, after the entities of ext's declarations are undeclared, the last
- * first, each through its kind's undeclare door (its entity left null; a null
- * entity is passed over). Every step is made; the answer is the first step's
- * that was not Z_OK. ext NULL, or a count of 0, is z_close. ZEXT_ERR_NULL for a
- * NULL session or a NULL array of a count; Z_EINVAL for an ext whose
- * struct_size is short of the struct, or an array whose sizes zext_open
- * refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this library's with a
- * byte set past it; nothing undeclared or closed on these.
+ * first, each through its kind's undeclare function (its entity left null; a
+ * null entity is passed over). Every step is made; the answer is the first
+ * step's that was not Z_OK. ext NULL, or a count of 0, is z_close.
+ * ZEXT_ERR_NULL for a NULL session or a NULL array of a count; Z_EINVAL for an
+ * ext whose struct_size is short of the struct, or an array whose sizes
+ * zext_open refuses; ZEXT_ERR_UNSUPPORTED for an ext longer than this
+ * library's with a byte set past it; nothing undeclared or closed on these.
  * Requires: open-declared. Stable. */
 ZEXT_API z_result_t ZEXT_CALL zext_close(z_loaned_session_t *session,
                                          const z_close_options_t *options,
                                          const zext_close_options_t *ext);
 #endif
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_session_step_t)(
     const z_loaned_session_t *session, uint32_t timeout_ms,

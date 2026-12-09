@@ -478,6 +478,18 @@ pub const HELD_ENCODINGS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::HELD_WRITERS`] is bound.
+pub const HELD_WRITERS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_ENCODING_SCHEMA_BYTES`] is bound.
 pub const MAX_ENCODING_SCHEMA_BYTES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

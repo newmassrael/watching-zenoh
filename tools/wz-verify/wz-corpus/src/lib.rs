@@ -36,6 +36,7 @@ pub mod pyparse;
 pub mod pyre;
 pub mod pytok;
 pub mod scratch;
+pub mod shapes;
 pub mod shell;
 mod strip;
 mod syntax;
@@ -46,6 +47,7 @@ pub mod yaml;
 
 pub use item_tables::Tables;
 pub use lines::LineIndex;
+pub use shapes::Shapes;
 pub use strip::{strip, Literals};
 pub use syntax::{ItemSpan, ModDecl, StructDef, StructField, Syntax};
 pub use trace::{Read, Tracer};

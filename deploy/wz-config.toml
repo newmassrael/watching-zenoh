@@ -2881,6 +2881,23 @@ abis = ["core", "pico"]
 implies = ["peer"]
 help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked."
 
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's link reads the
+# host's interfaces from `getifaddrs`' list (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c`
+# @ `if (getifaddrs(&ifaddrs) != 0) {`), which the C library takes from its own heap, so a build
+# without it reads the same list the same way. A behaviour of the host runtime
+# (wz-runtime-posix's feature of the same name), not a door: it changes where the walk's memory
+# comes from and none of its entries, so it implies nothing. On Linux alone; other hosts read
+# their own lists either way.
+[[capability]]
+id = "interface-list-no-heap"
+kconfig = "WZ_CAP_INTERFACE_LIST_NO_HEAP"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = []
+help = "On Linux the host's interface list is read from the kernel's routing socket into a buffer of the walk's own, so a link made after a session opens takes nothing from any heap (wz-own). Off, the walk reads getifaddrs' list, which the C library takes from its heap and is given back, as zenoh-pico's link reads it: a link made after the open allocates there. Other hosts read their own lists either way."
+
 [[capability]]
 id = "face-send-places"
 kconfig = "WZ_CAP_FACE_SEND_PLACES"
@@ -2890,14 +2907,15 @@ default = "off"
 # `_z_transport_tx_mutex_lock(`), so a put to one peer waits behind a send to another. It changes
 # when a send waits and is off in that preset all the same, the preset's contract being
 # zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's feature of the same name),
-# never of the receive: a single-threaded library without it runs every send under the session's
-# lock, which is its one send place, and a multi-threaded one keeps each face's place whatever is
-# named. The tokio engine's runtime sends on each link apart whatever is named.
+# never of the receive: a library without it runs every send under the session's lock, which is
+# its one send place, and a multi-threaded one takes the session's send lock before it, as
+# zenoh-pico takes its transmit lock (docs/design/session-pico-preset.md). The tokio engine's
+# runtime sends on each link apart whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["peer"]
-help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way."
+help = "Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone; the multi-threaded library takes one send lock of the session's before that lock, as zenoh-pico's transmit lock, and its read task reads each link without either."
 
 [[capability]]
 id = "concurrent-reads"
@@ -4545,6 +4563,33 @@ _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration bounds the encodings a program holds, and zenoh-pico copies each schema onto the heap with no constant (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); sixteen is half of the thirty-two payloads a host program holds at once, an encoding beside every other payload it builds."
+
+[[limit]]
+id = "HELD_WRITERS"
+kconfig = "WZ_LIMIT_HELD_WRITERS"
+kind = "bound"
+process_open_count = true
+driven = "local"
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The bytes writers and serializers (z_owned_bytes_writer_t,
+ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
+slots of the pool of writers the library reserves at its first open, the
+count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
+where it states none. A writer takes one from z_bytes_writer_empty or
+ze_serializer_empty until it is finished into a payload or dropped; the
+bytes it writes lie in the payload blocks. One more is refused with
+_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the writers a program holds, and zenoh-pico keeps each in the program's own struct (`vendor/zenoh-pico/src/api/serialization.c` @ `serializer->_val._writer = _z_bytes_writer_empty();`), unbounded; sixteen is half of the thirty-two payloads a host program holds at once, as HELD_ENCODINGS's, a writer building any of them."
 
 [[limit]]
 id = "MAX_ENCODING_SCHEMA_BYTES"
@@ -6656,7 +6701,7 @@ help = '''
 How many instances one message's instance key may tell apart, when the
 instance-key capability is on: the product of the lengths of the lists of
 values its key fields may take. Each instance is a stream of the end-to-end
-doors and a last value, so this bounds the state kept per message. A
+functions and a last value, so this bounds the state kept per message. A
 description whose lists make more is refused. At least 1. A run-time document
 may only lower the build's value.
 '''
@@ -8203,7 +8248,7 @@ as zenoh's and zenoh-c's sessions, only a queryable whose key includes the
 querier's counts, complete or not, so a narrower queryable that answers part of
 the key does not. Where a get is sent is the same under either value, and so is
 the status a querier reads off its own write filter. The cooperative engine
-reads the policy; on the tokio engine each ABI's own door fixes the rule,
+reads the policy; on the tokio engine each ABI's own functions fix the rule,
 zenoh-pico's the first and zenoh's and zenoh-c's the second.
 '''
 

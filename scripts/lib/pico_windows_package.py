@@ -7,7 +7,7 @@ width of Windows: x64 and x86.
 
     pico_windows_package.py --build OUT --profile ID [--arch x64|x86] [--form single|split]
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
-                            [--ext-header NAME] [--ext-library NAME] [--manual DIR]
+                            [--ext-header NAME] [--ext-library NAME]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
@@ -33,9 +33,7 @@ registered profile (`configs/profiles/<ID>.conf`, resolved strictly by the pinne
 interpreter, as `wz_config.py --resolve-features pico` resolves it) for each width `--arch` names,
 both when it names none: the DLL of the release build and its import library, the
 headers a program compiles against, the examples, a configuration sample, the
-usage notes, the manual (`manual.html`, built from the manual `--manual` names, its pages, its
-translation and its assets, with the reference of the headers; no package of a build that names no
-manual carries one) and release notes, the licence of the library and the notices of everything it links,
+usage notes and release notes, the licence of the library and the notices of everything it links,
 and `manifest.json`, the size and SHA-256 of every other file. For each width it writes
 `OUT/<name>/`, `OUT/<name>.zip` and `OUT/<name>.zip.sha256`, the width in `<name>` and the Rust
 target in the manifest's `target`. The symbols of the DLL (its PDB) are not in the package:
@@ -73,8 +71,10 @@ headers, wz's headers, the configuration documents, the usage notes, the example
 part of the release notes; `stage_source_texts`) as `--build` stages them, in the default names
 and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
 package for in them: a name of the core, a directory of the source tree, wz's header by a name the
-package does not ship it under (`source_text_findings`). It builds nothing and runs on any host,
-in Layer C0. One line a finding; exit 1 when any.
+package does not ship it under (`source_text_findings`). It holds the ceiling table's rows of this
+lane's cases to the toolset and the CMake the lane builds with (`off_pin_findings`): a row read on
+another toolchain is one no run of the lane can grade. It builds nothing and runs on any host, in
+Layer C0. One line a finding; exit 1 when any.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -120,6 +120,14 @@ beside it the core it was built over (`core`: the ABI crate's revision, `WZ_CAPI
 and the commit of this checkout) and the crate that built it (`crate`: its name and the path of
 its workspace's manifest from this checkout), whose graph `--test` reads the internal names no
 shipped file may hold from, so a pinning repository's package is judged by its own graph.
+`--product-version MAJOR.MINOR.PATCH` names the one library's DLL by the product's version
+(`dll_file`): `<library>-<major>.dll` from 1.0 on, `<library>-0_<minor>.dll` before it, where the
+default names it by the ABI major, `<library>-<abi major>.dll`. It is the building crate's version,
+which the package's name and its release tag carry, so another is refused, as is the split form.
+The core's build is given it (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the DLL's version resource
+states it as its file and product version and the file name as its `OriginalFilename`, which the
+package holds to the name it ships; the manifest states it as `product_version`, beside the ABI
+major and revision of `core`, which a release is held to.
 
 `--form` names the form of the library, both when it names none: `single`, the one DLL
 `wz_capi_pico.dll` the default build makes, the core and the doors of the additional features in it;
@@ -154,10 +162,11 @@ build in that arm on Windows, by its row of `deploy/pico_host_ceiling.json` (`CE
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
 by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
 of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
-10). The reading states the digest of the package's build statement and the row the landing whose
-statement it measures (`pico_host_ceiling.py`): a DLL of another statement, a profile that turns a
-door on among them, is another product, and its row is locked again from it, naming that landing,
-in place of a size verdict. Three steps, so that a host with no Python can build the reference:
+10). The reading states the digest of what the package's build statement says the DLL compiles
+(`wz_config.build_digest`) and the row the landing whose build it measures (`pico_host_ceiling.py`):
+a DLL of another build, a profile that turns a door on among them, is another product, and its row
+is locked again from it, naming that landing, in place of a size verdict; an entry the catalogue
+gains off is no other build. Three steps, so that a host with no Python can build the reference:
 `--size-plan` derives, from a package zip, zenoh-pico's switches for the package's features (the
 derivation the size gate and the host performance matrix use) and the rest of the same build
 (`REFERENCE_CMAKE`, the width's CMake platform), and refuses a package of another form than the one a
@@ -253,8 +262,7 @@ and none of another, each zip matching its `.zip.sha256` and its manifest, each 
 commit records as released (`released_majors`), each package of the arm its profile is, each built
 from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`),
 and each passing every judgement of `RELEASE_JUDGEMENTS`, which a criterion of the release proof
-cites by its name, and each manual a package carries showing no translation pending
-(`manual_findings`: a package's maker gives the manual and judges its translation). Then
+cites by its name. Then
 it writes `DIR/SHA256SUMS`, the `.zip.sha256` lines of every zip in name order; nothing is written
 on a finding.
 
@@ -313,6 +321,9 @@ on a finding.
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
   and notice files it ships, which are copied. A package that names no licence at all is refused.
+  One whose manifest takes its licence from its workspace (`license.workspace = true`) ships the
+  texts at the root of that workspace its expression names, and is refused when a licence or
+  exception the expression names has no text there (`package_texts`).
   The Rust standard library, which the compiler links, is noticed from the toolchain's own
   `COPYRIGHT-library.html`; the zenoh-pico headers from the vendored tree's `LICENSE` and notice.
   The crates of the core's own workspace are the library itself and have no row.
@@ -350,7 +361,7 @@ import build_normalization  # noqa: E402  (the ship rule: no path of the build i
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
 import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
-import capi_manual  # noqa: E402  (the manual a package ships, built from the headers and its pages)
+import abi_register  # noqa: E402  (what each revision of the ABI says, which no shipped text holds)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -372,7 +383,7 @@ LIB_CRATE = "wz-capi-pico-lib"
 REVISION_RS = CRATES / "wz-capi-pico" / "src" / "revision_generated.rs"
 REVISION_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_REVISION: u32 = ([0-9]+);$", re.MULTILINE)
 # Where the ABI crate states its ABI major (`WZ_CAPI_PICO_ABI_MAJOR`), read by `abi_major`: the
-# one library's DLL is named with it (`dll_file`).
+# one library's DLL is named with it when its package gives no product version (`abi_named`).
 MAJOR_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = ([0-9]+);$", re.MULTILINE)
 # Where the ABI crate records the ABI majors a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`),
 # read by `released_majors`: `--release` refuses a package of a major it does not record, and the
@@ -391,6 +402,15 @@ EXT_LIBRARY = "zext_pico"
 # The build input that names the core library the additional library imports from (its build
 # script's, `wz_cdylib_build::PICO_CORE_NAME_ENV`): the package's core library.
 CORE_NAME_ENV = "WZ_CAPI_PICO_CORE_NAME"
+# The build input that gives the core library's copyright line, which its DLL's version resource
+# states as its `LegalCopyright` (its build script's, `wz_cdylib_build::PICO_COPYRIGHT_ENV`): the
+# package's maker's (`Licensing.copyright`). The core names no holder of its own.
+COPYRIGHT_ENV = "WZ_CAPI_PICO_COPYRIGHT"
+# The build input that gives the product version the core library's DLL is named and versioned by
+# (its build script's, `wz_cdylib_build::PICO_PRODUCT_VERSION_ENV`): a package of the one library
+# gives it when its maker gives one (`--product-version`), and takes it out of the build's
+# environment otherwise, so the DLL states the name the package ships it under (`product_env`).
+PRODUCT_VERSION_ENV = "WZ_CAPI_PICO_PRODUCT_VERSION"
 APART_CFG = "wz_additional_apart"
 # `cargo rustc` gives the arguments after `--` to the library's own crate alone, so the cfg reaches
 # the ABI crate through the target's flags; with `--target` they are not given to build scripts.
@@ -534,8 +554,11 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
-# `concurrent-reads` is of the multi-threaded arm alone, which its capability implies. Section 9.1
-# names each behaviour the release leaves out, and why.
+# `concurrent-reads` is of the multi-threaded arm alone, which its capability implies.
+# `interface-list-no-heap` has no policy: it changes where Linux's interface walk takes its memory
+# from and none of its entries, and a Windows library reads the system's adapter table either way,
+# so its rows read what the twin's do. Section 9.1 names each behaviour the release leaves out, and
+# why.
 RELEASE_DOORS = (
     "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
@@ -557,8 +580,8 @@ RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-miss-self-retract", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
-    "interest-answer", "interest-future", "link-admission", "listen-in-background",
-    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
+    "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
+    "listen-in-background", "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
     "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit",
     "tx-held-wait",
 )
@@ -593,7 +616,7 @@ MACHINES = {"x64": 0x8664, "x86": 0x014C}
 CMAKE_PLATFORMS = {"x64": "x64", "x86": "Win32"}
 # What `--size-plan` writes, what scripts/host-bench/windows/size_ceiling.ps1 leaves beside a copy
 # of it, and the names of the files of that reading directory.
-SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/2"
+SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/3"
 SIZE_READING_SCHEMA = "wz-pico-size-windows-reading/2"
 # The linker a reading's reference is linked with, as its `--version` names itself: the release DLL is
 # linked by the Rust toolchain's `rust-lld` with no library of Visual Studio (`NOSTD_CONFIG`), so the
@@ -619,15 +642,25 @@ REFERENCE_CMAKE = ("-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DBU
                    "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF")
 REFERENCE_CONFIG = "Release"
 # The MSVC toolset and the CMake every Windows build this lane grades is made with, on a hosted runner
-# and on a host given a plan by hand alike: a ratio is graded only against a row read on the toolchain
-# it was read with (`pico_host_ceiling.grade_ceiling`), so a runner image that moved to the next
-# compiler or CMake would leave every row unread. The toolset is the one `vcvarsall.bat` sets up
-# (`-vcvars_ver`), of an installation whose default it is (`pinned_instance`), since the C a crate's
-# build script compiles (Mbed TLS, through the cc and cmake crates) is compiled with a default toolset;
-# CMake is the one `CMAKE_REQUIREMENTS` pins by version and hash, first on PATH. Moving either moves
-# the toolchain every row states, so the rows are read again on the new one in the same change.
-MSVC_TOOLSET = "14.52"
+# and on a host given a plan by hand alike: a row's ratio is a reading of one compiler, which builds
+# zenoh-pico, its denominator, so a runner image that moved to the next compiler or CMake would grade
+# every row against another compiler's reading (`off_pin_findings` holds the rows to this pin). The
+# toolset is the one `vcvarsall.bat` sets up (`-vcvars_ver`), of an installation whose default it is
+# (`pinned_instance`), since the C a crate's build script compiles (Mbed TLS, through the cc and cmake
+# crates) is compiled with a default toolset; CMake is the one `CMAKE_REQUIREMENTS` pins by version
+# and hash, first on PATH. Moving either moves the toolchain every row states, so the rows are read
+# again on the new one in the same change.
+# The toolset is named in full: a runner image's servicing moves its build within one minor version.
+# The compiler is the version the toolset's cl states in its banner, which a reading states and a row
+# is compared by; it is not derived from the toolset's name, as the two builds differ (14.52.37025's
+# cl states 19.52.37029), so a reading of another compiler is refused (`reading_pin_findings`).
+MSVC_TOOLSET = "14.52.37025"
+MSVC_COMPILER = "19.52.37029"
 CMAKE_VERSION = "4.5.1"
+# The compiler and the CMake a reading's toolchain states (`size_ceiling.ps1` writes the compiler's
+# banner first, then CMake's version).
+READING_MSVC_RE = re.compile(r"^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version (\d+\.\d+\.\d+) for ")
+READING_CMAKE_RE = re.compile(r"; cmake version ([^;]+);")
 CMAKE_REQUIREMENTS = "scripts/requirements-cmake-windows.txt"
 # Where a Visual Studio installation states its default MSVC toolset, the one a build that sets up no
 # toolset of its own compiles with.
@@ -700,7 +733,9 @@ FORMAT = "pico-windows-package"
 # version-7 manifest names the core in both.
 # 9: the debug build left the package (owner, 2026-12-08); a version-8 package ships a debug DLL and
 # its import library.
-FORMAT_VERSION = 9
+# 10: `product_version` joined it, stated when the DLL is named by the product's version; a version-9
+# manifest's DLL is always named by its ABI major.
+FORMAT_VERSION = 10
 # The symbols kept apart from a package, in a directory of the output of their own, so the
 # package's zip and its sums are the only zips beside it.
 SYMBOLS_DIR = "symbols"
@@ -788,19 +823,44 @@ SHIPPED_TEXT_DIRS = ("include", "config")
 # The usage notes, rendered with the package's names (`named_text`), and wz's own header, copied
 # under the name the package gives it.
 README = PACKAGE_DOCS / "README.md"
-# The manual, one HTML file of the threading arm's, built by `capi_manual.py` from the headers, the
-# register and the manual `MANUAL_OPTION` names, in the package's names.
-MANUAL_HTML = "manual.html"
-# The option of `--build` that names the manual a package carries: a directory of `capi_manual.py`'s
-# shape (its `manual.toml`, `en/`, `ko/`, `ko/reference/` and assets), the package's maker's own,
-# as the library's name is. A build that names none carries no manual.
-MANUAL_OPTION = "--manual"
+# A package carries no manual of the core's: the manual is its maker's, made in the maker's own
+# repository from the facts `capi_manual.py --export` writes, and added there (owner, 2026-12-09).
+# Nor does any text of it carry the revision history (`revision_history_findings`).
+HISTORY_WORDS = 8
+# The texts a package carries that are zenoh-pico's words and not the core's, as `stage_pico_headers`
+# lays them out: the design words of the core are not looked for there.
+UPSTREAM_TEXTS = ("include/zenoh-pico.h", "include/zenoh-pico/")
 CATALOG_SAMPLE = "config/message-catalog.sample.json5"
 
 # A file a package ships that states its licence, copyright or notices, by its name.
 LICENSE_FILE_RE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)([-._].*)?$", re.IGNORECASE)
 # A directory of licence texts (the REUSE layout).
 LICENSE_DIRS = ("LICENSES",)
+# The base words of a licence file (`LICENSE_FILE_RE`) that state copyright or notices, which a
+# package ships whatever licence its expression names.
+NOTICE_WORDS = ("copyright", "notice")
+# The extensions a licence text is written with, which name no licence.
+TEXT_EXTENSIONS = (".md", ".markdown", ".txt", ".rst", ".html")
+# The operators of an SPDX licence expression (all upper or all lower case, SPDX annex D).
+SPDX_OPERATORS = frozenset({"AND", "OR", "WITH", "and", "or", "with"})
+# What an SPDX identifier carries around the name of its licence or exception: the prefix of one
+# its user defines, and the version range of a GNU licence.
+SPDX_ID_PREFIXES = ("LicenseRef-", "AdditionRef-")
+SPDX_ID_SUFFIXES = ("-only", "-or-later", "+")
+# The keys of a package's manifest that state its licence, each of which it can take from its
+# workspace (`license.workspace = true`).
+LICENCE_KEYS = ("license", "license-file")
+# A manifest's line that opens a table or an element of an array of tables, and the key it opens.
+MANIFEST_HEADER_RE = re.compile(r"^\s*\[\[?\s*([^\]]+?)\s*\]")
+# A line of `[package]` that takes a licence key from the workspace, as a dotted key or an inline
+# table, and one of `[package.<key>]` that does.
+INHERITED_KEY_RE = re.compile(r"^\s*(license|license-file)\s*(?:\.\s*workspace\s*=\s*true\b"
+                              r"|=\s*\{[^}]*\bworkspace\s*=\s*true\b)")
+INHERITED_TABLE_RE = re.compile(r"^\s*workspace\s*=\s*true\b")
+# The line of `[package]` that names the root of its workspace (`package.workspace`).
+WORKSPACE_PATH_RE = re.compile(r'^\s*workspace\s*=\s*"([^"]*)"')
+# A manifest that is the root of a workspace: one with a `[workspace]` table, or a table under it.
+WORKSPACE_TABLE_RE = re.compile(r"^\s*\[\s*workspace\s*[\].]", re.MULTILINE)
 # A copy of a crates.io package carried under `third-party/` with one changed arm says how here.
 PATCH_NOTE = "PATCH-NOTE.md"
 CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
@@ -932,26 +992,78 @@ def library_args(features: list[str], dependency: str = LIB_DEPENDENCY) -> list[
     return ["--no-default-features", "--features", ",".join(f"{dependency}/{f}" for f in features)]
 
 
+# A product version as a package's maker gives it: `major.minor.patch`, each a decimal number with no
+# leading zero, and at most `VERSION_PART_MAX`, since a DLL's version resource states each in 16
+# bits (`wz_cdylib_build::ProductVersion::parse`, which the core's build reads it with).
+PRODUCT_VERSION_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+VERSION_PART_MAX = 0xFFFF
+
+
+@dataclass(frozen=True)
+class ProductVersion:
+    """A version a package's DLL is named by (`dll_file`): the product's, `major.minor.patch`, as
+    its maker gives it, or, where it gives none, the ABI major's (`abi_named`)."""
+    major: int
+    minor: int
+    patch: int
+
+    @property
+    def text(self) -> str:
+        return f"{self.major}.{self.minor}.{self.patch}"
+
+
+def product_version(text: str) -> ProductVersion:
+    """The product version `text` states (`PRODUCT_VERSION_RE`). A text that is no such version, a
+    pre-release or build suffix among them, or one with a number past `VERSION_PART_MAX`, is
+    refused."""
+    found = PRODUCT_VERSION_RE.fullmatch(text)
+    if found is None:
+        raise Refusal(f"`{text}` is not a product version: major.minor.patch, each a number with no leading zero")
+    parts = [int(part) for part in found.groups()]
+    if max(parts) > VERSION_PART_MAX:
+        raise Refusal(f"`{text}` has a number past {VERSION_PART_MAX}, which a DLL's version resource cannot state")
+    return ProductVersion(*parts)
+
+
+def abi_named(major: int) -> ProductVersion:
+    """The version the DLL of a package whose maker gives no product version is named by: the ABI
+    major's, which is 1 or more (`abi_major`), so the name carries the major alone
+    (`<library>-<major>.dll`, docs/design/zext-conventions.md, V5)."""
+    return ProductVersion(major, 0, 0)
+
+
+def dll_tag(version: ProductVersion) -> str:
+    """The part of a DLL's file name the version it is named by gives: the major from 1.0 on, and
+    `0_<minor>` before it, since before 1.0 every minor may break the one before and so must be a
+    file of its own (`wz_cdylib_build::ProductVersion::file_tag`, the same rule). It holds no `.`:
+    `LoadLibrary` reads what follows a name's last dot as its extension and appends `.dll` only to a
+    name that has none."""
+    return str(version.major) if version.major else f"0_{version.minor}"
+
+
 # The names a package takes after its build (`Naming`): a library's name is a C identifier, as the
 # loader and the linker read it; wz's own header is a file name in `include/` beside zenoh-pico's.
 LIBRARY_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.h$")
 DEFAULT_EXT_HEADER = EXT_HEADER.name
-# The options of `--build` that name the package's library and header, each at most once.
-NAMING_OPTIONS = ("--library", "--crate", "--manifest-path", "--ext-header", "--ext-library")
+# The options of `--build` that name the package's library and header, each at most once, and the
+# product version its one library's DLL is named by.
+NAMING_OPTIONS = ("--library", "--crate", "--manifest-path", "--ext-header", "--ext-library", "--product-version")
 
 
 @dataclass(frozen=True)
 class Naming:
     """What a package is named after: its library (the cdylib target's name, the name the DLL and
     its import library record), the crate that builds it in the cargo workspace of `manifest`, and
-    the file name of wz's own header in `include/`, and the additional library of the split form,
-    which imports the core by the core's name. The default is wz's own library."""
+    the file name of wz's own header in `include/`, the additional library of the split form,
+    which imports the core by the core's name, and the product version the one library's DLL is
+    named and versioned by, None naming it by the ABI major. The default is wz's own library."""
     library: str = LIBRARY
     crate: str = LIB_CRATE
     manifest: pathlib.Path = CRATES / "Cargo.toml"
     ext_header: str = DEFAULT_EXT_HEADER
     ext_library: str = EXT_LIBRARY
+    product_version: ProductVersion | None = None
 
 
 # The options of `--build` that give the licence a package ships, which its maker states and the
@@ -973,6 +1085,10 @@ SPDX_TAG_RE = re.compile(r"(SPDX-(?:License-Identifier|FileCopyrightText):)[ \t]
 # The places in the usage notes that name the package's licence, written as the package gives it
 # (`licensed_notes`): its files, its SPDX expression and the name the notices give the library.
 LICENCE_MARKS = ("<!-- licence: files -->", "<!-- licence: spdx -->", "<!-- licence: name -->")
+# The place in the usage notes that names the one library's DLL, written with the file name it ships
+# as (`dll_notes`, `package_dll`), which a text in wz's default names cannot say: it is of the
+# product version the package's maker gives.
+DLL_MARK = "<!-- library: dll -->"
 
 
 @dataclass(frozen=True)
@@ -1038,6 +1154,12 @@ def licensing_selection(options: list[str]) -> tuple[list[str], Licensing]:
     return rest, Licensing(tuple(files), given["--notice-name"], given["--spdx-id"], given["--copyright"])
 
 
+def licensing_env(licensing: Licensing) -> dict[str, str]:
+    """What the build of a package's libraries is given of `licensing`: its copyright line, which
+    the core's DLL states in its version resource (`COPYRIGHT_ENV`)."""
+    return {COPYRIGHT_ENV: licensing.copyright}
+
+
 def licensed_text(text: str, licensing: Licensing) -> str:
     """`text`, a text of the core the package ships, with the licence and the copyright its tags
     state (`SPDX_TAG_RE`) replaced by the package's: a package carries its maker's licence, never
@@ -1062,46 +1184,24 @@ def licensed_notes(text: str, licensing: Licensing) -> str:
     return out
 
 
-def manual_selection(options: list[str]) -> tuple[list[str], pathlib.Path | None]:
-    """`--build`'s options without `MANUAL_OPTION`, and the manual directory it names, or None. A
-    directory that is not there, or the option twice, is refused."""
-    rest: list[str] = []
-    manual: pathlib.Path | None = None
-    words = list(options)
-    while words:
-        word = words.pop(0)
-        if word != MANUAL_OPTION:
-            rest.append(word)
-            continue
-        if not words:
-            raise Refusal(f"`{MANUAL_OPTION}` is given with the directory of a manual")
-        if manual is not None:
-            raise Refusal(f"`{MANUAL_OPTION}` is given once: a package carries one manual")
-        manual = pathlib.Path(words.pop(0)).resolve()
-        if not (manual / "manual.toml").is_file():
-            raise Refusal(f"`{MANUAL_OPTION} {manual}` names no manual (no manual.toml)")
-    return rest, manual
-
-
-def manual_text(multi: bool, naming: Naming, manual: pathlib.Path) -> str:
-    """The manual in `manual` of the threading arm `multi`, in `naming`'s names (`named_text`). A
-    manual `capi_manual.py --check` refuses is refused here."""
-    try:
-        text = capi_manual.build_html("multi" if multi else "single", manual, (), ROOT)
-    except capi_manual.Findings as err:
-        raise Refusal(f"the manual does not hold ({len(err.findings)} finding(s); "
-                      f"capi_manual.py --check): {'; '.join(err.findings[:3])}") from err
-    except capi_manual.Refusal as err:
-        raise Refusal(f"the manual cannot be read: {err}") from err
-    return named_text(text, naming)
+def dll_notes(text: str, dll: str) -> str:
+    """The usage notes `text` with each place that names the one library's DLL (`DLL_MARK`) written
+    with the file name `dll` it ships as. Notes that name it nowhere, or keep a mark of another kind,
+    are refused."""
+    if DLL_MARK not in text:
+        raise Refusal(f"the notes name the library's DLL nowhere ({DLL_MARK})")
+    out = text.replace(DLL_MARK, dll)
+    if "<!-- library:" in out:
+        raise Refusal("the notes keep a mark of the library that names nothing the package gives")
+    return out
 
 
 def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
     """`--build`'s options without the ones that name the package (`NAMING_OPTIONS`), and the
     `Naming` they give, the default's for each not given. An option twice or without its value, a
     library name that is no C identifier, an additional library named as the core, a header name
-    that is no file name ending `.h` or that is zenoh-pico's own, and a manifest path that is no
-    `Cargo.toml` are refused."""
+    that is no file name ending `.h` or that is zenoh-pico's own, a manifest path that is no
+    `Cargo.toml`, and a product version that is none (`product_version`) are refused."""
     rest: list[str] = []
     given: dict[str, str] = {}
     words = list(options)
@@ -1126,7 +1226,9 @@ def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
     manifest = pathlib.Path(given.get("--manifest-path", str(CRATES / "Cargo.toml")))
     if manifest.name != "Cargo.toml":
         raise Refusal(f"`{manifest}` is not a cargo manifest (Cargo.toml)")
-    return rest, Naming(library, given.get("--crate", LIB_CRATE), manifest.resolve(), header, ext_library)
+    stated = given.get("--product-version")
+    return rest, Naming(library, given.get("--crate", LIB_CRATE), manifest.resolve(), header, ext_library,
+                        None if stated is None else product_version(stated))
 
 
 def named_text(text: str, naming: Naming) -> str:
@@ -1196,8 +1298,8 @@ def abi_revision(text: str) -> int:
 
 def abi_major(text: str) -> int:
     """The ABI major the ABI crate's `revision.rs` (`text`) states, which the one library's DLL
-    is named with (`dll_file`). A text that states it other than once, as the one constant, or
-    states 0, is refused."""
+    is named with when its package gives no product version (`abi_named`). A text that states it
+    other than once, as the one constant, or states 0, is refused."""
     found = MAJOR_RE.findall(text)
     if len(found) != 1 or int(found[0]) < 1:
         raise Refusal(f"the ABI crate states its ABI major {len(found)} time(s), not once as 1 or more")
@@ -1219,29 +1321,90 @@ def released_majors(text: str) -> tuple[int, ...]:
     return majors
 
 
-def dll_file(library: str, major: int | None) -> str:
-    """The file name of `library`'s DLL in a package. The one library, the form a release ships,
-    carries the ABI major `major` (docs/design/zext-conventions.md, V5: `<library>-<major>.dll`, as
-    OpenSSL's `libcrypto-3-x64.dll` and libcurl's `libcurl-4.dll` do), so a loader that picks a
-    file by name never picks a library of another major and two majors install side by side; its
-    import library keeps `<library>.lib`, which a program links whatever the major, and its symbols
-    the name the link wrote into the DLL (`<library>.pdb`). The split form, which no release
-    carries and whose additional library imports the core by its link name (`raw-dylib`), keeps
-    `<library>.dll` (`major` None)."""
-    return f"{library}.dll" if major is None else f"{library}-{major}.dll"
+def dll_file(library: str, named: ProductVersion | None) -> str:
+    """The file name of `library`'s DLL in a package, the one rule every step that writes or reads
+    one takes. The one library, the form a release ships, carries the tag of the version `named` it
+    is named by (`dll_tag`): the product's where the package's maker gives one, and the ABI major's
+    otherwise (docs/design/zext-conventions.md, V5: `<library>-<major>.dll`, as OpenSSL's
+    `libcrypto-3-x64.dll` and libcurl's `libcurl-4.dll` do), so a loader that picks a file by name
+    never picks a library of another version that may break it, and two install side by side; its
+    import library keeps `<library>.lib`, which a program links whatever the version, and its
+    symbols the name the link wrote into the DLL (`<library>.pdb`). The split form, which no
+    release carries and whose additional library imports the core by its link name (`raw-dylib`),
+    keeps `<library>.dll` (`named` None)."""
+    return f"{library}.dll" if named is None else f"{library}-{dll_tag(named)}.dll"
 
 
 def manifest_major(manifest: dict) -> int | None:
-    """The ABI major a package's DLL is named with (`dll_file`): its manifest's `core.abi_major` for
-    the one library, None for the split form. A manifest of the one library that states no major
-    is refused."""
+    """The ABI major of a package's one library, which a release holds to the majors its commit
+    records as released: its manifest's `core.abi_major`, None for the split form. A manifest of
+    the one library that states no major is refused."""
     if form_of(manifest) != "single":
         return None
     core = manifest.get("core")
     major = core.get("abi_major") if isinstance(core, dict) else None
     if not isinstance(major, int) or isinstance(major, bool) or major < 1:
-        raise Refusal(f"the manifest states no ABI major its library is named with ({major!r})")
+        raise Refusal(f"the manifest states no ABI major of its library ({major!r})")
     return major
+
+
+def manifest_named(manifest: dict) -> ProductVersion | None:
+    """The version a package's DLL is named by (`dll_file`): for the one library its manifest's
+    `product_version` where it states one, which is the package's `version`, and its ABI major
+    (`manifest_major`) otherwise; None for the split form. A manifest whose product version is no
+    product version, or not its version, a split form's that states one, and one `manifest_major`
+    refuses are refused."""
+    stated = manifest.get("product_version")
+    major = manifest_major(manifest)
+    if major is None:
+        if stated is not None:
+            raise Refusal(f"the manifest of the {form_of(manifest)} form states a product version ({stated!r}), "
+                          "which names the one library's DLL alone")
+        return None
+    if stated is None:
+        return abi_named(major)
+    if not isinstance(stated, str):
+        raise Refusal(f"the manifest states the product version {stated!r}, which is no text")
+    named = product_version(stated)
+    if stated != manifest.get("version"):
+        raise Refusal(f"the manifest names its DLL by the product version {stated}, and its version is "
+                      f"{manifest.get('version')!r}")
+    return named
+
+
+def product_version_refusal(naming: Naming, form: str, version: str) -> str | None:
+    """Why a package of `naming`'s names in `form`, whose building crate is of `version`, cannot
+    name its DLL by the product version `naming` gives, or None: the split form keeps its link's
+    names, and the product version is the package's own, which its name and its release tag carry
+    (`release_findings`), so it is the building crate's or none."""
+    given = naming.product_version
+    if given is None:
+        return None
+    if form != "single":
+        return (f"--product-version names the one library's DLL; the {form} form keeps the names its "
+                "libraries link under")
+    if given.text != version:
+        return (f"--product-version {given.text} is not the version {version} of {naming.crate}, the "
+                "package's own, which its name and its release tag carry")
+    return None
+
+
+def product_env(env: dict[str, str], named: ProductVersion | None) -> dict[str, str]:
+    """`env` with the product version the core's build names and versions its DLL by
+    (`PRODUCT_VERSION_ENV`): `named`, and none when it is None, so one the caller's environment
+    holds never names a DLL the package names otherwise."""
+    out = {key: value for key, value in env.items() if key != PRODUCT_VERSION_ENV}
+    if named is not None:
+        out[PRODUCT_VERSION_ENV] = named.text
+    return out
+
+
+def package_dll(naming: Naming) -> str:
+    """The file name the one library's DLL of a package in `naming`'s names ships as
+    (`dll_file`), which its usage notes name: by its product version, or by the ABI major the ABI
+    crate states when it gives none."""
+    return dll_file(naming.library, naming.product_version
+                    or abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8"))))
 
 
 def building_manifest(manifest: pathlib.Path) -> str:
@@ -1344,20 +1507,177 @@ def source_of(pkg: dict, roots: tuple[pathlib.Path, ...]) -> str:
     return source
 
 
-def license_texts(pkg_dir: pathlib.Path, license_file: str | None) -> list[pathlib.Path]:
-    """The files a package ships that state its licence, copyright or notices, and its patch note
-    when it is a modified copy, as paths relative to the package's directory, in order."""
+def license_texts(pkg_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The files a directory holds that state a licence, copyright or notices, and its patch note
+    when it is a package's modified copy, as paths relative to the directory, in order."""
     found: set[pathlib.Path] = set()
     for entry in pkg_dir.iterdir():
         if entry.is_file() and (LICENSE_FILE_RE.match(entry.name) or entry.name == PATCH_NOTE):
             found.add(pathlib.Path(entry.name))
         elif entry.is_dir() and entry.name in LICENSE_DIRS:
             found.update(p.relative_to(pkg_dir) for p in entry.rglob("*") if p.is_file())
-    if license_file:
-        named = pkg_dir / license_file
-        if named.is_file():
-            found.add(pathlib.Path(os.path.normpath(license_file)))
     return sorted(found, key=lambda p: p.as_posix())
+
+
+def spdx_components(expression: str) -> list[str]:
+    """The licences and exceptions an SPDX expression names, each once, in the order it first names
+    them: its words but the operators and the parentheses, cargo's older `/` read as `OR`."""
+    out: list[str] = []
+    for word in re.split(r"[\s()/]+", expression):
+        if word and word not in SPDX_OPERATORS and word not in out:
+            out.append(word)
+    return out
+
+
+def without_extension(name: str) -> str:
+    """A text's file name without the extension it is written with (`TEXT_EXTENSIONS`); a name
+    with another stays whole, as `LICENSE-AGPL-3.0` does."""
+    for extension in TEXT_EXTENSIONS:
+        if name.lower().endswith(extension):
+            return name[:-len(extension)]
+    return name
+
+
+def id_words(component: str) -> frozenset[str]:
+    """The words of the name an SPDX identifier gives its licence or exception, in lower case,
+    without a user-defined one's prefix and a GNU licence's version range (`SPDX_ID_PREFIXES`,
+    `SPDX_ID_SUFFIXES`): `AGPL-3.0-only` is agpl and 3.0, `LicenseRef-X-Commercial` x and
+    commercial."""
+    name = component.rsplit(":", 1)[-1]
+    for prefix in SPDX_ID_PREFIXES:
+        name = name.removeprefix(prefix)
+    for suffix in SPDX_ID_SUFFIXES:
+        name = name.removesuffix(suffix)
+    return frozenset(word for word in re.split(r"[-_]", name.lower()) if word)
+
+
+def text_words(name: str) -> frozenset[str]:
+    """The words a licence file's name adds to its base word (`LICENSE_FILE_RE`), in lower case and
+    without its extension: `LICENSE-AGPL-3.0.md` is agpl and 3.0, `LICENSE.MIT` mit; none for a
+    file of its base word alone (`LICENSE`, `COPYING.md`) and for one that is no licence file."""
+    match = LICENSE_FILE_RE.match(name)
+    rest = without_extension(match.group(2) or "") if match else ""
+    return frozenset(word for word in re.split(r"[-_]", rest[1:].lower()) if word)
+
+
+def names_component(text: pathlib.Path, component: str) -> bool:
+    """Whether the licence text `text` (a path relative to the directory that holds it) is the text
+    of `component`, a licence or exception of an SPDX expression: a REUSE text by the identifier it
+    is named with (`LICENSES/<id>.txt`), any other by the words its name adds to its base word, each
+    a word of the identifier's (`text_words`, `id_words`), as `LICENSE-APACHE` is the text of
+    `Apache-2.0`."""
+    if len(text.parts) == 2 and text.parts[0] in LICENSE_DIRS:
+        return without_extension(text.name).lower() == component.lower()
+    words = text_words(text.name) if len(text.parts) == 1 else frozenset()
+    return bool(words) and words <= id_words(component)
+
+
+def general_text(text: pathlib.Path) -> bool:
+    """Whether a licence file at the root of a directory states no one licence: the licence in
+    general (its base word alone, as `LICENSE`), or copyright or notices (`NOTICE_WORDS`)."""
+    match = LICENSE_FILE_RE.match(text.name) if len(text.parts) == 1 else None
+    return bool(match) and (not text_words(text.name) or match.group(1).lower() in NOTICE_WORDS)
+
+
+def manifest_inheritance(text: str) -> tuple[frozenset[str], str | None]:
+    """What a package's manifest (the text of its `Cargo.toml`) says of where its licence is stated:
+    the keys of `LICENCE_KEYS` it takes from its workspace, as a dotted key, an inline table or a
+    table of its own, and the path its `package.workspace` names the root of its workspace by, or
+    None. Read by line, for these keys alone: the floor's python has no TOML reader, and
+    `wz_config.read_decl_toml` refuses the shapes a package's manifest has."""
+    table = ""
+    inherited: set[str] = set()
+    workspace: str | None = None
+    for line in text.splitlines():
+        header = MANIFEST_HEADER_RE.match(line)
+        if header:
+            table = re.sub(r"[\s\"']", "", header.group(1))
+            continue
+        if table == "package":
+            key = INHERITED_KEY_RE.match(line)
+            path = WORKSPACE_PATH_RE.match(line)
+            if key:
+                inherited.add(key.group(1))
+            elif path:
+                workspace = path.group(1)
+        elif table.startswith("package.") and table[len("package."):] in LICENCE_KEYS \
+                and INHERITED_TABLE_RE.match(line):
+            inherited.add(table[len("package."):])
+    return frozenset(inherited), workspace
+
+
+def is_workspace_root(directory: pathlib.Path) -> bool:
+    manifest = directory / "Cargo.toml"
+    return manifest.is_file() and bool(WORKSPACE_TABLE_RE.search(
+        manifest.read_text(encoding="utf-8", errors="replace")))
+
+
+def workspace_root(pkg_dir: pathlib.Path, workspace: str | None) -> pathlib.Path | None:
+    """The root of the workspace a package is part of, as cargo finds it: the directory its
+    `package.workspace` names, or else the nearest from the package's own directory up whose
+    manifest has a `[workspace]` table; None when that is no root of a workspace or there is none.
+    Paths are joined and not resolved, so a checkout whose files are links stays itself."""
+    if workspace is not None:
+        named = pathlib.Path(os.path.normpath(pkg_dir / workspace))
+        return named if is_workspace_root(named) else None
+    here = pathlib.Path(os.path.normpath(pkg_dir.absolute()))
+    return next((directory for directory in (here, *here.parents) if is_workspace_root(directory)), None)
+
+
+def package_texts(pkg: dict) -> tuple[dict[pathlib.Path, pathlib.Path], list[str]]:
+    """The texts a package of `cargo metadata` ships, each by the path it ships under in its
+    directory of `licenses/` and the file it is copied from, and the problems that keep them from
+    covering its licence. The texts are its own directory's (`license_texts`), and its
+    `license-file`; when its manifest takes its licence from its workspace (`manifest_inheritance`),
+    also the texts at the root of that workspace that name a licence or exception its expression
+    names (`names_component`) or state no one licence (`general_text`), and every one its
+    expression names must have a text, as a crate that states only its workspace's licence carries
+    none of its own. A `license-file` that is not there, or that lies outside the package and the
+    workspace it takes it from, is a problem, as is a path two different files would ship under."""
+    label = f"{pkg['name']} {pkg['version']}"
+    manifest = pathlib.Path(pkg["manifest_path"])
+    pkg_dir = pathlib.Path(os.path.normpath(manifest.parent))
+    inherited, workspace = manifest_inheritance(
+        manifest.read_text(encoding="utf-8", errors="replace") if manifest.is_file() else "")
+    root = workspace_root(pkg_dir, workspace) if inherited else None
+    if inherited and root is None:
+        return {}, [f"{label}: takes its {' and '.join(sorted(inherited))} from its workspace, and its "
+                    f"manifest is part of no workspace"]
+    texts: dict[pathlib.Path, pathlib.Path] = {}
+    problems: list[str] = []
+
+    def ship(rel: pathlib.Path, origin: pathlib.Path) -> None:
+        held = texts.get(rel)
+        if held is not None and held.read_bytes() != origin.read_bytes():
+            problems.append(f"{label}: ships two different files as {rel.as_posix()}")
+        texts.setdefault(rel, origin)
+
+    for rel in license_texts(pkg_dir):
+        ship(rel, pkg_dir / rel)
+    license_file = pkg.get("license_file")
+    if license_file:
+        named = pathlib.Path(os.path.normpath(pkg_dir / license_file))
+        holder = next((base for base in (pkg_dir, root if "license-file" in inherited else None)
+                       if base is not None and named.is_relative_to(base)), None)
+        if not named.is_file():
+            problems.append(f"{label}: its license-file {license_file} is not there")
+        elif holder is None:
+            problems.append(f"{label}: its license-file {license_file} lies outside the package"
+                            + (" and the workspace it takes it from" if "license-file" in inherited else ""))
+        else:
+            ship(named.relative_to(holder), named)
+    expression = pkg.get("license")
+    if root is not None and "license" in inherited and expression:
+        components = spdx_components(expression)
+        for rel in license_texts(root):
+            if general_text(rel) or any(names_component(rel, component) for component in components):
+                ship(rel, root / rel)
+        missing = [component for component in components
+                   if not any(names_component(rel, component) for rel in texts)]
+        if missing:
+            problems.append(f"{label}: takes its licence `{expression}` from its workspace, and no licence "
+                            f"text there or in the package names " + ", ".join(f"`{c}`" for c in missing))
+    return texts, problems
 
 
 def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.Path, ...],
@@ -1390,14 +1710,15 @@ def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.
         if not expression and not license_file:
             problems.append(f"{key[0]} {key[1]}: names no licence (neither `license` nor `license-file`)")
             continue
-        pkg_dir = pathlib.Path(pkg["manifest_path"]).parent
+        texts, more = package_texts(pkg)
+        problems += more
         rows.append({
             "name": pkg["name"],
             "version": pkg["version"],
             "license": expression or f"see {license_file}",
             "source": source_of(pkg, roots),
-            "dir": pkg_dir,
-            "texts": license_texts(pkg_dir, license_file),
+            "texts": sorted(texts, key=lambda p: p.as_posix()),
+            "origins": texts,
         })
     return rows, problems
 
@@ -1421,20 +1742,20 @@ def notice_table(rows: list[dict]) -> list[str]:
 
 def render_notices(built_as: str, target: str, linked: list[dict], compile_time: list[dict], rust: dict,
                    pico: dict, licensing: Licensing, libraries: tuple[str, ...] = (LIBRARY,),
-                   crates: tuple[str, ...] = (CRATE,), major: int | None = None,
+                   crates: tuple[str, ...] = (CRATE,), named: ProductVersion | None = None,
                    ext_header: str = DEFAULT_EXT_HEADER) -> str:
     """THIRD-PARTY-NOTICES.md: what the libraries link and the texts that cover it, `built_as` the
     build whose features the graph is read with, in words (`resolve_build`'s `said`), each DLL
-    named as it ships (`dll_file` of `major`) and wz's header by the name `ext_header` it ships
+    named as it ships (`dll_file` of `named`) and wz's header by the name `ext_header` it ships
     under. The libraries are named as `licensing` names them, under the licence it gives."""
     textless = [row for row in linked if not row["texts"]]
     one = len(libraries) == 1
-    named = " and ".join(f"`{shipped_dll(where, lib, major)}`" for lib in libraries for where, _ in NOSTD_BUILDS)
+    files = " and ".join(f"`{shipped_dll(where, lib, named)}`" for lib in libraries for where, _ in NOSTD_BUILDS)
     graphs = " and ".join(f"`{crate}`" for crate in crates)
     out = [
         "# Third-party notices",
         "",
-        f"The {'library' if one else 'libraries'} of this package ({named}) {'is' if one else 'are'}",
+        f"The {'library' if one else 'libraries'} of this package ({files}) {'is' if one else 'are'}",
         f"{licensing.notice_name}, under `{licensing.spdx_id}`: "
         + ", ".join(f"`{name}`" for name in licensing.names) + ".",
         f"{'It links' if one else 'They link'} the packages listed below, each under its own licence.",
@@ -1443,7 +1764,9 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         f"{graphs} built with the features of {built_as} for `{target}` (`cargo tree`),",
         "each package joined with its manifest (`cargo metadata`) for its licence expression and its",
         "source. The texts are the licence, copyright and notice files each package ships, copied under",
-        "`licenses/`; a copy of a package carried in the library's source with a changed arm ships its",
+        "`licenses/`; a package whose licence its workspace states ships the texts at the root of that",
+        "workspace its expression names, with the general licence and notice files there; and",
+        "a copy of a package carried in the library's source with a changed arm ships its",
         f"`{PATCH_NOTE}`, which says what changed.",
         "",
         f"## Linked packages ({len(linked)})",
@@ -1500,11 +1823,11 @@ def render_json(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=True) + "\n"
 
 
-def shipped_dll(where: str, library: str, major: int | None) -> str:
+def shipped_dll(where: str, library: str, named: ProductVersion | None) -> str:
     """The path in a package of the DLL of `library`'s build `where` (`NOSTD_BUILDS`), under its
-    file name of the ABI major `major` (`dll_file`): the one place a package names its DLL's path,
+    file name of the version `named` (`dll_file`): the one place a package names its DLL's path,
     which every step that writes or reads one takes."""
-    return f"{where}/bin/{dll_file(library, major)}"
+    return f"{where}/bin/{dll_file(library, named)}"
 
 
 def verify_findings(directory: pathlib.Path) -> list[str]:
@@ -1657,13 +1980,13 @@ def package_findings(directory: pathlib.Path) -> list[str]:
     try:
         manifest = json.loads((directory / MANIFEST).read_text(encoding="utf-8"))
         libraries = manifest_libraries(manifest)
-        major = manifest_major(manifest)
+        named = manifest_named(manifest)
     except Refusal as err:
         return [str(err)]
     library = libraries[0]
     statement_path = directory / STATEMENT
     header_path = directory / "include" / "zenoh-pico" / "config.h"
-    dlls = {shipped_dll(where, library, major): directory / shipped_dll(where, library, major)
+    dlls = {shipped_dll(where, library, named): directory / shipped_dll(where, library, named)
             for where, _ in NOSTD_BUILDS}
     missing = [rel.relative_to(directory).as_posix() for rel in (statement_path, header_path)
                if not rel.is_file()]
@@ -1682,18 +2005,18 @@ def package_findings(directory: pathlib.Path) -> list[str]:
             + package_core_name_findings(directory, manifest)
             + unshipped_library_findings([path.relative_to(directory).as_posix()
                                           for path in directory.rglob("*") if path.is_file()],
-                                         libraries, major))
+                                         libraries, named))
 
 
 def unshipped_library_findings(files: list[str], libraries: tuple[str, ...] | list[str],
-                               major: int | None) -> list[str]:
+                               named: ProductVersion | None) -> list[str]:
     """The DLLs and import libraries among a package's `files` (paths in it) that are no file of
     the builds a package ships (`NOSTD_BUILDS`): each library of `libraries` ships its DLL
-    (`shipped_dll` of `major`) and its import library in each of them, and nothing else does.
+    (`shipped_dll` of `named`) and its import library in each of them, and nothing else does.
     A package that carries a debug build's library, or a library under another name, is the
     package of no build this script makes."""
     shipped = {rel for where, _ in NOSTD_BUILDS for library in libraries
-               for rel in (shipped_dll(where, library, major), f"{where}/lib/{library}.lib")}
+               for rel in (shipped_dll(where, library, named), f"{where}/lib/{library}.lib")}
     return [f"{rel}: a library of no build a package ships ({', '.join(where for where, _ in NOSTD_BUILDS)})"
             for rel in sorted(files) if rel.lower().endswith((".dll", ".lib")) and rel not in shipped]
 
@@ -1846,8 +2169,21 @@ def release_notes(template: str, facts: dict) -> str:
     limits = [f"{x['id']} = {x['value']} (default {x['default']})" for x in statement["limits"] if x["value"] != x["default"]]
     policies = [f"{p['id']} = {p['value']} (upstream {p['upstream']})" for p in statement["policies"] if p["value"] != p["upstream"]]
     libraries = tuple(facts.get("libraries") or FORMS[facts.get("form", "single")])
-    # The one library's DLL is named with the ABI major, which its facts must state (`dll_file`).
-    files = [dll_file(lib, facts["abi_major"] if len(libraries) == 1 else None) for lib in libraries]
+    # The one library's DLL is named by the product version its facts state, or by the ABI major,
+    # which they must state then (`dll_file`).
+    stated = facts.get("product_version")
+    named = None if len(libraries) != 1 else (product_version(stated) if stated else abi_named(facts["abi_major"]))
+    files = [dll_file(lib, named) for lib in libraries]
+    if named is None:
+        file_name = []
+    elif stated:
+        file_name = [f"- File name: `{files[0]}`, of the library version {stated}: `<library>-<major>.dll` "
+                     "from 1.0 on, `<library>-0_<minor>.dll` before it"]
+    else:
+        file_name = [f"- File name: `{files[0]}`, of the ABI major {named.major}"]
+    abi = ([f"- ABI: major {facts['abi_major']}"
+            + (f", revision {facts['abi_revision']}" if "abi_revision" in facts else "")]
+           if "abi_major" in facts else [])
     preset = facts.get("preset")
     built = (f"- Preset: `{preset}`, the library's default build for the preset, which the "
              "performance matrix measures and no release carries" if preset is not None else
@@ -1864,6 +2200,8 @@ def release_notes(template: str, facts: dict) -> str:
         f"- Package: `{facts['name']}`",
         f"- Form: {form}",
         f"- Library version: {facts['version']}",
+        *file_name,
+        *abi,
         f"- Source: commit `{facts['commit']}`" + ("" if facts["tree_clean"] else " with changes not committed"),
         f"- Toolchain: `{facts['rustc']}`, target `{facts['target']}`",
         built,
@@ -2186,11 +2524,38 @@ def library_name_findings(image: bytes, implib: bytes, dll: str) -> list[str]:
     return found
 
 
-def package_imports(libraries: tuple[str, ...], library: str, major: int | None) -> tuple[str, ...]:
+def version_string(image: bytes, key: str) -> str | None:
+    """The value of the string `key` of a DLL's version resource (`VS_VERSIONINFO`), read from its
+    bytes as the resource lays a string out: the key in UTF-16 with its NUL, the padding to the next
+    32-bit boundary, then the value up to its NUL. None when the image holds the key other than once,
+    or holds it with no value."""
+    wide = (key + "\0").encode("utf-16-le")
+    at = image.find(wide)
+    if at < 0 or image.find(wide, at + 1) >= 0:
+        return None
+    at += len(wide)
+    while image[at:at + 2] == b"\0\0":
+        at += 2
+    end = at
+    while end + 2 <= len(image) and image[end:end + 2] != b"\0\0":
+        end += 2
+    return image[at:end].decode("utf-16-le", "replace") or None
+
+
+def resource_name_findings(image: bytes, dll: str) -> list[str]:
+    """What keeps the version resource of the DLL `image` from naming the file `dll` it ships under:
+    its `OriginalFilename`, which the core's build script writes by the rule the package names the
+    file by (`wz_cdylib_build::dll_file_name`), from the product version the build is given
+    (`product_env`)."""
+    stated = version_string(image, "OriginalFilename")
+    return [] if stated == dll else [f"its version resource names it {stated or 'nothing'}, not {dll}"]
+
+
+def package_imports(libraries: tuple[str, ...], library: str, named: ProductVersion | None) -> tuple[str, ...]:
     """The DLLs of its own package the DLL of `library` may import from, by the file each ships
     as: the core's (the first of `libraries`) for the additional library, which runs over it, and
     none for the core, which imports nothing of the library that needs it."""
-    return () if library == libraries[0] else (dll_file(libraries[0], major),)
+    return () if library == libraries[0] else (dll_file(libraries[0], named),)
 
 
 def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
@@ -2404,7 +2769,7 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG,
-            "msvc_toolset": MSVC_TOOLSET, "cmake_version": CMAKE_VERSION}
+            "msvc_toolset": MSVC_TOOLSET, "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION}
 
 
 def features_arm_refusal(plan: dict) -> str | None:
@@ -2429,7 +2794,7 @@ def plan_mismatch(plan: dict, facts: dict) -> list[str]:
 # features of the DLL it was made for. A DLL is judged against a reading made for another only when
 # these are the same for it.
 REFERENCE_KEYS = ("arch", "vcvars", "cmake_platform", "reference_switches", "reference_cmake",
-                  "reference_config", "msvc_toolset", "cmake_version")
+                  "reference_config", "msvc_toolset", "msvc_compiler", "cmake_version")
 
 
 def reference_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -2987,13 +3352,11 @@ def renamed_away(naming: Naming) -> tuple[str, ...]:
     return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
 
 
-def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool,
-                       manual: pathlib.Path | None = None) -> None:
+def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool) -> None:
     """The texts a package ships that are its source's and no build's, written under `stage` as
     the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
     headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
-    documents (`FIXED_FILES`), and the usage notes, the manual in `manual` when one is given, and the
-    examples of the threading arm `multi`.
+    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`.
     What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
     is `build`'s; `--check` stages these alone, with no build."""
     stage_pico_headers(PICO_TREE, stage / "include")
@@ -3004,10 +3367,9 @@ def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing
     for rel, src in FIXED_FILES:
         copy(src, stage / rel)
     (stage / "README.md").write_text(
-        licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming), licensing),
+        licensed_notes(dll_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
+                                 package_dll(naming)), licensing),
         encoding="utf-8", newline="\n")
-    if manual is not None:
-        (stage / MANUAL_HTML).write_text(manual_text(multi, naming, manual), encoding="utf-8", newline="\n")
     for src in package_examples(multi):
         copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
 
@@ -3025,9 +3387,12 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
     (`shipped_names.core_name_path_findings`), every name the package gives itself its own
     (`package_own_words`, the additional library's among them, so the texts either form ships are
     read alike), and, in the headers and the configuration documents, a directory of the source
-    tree and a default name the package does not ship under (`renamed_away`)."""
+    tree and a default name the package does not ship under (`renamed_away`); and in every text the
+    core writes for a package, zenoh-pico's headers apart (`UPSTREAM_TEXTS`), a word of the core's
+    design (`shipped_names.design_word_path_findings`)."""
     own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
     out = shipped_names.core_name_path_findings(stage, own, stage)
+    out += shipped_names.design_word_path_findings(stage, stage, UPSTREAM_TEXTS)
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
@@ -3036,44 +3401,108 @@ def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensi
 
 # The names and the licence `--check` stages a package's texts under: wz's own names, and a pinning
 # repository's (`examples/pinned-library`), whose package carries none of the names the default
-# ones are, so a text that names the core by its library or its crate is found; and a licence
+# ones are, so a text that names the core by its library or its crate is found, and whose DLL is
+# named by its product version, so the notes name the file a release of it ships; and a licence
 # that is no core's, as every package's is (`Licensing`).
 CHECK_NAMINGS = (("the default names", Naming()),
                  ("a pinning repository's names", Naming(library="checked_pico", crate="checked-pico-lib",
-                                                         ext_header="checked_ext.h", ext_library="checked_more")))
+                                                         ext_header="checked_ext.h", ext_library="checked_more",
+                                                         product_version=ProductVersion(0, 1, 0))))
 CHECK_LICENSING = Licensing((pathlib.Path("LICENSE"),), "Checked Library", "LicenseRef-Checked",
                             "Copyright (c) the maker")
 
-# The families of the ABI register (`abi_register.py`) whose numbers and revision history a package
-# ships: the headers' `zext/revision.h` and the summaries of the revisions in its manual. The one
-# list of them: `abi_register.py --check` reads it and holds those families' summaries to
-# `shipped_core_names`.
-SHIPPED_ABI_FAMILIES = ("capi-pico",)
 
 
-def shipped_core_names(text: str) -> list[str]:
-    """The core's names a text of wz's own holds once a package ships it, read as `check` reads
-    the texts it stages: in each naming of `CHECK_NAMINGS`, the text in that naming's names
-    (`named_text`), the package's own words apart (`package_own_words`). Each name once."""
-    found: list[str] = []
-    for _, naming in CHECK_NAMINGS:
-        own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate,
-                                CHECK_LICENSING.own)
-        for name in shipped_names.core_names(named_text(text, naming), own):
-            if name not in found:
-                found.append(name)
+def reading_pin_findings(toolchain: str) -> list[str]:
+    """What of the toolchain a reading states (`size_ceiling.ps1`'s `toolchain`) is not the lane's
+    pin: its cl's version other than `MSVC_COMPILER`, or its CMake other than `CMAKE_VERSION`, or
+    either not stated."""
+    compiler = READING_MSVC_RE.match(toolchain)
+    cmake = READING_CMAKE_RE.search(toolchain)
+    found = []
+    if not compiler or compiler.group(1) != MSVC_COMPILER:
+        found.append(f"its compiler is {compiler.group(1) if compiler else 'not MSVC as stated'}, not the "
+                     f"pinned MSVC_COMPILER {MSVC_COMPILER}")
+    if not cmake or cmake.group(1).strip() != CMAKE_VERSION:
+        found.append(f"its CMake is {cmake.group(1).strip() if cmake else 'not stated'}, not the pinned "
+                     f"CMAKE_VERSION {CMAKE_VERSION}")
     return found
+
+
+def off_pin_findings(rows: dict) -> list[str]:
+    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the compiler and
+    the CMake the lane builds with (`reading_pin_findings`), the unit a row is compared by. Every run
+    of the lane builds
+    on the pin (`pinned_instance`), so such a row is graded against a reading of another compiler:
+    a lock fails whatever it reads (`pico_host_ceiling.moved_compiler`), and a ratchet, whose
+    tolerance is the spread between hosts of one compiler, reads the compiler's move as the library's
+    growth or gain. It is found on the tree that commits it, not first by a hosted run, and is read
+    again on the pin in the change that moves the pin. A row with no reading yet is left to its own
+    rule."""
+    out: list[str] = []
+    for case in sorted(CASE_TARGETS):
+        row = rows.get(case)
+        reading = row.get("reading") if isinstance(row, dict) else None
+        if not isinstance(reading, dict):
+            continue
+        toolchain = str(reading.get("toolchain", ""))
+        off = reading_pin_findings(toolchain)
+        if not off:
+            continue
+        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: {'; '.join(off)}, so "
+                   f"no run of the lane grades it: read it again on the pin (the Platform workflow's package "
+                   f"jobs print the row each reading sets)")
+    return out
+
+
+def words_of(text: str) -> str:
+    """`text` as its words alone, one space apart: a sentence reads the same wrapped in a comment's
+    stars, a Markdown list or a JSON string."""
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def revision_summaries(register: dict) -> list[str]:
+    """What each revision of `register` says to a reader (`abi_register.shown_summary`), whole, as
+    `words_of` gives it; one of fewer than `HISTORY_WORDS` words is left out. A whole summary and
+    not a sentence of it: a header may say one sentence of what a revision changed, as the revision
+    says it, and that is the header's text and no history."""
+    out: list[str] = []
+    for row in register["revisions"]:
+        words = words_of(abi_register.shown_summary(register, row["revision"]))
+        if len(words.split()) >= HISTORY_WORDS and words not in out:
+            out.append(words)
+    return out
+
+
+def revision_history_findings(stage: pathlib.Path, summaries: list[str]) -> list[str]:
+    """Each text staged under `stage` that says what a revision says (`revision_summaries`): that is
+    the register's record, and no file of a package carries it, a manual (owner, 2026-12-09) or
+    any other. A file that is no UTF-8 text is not read."""
+    out = []
+    for path in sorted(p for p in stage.rglob("*") if p.is_file()):
+        try:
+            words = words_of(path.read_text(encoding="utf-8"))
+        except UnicodeDecodeError:
+            continue
+        said = next((summary for summary in summaries if f" {summary} " in f" {words} "), None)
+        if said is not None:
+            out.append(f"{path.relative_to(stage).as_posix()}: says what a revision of the ABI says "
+                       f"({' '.join(said.split()[:HISTORY_WORDS])} ...), and a package carries no revision history")
+    return out
 
 
 def check() -> int:
     """`--check`: the texts a package ships of its source (`stage_source_texts`) and the written
     part of its release notes, staged as `build` stages them in each naming of `CHECK_NAMINGS`
     and each threading arm, held to what `build` refuses a package for in them
-    (`source_text_findings`). No build and no Windows host: a text that would refuse every package
-    is found where the change that wrote it lands. One line a finding, with the stagings it is
-    found in; exit 1 when any."""
+    (`source_text_findings`) and to holding no summary of a revision of the ABI
+    (`revision_history_findings`), and the rows of this lane's cases held to the toolchain the lane
+    builds with (`off_pin_findings`). No build and no Windows host: a text that would refuse every
+    package, or a row no run of the lane can grade, is found where the change that wrote it lands.
+    One line a finding, with the stagings it is found in; exit 1 when any."""
     found: dict[str, list[str]] = {}
     stagings = 0
+    summaries = revision_summaries(abi_register.corrected_register(ROOT))
     for label, naming in CHECK_NAMINGS:
         for multi in (True, False):
             with tempfile.TemporaryDirectory() as tmp:
@@ -3081,14 +3510,20 @@ def check() -> int:
                 stage_source_texts(stage, naming, CHECK_LICENSING, multi)
                 (stage / "RELEASE-NOTES.md").write_text(release_notes_template(multi, CHECK_LICENSING),
                                                         encoding="utf-8", newline="\n")
-                for finding in source_text_findings(stage, naming, CHECK_LICENSING):
+                for finding in (source_text_findings(stage, naming, CHECK_LICENSING)
+                                + revision_history_findings(stage, summaries)):
                     found.setdefault(finding, []).append(f"{label}, {THREAD_WORDS[multi]} arm")
             stagings += 1
     for finding, where in found.items():
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
     print(f"  pico-package check: the texts a package ships of its source, staged {stagings} ways: "
           f"{'FAIL' if found else 'OK'}")
-    return 1 if found else 0
+    off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
+    for finding in off_pin:
+        print(f"  pico-package check: {finding}", file=sys.stderr)
+    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
+          f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
+    return 1 if found or off_pin else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -3121,7 +3556,7 @@ def pico_notice(stage: pathlib.Path) -> dict:
 def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
     for row in rows:
         for text in row["texts"]:
-            copy(row["dir"] / text, stage / text_dir(row) / text)
+            copy(row["origins"][text], stage / text_dir(row) / text)
 
 
 @dataclass(frozen=True)
@@ -3145,21 +3580,21 @@ def reported_link(report: str, library: str, which: str) -> LinkedLibrary:
 
 
 def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib.Path,
-                 symbols: pathlib.Path, major: int | None = None) -> None:
+                 symbols: pathlib.Path, named: ProductVersion | None = None) -> None:
     """Copy the DLL of `library`'s link `linked`, under its file name in the package (`dll_file`
-    of `major`), and its import library into the `where` build of the package `stage`, and its
+    of `named`), and its import library into the `where` build of the package `stage`, and its
     symbols into the same build of the kept symbols `symbols`."""
-    copy(linked.dll, stage / shipped_dll(where, library, major))
+    copy(linked.dll, stage / shipped_dll(where, library, named))
     copy(linked.pdb, symbols / where / "bin" / f"{library}.pdb")
     copy(linked.implib, stage / where / "lib" / f"{library}.lib")
 
 
-def named_link(first: str, link_again, built: str, library: str, major: int | None,
+def named_link(first: str, link_again, built: str, library: str, named: ProductVersion | None,
                scratch: pathlib.Path) -> LinkedLibrary:
-    """A library linked under the file name it ships as (`dll_file` of `library` and `major`), and
+    """A library linked under the file name it ships as (`dll_file` of `library` and `named`), and
     the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
     the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
-    major, and the additional library's target is its default name (`EXT_LIBRARY`), not the one
+    version's tag, and the additional library's target is its default name (`EXT_LIBRARY`), not the one
     the package gives it. The same build is linked again (`link_again`, called with the compiler's
     arguments that reach the linker after rustc's own) with `/OUT:<scratch>/<file>`. Both linkers
     take the last `/OUT` given and record the output file's name in the export directory: lld-link
@@ -3178,7 +3613,7 @@ def named_link(first: str, link_again, built: str, library: str, major: int | No
     _, exports = pe_export_table(first_dll.read_bytes())
     if not exports:
         raise Refusal(f"{first_dll.name} exports nothing")
-    name = dll_file(library, major)
+    name = dll_file(library, named)
     scratch.mkdir(parents=True, exist_ok=True)
     linked = LinkedLibrary(scratch / name, scratch / f"{library}.lib", scratch / f"{library}.pdb")
     for path in (linked.dll, linked.implib, linked.pdb):
@@ -3482,7 +3917,7 @@ def dll_check(profiles: list[str], arches: list[str]) -> int:
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
-          licensing: Licensing, manual: pathlib.Path | None = None) -> pathlib.Path:
+          licensing: Licensing) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
     to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
     written to `out`; its zip."""
@@ -3506,7 +3941,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
-    env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances())}
+    env = product_env({**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances()),
+                       **licensing_env(licensing)}, naming.product_version)
 
     # The workspace the library is built in: wz's own, or a pinning repository's, whose crate builds
     # the library over the ABI crate under the library's own name.
@@ -3546,11 +3982,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     except capi_library_build.Refusal as err:
         raise Refusal(str(err)) from err
     version = builder["version"]
+    refused = product_version_refusal(naming, form, version)
+    if refused:
+        raise Refusal(refused)
     built_by = {"name": naming.crate, "manifest": building_manifest(naming.manifest)}
     revision = abi_revision(REVISION_RS.read_text(encoding="utf-8"))
     abi = abi_major(REVISION_RS.read_text(encoding="utf-8"))
-    # The one library's DLL carries the ABI major in its file name; the split form keeps its link's.
-    major = abi if form == "single" else None
+    # The one library's DLL is named by the product version given, or by the ABI major; the split
+    # form keeps its link's names.
+    named = (naming.product_version or abi_named(abi)) if form == "single" else None
     commit = git("rev-parse", "HEAD")
     name = package_name(version, plan["word"], arch, commit, form, libraries[0])
     stage = out / name
@@ -3569,7 +4009,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     # The texts of the source are the same for either width (a width is the compiler's, and the
     # config.h of the build's switches, rendered above for the width's platform, is written below).
-    stage_source_texts(stage, naming, licensing, multi, manual)
+    stage_source_texts(stage, naming, licensing, multi)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
     for src in licensing.files:
         copy(src, stage / src.name)
@@ -3600,17 +4040,21 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         """The library of the link `linked` into the package, and the sizes of the release build's
         DLL printed. A DLL of the package, the core or the additional library, that would not load
         without Visual Studio's C runtime is refused, and so is one whose export directory or
-        import library names another file than the one it ships as."""
-        copy_library(linked, library, where, stage, symbols, major)
+        import library names another file than the one it ships as, or, for the one library, whose
+        version resource does (`resource_name_findings`: the split form's core keeps its link's
+        name, which its resource does not state)."""
+        copy_library(linked, library, where, stage, symbols, named)
         dll = linked.dll
-        file = dll_file(library, major)
-        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, major))
+        file = dll_file(library, named)
+        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, named))
         if findings:
             raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
-        shipped = (stage / shipped_dll(where, library, major), stage / where / "lib" / f"{library}.lib")
-        named = library_name_findings(shipped[0].read_bytes(), shipped[1].read_bytes(), file)
-        if named:
-            raise Refusal(f"the {where} build's {file}: " + "; ".join(named))
+        shipped = (stage / shipped_dll(where, library, named), stage / where / "lib" / f"{library}.lib")
+        misnamed = library_name_findings(shipped[0].read_bytes(), shipped[1].read_bytes(), file)
+        if named is not None:
+            misnamed += resource_name_findings(shipped[0].read_bytes(), file)
+        if misnamed:
+            raise Refusal(f"the {where} build's {file}: " + "; ".join(misnamed))
         found = [finding for path in shipped for finding in shipped_names.path_findings(path, ship_check, stage)]
         if found:
             raise Refusal(f"the {where} build's {library} holds what a shipped file must not: " + "; ".join(found))
@@ -3649,7 +4093,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
                     rustc_args=tuple(LINK_ARGS) + extra), workspace, env)
             # Linked once as cargo names it, and again under the name it ships as (`named_link`).
-            linked = named_link(single(()), single, naming.library, naming.library, abi,
+            linked = named_link(single(()), single, naming.library, naming.library, named,
                                 nostd_dir / "named-link" / where)
             packaged(linked, naming.library, where)
             continue
@@ -3698,14 +4142,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                        # The additional library's graph is named by the library, as the package
                        # names it, not by the core's crate that builds it.
                        tuple(naming.ext_library if crate_name == EXT_CRATE else crate_name
-                             for crate_name, _, _ in graphs), major, naming.ext_header),
+                             for crate_name, _, _ in graphs), named, naming.ext_header),
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
     facts = {"name": name, "version": version, "commit": commit, "tree_clean": tree_clean,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
-             "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi}
+             "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi,
+             "abi_revision": revision,
+             **({"product_version": naming.product_version.text} if naming.product_version else {})}
     (stage / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(multi, licensing), facts), encoding="utf-8", newline="\n")
 
     manifest = {
@@ -3713,6 +4159,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "format_version": FORMAT_VERSION,
         "name": name,
         "version": version,
+        # The version the DLL is named and versioned by, stated only when the package's maker gives
+        # it, so a manifest that states none names the DLL by the ABI major (`manifest_named`).
+        **({"product_version": naming.product_version.text} if naming.product_version else {}),
         "crate": built_by,
         "core": {"abi_revision": revision, "abi_major": abi, "commit": commit},
         "profile": plan["profile"],
@@ -3822,7 +4271,7 @@ def read_package(package: pathlib.Path) -> tuple[dict, dict, bytes]:
         manifest = json.loads((top / MANIFEST).read_text(encoding="utf-8"))
         statement = package_statement(top, manifest)
         library = manifest_libraries(manifest)[0]
-        shipped = shipped_dll("release", library, manifest_major(manifest))
+        shipped = shipped_dll("release", library, manifest_named(manifest))
         dll = top / shipped
         if not dll.is_file():
             raise Refusal(f"{package.name} carries no {shipped}")
@@ -3882,6 +4331,11 @@ def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
         raise Refusal(f"{reading_dir.name}/{SIZE_READING} states its reference linked by {linker!r}, not by "
                       f"the Rust toolchain's lld-link the release DLL is linked with: give size_ceiling.ps1 "
                       f"that linker as -Linker")
+    off_pin = reading_pin_findings(toolchain)
+    if off_pin:
+        raise Refusal(f"{reading_dir.name}/{SIZE_READING} is a reading off the lane's pin, which no row is "
+                      f"compared with: {'; '.join(off_pin)}. Build on the pin, or move the pin "
+                      f"(MSVC_TOOLSET, MSVC_COMPILER, CMAKE_VERSION) and read the rows again in that change")
     return plan, reading
 
 
@@ -3894,9 +4348,9 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
     then = row.get("reading") if isinstance(row, dict) else None
-    # A reading of the row's own statement keeps the row's landing; one of another has it unnamed.
+    # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
-               then.get(ceiling.STATEMENT_DIGEST) == point.get(ceiling.STATEMENT_DIGEST) else None)
+               then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
                                budget if type(budget) is int else None, landing)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
@@ -3934,7 +4388,7 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     say(f"{where}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
     if not findings:
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        statement_digest=statement["digest"])
+                                        build_digest=wz_config.build_digest(statement))
         graded, more = ceiling_grade(case, point, where,
                                      f"`pico_windows_package.py --size-judge` on a reading of {arch}")
         findings += graded
@@ -4150,7 +4604,7 @@ def pinned_instance(instances: list[dict]) -> dict | None:
     (`MSVC_TOOLSET`), the newest by version where more than one is; None where none is. A host keeps
     other installations for other work at their own defaults, so the one the pin names is chosen by its
     default and not as the newest."""
-    held = [one for one in instances if (one["toolset"] or "").startswith(MSVC_TOOLSET + ".")]
+    held = [one for one in instances if one["toolset"] == MSVC_TOOLSET]
     return max(held, key=lambda one: version_key(one["version"]), default=None)
 
 
@@ -4467,31 +4921,34 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
         verdict = "PASS" if layout_pins_hold(vs, vcvars, package, pins_work) else "did not compile: FAIL"
         failed += not verdict.startswith("PASS")
         say(f"pico-package-test on Windows {arch}: {LAYOUT_PINS.name}: {verdict}")
-        major = manifest_major(manifest)
+        named = manifest_named(manifest)
         for where, _ in NOSTD_BUILDS:
             for library in libraries:
-                file = dll_file(library, major)
-                findings = library_findings((package / shipped_dll(where, library, major)).read_bytes(),
-                                            package_imports(libraries, library, major))
+                file = dll_file(library, named)
+                findings = library_findings((package / shipped_dll(where, library, named)).read_bytes(),
+                                            package_imports(libraries, library, named))
                 for finding in findings:
                     say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
                 failed += bool(findings)
                 say(f"pico-package-test on Windows {arch}: {where} {file} imports and exports: "
                     f"{'FAIL' if findings else 'PASS'}")
-                named = library_name_findings((package / shipped_dll(where, library, major)).read_bytes(),
-                                              (package / where / "lib" / f"{library}.lib").read_bytes(), file)
-                for finding in named:
+                image = (package / shipped_dll(where, library, named)).read_bytes()
+                implib = (package / where / "lib" / f"{library}.lib").read_bytes()
+                misnamed = library_name_findings(image, implib, file)
+                if named is not None:
+                    misnamed += resource_name_findings(image, file)
+                for finding in misnamed:
                     say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
-                failed += bool(named)
+                failed += bool(misnamed)
                 say(f"pico-package-test on Windows {arch}: {where} {file} and lib/{library}.lib name "
-                    f"{file}: {'FAIL' if named else 'PASS'}")
+                    f"{file}: {'FAIL' if misnamed else 'PASS'}")
         if preset is not None:
             say(f"pico-package-test on Windows {arch}: the examples and {CHECK_PROGRAM.name}: not run, "
                 f"they call wz's own doors, which {preset}'s preset is built without")
             return 1 if failed else 0
         failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
                                statement, programs)
-        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, major)
+        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, named)
         return 1 if failed else 0
 
 
@@ -4530,7 +4987,7 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
 
 
 def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
-                    libraries: tuple[str, ...], statement: dict, major: int | None) -> int:
+                    libraries: tuple[str, ...], statement: dict, named: ProductVersion | None) -> int:
     """1 when the no-heap reading of the package's release build failed, 0 when it held: each
     library held to the imports its count can stand in front of (`allocator_import_findings`),
     then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
@@ -4541,9 +4998,9 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     the rows of the one library: what the two ask together is held to what the one may."""
     multi = statement_multi_threaded(statement)
     said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
-    findings = [f"{dll_file(library, major)} {finding}" for library in libraries
+    findings = [f"{dll_file(library, named)} {finding}" for library in libraries
                 for finding in allocator_import_findings(
-                    (package / shipped_dll(NO_HEAP_BUILD, library, major)).read_bytes())]
+                    (package / shipped_dll(NO_HEAP_BUILD, library, named)).read_bytes())]
     for finding in findings:
         say(f"{said}: {finding}")
     if findings:
@@ -4555,7 +5012,7 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     if exe is None:
         say(f"{said}: did not compile or link: FAIL")
         return 1
-    unnamed = unnamed_libraries(exe.read_bytes(), tuple(dll_file(library, major) for library in libraries))
+    unnamed = unnamed_libraries(exe.read_bytes(), tuple(dll_file(library, named) for library in libraries))
     if unnamed:
         say(f"{said}: the program imports nothing from {', '.join(unnamed)}, so its count does not stand "
             "in front of what that library allocates: FAIL")
@@ -4616,26 +5073,11 @@ def sha256_line(archive: pathlib.Path) -> str:
     return f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
 
 
-def manual_findings(package: pathlib.Path) -> list[str]:
-    """What keeps the manual the extracted `package` carries off a release: a page or an entry of its
-    Korean shown as its English, its translation pending. A build carries such a page so that a
-    build waits on no translation; a release is where the translation is judged. A package of a
-    build that named no manual carries none, and has nothing of it to judge."""
-    manual = package / MANUAL_HTML
-    if not manual.is_file():
-        return []
-    pending = capi_manual.pending_marks(manual.read_text(encoding="utf-8"))
-    if pending:
-        return [f"{MANUAL_HTML} shows {pending} translation(s) pending in its Korean "
-                "(capi_manual.py --check-translations on the release's commit names them)"]
-    return []
-
-
 # The judgements `--release` holds every package it is about to attach to, beyond its files, its
-# build, its arm and its manual, each by the name the criterion of docs/release-proof-pico-windows.md
-# that it proves cites (release judgement `<name>`); release_proof_ledger_gate.py reads this table,
-# and a criterion naming a judgement not in it proves nothing. The manual is the package maker's, and
-# so is the proof of its translation: `manual_findings` runs on every package that carries one.
+# build and its arm, each by the name the criterion of docs/release-proof-pico-windows.md that it
+# proves cites (release judgement `<name>`); release_proof_ledger_gate.py reads this table, and a
+# criterion naming a judgement not in it proves nothing. A manual and the proof of its translation
+# are the package maker's, judged in the maker's own release.
 RELEASE_JUDGEMENTS: tuple = ()
 
 
@@ -4672,7 +5114,7 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             findings += [f"{archive.name}: {finding}" for finding in verified]
             if verified:
                 continue
-            for judge in (manual_findings, *(judge for _, judge in RELEASE_JUDGEMENTS)):
+            for _, judge in RELEASE_JUDGEMENTS:
                 findings += [f"{archive.name}: {finding}" for finding in judge(package)]
             manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
             statement = package_statement(package, manifest)
@@ -4851,14 +5293,49 @@ def selftest() -> int:
            script.endswith("cl /nologo /std:c++14 /DZENOH_WINDOWS /c a.cpp\r\n") and C_STD not in script)
     pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
     vs22 = {"path": pathlib.Path("C:/VS22"), "version": "17.14.36717.8", "toolset": "14.44.35207"}
-    vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": f"{MSVC_TOOLSET}.37029"}
+    vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": MSVC_TOOLSET}
     expect("the installation whose default toolset is the pin is the one built with, whatever is installed "
            "beside it and in whatever order vswhere lists them",
            pinned_instance([vs22, vs26]) is vs26 and pinned_instance([vs26, vs22]) is vs26)
     expect("of two installations whose default is the pin, the newer is built with",
            pinned_instance([vs26, {**vs26, "version": "18.1.0.1"}])["version"] == "18.1.0.1")
     expect("cc is held to the pinned installation by the full toolset it states, and to none where none is",
-           toolset_env([vs22, vs26]) == {"VCToolsVersion": f"{MSVC_TOOLSET}.37029"} and toolset_env([vs22]) == {})
+           toolset_env([vs22, vs26]) == {"VCToolsVersion": MSVC_TOOLSET} and toolset_env([vs22]) == {})
+    pin_build = MSVC_TOOLSET.rsplit(".", 1)
+    serviced = {**vs26, "toolset": f"{pin_build[0]}.{int(pin_build[1]) + 4}"}
+    expect("an installation of another build of the pin's minor version is not the pin",
+           pinned_instance([serviced]) is None and len(toolchain_findings([serviced], pinned_cmake)) == 1)
+    compiler_build = MSVC_COMPILER.rsplit(".", 1)
+    other_build = f"{compiler_build[0]}.{int(compiler_build[1]) + 1}"
+
+    def read_with(compiler: str, cmake: str) -> dict:
+        return {"ratio_at_most": 1.5, "reading": {"toolchain": (
+            f"Microsoft (R) C/C++ Optimizing Compiler Version {compiler} for x64; cmake version {cmake}; "
+            "generator Visual Studio 18 2026 x64; linker LLD 22.1.6")}}
+
+    on_pin = read_with(MSVC_COMPILER, CMAKE_VERSION)
+    case, other_case = "pico-api-windows-x64", "pico-api-windows-x86"
+    expect("a row of the lane read on the pinned compiler and CMake is no finding, nor is an unfilled "
+           "row or a case of another lane",
+           off_pin_findings({case: on_pin, other_case: on_pin,
+                             "pico-release-windows-x64": {"target": "ratchet", "ratio_at_most": None},
+                             "not-a-windows-case": read_with("19.44.35216", "4.2.1")}) == [])
+    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(MSVC_COMPILER, "4.2.1"),
+           "pico-api-windows-x64-with-scout-rx-verdicts": read_with(other_build, CMAKE_VERSION),
+           "pico-api-windows-x64-with-udp-listen": {"ratio_at_most": 1.5, "reading": {"toolchain": "gcc 13"}},
+           "pico-release-windows-x86": {"ratio_at_most": 1.5, "reading": {}}}
+    found_off = off_pin_findings(off)
+    expect("a row of the lane read on another compiler, another build of the pinned compiler's minor "
+           "version, another CMake, a toolchain that is not MSVC's or none stated is a finding each, "
+           "naming the case, what it was read with and the pin it misses",
+           len(found_off) == 5
+           and all(any(f.startswith(f"{c}: ") for f in found_off) for c in off)
+           and any("19.44.35216" in f and MSVC_COMPILER in f for f in found_off)
+           and any(other_build in f and MSVC_COMPILER in f for f in found_off)
+           and any("CMake is 4.2.1" in f and CMAKE_VERSION in f for f in found_off)
+           and any("no stated toolchain" in f for f in found_off))
+    expect("the committed table's rows of the lane are all read on the pin",
+           off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling())) == [])
     expect("a host whose newest installation's default is the pin and whose cmake is the pinned one is held "
            "to nothing, another installation beside it kept at its own default",
            toolchain_findings([vs22, vs26], pinned_cmake) == [])
@@ -4892,6 +5369,7 @@ def selftest() -> int:
     expect("size_ceiling.ps1 reads plans of this schema and holds its build to the toolset and the CMake "
            "the plan states, the toolset's default and vcvarsall's alike",
            f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
+           and "$planDoc.msvc_compiler" in ps1
            and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
            and "Microsoft.VCToolsVersion.default.txt" in ps1 and "-all -products" in ps1
            and "-latest" not in ps1)
@@ -4947,7 +5425,7 @@ def selftest() -> int:
 
         def pkg(name: str, version: str, where: pathlib.Path, files: dict[str, str], **fields) -> dict:
             where.mkdir(parents=True)
-            (where / "Cargo.toml").write_text("", encoding="utf-8")
+            (where / "Cargo.toml").write_text(fields.get("manifest", ""), encoding="utf-8")
             for rel, body in files.items():
                 (where / rel).parent.mkdir(parents=True, exist_ok=True)
                 (where / rel).write_text(body, encoding="utf-8")
@@ -5064,6 +5542,113 @@ def selftest() -> int:
                problems == [] and [(row["name"], row["version"]) for row in rows] == [("core-crate", "0.2.0")])
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
 
+        # A vendored workspace whose crates take their licence from it: the texts are at its root, beside
+        # texts of what else it ships, and none is in a crate's own directory.
+        engine_licence = "AGPL-3.0-only WITH AdditionRef-Engine-Linking-Exception OR LicenseRef-Engine-Commercial"
+        engine = root / "vendor" / "engine"
+        engine.mkdir(parents=True)
+        (engine / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\n'
+                                           f'license = "{engine_licence}"\n', encoding="utf-8")
+        for name in ("LICENSE", "LICENSE-AGPL-3.0.md", "LICENSE-EXCEPTION.md", "LICENSE-COMMERCIAL.md",
+                     "LICENSE-GENERATED.md", "LICENSE-THIRD-PARTY.md", "README.md"):
+            (engine / name).write_text(name, encoding="utf-8")
+        engine_texts = ["LICENSE", "LICENSE-AGPL-3.0.md", "LICENSE-COMMERCIAL.md", "LICENSE-EXCEPTION.md"]
+        dotted = '[package]\nname = "engine-part"\nlicense.workspace = true\n\n[lib]\npath = "src/lib.rs"\n'
+        part = pkg("engine-part", "0.1.0", engine / "crates" / "part", {}, license=engine_licence, manifest=dotted)
+        rows, problems = notice_rows({("engine-part", "0.1.0")}, {"workspace_members": [], "packages": [part]},
+                                     (root,))
+        expect("a crate that takes its licence from its workspace ships the texts at the workspace's root its "
+               "expression names and the general licence there, not the root's texts of what else it ships",
+               problems == [] and [t.as_posix() for t in rows[0]["texts"]] == engine_texts)
+        expect("an inherited text is copied from the workspace's root, under the crate's directory of texts",
+               all(rows[0]["origins"][t] == engine / t for t in rows[0]["texts"]))
+        copy_texts(pathlib.Path(tmp) / "texts", rows)
+        expect("copying an inherited text writes the root's file under the crate's name and version",
+               (pathlib.Path(tmp) / "texts" / "licenses" / "engine-part-0.1.0" / "LICENSE-COMMERCIAL.md")
+               .read_text(encoding="utf-8") == "LICENSE-COMMERCIAL.md")
+        inherited_notices = render_notices("p", "i686-pc-windows-msvc", rows, [],
+                                           {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
+                                            "notice": "COPYRIGHT-library.html"},
+                                           {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"},
+                                           licensing)
+        expect("the notices give an inherited licence as the crate's expression states it, with its texts",
+               f"| engine-part | 0.1.0 | {engine_licence} | path vendor/engine/crates/part | "
+               "`licenses/engine-part-0.1.0/LICENSE`, `licenses/engine-part-0.1.0/LICENSE-AGPL-3.0.md`, "
+               "`licenses/engine-part-0.1.0/LICENSE-COMMERCIAL.md`, "
+               "`licenses/engine-part-0.1.0/LICENSE-EXCEPTION.md` |" in inherited_notices
+               and "ship no licence text" not in inherited_notices)
+        expect("a manifest takes its licence from its workspace as a dotted key, an inline table or a table "
+               "of its own",
+               manifest_inheritance(dotted) == (frozenset({"license"}), None)
+               and manifest_inheritance('[package]\nlicense = { workspace = true }\n'
+                                        'license-file.workspace = true\n')[0] == frozenset(LICENCE_KEYS)
+               and manifest_inheritance('[package]\nname = "x"\n\n[package.license]\nworkspace = true\n')[0]
+               == frozenset({"license"}))
+        expect("a licence the manifest states, and a workspace key of another table, are not taken from the "
+               "workspace",
+               manifest_inheritance('[package]\nlicense = "MIT"\n\n[lints]\nworkspace = true\n\n'
+                                    '[dependencies]\nlicense = { workspace = true }\n') == (frozenset(), None))
+        inline = pkg("engine-inline", "0.1.0", root / "beside" / "inline", {}, license=engine_licence,
+                     manifest='[package]\nworkspace = "../../vendor/engine"\nlicense = { workspace = true }\n')
+        texts, problems = package_texts(inline)
+        expect("a crate whose `package.workspace` names its workspace's root takes the texts there",
+               problems == [] and sorted(t.as_posix() for t in texts) == engine_texts)
+        astray = pkg("engine-astray", "0.1.0", root / "astray", {}, license=engine_licence,
+                     manifest='[package]\nworkspace = ".."\nlicense.workspace = true\n')
+        _, problems = package_texts(astray)
+        expect("a crate that takes its licence from a workspace that is none is refused",
+               problems == ["engine-astray 0.1.0: takes its license from its workspace, and its manifest is "
+                            "part of no workspace"])
+        lacking_root = pathlib.Path(tmp) / "lacking"
+        lacking_root.mkdir()
+        (lacking_root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+        for name in ("LICENSE", "LICENSE-AGPL-3.0.md"):
+            (lacking_root / name).write_text(name, encoding="utf-8")
+        lacking = pkg("engine-lacking", "0.1.0", lacking_root / "part", {}, license=engine_licence, manifest=dotted)
+        _, problems = notice_rows({("engine-lacking", "0.1.0")}, {"workspace_members": [], "packages": [lacking]},
+                                  (pathlib.Path(tmp),))
+        expect("a crate that takes its licence from its workspace is refused, each by name, for a licence or "
+               "exception of its expression that has no text there",
+               len(problems) == 1 and problems[0].startswith("engine-lacking 0.1.0: takes its licence")
+               and problems[0].endswith("names `AdditionRef-Engine-Linking-Exception`, "
+                                        "`LicenseRef-Engine-Commercial`"))
+        filed_part = pkg("engine-filed", "0.1.0", engine / "crates" / "filed", {}, license_file="../../LICENSE",
+                         manifest="[package]\nlicense-file.workspace = true\n")
+        texts, problems = package_texts(filed_part)
+        expect("a license-file taken from the workspace ships by its path from the workspace's root",
+               problems == [] and texts == {pathlib.Path("LICENSE"): engine / "LICENSE"})
+        (reg / "LICENSE").write_text("x", encoding="utf-8")
+        escaping = pkg("escaping", "1.0.0", reg / "escaping-1.0.0", {}, source=crates_io, license_file="../LICENSE")
+        lost = pkg("lost", "1.0.0", reg / "lost-1.0.0", {}, source=crates_io, license_file="TERMS.txt")
+        expect("a license-file outside a package that does not take it from its workspace is refused",
+               package_texts(escaping) == ({}, ["escaping 1.0.0: its license-file ../LICENSE lies outside "
+                                                "the package"]))
+        expect("a license-file that is not there is refused",
+               package_texts(lost) == ({}, ["lost 1.0.0: its license-file TERMS.txt is not there"]))
+        own = pkg("engine-own", "0.1.0", engine / "crates" / "own", {"LICENSE": "another"}, license=engine_licence,
+                  manifest=dotted)
+        same = pkg("engine-same", "0.1.0", engine / "crates" / "same", {"LICENSE": "LICENSE"},
+                   license=engine_licence, manifest=dotted)
+        expect("a crate's own text and its workspace's of one name are refused when their bytes differ",
+               package_texts(own)[1] == ["engine-own 0.1.0: ships two different files as LICENSE"]
+               and package_texts(same)[1] == [])
+        expect("an SPDX expression's components are its licences and exceptions, each once, without its "
+               "operators and parentheses",
+               spdx_components("(MIT OR Apache-2.0) AND Unicode-3.0 AND (MIT)") == ["MIT", "Apache-2.0", "Unicode-3.0"]
+               and spdx_components("MIT/Apache-2.0") == ["MIT", "Apache-2.0"]
+               and spdx_components(engine_licence) == ["AGPL-3.0-only", "AdditionRef-Engine-Linking-Exception",
+                                                       "LicenseRef-Engine-Commercial"])
+        expect("a licence text names a component by its REUSE name or by the words its name adds to its base "
+               "word, each a word of the identifier's",
+               names_component(pathlib.Path("LICENSE-APACHE"), "Apache-2.0")
+               and names_component(pathlib.Path("LICENSE-MIT.txt"), "MIT")
+               and names_component(pathlib.Path("COPYING.GPL-2.0"), "GPL-2.0+")
+               and names_component(pathlib.Path("LICENSES/MIT.txt"), "MIT")
+               and not names_component(pathlib.Path("LICENSE"), "MIT")
+               and not names_component(pathlib.Path("LICENSE-MIT"), "Apache-2.0")
+               and not names_component(pathlib.Path("LICENSE-THIRD-PARTY.md"), "LicenseRef-Engine-Commercial")
+               and not names_component(pathlib.Path("docs/LICENSE-MIT"), "MIT"))
+
         stage = pathlib.Path(tmp) / "out" / "wz-capi-pico-x"
         (stage / "include" / "zenoh-pico").mkdir(parents=True)
         (stage / "include" / "zenoh-pico" / "config.h").write_text("#define X 1\n", encoding="utf-8")
@@ -5155,15 +5740,24 @@ def selftest() -> int:
                and not any(staged.rglob("*.pdb"))
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
         staged, kept = pathlib.Path(tmp) / "stage-major", pathlib.Path(tmp) / "kept-major"
-        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept, 1)
+        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept, abi_named(1))
         expect("the one library's DLL ships under its ABI major, its import library and its symbols "
                "under the library's name",
                (staged / "release" / "bin" / f"{LIBRARY}-1.dll").read_bytes() == b".dll"
                and not (staged / "release" / "bin" / f"{LIBRARY}.dll").exists()
                and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
+        staged, kept = pathlib.Path(tmp) / "stage-product", pathlib.Path(tmp) / "kept-product"
+        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept,
+                     product_version("0.1.0"))
+        expect("a DLL named by a product version before 1.0 ships under its minor, its import library and "
+               "its symbols under the library's name",
+               (staged / "release" / "bin" / f"{LIBRARY}-0_1.dll").read_bytes() == b".dll"
+               and not (staged / "release" / "bin" / f"{LIBRARY}-1.dll").exists()
+               and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
+               and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
-           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 9)
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 10)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     template = "// h\n#define ZENOH_PICO \"@ZENOH_PICO@\"\n#define ZENOH_PICO_MAJOR @ZENOH_PICO_MAJOR@\n" \
         "#define ZENOH_PICO_MINOR @ZENOH_PICO_MINOR@\n#define ZENOH_PICO_PATCH @ZENOH_PICO_PATCH@\n" \
@@ -5250,13 +5844,38 @@ def selftest() -> int:
     expect("a package of another name's notes name its library and not wz's",
            "- Form: one library, `pinned_pico-2.dll`" in named_notes
            and "`pinned_pico-2.dll` links none" in named_notes and "wz_capi_pico" not in named_notes)
+    expect("a package named by its ABI major says so, and states the major it is of",
+           "- File name: `pinned_pico-2.dll`, of the ABI major 2" in named_notes
+           and "- ABI: major 2\n" in named_notes)
+    product_notes = release_notes("# Notes\n", {
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
+        "statement": statement, "form": "single", "libraries": ("pinned_pico",), "abi_major": 1,
+        "abi_revision": 7, "product_version": "0.1.0"})
+    expect("a package named by its product version names its DLL by the rule and states the ABI apart",
+           "- Form: one library, `pinned_pico-0_1.dll`" in product_notes
+           and "- File name: `pinned_pico-0_1.dll`, of the library version 0.1.0" in product_notes
+           and "- ABI: major 1, revision 7" in product_notes and "pinned_pico-1.dll" not in product_notes)
+    expect("the split form's notes state no file name of a version",
+           "- File name:" not in split_notes and "- ABI:" not in split_notes)
     rest, named = naming_selection(["--arch", "x64", "--library", "pinned_pico", "--ext-header", "pinned_ext.h",
                                     "--crate", "pinned-lib", "--manifest-path", "/w/p/Cargo.toml",
                                     "--ext-library", "pinned_more"])
     expect("the naming options are taken out of --build's and give the package's names",
            rest == ["--arch", "x64"] and named.library == "pinned_pico" and named.crate == "pinned-lib"
            and named.ext_header == "pinned_ext.h" and named.manifest == pathlib.Path("/w/p/Cargo.toml").resolve()
-           and named.ext_library == "pinned_more")
+           and named.ext_library == "pinned_more" and named.product_version is None)
+    rest, versioned = naming_selection(["--library", "pinned_pico", "--product-version", "0.2.3", "--arch", "x64"])
+    expect("--product-version is a naming option and gives the version the DLL is named by",
+           rest == ["--arch", "x64"] and versioned.product_version == ProductVersion(0, 2, 3)
+           and dll_file(versioned.library, versioned.product_version) == "pinned_pico-0_2.dll")
+    for words in (["--product-version", "0.1"], ["--product-version", "v0.1.0"], ["--product-version"],
+                  ["--product-version", "0.1.0", "--product-version", "0.1.0"]):
+        try:
+            naming_selection(words)
+            expect(f"{words} is refused", False)
+        except Refusal:
+            pass
     expect("the additional library's default name holds no name of the core",
            Naming().ext_library == "zext_pico" and not shipped_names.core_names(Naming().ext_library))
     expect("a build that names nothing is named as wz's own library",
@@ -5351,6 +5970,14 @@ def selftest() -> int:
             expect(f"texts in {label} that name the package by its own words alone hold nothing "
                    f"({source_text_findings(stage, naming, CHECK_LICENSING)})",
                    source_text_findings(stage, naming, CHECK_LICENSING) == [])
+            (stage / "README.md").write_text("Each door of the library.\n", encoding="utf-8")
+            (stage / "include" / "zenoh-pico").mkdir()
+            (stage / "include" / "zenoh-pico" / "api.h").write_text("/* a door */\n", encoding="utf-8")
+            found = source_text_findings(stage, naming, CHECK_LICENSING)
+            expect(f"a word of the core's design in a text the core writes is a finding in {label}, and in "
+                   f"zenoh-pico's headers none ({found})",
+                   [f.split(": ")[:2] for f in found] == [["README.md:1", shipped_names.DESIGN_WORD_KIND]])
+            (stage / "README.md").unlink()
             node.write_text(node_red, encoding="utf-8")
             example.write_text(example_red, encoding="utf-8")
             found = [finding.split(": ")[:2] for finding in source_text_findings(stage, naming, CHECK_LICENSING)]
@@ -5371,6 +5998,12 @@ def selftest() -> int:
            and all(naming.library != LIBRARY and naming.crate != LIB_CRATE and naming.ext_header != DEFAULT_EXT_HEADER
                    and naming.ext_library != EXT_LIBRARY for _, naming in CHECK_NAMINGS[1:])
            and not shipped_names.core_names(" ".join(CHECK_LICENSING.own)))
+    expect("the libraries' build is given the maker's copyright line, by the name the core's build script reads",
+           licensing_env(licensing) == {COPYRIGHT_ENV: "Copyright (c) 2026 a maker"}
+           and f'pub const PICO_COPYRIGHT_ENV: &str = "{COPYRIGHT_ENV}";'
+           in (CRATES / "wz-cdylib-build" / "src" / "pico.rs").read_text(encoding="utf-8")
+           and f'pub const PICO_CORE_NAME_ENV: &str = "{CORE_NAME_ENV}";'
+           in (CRATES / "wz-cdylib-build" / "src" / "pico.rs").read_text(encoding="utf-8"))
     rest, given = licensing_selection(["--arch", "x64", "--license-file", "/p/LICENSE", "--notice-name", "Pinned Pico",
                                        "--spdx-id", "LicenseRef-pinned OR MIT", "--license-file", "/p/NOTICE.txt",
                                        "--copyright", "Copyright (c) 2026 a maker"])
@@ -5418,45 +6051,37 @@ def selftest() -> int:
            "`LICENSE`, `NOTICE.txt`" in readme and "Pinned Pico" in readme
            and "LicenseRef-pinned OR MIT" in readme and "watching" not in readme.lower()
            and "LICENSE-COMMERCIAL" not in readme)
-    with tempfile.TemporaryDirectory() as chapters:
-        (pathlib.Path(chapters) / "manual.toml").write_text('schema = "wz-manual/1"\n', encoding="utf-8")
-        expect("the manual a package carries is the directory --manual names, and a build that names none "
-               "carries none",
-               manual_selection(["--arch", "x64", MANUAL_OPTION, chapters])
-               == (["--arch", "x64"], pathlib.Path(chapters).resolve())
-               and manual_selection(["--arch", "x64"]) == (["--arch", "x64"], None))
-        for words, why in (([MANUAL_OPTION], "is given with the directory"),
-                           ([MANUAL_OPTION, chapters, MANUAL_OPTION, chapters], "is given once"),
-                           ([MANUAL_OPTION, str(pathlib.Path(chapters) / "none")], "names no manual")):
-            try:
-                manual_selection(words)
-                expect(f"{words!r} is refused", False)
-            except Refusal as err:
-                expect(f"{words!r} is refused, saying why ({err})", why in str(err))
-    with tempfile.TemporaryDirectory() as book_dir:
-        book = pathlib.Path(book_dir)
-        (book / "en").mkdir()
-        (book / "manual.toml").write_text(
-            'schema = "wz-manual/1"\n\n[title]\nen = "Library"\nko = "Library"\n\n[[section]]\nid = "start"\n'
-            'en = "Start"\nko = "Start"\npages = ["index"]\n\n[[section]]\nid = "reference"\nen = "Reference"\n'
-            'ko = "Reference"\ngenerate = "reference"\n', encoding="utf-8")
-        (book / "en" / "index.md").write_text("# Overview\n\nThe library.\n", encoding="utf-8")
-        for asset in capi_manual.ASSETS:
-            (book / asset).write_text("\n", encoding="utf-8")
-        for multi in (True, False):
-            shipped = manual_text(multi, Naming(library="pinned_pico", ext_header="pinned_ext.h",
-                                                ext_library="pinned_more"), book)
-            expect(f"the manual of the {THREAD_WORDS[multi]} arm is one page in the package's names, which "
-                   "names neither the core's library nor its header by their default names",
-                   shipped.startswith("<!DOCTYPE html>") and "pinned_ext.h" in shipped
-                   and LIBRARY not in shipped and DEFAULT_EXT_HEADER not in shipped
-                   and shipped_names.core_names(shipped, ("pinned_pico", "pinned_more", "pinned_ext.h")) == [])
-    expect("a text of wz's own names the core when a package would ship it so, in either naming, and "
-           "not for the library's default name, which a package renames",
-           shipped_core_names("with wz's doors, wz's own, and `WZ_CAPI_PICO_RELEASED_MAJORS`") == ["wz", "WZ"]
-           and shipped_core_names("`wz_capi_pico-1.dll` and `zext_pico.dll`, zext.h") == []
-           and shipped_core_names("the library's own doors") == []
-           and SHIPPED_ABI_FAMILIES == ("capi-pico",))
+    history = {"revisions": [{"revision": 1, "major": 1, "records": None, "summary": "The first.\n"},
+                             {"revision": 2, "major": 1, "records": None,
+                              "summary": "It moved to 2 when the size of a pool's slot became its\n"
+                                         "object's own. A program built against 1 reads it wrongly.\n"}],
+               "corrections": [{"revision": 2, "records": None, "reason": "why\n", "approved_by": "x",
+                                "summary": "It moved to 2 when a pool's slot took its object's own size,\n"
+                                           "which a program built against 1 reads wrongly.\n"}]}
+    summaries = revision_summaries(history)
+    expect(f"the history is what each revision says to a reader, its correction applied, whole and as its "
+           f"words alone, a short one left out ({summaries})",
+           summaries == ["it moved to 2 when a pool s slot took its object s own size which a program built "
+                         "against 1 reads wrongly"])
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = pathlib.Path(tmp)
+        (stage / "include").mkdir()
+        (stage / "include" / "a.h").write_text("/* It moved to 2 when a pool's slot took its object's own\n"
+                                               " * size, which a program built against 1 reads wrongly. */\n",
+                                               encoding="utf-8")
+        (stage / "README.md").write_text("It moved to 2 when a pool's slot took its object's own size.\n",
+                                         encoding="utf-8")
+        (stage / "lib.dll").write_bytes(b"\xff\xfe It moved to 2")
+        found = revision_history_findings(stage, summaries)
+        expect(f"a staged text that says what a revision says, wrapped in a comment's stars, is a finding, and "
+               f"one sentence of it or a file that is no text is not ({found})",
+               len(found) == 1 and found[0].startswith("include/a.h: says what a revision of the ABI says"))
+        (stage / "include" / "a.h").write_text("/* Rit moved to 2 when a pool's slot took its object's own size, "
+                                               "which a program built against 1 reads wrongly. */\n",
+                                               encoding="utf-8")
+        expect("a summary is matched by whole words", revision_history_findings(stage, summaries) == [])
+    expect("--check holds the staged texts to the register's history",
+           len(revision_summaries(abi_register.corrected_register(ROOT))) > 0)
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
@@ -5557,9 +6182,90 @@ def selftest() -> int:
         except Refusal:
             pass
     expect("the one library's DLL carries the ABI major, the split form's keep their link's name",
-           dll_file(LIBRARY, 1) == "wz_capi_pico-1.dll" and dll_file(EXT_LIBRARY, None) == f"{EXT_LIBRARY}.dll"
+           dll_file(LIBRARY, abi_named(1)) == "wz_capi_pico-1.dll"
+           and dll_file(EXT_LIBRARY, None) == f"{EXT_LIBRARY}.dll"
            and manifest_major({"form": "single", "core": {"abi_major": 1}}) == 1
            and manifest_major({"form": "split"}) is None)
+    # The one rule a DLL's name follows (`dll_file`): by the minor before 1.0, by the major from it.
+    for text, name in (("0.1.0", "x-0_1.dll"), ("0.2.3", "x-0_2.dll"), ("0.10.0", "x-0_10.dll"),
+                       ("1.0.0", "x-1.dll"), ("1.2.3", "x-1.dll"), ("2.0.7", "x-2.dll")):
+        expect(f"a DLL named by the product version {text} is {name}", dll_file("x", product_version(text)) == name)
+    expect("a DLL's name holds no dot but its extension's, whatever the version it is named by",
+           all(dll_file("x", version).count(".") == 1 and dll_file("x", version).endswith(".dll")
+               for version in (product_version("0.0.0"), product_version("0.65535.1"), product_version("1.2.3"),
+                               product_version("65535.0.0"), abi_named(1), abi_named(12))))
+    expect("the default, the ABI major, is named through the same rule",
+           abi_named(3) == ProductVersion(3, 0, 0) and dll_file("x", abi_named(3)) == "x-3.dll"
+           and dll_tag(abi_named(3)) == "3")
+    expect("a product version reads back as it was written",
+           product_version("0.12.3") == ProductVersion(0, 12, 3) and product_version("0.12.3").text == "0.12.3"
+           and product_version("65535.65535.65535").text == "65535.65535.65535")
+    for bad in ("", "1", "1.2", "1.2.3.4", "1.2.", ".1.2", "1..2", "01.2.3", "1.02.3", "1.2.03", "1.2.3-rc1",
+                "1.2.3+b", "v1.2.3", "-1.2.3", "+1.2.3", " 1.2.3", "1.2.3 ", "a.b.c", "65536.0.0", "0.65536.0",
+                "0.0.65536", "\u0661.0.0"):
+        try:
+            product_version(bad)
+            expect(f"{bad!r} is refused as a product version", False)
+        except Refusal:
+            pass
+    cdylib_build = (CRATES / "wz-cdylib-build" / "src" / "pico.rs").read_text(encoding="utf-8")
+    expect("the core's build is given the product version by the name its build script reads, which "
+           "reads it to the same bound",
+           f'pub const PICO_PRODUCT_VERSION_ENV: &str = "{PRODUCT_VERSION_ENV}";' in cdylib_build
+           and f"pub const VERSION_PART_MAX: u32 = 0x{VERSION_PART_MAX:X};"
+           in (CRATES / "wz-cdylib-build" / "src" / "dll_name.rs").read_text(encoding="utf-8"))
+    expect("a build is given the product version named, and none where none is named, whatever the "
+           "caller's environment holds",
+           product_env({"A": "1", PRODUCT_VERSION_ENV: "9.9.9"}, product_version("0.1.0"))
+           == {"A": "1", PRODUCT_VERSION_ENV: "0.1.0"}
+           and product_env({"A": "1", PRODUCT_VERSION_ENV: "9.9.9"}, None) == {"A": "1"})
+    versioned = Naming(library="x", crate="x-lib", product_version=ProductVersion(0, 1, 0))
+    expect("a product version that is the building crate's names the one library, and none is no refusal",
+           product_version_refusal(versioned, "single", "0.1.0") is None
+           and product_version_refusal(Naming(), "split", "9.9.9") is None)
+    expect("a product version that is not the building crate's is refused, saying both",
+           "--product-version 0.1.0 is not the version 0.2.0 of x-lib"
+           in (product_version_refusal(versioned, "single", "0.2.0") or ""))
+    expect("a product version in the split form is refused",
+           "the split form keeps the names" in (product_version_refusal(versioned, "split", "0.1.0") or ""))
+    single = {"form": "single", "version": "0.1.0", "core": {"abi_major": 1}}
+    expect("a manifest that states no product version names its DLL by the ABI major, one that does by it",
+           manifest_named(single) == abi_named(1)
+           and manifest_named({**single, "product_version": "0.1.0"}) == ProductVersion(0, 1, 0)
+           and manifest_named({"form": "split"}) is None)
+    for stated in ({**single, "product_version": "0.2.0"}, {**single, "product_version": "0.1"},
+                   {**single, "product_version": 1}, {"form": "split", "product_version": "0.1.0"},
+                   {"form": "single", "version": "0.1.0", "product_version": "0.1.0"}):
+        try:
+            manifest_named(stated)
+            expect(f"a manifest stating {stated} is refused", False)
+        except Refusal:
+            pass
+    expect("the usage notes name the DLL where they mark it",
+           dll_notes(f"holds `{DLL_MARK}`; put `{DLL_MARK}` beside it", "x-0_1.dll")
+           == "holds `x-0_1.dll`; put `x-0_1.dll` beside it"
+           and DLL_MARK in README.read_text(encoding="utf-8")
+           and package_dll(versioned) == "x-0_1.dll"
+           and package_dll(Naming()) == dll_file(LIBRARY, abi_named(abi_major(REVISION_RS.read_text(encoding="utf-8")))))
+    for text in ("no mark", f"{DLL_MARK} <!-- library: other -->"):
+        try:
+            dll_notes(text, "x-1.dll")
+            expect(f"notes {text!r} are refused", False)
+        except Refusal:
+            pass
+    resource = (b"\x00" * 6 + "StringFileInfo\0".encode("utf-16-le") + b"\x00\x00" * 3
+                + "OriginalFilename\0".encode("utf-16-le") + b"\x00\x00" + "x-0_1.dll\0".encode("utf-16-le")
+                + "ProductVersion\0".encode("utf-16-le") + "0.1.0\0".encode("utf-16-le"))
+    expect("a version resource's strings are read from the image's bytes",
+           version_string(resource, "OriginalFilename") == "x-0_1.dll"
+           and version_string(resource, "ProductVersion") == "0.1.0"
+           and version_string(resource, "InternalName") is None
+           and version_string(resource + resource, "OriginalFilename") is None)
+    expect("a DLL whose version resource names the file it ships as is no finding, one that names "
+           "another or none is",
+           resource_name_findings(resource, "x-0_1.dll") == []
+           and resource_name_findings(resource, "x-1.dll") == ["its version resource names it x-0_1.dll, not x-1.dll"]
+           and resource_name_findings(b"MZ", "x-1.dll") == ["its version resource names it nothing, not x-1.dll"])
     for stated in ({"form": "single"}, {"form": "single", "core": {"abi_major": 0}},
                    {"form": "single", "core": {"abi_major": True}}, {"form": "single", "core": {"abi_major": "1"}}):
         try:
@@ -6026,7 +6732,7 @@ def selftest() -> int:
     expect("the core imports no DLL of its package, and the additional library the core's, by its file",
            package_imports(split, split[0], None) == ()
            and package_imports(split, split[1], None) == (f"{LIBRARY}.dll",)
-           and package_imports(FORMS["single"], LIBRARY, 1) == ())
+           and package_imports(FORMS["single"], LIBRARY, abi_named(1)) == ())
     over_core = pe_with_tables(system + [f"{LIBRARY.upper()}.DLL"], ["zext_additional_interface"])
     expect("an additional library that imports the system and its package's core, of any case, is no finding",
            library_findings(over_core, package_imports(split, split[1], None)) == [])
@@ -6409,7 +7115,7 @@ def selftest() -> int:
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
-        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, 1, scratch)
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, abi_named(1), scratch)
         definition = scratch / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
                "its symbols under the library's name, with a module definition of the first link's "
@@ -6427,7 +7133,7 @@ def selftest() -> int:
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, LIBRARY, 1, scratch)
+                named_link(linked_report, second, LIBRARY, LIBRARY, abi_named(1), scratch)
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
@@ -6500,7 +7206,7 @@ def selftest() -> int:
                      "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release", "msvc_toolset": MSVC_TOOLSET,
-                     "cmake_version": CMAKE_VERSION})
+                     "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
@@ -6582,8 +7288,8 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         reading_dir = pathlib.Path(tmp)
         (reading_dir / SIZE_PLAN).write_text(json.dumps({"schema": SIZE_PLAN_SCHEMA}), encoding="utf-8")
-        stated = {"schema": SIZE_READING_SCHEMA, "toolchain": "t", "date": "d", "reference_cache": {},
-                  "linker": "LLD 20.1.8"}
+        stated = {"schema": SIZE_READING_SCHEMA, "date": "d", "reference_cache": {}, "linker": "LLD 20.1.8",
+                  "toolchain": read_with(MSVC_COMPILER, CMAKE_VERSION)["reading"]["toolchain"]}
         (reading_dir / SIZE_READING).write_text(json.dumps(stated), encoding="utf-8")
         expect("a reading whose reference the Rust toolchain's lld-link linked is read",
                read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
@@ -6594,6 +7300,16 @@ def selftest() -> int:
                 expect(f"a reading whose reference was linked by {linker!r} is refused", False)
             except Refusal as err:
                 expect(f"the refusal names the linker to give ({err})", "-Linker" in str(err))
+        for toolchain in (read_with(other_build, CMAKE_VERSION)["reading"]["toolchain"],
+                          read_with(MSVC_COMPILER, "4.2.1")["reading"]["toolchain"]):
+            (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "toolchain": toolchain}),
+                                                    encoding="utf-8")
+            try:
+                read_reading(reading_dir)
+                expect(f"a reading off the pin ({toolchain}) is refused", False)
+            except Refusal as err:
+                expect(f"a reading off the pin is refused, naming what it misses ({err})",
+                       "off the lane's pin" in str(err) and (MSVC_COMPILER in str(err) or CMAKE_VERSION in str(err)))
         (reading_dir / SIZE_READING).write_text(
             json.dumps({**stated, "schema": "wz-pico-size-windows-reading/1"}), encoding="utf-8")
         try:
@@ -6754,20 +7470,20 @@ def selftest() -> int:
     release_row = committed_rows[release_case]
     then = release_row["reading"]
 
-    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.STATEMENT_DIGEST)) -> dict:
+    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.BUILD_DIGEST)) -> dict:
         return ceiling.ceiling_reading(wz_text, then["pico_text"], then["pico_pin"], then["toolchain"],
-                                       "2026-11-28", statement_digest=digest)
+                                       "2026-11-28", build_digest=digest)
 
     expect("the release DLL's row of each width in the multi-threaded arm, which the Platform job "
-           "grades, states the build statement it was read from and the landing it measures",
-           all(ceiling.STATEMENT_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
+           "grades, states the build it was read from and the landing it measures",
+           all(ceiling.BUILD_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
                and ceiling.landing_findings(ceiling_case(arch, True), committed_rows[ceiling_case(arch, True)]) == []
                for arch in ARCHES))
-    moved_statement, _ = ceiling.grade_ceiling(release_case, release_row,
-                                               release_reading(then["wz_text"], "sha256:" + "f" * 64))
-    expect("a release DLL of another build statement is not graded by its size: its row is to be "
-           "locked again from it",
-           len(moved_statement) == 1 and "another product" in moved_statement[0])
+    moved_build, _ = ceiling.grade_ceiling(release_case, release_row,
+                                           release_reading(then["wz_text"], "sha256:" + "f" * 64))
+    expect("a release DLL of another build is not graded by its size: its row is to be locked again "
+           "from it",
+           len(moved_build) == 1 and "another product" in moved_build[0])
 
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET
@@ -6984,7 +7700,8 @@ def selftest() -> int:
     one = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                           "notice": "COPYRIGHT-library.html"},
-                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing, major=1)
+                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing,
+                         named=abi_named(1))
     expect("the one library's notices name its DLL as it ships, with the ABI major",
            "The library of this package (`release/bin/wz_capi_pico-1.dll`) is" in one)
     expect("the split package's notices name both libraries and both graphs",
@@ -7015,21 +7732,21 @@ def selftest() -> int:
                 stage = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / name
                 (stage / "include" / "zenoh-pico").mkdir(parents=True)
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
-                manual = differs.get("manual", "<p>m</p>\n")
-                if manual is not None:
-                    (stage / MANUAL_HTML).write_text(manual, encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
                 features = ["query", "os-host", *([THREAD_SWITCH] if multi else [])]
                 statement = built_statement(features)
                 (stage / STATEMENT).write_text(render_json(statement), encoding="utf-8", newline="\n")
                 major = differs.get("major", 1) if form == "single" else None
+                product = differs.get("product_version")
+                named = (product_version(product) if product else abi_named(major)) if major is not None else None
                 for where, _ in NOSTD_BUILDS:
-                    dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), major)
+                    dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), named)
                     dll.parent.mkdir(parents=True)
                     dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
                 named = differs.get("statement_digest", statement["digest"])
                 manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": name, "version": version,
+                            **({"product_version": product} if product else {}),
                             "profile": profile if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
                             "built_from": built, "files": file_rows(stage),
@@ -7055,15 +7772,15 @@ def selftest() -> int:
                and package_findings(lacking)
                == [f"no {rel}, from which its threading arm is read"
                    for rel in (STATEMENT, "include/zenoh-pico/config.h",
-                               *(shipped_dll(where, LIBRARY, 1) for where, _ in NOSTD_BUILDS))])
+                               *(shipped_dll(where, LIBRARY, abi_named(1)) for where, _ in NOSTD_BUILDS))])
         shipped_files = ["release/bin/l-1.dll", "release/lib/l.lib", "include/zext.h", "manifest.json"]
         expect("a package of the one build a package ships carries no library of another",
-               unshipped_library_findings(shipped_files, ("l",), 1) == []
+               unshipped_library_findings(shipped_files, ("l",), abi_named(1)) == []
                and unshipped_library_findings(["release/bin/l.dll", "release/bin/x.dll", "release/lib/l.lib",
                                                "release/lib/x.lib"], ("l", "x"), None) == [])
         unshipped = unshipped_library_findings(
             shipped_files + ["debug/bin/l-1.dll", "debug/lib/l.lib", "release/bin/l.dll", "release/bin/other.DLL"],
-            ("l",), 1)
+            ("l",), abi_named(1))
         expect(f"a debug build's DLL and import library, a DLL under another name than the major's and "
                f"another library are each a finding ({unshipped})",
                [finding.split(":")[0] for finding in unshipped]
@@ -7091,17 +7808,21 @@ def selftest() -> int:
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
         expect("a tag with a suffix names the version", release_in_major(good, commit, "v0.1.0-rc1")[0] == [])
-        pending = capi_manual.pending_mark("ko")
-        judged, _ = release_in_major(release_dir([(every[0][0], every[0][1], {
-            **every[0][2], "manual": f"<p>{pending} m</p><p>{pending} n</p>\n"}), *every[1:]]), commit, "v0.1.0")
-        expect(f"a package whose manual shows a translation pending is kept off the release, alone ({judged})",
-               len(judged) == 1 and f"{MANUAL_HTML} shows 2 translation(s) pending" in judged[0])
-        judged, _ = release_in_major(release_dir([(every[0][0], every[0][1], {**every[0][2], "manual": None}),
-                                                  *every[1:]]), commit, "v0.1.0")
-        expect(f"a package that carries no manual has none to judge ({judged})", judged == [])
-        expect("the release runs no judgement of its own beside the manual's, which runs on a package that "
-               "carries one",
-               RELEASE_JUDGEMENTS == () and manual_findings(pathlib.Path(tmp)) == [])
+        versioned_release = release_dir([(arch, form, {**differs, "product_version": "0.1.0"})
+                                         for arch, form, differs in every])
+        findings, _ = release_in_major(versioned_release, commit, "v0.1.0")
+        expect(f"a release whose DLLs are named by the product version is a release, held to the ABI major "
+               f"its manifests state apart ({findings})",
+               findings == [] and all(any(name.endswith(f"/release/bin/{LIBRARY}-0_1.dll")
+                                          for name in zipfile.ZipFile(archive).namelist())
+                                      for archive in versioned_release.glob("*.zip")))
+        findings, _ = release_in_major(release_dir([(arch, form, {**differs, "product_version": "0.2.0"})
+                                                    for arch, form, differs in every]), commit, "v0.1.0")
+        expect(f"a package whose product version is not its version is a finding ({findings[:1]})",
+               sum("names its DLL by the product version 0.2.0, and its version is '0.1.0'" in finding
+                   for finding in findings) == len(every))
+        expect("the release runs no judgement of its own beside its files, its build and its arm",
+               RELEASE_JUDGEMENTS == ())
         unrecorded, _ = release_findings(good, commit, "v0.1.0", released=())
         expect("a package of a major the release's commit does not record as released is a finding, "
                "one for each package",
@@ -7149,7 +7870,7 @@ def selftest() -> int:
                                                              {**last, "major": None, "name": no_major})]),
                                        commit, "v0.1.0")
         expect(f"a package of the one library whose manifest states no ABI major is a finding ({findings})",
-               findings == [f"{no_major}.zip: the manifest states no ABI major its library is named with (None)"])
+               findings == [f"{no_major}.zip: the manifest states no ABI major of its library (None)"])
         other = "f" * 40
         findings, _ = release_in_major(good, other, "v0.1.0")
         expect("packages of another commit are each a finding",
@@ -7193,7 +7914,7 @@ def selftest() -> int:
         # A package of another library's name, as a pinning repository's build lays it out: the plan
         # and the judge read the release DLL the manifest's `libraries` names, and the case from the
         # package's build, so it is planned and held to the row wz's own package of its width is.
-        pinned_dll = shipped_dll("release", "pinned_pico", 1)
+        pinned_dll = shipped_dll("release", "pinned_pico", abi_named(1))
         pinned_zip = next(release_dir([("x64", "single", {"libraries": ["pinned_pico"]})]).glob("*.zip"))
         try:
             pinned_manifest, pinned_statement, pinned_image = read_package(pinned_zip)
@@ -7383,7 +8104,6 @@ def main(argv: list[str]) -> int:
             options, added = with_selection(argv[5:])
             options, naming = naming_selection(options)
             options, licensing = licensing_selection(options)
-            options, manual = manual_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
@@ -7391,8 +8111,7 @@ def main(argv: list[str]) -> int:
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
-                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing,
-                          manual=manual)
+                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])
