@@ -675,7 +675,7 @@ jobs:
               integrated=SKIPPED
               if [ "$built" = PASS ]; then
                 integrated=FAIL
-                (cd crates && cargo test -p "$crate" --tests -- --nocapture) && integrated=PASS
+                (cd crates && cargo test --no-fail-fast -p "$crate" --tests -- --nocapture) && integrated=PASS
                 # wz-capi-pico's merged executable `it` requires the pools' door, `object-pool` (its
                 # Cargo.toml), so `--tests` above leaves it out and keeps the default build; it runs
                 # here on its own, with the door.
