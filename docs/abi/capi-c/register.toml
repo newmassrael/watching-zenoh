@@ -378,6 +378,20 @@ come with them. The pico ABI's `zext_transport_*`, `zext_config_set_drive` and
 `zext_session_step` are the same doors, with the same numbers.
 '''
 
+[[revision]]
+revision = 28
+major = 1
+records = ["layout-doors"]
+summary = '''
+The layout report (`wz_capi_c_layout`, `wz_capi_c_layout_name`) is exported by a build with
+`layout-doors`, off by default, and no longer by every build: a library built with no feature
+named lacks both functions.
+A break, approved by the coordinator, 2026-12-09: the default export set loses them, a break: Extension functions with no counterpart in upstream zenoh-c, moved behind the default-off
+`layout-doors`: a program reads a type's size from zenoh_opaque.h at compile time, and the report
+is for the gates that hold this library's types to upstream's, which build with it on. The functions'
+signatures and answers are unchanged.
+'''
+
 [[symbol]]
 name = "wz_capi_c_abi_version"
 since = 1

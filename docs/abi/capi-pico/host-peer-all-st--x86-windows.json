@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 43,
+ "revision": 44,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -45,6 +45,14 @@
     "macro ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: = 25 -> = 26",
     "macro ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK: = 24 -> = 25",
     "macro ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: = 23 -> = 24"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 44,
+   "reason": "liveliness-get-on-a-link-set: A break, approved by watching-zenoh-dll (coordinator), 2026-12-09: On a 32-bit target reserved_size moves ended, destination, fallback and reserved by 4 bytes, so a\nprogram built against the earlier form sets them at other offsets; on a 64-bit target\nreserved_size holds no byte and nothing before links moves.",
+   "breaks": [
+    "type struct <zext_liveliness_get_options_t>: struct <zext_liveliness_get_options_t> size=20 {struct_size@0:size_t; ended@4:zext_get_end_fn *; destination@8:const z_id_t *; fallback@12:uint8_t; reserved@13:uint8_t[7]} -> struct <zext_liveliness_get_options_t> size=32 {struct_size@0:size_t; reserved_size@4:uint32_t; ended@8:zext_get_end_fn *; destination@12:const z_id_t *; fallback@16:uint8_t; reserved@17:uint8_t[7]; links@24:zext_link_set_t}"
    ]
   }
  ],
@@ -1609,7 +1617,7 @@
   "struct <zext_link_facts_t>": "struct <zext_link_facts_t> size=24 {struct_size@0:size_t; reserved_size@4:uint32_t; role@8:zext_link_role_t; declarations_synced@9:_Bool; reserved@10:uint8_t[6]; lost_frames@16:uint64_t}",
   "struct <zext_link_set_t>": "struct <zext_link_set_t> size=8 {slots@0:uint64_t}",
   "struct <zext_link_settings_t>": "struct <zext_link_settings_t> size=24 {struct_size@0:size_t; reserved_size@4:uint32_t; sn_resolution@8:zext_sn_resolution_t; carrier@9:zext_link_carrier_t; initial_sn_stated@10:_Bool; reserved@11:uint8_t[5]; initial_sn@16:uint64_t}",
-  "struct <zext_liveliness_get_options_t>": "struct <zext_liveliness_get_options_t> size=20 {struct_size@0:size_t; ended@4:zext_get_end_fn *; destination@8:const z_id_t *; fallback@12:uint8_t; reserved@13:uint8_t[7]}",
+  "struct <zext_liveliness_get_options_t>": "struct <zext_liveliness_get_options_t> size=32 {struct_size@0:size_t; reserved_size@4:uint32_t; ended@8:zext_get_end_fn *; destination@12:const z_id_t *; fallback@16:uint8_t; reserved@17:uint8_t[7]; links@24:zext_link_set_t}",
   "struct <zext_liveliness_subscriber_options_t>": "struct <zext_liveliness_subscriber_options_t> size=16 {struct_size@0:size_t; reserved_size@4:uint32_t; links@8:zext_link_set_t}",
   "struct <zext_liveliness_token_options_t>": "struct <zext_liveliness_token_options_t> size=16 {struct_size@0:size_t; reserved_size@4:uint32_t; links@8:zext_link_set_t}",
   "struct <zext_liveliness_token_state_t>": "struct <zext_liveliness_token_state_t> size=32 {struct_size@0:size_t; reserved_size@4:uint32_t; phase@8:zext_token_phase_t; reserved@9:uint8_t[7]; told@16:zext_link_set_t; told_unnamed@24:_Bool; last_error@25:z_result_t; reserved_tail@26:uint8_t[6]}",
@@ -2621,7 +2629,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 43",
+  "ZEXT_ABI_REVISION": "= 44",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

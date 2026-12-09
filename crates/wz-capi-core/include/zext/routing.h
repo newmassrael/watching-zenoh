@@ -294,7 +294,7 @@ typedef struct zext_get_options_t {
  * get's set; a set of no slot states none, and the snapshot is asked of every
  * link, as zenoh-pico asks it. The session's entity-link-restriction policy
  * decides whether a set is allowed, as for a get. Since revision
- * @abi-revision. */
+ * 44. */
 typedef struct zext_liveliness_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
