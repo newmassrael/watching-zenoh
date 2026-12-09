@@ -350,6 +350,15 @@ pub mod drive_mode;
 // `zext_session_step`. wz's own, off by default.
 #[cfg(feature = "session-step")]
 pub mod session_step;
+// The simulated world of the unit tests: sessions over a transport the program supplies, driven by
+// the application and stepped from the test's thread.
+#[cfg(all(
+    test,
+    feature = "app-transport",
+    feature = "config-drive",
+    feature = "session-step"
+))]
+mod sim_world;
 // The program's own size of a struct it hands a door or has one fill.
 #[cfg(any(feature = "app-transport", feature = "session-step"))]
 mod sized;

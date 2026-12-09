@@ -174,6 +174,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session_step.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
+| `crates/wz-capi-c/src/sim_world.rs` | excluded: test | The simulated world of the unit tests: sessions over a transport the program supplies, driven by the application and stepped from the test's thread; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-c/src/sized.rs` | S8 | |
 | `crates/wz-capi-c/src/slice.rs` | S8 | |
 | `crates/wz-capi-c/src/snapshot.rs` | S8 | |
