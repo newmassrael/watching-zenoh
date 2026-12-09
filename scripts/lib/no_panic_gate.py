@@ -647,6 +647,7 @@ def build_graph(image: Image) -> Graph:
     unresolved: dict[int, list[int]] = {}
     indirect: dict[int, list[tuple[int, int | None]]] = {}
     taken: dict[int, int] = {}  # function -> a function not read that takes its address
+    taken_by: dict[int, str] = {}  # function -> the first read instruction taking its address
     imports: dict[int, set[str]] = {}
     refs: list[tuple[int, int]] = []  # (function start, data address)
 
@@ -729,12 +730,15 @@ def build_graph(image: Image) -> Graph:
                 continue
             where = int(comment.group(1), 16)
             held = image.relocs.get(where)
-            if text.startswith("lea"):
-                target_node(where, "addr", f.start)
-            elif isinstance(held, int):
-                target_node(held, "addr", f.start)
-            elif held is None:
-                target_node(where, "addr", f.start)
+            taken_at_this = where if text.startswith("lea") or held is None else held
+            if isinstance(taken_at_this, int):
+                target_node(taken_at_this, "addr", f.start)
+                f_taken = function_at(taken_at_this)
+                if f_taken is not None and f_taken.start != f.start and f_taken.start not in taken_by:
+                    # the instruction and the few after it: what the address is taken for
+                    after = " ; ".join(re.sub(r"\s+", " ", _COMMENT.sub("", t)).strip()
+                                       for _, t in f.insns[k:k + 4])
+                    taken_by[f_taken.start] = f"{names[f.start]} at {addr:#x}: {after}"
 
     # Data regions: bounded by every address code or a relocation names, every data symbol and
     # every section's start, so a region never spans two objects something names apart; and each
@@ -785,7 +789,7 @@ def build_graph(image: Image) -> Graph:
     for src in sorted(edges):
         for dst, kind in sorted(edges[src]):
             if kind == "addr" and not src & DATA and dst not in why:
-                why[dst] = f"its address is taken in {names[src]}"
+                why[dst] = f"its address is taken in {taken_by.get(dst, names[src])}"
     for dst, src in sorted(taken.items()):
         why.setdefault(dst, f"its address is taken in {names[src]}")
     tables: dict[int, list[tuple[int, int]]] = {}  # constant region -> (offset, function) words
@@ -1695,7 +1699,8 @@ def cmd_selftest() -> int:
     _, taken = _synthetic_indirect(dis=handed)
     expect("a function the code takes the address of is a candidate of every indirect call",
            "d_slot_clean" in taken.indirect_only
-           and taken.why.get("d_slot_clean") == "it escapes: its address is taken in wz_b::hand")
+           and taken.why.get("d_slot_clean")
+           == "it escapes: its address is taken in wz_b::hand at 0x1150: lea -0x17(%rip),%rax")
 
     # The table and the rule.
     row = {"reaching": 3, "indirect_only": 2, "sites": 4, "ending": 1, "end_sites": 1}
