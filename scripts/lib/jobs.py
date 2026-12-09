@@ -10,7 +10,9 @@ on (its affinity mask). The count is the runner's to give: a run shares its mach
 and other runs, and takes more of it only where the runner says it may. A hosted job's runner is
 the job's alone, so each job gives its pools every CPU (`WZ_JOBS`, set by the job's first step).
 
-What a pool finds does not depend on the count; each pool's module holds that in its selftest.
+What a pool finds does not depend on the count, nor on the order its calls end in; each pool's
+module holds that in its selftest with `InOrder`, a stand-in that runs the calls in an order the
+test chooses, so no selftest starts a thread or a process of its own for it.
 
     python3 scripts/lib/jobs.py --selftest
     python3 scripts/lib/jobs.py             the count this process would start
@@ -18,9 +20,10 @@ What a pool finds does not depend on the count; each pool's module holds that in
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 #: The variable a caller asks for workers with.
 JOBS_ENV = "WZ_JOBS"
@@ -70,6 +73,67 @@ def workers(items: int, env: Mapping[str, str] | None = None) -> int:
     return max(1, min(items, jobs(env)))
 
 
+class InOrder:
+    """A pool's stand-in in a selftest: no thread and no process. A call submitted runs when a
+    result is first asked or the pool is shut down, every waiting call then, one after another, in
+    the order submitted or (`reverse`) the opposite one. A selftest that gives a function this
+    where it takes a pool holds that what the function finds does not depend on the order its
+    calls end in, as the docstring above asks of each pool's module, with no thread of its own
+    (docs/deterministic-tests.md, section 10)."""
+
+    def __init__(self, reverse: bool = False) -> None:
+        self.reverse = reverse
+        self.waiting: list[tuple[_Deferred, Callable, tuple, dict]] = []
+
+    def submit(self, fn: Callable, /, *args: object, **kwargs: object) -> concurrent.futures.Future:
+        future = _Deferred(self)
+        self.waiting.append((future, fn, args, kwargs))
+        return future
+
+    def map(self, fn: Callable, *iterables: object) -> Iterator:
+        futures = [self.submit(fn, *args) for args in zip(*iterables)]  # type: ignore[call-overload]
+        return (f.result() for f in futures)
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        if cancel_futures:
+            for future, *_ in self.waiting:
+                future.cancel()
+            self.waiting.clear()
+        self.run_waiting()
+
+    def run_waiting(self) -> None:
+        while self.waiting:
+            future, fn, args, kwargs = self.waiting.pop(-1 if self.reverse else 0)
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                future.set_result(fn(*args, **kwargs))
+            except BaseException as err:  # noqa: BLE001 -- the call's own outcome, as a pool keeps it
+                future.set_exception(err)
+
+    def __enter__(self) -> InOrder:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.shutdown()
+
+
+class _Deferred(concurrent.futures.Future):
+    """A future of `InOrder`: asking its outcome runs the pool's waiting calls first."""
+
+    def __init__(self, pool: InOrder) -> None:
+        super().__init__()
+        self._pool = pool
+
+    def result(self, timeout: float | None = None) -> object:
+        self._pool.run_waiting()
+        return super().result(timeout)
+
+    def exception(self, timeout: float | None = None) -> BaseException | None:
+        self._pool.run_waiting()
+        return super().exception(timeout)
+
+
 def selftest() -> int:
     fails: list[str] = []
 
@@ -100,6 +164,42 @@ def selftest() -> int:
     widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {})]
     expect("a pool has no more workers than items, and at least one",
            widths == [1, min(2, mask), 1], widths)
+    ran: list[str] = []
+
+    def call(name: str) -> str:
+        ran.append(name)
+        if name == "bad":
+            raise ValueError(name)
+        return name.upper()
+
+    for reverse in (False, True):
+        ran.clear()
+        with InOrder(reverse) as pool:
+            futures = [pool.submit(call, n) for n in ("a", "bad", "c")]
+            before = list(ran)
+            first = futures[0].result()
+        # Red if a call runs before a result is asked, the calls run in another order than the one
+        # asked, or a call's error is another call's.
+        expect("the calls wait for a result, then run in order or reversed, each with its own outcome",
+               before == [] and ran == (["c", "bad", "a"] if reverse else ["a", "bad", "c"])
+               and first == "A" and futures[2].result() == "C"
+               and isinstance(futures[1].exception(), ValueError), (reverse, before, ran))
+    with InOrder(True) as pool:
+        mapped = list(pool.map(lambda x, y: x * y, [1, 2, 3], [4, 5, 6]))
+    expect("map gives the results in the order of its items, whatever order they ran in", mapped == [4, 10, 18],
+           mapped)
+    ran.clear()
+    pool = InOrder()
+    left = pool.submit(call, "x")
+    pool.shutdown(cancel_futures=True)
+    # Red if a pool shut down with its waiting calls cancelled runs them, or one shut down plainly
+    # leaves a call unrun.
+    expect("a shutdown that cancels runs nothing, one that waits runs every call",
+           ran == [] and left.cancelled(), ran)
+    pool = InOrder()
+    waited = pool.submit(call, "y")
+    pool.shutdown()
+    expect("a shutdown that waits runs every waiting call", ran == ["y"] and waited.result() == "Y", ran)
     for f in fails:
         print(f"jobs selftest FAIL: {f}", file=sys.stderr)
     if fails:

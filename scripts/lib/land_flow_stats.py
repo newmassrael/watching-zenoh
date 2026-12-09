@@ -659,14 +659,14 @@ def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict
             return None
         return r.stdout if r.returncode == 0 else None
 
-    return accounts_read(items, landed, read)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=wz_jobs.workers(len(landed))) as pool:
+        return accounts_read(items, landed, read, pool)
 
 
 def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str], str | None],
-                  workers: int | None = None) -> dict[int, Account]:
+                  pool: concurrent.futures.Executor) -> dict[int, Account]:
     """`read_accounts` by `read`, which gives a report's text or None where none answers: the
-    items are asked `workers` at a time (`wz_jobs.workers` unless given), which the accounts
-    read do not depend on."""
+    items are asked through `pool`, which the accounts read do not depend on."""
     ids = integrator_ids(items)
 
     def one(seq: int) -> tuple[int, Account | None]:
@@ -679,9 +679,7 @@ def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str
                 return seq, parse_account(text)
         return seq, None
 
-    width = wz_jobs.workers(len(landed)) if workers is None else workers
-    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
-        got = dict(pool.map(one, landed))
+    got = dict(pool.map(one, landed))
     return {s: a for s, a in got.items() if a is not None}
 
 
@@ -1122,11 +1120,11 @@ def selftest() -> int:
     reports = {"mb:0000000007-a7/attempt-1.log": "land: | Merge made",
                "mb:0000000007-a7/attempt-2.log": account,
                "ma:0000000008-a8/attempt-1.log": "land: | " + ACCOUNT_IDLE}
-    by_width = [accounts_read(asked, [7, 8, 9], reports.get, workers) for workers in (1, 2, 5)]
+    by_order = [accounts_read(asked, [7, 8, 9], reports.get, wz_jobs.InOrder(reverse)) for reverse in (False, True)]
     # Red if an item's account is not its last attempt's, is read from an integrator that holds
-    # none, or depends on how many items are asked at once.
-    expect("each item's last attempt is read, the same for any number of workers", by_width,
-           [{7: parse_account(account), 8: Account([], False, True)}] * 3)
+    # none, or depends on the order the items' reads end in.
+    expect("each item's last attempt is read, the same in any order the reads end in", by_order,
+           [{7: parse_account(account), 8: Account([], False, True)}] * 2)
 
     # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
     # removed it, a row still standing is listed and not counted; a head's first plan alone counts.
