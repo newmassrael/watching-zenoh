@@ -579,13 +579,17 @@ def own_image() -> dict | None:
 SPENT: dict[str, float] = {}
 
 
+#: A clock a plan's seconds are read on: a fact of the host, an argument where a selftest reaches it.
+Clock = Callable[[], float]
+
+
 @contextlib.contextmanager
-def _phase(name: str) -> Iterator[None]:
-    started = time.monotonic()
+def _phase(name: str, clock: Clock = time.monotonic) -> Iterator[None]:
+    started = clock()
     try:
         yield
     finally:
-        SPENT[name] = SPENT.get(name, 0.0) + time.monotonic() - started
+        SPENT[name] = SPENT.get(name, 0.0) + clock() - started
 
 
 # -- the table of a commit's lanes (docs/design/hosted-verdict-flow.md, 2.8) ------------------------
@@ -621,6 +625,38 @@ def table_key(root: Path, rev: str) -> str:
     return f"{tree_of(root, rev)}-{reader_version()[:16]}"
 
 
+class GitSource:
+    """What a plan reads of one commit of the clone at `root`: its lanes and their digests (with
+    the hosted reader, `lane_digest`), its listing and tracked files and whether it is the checkout
+    (git). The planner's functions take it, or a selftest's stand-in, as their one reader of a tree."""
+
+    def __init__(self, root: Path, rev: str) -> None:
+        self.root, self.rev = root, rev
+
+    def lanes(self, only: set[str] | None = None) -> list[dict]:
+        import lane_digest
+
+        return list(lane_digest.lanes(self.root, self.rev) if only is None
+                    else lane_digest.lanes(self.root, self.rev, only=only))
+
+    def digest(self, unit_id: str) -> str:
+        import lane_digest
+
+        return lane_digest.digest(self.root, self.rev, unit_id, env_reader=hosted_reader)
+
+    def listing(self) -> str:
+        return git(self.root, "ls-tree", "-r", self.rev)
+
+    def tree(self) -> str:
+        return tree_of(self.root, self.rev)
+
+    def is_checkout(self) -> bool:
+        return git(self.root, "rev-parse", self.rev).strip() == git(self.root, "rev-parse", "HEAD").strip()
+
+    def tracked(self, pattern: str) -> list[str]:
+        return [p for p in git(self.root, "ls-files", "-z", "--", pattern).split("\0") if p]
+
+
 class Table(NamedTuple):
     """Every unit of `lane_digest.lanes` at one tree, in its order, with `D` read with the hosted
     reader (none for an opaque or S unit, which is never keyed)."""
@@ -633,16 +669,15 @@ class Table(NamedTuple):
         return next((u["digest"] for u in self.units if u["id"] == unit_id), None)
 
 
-def make_table(root: Path, rev: str) -> dict:
-    import lane_digest
-
+def make_table(source: GitSource, reader: str) -> dict:
+    """The table of `source`'s commit, made by the reader code `reader` (`reader_version`)."""
     units = []
-    for u in lane_digest.lanes(root, rev):
+    for u in source.lanes():
         keyed = not u["opaque"] and u["class"] != "S"
         units.append({"id": u["id"], "lane": u["lane"], "part": u["part"], "class": u["class"],
                       "tier": u["tier"], "opaque": bool(u["opaque"]),
-                      "digest": lane_digest.digest(root, rev, u["id"], env_reader=hosted_reader) if keyed else None})
-    return {"format": TABLE_FORMAT, "reader": reader_version(), "tree": tree_of(root, rev),
+                      "digest": source.digest(u["id"]) if keyed else None})
+    return {"format": TABLE_FORMAT, "reader": reader, "tree": source.tree(),
             "read_with": TABLE_READ_WITH, "units": units}
 
 
@@ -668,14 +703,15 @@ def read_table(text: str, tree: str, reader: str) -> tuple[Table | None, str]:
     return Table(units), f"read, {len(units)} unit(s)"
 
 
-def table_for(root: Path, rev: str, path: Path | None) -> Table | None:
-    """The table at `path` when it is `rev`'s and this code's; else one made there, which a run
-    of another job keeps for the next run of this commit. None where there is no path or the
-    table could not be made, and the lanes are read from the tree."""
+def table_for(path: Path | None, tree: str, reader: str, make: Callable[[], dict],
+              clock: Clock = time.monotonic) -> Table | None:
+    """The table at `path` when it is of the commit whose tree is `tree` and of the reader code
+    `reader`; else one `make` makes there, which a run of another job keeps for the next run of
+    this commit. None where there is no path or the table could not be made, and the lanes are read
+    from the tree. Its seconds are read on `clock`."""
     if path is None:
         TABLE_NOTES.append("none asked")
         return None
-    tree, reader = tree_of(root, rev), reader_version()
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
@@ -685,9 +721,9 @@ def table_for(root: Path, rev: str, path: Path | None) -> Table | None:
         if table is not None:
             TABLE_NOTES.append(note)
             return table
-    started = time.monotonic()
+    started = clock()
     try:
-        doc = make_table(root, rev)
+        doc = make()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(doc, sort_keys=True) + "\n", encoding="utf-8")
@@ -695,15 +731,14 @@ def table_for(root: Path, rev: str, path: Path | None) -> Table | None:
     except Exception as err:  # noqa: BLE001 -- then the plan reads the lanes itself, and says why
         TABLE_NOTES.append(f"{note}; not made ({type(err).__name__}: {err})")
         return None
-    TABLE_NOTES.append(f"{note}; made, {len(doc['units'])} unit(s) in {time.monotonic() - started:.1f} s")
+    TABLE_NOTES.append(f"{note}; made, {len(doc['units'])} unit(s) in {clock() - started:.1f} s")
     return Table(doc["units"])
 
 
-def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], context: dict,
+def keyer(source: GitSource, images: dict[str, dict], uses: dict[str, str], context: dict,
           wanted: set[str], table: Table | None = None) -> KeyOf:
-    """`KeyOf` at `rev`: `wanted` names the lanes whose steps it keys, the only ones analysed;
-    read from `table`, `rev`'s, when one is given."""
-    import lane_digest
+    """`KeyOf` at `source`'s commit: `wanted` names the lanes whose steps it keys, the only ones
+    analysed; read from `table`, the commit's, when one is given."""
     import runci_plan
 
     with _phase("lanes"):
@@ -712,13 +747,13 @@ def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], c
         elif table is not None:
             lanes = {u["id"]: u for u in table.lanes(wanted)}
         else:
-            lanes = {u["id"]: u for u in lane_digest.lanes(root, rev, only=wanted)}
+            lanes = {u["id"]: u for u in source.lanes(wanted)}
     with _phase("tree"):
-        tree = tree_digest(git(root, "ls-tree", "-r", rev))
+        tree = tree_digest(source.listing())
 
     def digest_of(unit_id: str) -> str:
         got = table.digest(unit_id) if table is not None else None
-        return got if got is not None else lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader)
+        return got if got is not None else source.digest(unit_id)
 
     def key_of(unit: Unit) -> tuple[str | None, str | None, str]:
         if unit.unkeyed:
@@ -743,10 +778,9 @@ def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], c
     return key_of
 
 
-def parts_reader(root: Path, rev: str, table: Table | None = None) -> Callable[[dict, str], list[str] | None]:
+def parts_reader(source: GitSource, table: Table | None = None) -> Callable[[dict, str], list[str] | None]:
     """The parts of the lane a dynamic matrix job runs, when its env sets the lane's part key from
-    the matrix key; read from `table`, `rev`'s, when one is given."""
-    import lane_digest
+    the matrix key; read from `table`, `source`'s commit's, when one is given."""
     import runci_plan
 
     cache: dict[str, list[str]] = {}
@@ -758,7 +792,7 @@ def parts_reader(root: Path, rev: str, table: Table | None = None) -> Callable[[
             if m and m.group(1) == key:
                 if lane not in cache:
                     with _phase("parts"):
-                        got = table.lanes({lane}) if table is not None else lane_digest.lanes(root, rev, only={lane})
+                        got = table.lanes({lane}) if table is not None else source.lanes({lane})
                         cache[lane] = [u["id"] for u in got]
                 return [u.split(":", 1)[1] for u in cache[lane] if u.startswith(lane + ":")]
         return None
@@ -799,16 +833,16 @@ class PlanError(Exception):
     """A plan that cannot be made: the run runs every job, and says why (`cmd_plan`)."""
 
 
-def cargo_loads(root: Path, rev: str, run: Callable = subprocess.run) -> str:
+def cargo_loads(root: Path, source: GitSource, run: Callable) -> str:
     """Why cargo cannot load a workspace of the checkout at `rev`, or "". A lane's key holds the
     manifests of its closure and not every member's (`lane_graph.workspace_files`); a member's
     manifest that does not parse fails every call of its workspace, which this asks once of each
     tracked workspace (`cargo metadata --no-deps`, which reads the members and resolves nothing).
-    A tree that is not the checkout cannot be asked."""
-    if git(root, "rev-parse", rev).strip() != git(root, "rev-parse", "HEAD").strip():
-        return f"{rev} is not the checkout, so cargo cannot load its workspaces"
-    locks = [p for p in git(root, "ls-files", "-z", "--", "*Cargo.lock").split("\0") if p]
-    tracked = set(git(root, "ls-files", "-z", "--", "*Cargo.toml").split("\0"))
+    A tree that is not the checkout cannot be asked. `run` runs cargo (`subprocess.run` in a plan)."""
+    if not source.is_checkout():
+        return f"{source.rev} is not the checkout, so cargo cannot load its workspaces"
+    locks = source.tracked("*Cargo.lock")
+    tracked = set(source.tracked("*Cargo.toml"))
     for lock in sorted(locks):
         manifest = str(Path(lock).parent / "Cargo.toml") if "/" in lock else "Cargo.toml"
         if manifest not in tracked:
@@ -828,18 +862,20 @@ def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | Non
     lanes analysed, or read from the commit's table at `table_file` (`table_for`)."""
     idle = frozenset(str(j) for j, v in (doc.get("jobs") or {}).items()
                      if str(j) != PLAN_JOB and not on_event(v or {}, context))
+    source = GitSource(ROOT, rev)
     with _phase("cargo"):
-        cannot = cargo_loads(ROOT, rev)
+        cannot = cargo_loads(ROOT, source, subprocess.run)
     if cannot:
         raise PlanError(cannot)
     with _phase("table"):
-        table = table_for(ROOT, rev, table_file)
+        reader = reader_version()
+        table = table_for(table_file, source.tree(), reader, lambda: make_table(source, reader))
     with _phase("units"):
-        found = [u for u in units(workflow, doc, parts_reader(ROOT, rev, table)) if u.job not in idle]
+        found = [u for u in units(workflow, doc, parts_reader(source, table)) if u.job not in idle]
     with _phase("uses"):
         uses = resolve_uses(found, ROOT, rev) if uses is None else uses
     wanted = {u.lane for u in found if u.lane and not u.unkeyed}
-    planned = decide(found, keyer(ROOT, rev, images, uses, context, wanted, table), manifest, audit_day)
+    planned = decide(found, keyer(source, images, uses, context, wanted, table), manifest, audit_day)
     planned, jobs, matrices = settle(planned, doc, idle)
     return planned, jobs, matrices, uses
 
@@ -867,7 +903,7 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
         failed = f"{type(err).__name__}: {err}"
         planned, jobs = [], every
         try:
-            for u in units(workflow, doc, parts_reader(ROOT, rev)):
+            for u in units(workflow, doc, parts_reader(GitSource(ROOT, rev))):
                 if u.dynamic:
                     matrices.setdefault(u.job, []).append(u.matrix[0][1])
         except Exception:  # noqa: BLE001 -- then a dynamic matrix has no row, and its job fails
@@ -1157,7 +1193,7 @@ def cmd_simulate(bases: str, head: str) -> int:
             continue
         base = git(ROOT, "rev-parse", base).strip()
         night = night_jobs(wf, doc)
-        parts = parts_reader(ROOT, head)
+        parts = parts_reader(GitSource(ROOT, head))
         found = units(wf, doc, parts)
         images = {u.runs_on: {"label": u.runs_on, "series": "held", "version": "held"} for u in found}
         held_uses = {u: u for unit in found for u in unit.uses}
@@ -1461,7 +1497,34 @@ def selftest() -> int:
     unread = {"jobs": {"x": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1"}]}}}
     check("a record call short of its options is named",
           len(check_calls({"lane-verdicts.yml": unread})) == 1)
-    import lane_digest
+    class FakeSource:
+        """A commit's facts for the selftest: its lanes, a listing, its tracked files and whether it
+        is the checkout; a digest read from it, or its lanes where `refuse`, fail the case."""
+
+        def __init__(self, units: list[dict] | None = None, refuse: bool = False, checkout: bool = True,
+                     files: dict[str, list[str]] | None = None) -> None:
+            self.rev, self.units, self.refuse = "c0", units or [], refuse
+            self.checkout, self.files = checkout, files or {}
+
+        def lanes(self, only: set[str] | None = None) -> list[dict]:
+            if self.refuse:
+                raise AssertionError("the tree's lanes were read where the table answers")
+            return [dict(u) for u in self.units if only is None or u["lane"] in only]
+
+        def digest(self, unit_id: str) -> str:
+            raise AssertionError(f"the tree's digest of {unit_id} was read")
+
+        def listing(self) -> str:
+            return "100644 blob 0000000000000000000000000000000000000000\ta\n"
+
+        def tree(self) -> str:
+            return "t1"
+
+        def is_checkout(self) -> bool:
+            return self.checkout
+
+        def tracked(self, pattern: str) -> list[str]:
+            return list(self.files.get(pattern, []))
 
     row = {"id": "L", "lane": "L", "part": None, "class": "D", "tier": "presubmit", "opaque": False, "digest": "dL"}
     table_doc = {"format": TABLE_FORMAT, "reader": "r1", "tree": "t1", "read_with": TABLE_READ_WITH,
@@ -1480,50 +1543,40 @@ def selftest() -> int:
             ("one that does not parse", "{", "t1", "r1"),
             ("one whose unit lacks a field", json.dumps(dict(table_doc, units=[{"id": "L"}])), "t1", "r1")):
         check(f"a table that is {name} is not read", read_table(text, tree, reader)[0] is None)
-    saved = lane_digest.lanes, lane_digest.digest
-
-    def refused(*_a, **_k):
-        raise AssertionError("the tree was read where the table answers")
-    lane_digest.lanes, lane_digest.digest = refused, refused
+    step = Unit("ci.yml", "a", "A", "L", "L", (), "{}", PLAN_RUNNER, (), {})
+    images = {PLAN_RUNNER: {"label": PLAN_RUNNER, "series": "s", "version": "v"}}
     try:
-        step = Unit("ci.yml", "a", "A", "L", "L", (), "{}", PLAN_RUNNER, (), {})
-        images = {PLAN_RUNNER: {"label": PLAN_RUNNER, "series": "s", "version": "v"}}
-        key_of = keyer(ROOT, "HEAD", images, {}, {}, {"L"}, got)
-        kept = key_of(step)
+        kept = keyer(FakeSource(refuse=True), images, {}, {}, {"L"}, got)(step)
         want = hosted_key("dL", step, images[PLAN_RUNNER], {}, {})
+        # Red if a plan given its commit's table reads the lanes or a digest of the tree.
         check("a plan given its commit's table reads neither the lanes nor a digest from the tree",
               kept == ("dL", want, ""), kept)
     except AssertionError as err:
         check("a plan given its commit's table reads neither the lanes nor a digest from the tree", False, err)
-    finally:
-        lane_digest.lanes, lane_digest.digest = saved
-    lane_digest.lanes = lambda *_a, **_k: []
-    try:
-        absent = keyer(ROOT, "HEAD", images, {}, {}, {"N"}, None)(step._replace(lane="N"))
-        check("with no table the lanes are read from the tree", absent[2] == "its lane is not a unit of the declaration",
-              absent)
-    finally:
-        lane_digest.lanes = saved[0]
+    absent = keyer(FakeSource(), images, {}, {}, {"N"}, None)(step._replace(lane="N"))
+    check("with no table the lanes are read from the tree", absent[2] == "its lane is not a unit of the declaration",
+          absent)
+
+    def refused() -> dict:
+        raise AssertionError("a table was made where the kept one answers")
+
+    ticks = iter((10.0, 12.5))
     with __import__("tempfile").TemporaryDirectory() as tmp:
         path = Path(tmp) / "t" / "table.json"
         path.parent.mkdir()
         path.write_text(json.dumps(dict(table_doc, tree="another")), encoding="utf-8")
-        made_doc = dict(table_doc, tree=tree_of(ROOT, "HEAD"), reader=reader_version())
-        made_by = globals()["make_table"]
-        globals()["make_table"] = lambda _root, _rev: made_doc
-        try:
-            fresh = table_for(ROOT, "HEAD", path)
-            again = read_table(path.read_text(encoding="utf-8"), made_doc["tree"], made_doc["reader"])[0]
-            check("another tree's table is made again where it was kept, and the next run reads it",
-                  fresh is not None and again is not None and again.digest("L") == "dL", TABLE_NOTES[-1:])
-            globals()["make_table"] = refused
-            check("a commit's own table is read, not made", table_for(ROOT, "HEAD", path) is not None, TABLE_NOTES[-1:])
-            path.write_text("{", encoding="utf-8")
-            check("a table that cannot be made leaves the plan to the tree", table_for(ROOT, "HEAD", path) is None
-                  and "not made" in TABLE_NOTES[-1], TABLE_NOTES[-1:])
-        finally:
-            globals()["make_table"] = made_by
-        check("no table asked is no table", table_for(ROOT, "HEAD", None) is None)
+        fresh = table_for(path, "t1", "r1", lambda: table_doc, lambda: next(ticks))
+        again = read_table(path.read_text(encoding="utf-8"), "t1", "r1")[0]
+        # Red if another tree's table is read, or the one made is not kept for the next run.
+        check("another tree's table is made again where it was kept, and the next run reads it",
+              fresh is not None and again is not None and again.digest("L") == "dL"
+              and TABLE_NOTES[-1].endswith("made, 3 unit(s) in 2.5 s"), TABLE_NOTES[-1:])
+        check("a commit's own table is read, not made", table_for(path, "t1", "r1", refused) is not None,
+              TABLE_NOTES[-1:])
+        path.write_text("{", encoding="utf-8")
+        check("a table that cannot be made leaves the plan to the tree", table_for(path, "t1", "r1", refused) is None
+              and "not made" in TABLE_NOTES[-1], TABLE_NOTES[-1:])
+    check("no table asked is no table", table_for(None, "t1", "r1", refused) is None)
     asked: list[list[str]] = []
 
     def fake(code: int):
@@ -1531,14 +1584,23 @@ def selftest() -> int:
             asked.append(argv)
             return subprocess.CompletedProcess(argv, code, "", "error: failed to parse manifest at x\n")
         return run
-    check("cargo loads every workspace of a checkout that parses", cargo_loads(ROOT, "HEAD", fake(0)) == ""
-          and asked and all(a[:3] == ["cargo", "metadata", "--no-deps"] for a in asked), asked[:2])
+
+    workspaces = FakeSource(files={"*Cargo.lock": ["crates/Cargo.lock", "Cargo.lock", "tools/Cargo.lock"],
+                                   "*Cargo.toml": ["Cargo.toml", "crates/Cargo.toml", "crates/a/Cargo.toml"]})
+    # Red if a workspace is left unasked, one with no tracked manifest is asked, or cargo is asked
+    # anything but to read the members.
+    check("cargo loads every tracked workspace of a checkout that parses",
+          cargo_loads(Path("r"), workspaces, fake(0)) == ""
+          and [a[-1] for a in asked] == ["r/Cargo.toml", "r/crates/Cargo.toml"]
+          and all(a[:3] == ["cargo", "metadata", "--no-deps"] for a in asked), asked)
     # Red if a manifest cargo cannot load lets the plan reuse: every build of its workspace fails.
     check("a workspace cargo cannot load is named, which runs every job",
-          cargo_loads(ROOT, "HEAD", fake(101)).startswith("cargo cannot load ")
-          and "failed to parse manifest" in cargo_loads(ROOT, "HEAD", fake(101)))
+          cargo_loads(Path("r"), workspaces, fake(101)).startswith("cargo cannot load ")
+          and "failed to parse manifest" in cargo_loads(Path("r"), workspaces, fake(101)))
+    asked.clear()
     check("a tree that is not the checkout cannot be asked",
-          "not the checkout" in cargo_loads(ROOT, git(ROOT, "rev-parse", "HEAD~1").strip(), fake(0)))
+          "not the checkout" in cargo_loads(Path("r"), FakeSource(checkout=False, files=workspaces.files), fake(0))
+          and asked == [], asked)
     check("the table's calls are the planner's own",
           parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
           and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
