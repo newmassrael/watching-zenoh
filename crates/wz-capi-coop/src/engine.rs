@@ -2631,8 +2631,9 @@ pub(crate) struct Takes {
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(feature = "std")]
     pub(crate) face_marks: core::sync::atomic::AtomicUsize,
-    /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
-    #[cfg(wz_face_places)]
+    /// The faces' send places a publish's walk of the faces tried or held for a leg, in every form
+    /// of the places: each face's own (`direct`), or the place the faces share under the session's
+    /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).
@@ -18460,6 +18461,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(face) = self.direct.get(at) else {
                 continue;
             };
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
@@ -18727,6 +18730,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             // What the face's link kept of the send's chain before this send, read only for a send
             // that waits for its room.
             let kept = fan
