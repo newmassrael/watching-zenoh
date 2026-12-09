@@ -142,7 +142,9 @@ impl HandshakeSieve {
             if self.skip > 0 {
                 let passed = usize::from(self.skip).min(end.saturating_sub(at));
                 pass_over(unit, at, passed, &mut end);
-                self.skip -= u16::try_from(passed).unwrap_or(u16::MAX);
+                self.skip = self
+                    .skip
+                    .saturating_sub(u16::try_from(passed).unwrap_or(u16::MAX));
                 if self.skip > 0 {
                     break;
                 }
@@ -161,7 +163,7 @@ impl HandshakeSieve {
                     let Some(&header) = unit.get(at).filter(|_| at < end) else {
                         break;
                     };
-                    let after = unit.get(at + 1..end).unwrap_or_default();
+                    let after = unit.get(at.saturating_add(1)..end).unwrap_or_default();
                     let Some((lead, body)) = extension(header, after) else {
                         if header & EXT_ENC_MASK == EXT_ENC_MASK {
                             // A reserved encoding: no length to read past it. The session's
@@ -172,7 +174,8 @@ impl HandshakeSieve {
                         break;
                     };
                     let last = header & EXT_FLAG_Z == 0;
-                    if self.stays(unit[0], header, lead.saturating_add(body)) {
+                    let message = unit.first().copied().unwrap_or_default();
+                    if self.stays(message, header, lead.saturating_add(body)) {
                         self.parsed = self.within(at.saturating_add(lead).saturating_add(body))?;
                         self.chain_at = u16::try_from(at).unwrap_or(u16::MAX);
                     } else {
@@ -226,7 +229,7 @@ fn pass_over(unit: &mut [u8], at: usize, len: usize, end: &mut usize) {
     if let Some(held) = unit.get_mut(at..*end) {
         let len = len.min(held.len());
         held.copy_within(len.., 0);
-        *end -= len;
+        *end = end.saturating_sub(len);
     }
 }
 
@@ -236,9 +239,13 @@ fn pass_over(unit: &mut [u8], at: usize, len: usize, end: &mut usize) {
 fn extension(header: u8, after: &[u8]) -> Option<(usize, usize)> {
     match header & EXT_ENC_MASK {
         EXT_ENC_UNIT => Some((1, 0)),
-        EXT_ENC_Z64 => decode_zint(after).map(|(_, used)| (1 + used, 0)),
-        EXT_ENC_ZBUF => decode_zint(after)
-            .map(|(len, used)| (1 + used, usize::try_from(len).unwrap_or(usize::MAX))),
+        EXT_ENC_Z64 => decode_zint(after).map(|(_, used)| (used.saturating_add(1), 0)),
+        EXT_ENC_ZBUF => decode_zint(after).map(|(len, used)| {
+            (
+                used.saturating_add(1),
+                usize::try_from(len).unwrap_or(usize::MAX),
+            )
+        }),
         _ => None,
     }
 }
@@ -257,13 +264,16 @@ fn head(held: &[u8]) -> Head {
             let Some(&flags) = held.get(2) else {
                 return Head::Short;
             };
-            let zid = 1 + usize::from(flags >> 4);
+            let zid = usize::from(flags >> 4).saturating_add(1);
             let sized = if header & wire_const::FLAG_T_INIT_S != 0 {
                 3
             } else {
                 0
             };
-            (3 + zid + sized, header & wire_const::FLAG_T_INIT_A != 0)
+            (
+                zid.saturating_add(3).saturating_add(sized),
+                header & wire_const::FLAG_T_INIT_A != 0,
+            )
         }
         wire_const::T_MID_OPEN => {
             let Some(fields) = zint_end(held, 1).and_then(|at| zint_end(held, at)) else {

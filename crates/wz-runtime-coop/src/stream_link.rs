@@ -2421,7 +2421,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             usize::from(u16::from_le_bytes(*prefix)),
             self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES),
         );
-        self.sift(sieve, bytes, start, start + STREAM_BATCH_LENGTH_BYTES, held)
+        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
+        self.sift(sieve, bytes, start, body, held)
     }
 
     /// Hand `sieve` the bytes of its unit read from `from` to `held`, the unit's length at
@@ -2438,7 +2439,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         held: usize,
     ) -> Option<usize> {
         self.rx.sieve.set(None);
-        let body = start + STREAM_BATCH_LENGTH_BYTES;
+        let body = start.saturating_add(STREAM_BATCH_LENGTH_BYTES);
         let stays = sieve
             .take(bytes.get_mut(body..held)?, from.saturating_sub(body))
             .ok()?;
@@ -2452,7 +2453,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         };
         let told = u16::try_from(told).ok()?.to_le_bytes();
         bytes.get_mut(start..body)?.copy_from_slice(&told);
-        Some(body + stays)
+        Some(body.saturating_add(stays))
     }
 
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
