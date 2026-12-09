@@ -316,6 +316,9 @@ CAPABILITY_FEATURES = frozenset({
     "app-transport",
     "config-drive",
     "session-step",
+    # A link's messages rejoined in the cooperative engine's reassembly Router: a behaviour of the
+    # receive, no door and no type, so no footprint moves. Off in the default and in every arm.
+    "reassembly-router",
     # An advanced subscriber's periodic gets run as one job from its declaration: a behaviour of
     # the subscriber, no door and no type, so no footprint moves. On in the default, off in the
     # zenoh-c preset, which runs one job for each source as zenoh does.

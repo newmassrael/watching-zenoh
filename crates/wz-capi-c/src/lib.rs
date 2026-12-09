@@ -126,6 +126,11 @@ compile_error!(
     "wz-capi-c: `app-transport` opens sessions over the program's transport on the cooperative \
      engine (`os-host`) alone; the tokio engine (`engine-tokio`) does not carry it"
 );
+#[cfg(all(feature = "reassembly-router", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `reassembly-router` chooses the cooperative engine's (`os-host`) reassembly stage; \
+     the tokio engine (`engine-tokio`) rejoins its links' messages in a Router of its own"
+);
 #[cfg(all(feature = "config-drive", feature = "engine-tokio"))]
 compile_error!(
     "wz-capi-c: `config-drive` lets the application drive a session on the cooperative engine \

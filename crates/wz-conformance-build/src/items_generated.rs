@@ -154,7 +154,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico", "c"]),
-    ("reassembly-router", &["core", "pico"]),
+    ("reassembly-router", &["core", "pico", "c"]),
     ("handshake-regions", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),

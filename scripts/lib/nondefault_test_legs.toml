@@ -455,6 +455,16 @@
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
 "wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
 
+# The zenoh-c ABI on the cooperative engine rejoins a link's fragmented messages without the
+# Router unless the library names `reassembly-router`, and refuses a document stating it then.
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:abcec67a os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076" = "wz-capi-c|hook|session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named|"
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_session_of_the_zenoh_c_preset_rejoins_in_the_router_only_where_named:fc9fb076 reassembly-router" = ""
+
 # The runtime admin space on the cooperative engine, which a build with the queryable answers:
 # a peer's root document lists the client it stands on, a space not read or not enabled answers
 # nothing beside a queryable that does, and a build without the queryable refuses one. Its

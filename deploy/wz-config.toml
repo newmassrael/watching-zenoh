@@ -2946,12 +2946,18 @@ default = "off"
 # `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
 # for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
 # guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
-# (wz-capi-coop's feature of the same name), chosen at a session's open, which a session turns on
-# with its policy of the same name. The tokio engine's runtime keeps its Router whatever is named.
+# (docs/design/d1-10-pico-face-reassembly.md). Off as well in the zenoh-c preset: zenoh rejoins a
+# transport's fragmented messages in one buffer for each reliability, grown to the message's size
+# up to its capacity, with no quota, no deadline and no wait for a buffer
+# (`io/zenoh-transport/src/common/defragmentation.rs` @ `pub(crate) struct DefragBuffer {`), which
+# is the cooperative engine's own stage, and zenoh-c's session is zenoh's. A behaviour of the
+# cooperative engine (wz-capi-coop's feature of the same name), chosen at a session's open, which a
+# session turns on with its policy of the same name. The zenoh-c ABI carries it on that engine
+# alone: the tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+coop_only_abis = ["c"]
 implies = []
 help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 

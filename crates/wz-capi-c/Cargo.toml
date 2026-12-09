@@ -218,7 +218,6 @@ os-host = [
     "wz-capi-coop/multicast-send-hold",
     "wz-capi-coop/accept-cookie",
     "wz-capi-coop/face-send-places",
-    "wz-capi-coop/reassembly-router",
     "wz-capi-coop/engine-rows",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
@@ -803,6 +802,13 @@ time-base = ["wz-capi-core?/time-base", "wz-capi-coop?/time-base", "wz-node-time
 # `wz-capi-coop`'s `program_port`, and the links over it are the cooperative engine's. The tokio
 # engine carries none of it, and a build of it there is refused by name (`src/lib.rs`).
 app-transport = ["wz-capi-coop?/app-transport", "wz-session-core/app-link"]
+# A link's fragmented messages rejoined in its face's reassembly Router (`wz-capi-coop`'s
+# `reassembly-router`: a pool of chains the session's faces share, a quota of chains a face, a
+# deadline a chain, a reliable first fragment left unread while no chain is free), for a session
+# whose policy of the same name is on. wz's own, off as the reference build is: zenoh rejoins a
+# transport's messages in one growing buffer for each reliability, as the cooperative engine does
+# without it. The cooperative engine alone; the tokio engine's runtime keeps its own Router.
+reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
 # How a session is driven (`wz_capi_c_config_drive`): by its read task, the default, or by the
 # application on the thread that opened it, with no thread of the session's own. wz's own, off as
 # the reference build is; the pico ABI's `zext_config_set_drive`. The cooperative engine alone.
