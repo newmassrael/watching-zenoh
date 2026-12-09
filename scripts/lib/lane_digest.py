@@ -7346,6 +7346,33 @@ def selftest() -> int:
         expect("a dependency's test edit moves its own build and no dependent's",
                bd(brevs[-2], core_call) != bd(brevs[-1], core_call) and bd(brevs[-2], app_call) == bd(brevs[-1], app_call))
         expect("the program that runs the build moves it", bmoved({"scripts/lib/runner.py": "print(2)\n"}, app_call))
+        # The key's soundness (`shape_runner`): a source that includes a file through a name the
+        # static reader cannot follow gives a key that does not list it, so a change to that file
+        # keeps the key, and the runner's check of the build's dep-info names it.
+        import shape_runner
+
+        brevs.append(fx7.commit({"crates/core/src/extra.rs": 'include!(env!("WZ_HIDDEN"));\n',
+                                 "crates/core/src/lib.rs": core_src + "mod extra;\n", "gen/hidden.rs": "pub fn h() {}\n"}))
+        brevs.append(fx7.commit({"gen/hidden.rs": "pub fn h2() {}\n"}))
+        hidden = [build_record(fx7.root, rev, core_call, argv=plain, runner="scripts/lib/runner.py", env_reader=reader)
+                  for rev in brevs[-2:]]
+        hfiles = {row[0] for row in hidden[0]["inputs"]["files"]}
+        hlinks = tuple(row[0] for row in hidden[0]["inputs"]["gitlinks"])
+        base = str(fx7.root)
+        depinfo = {"/t/deps/core-1.d": (f"/t/deps/libcore-1.rmeta: {base}/crates/core/src/lib.rs "
+                                        f"{base}/crates/core/src/extra.rs {base}/gen/hidden.rs\n")}
+        artifact = json.dumps({"reason": "compiler-artifact", "filenames": ["/t/deps/libcore-1.rmeta"]})
+        left_out = shape_runner.unkeyed(shape_runner.reads_of(artifact, depinfo.get), base, frozenset(hfiles), hlinks,
+                                        ["/t"], [], real=lambda p: p)
+        # Red if the key holds the file (then there is no unsound key to catch), or if the check does
+        # not name the file a change to which keeps the key.
+        expect("a file the key leaves out keeps the key when it changes, and the build's reads name it",
+               digest_of(hidden[0]) == digest_of(hidden[1]) and left_out == ["file gen/hidden.rs"],
+               (digest_of(hidden[0]) == digest_of(hidden[1]), left_out))
+        depinfo["/t/deps/core-1.d"] = f"/t/deps/libcore-1.rmeta: {base}/crates/core/src/lib.rs\n"
+        expect("a build that read only what its key lists is sound",
+               shape_runner.unkeyed(shape_runner.reads_of(artifact, depinfo.get), base, frozenset(hfiles), hlinks,
+                                    ["/t"], [], real=lambda p: p) == [])
         unknown = Call("check", ("nowhere",), None, False, "crates", "", (), True)
         urec = build_record(fx7.root, brevs[-1], unknown, argv=plain, runner="scripts/lib/runner.py", env_reader=reader)
         # Red if a build this reader cannot resolve is keyed by less than the whole tree.
