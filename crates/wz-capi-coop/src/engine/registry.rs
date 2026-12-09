@@ -527,6 +527,9 @@ pub(super) type FaceRow = wz_session_core::face_row::FaceRow<crate::FacePolicy, 
 #[cfg(feature = "transport-shm")]
 pub(crate) struct ShmStamp {
     pub(crate) negotiated: bool,
+    /// The protocols the peer's reader resolves, `None` while no list is known: what a put counts
+    /// the faces it sends a descriptor to by (`Session::plan_shm_uses`).
+    pub(crate) protocols: Option<alloc::sync::Arc<[u32]>>,
     pub(crate) handoff: Option<Option<alloc::sync::Arc<dyn wz_session_core::extshm::ShmHandoff>>>,
 }
 
@@ -536,6 +539,7 @@ impl ShmStamp {
     /// whatever an earlier link of the face had.
     pub(crate) const UNNEGOTIATED: Self = Self {
         negotiated: false,
+        protocols: None,
         handoff: Some(None),
     };
 
@@ -544,6 +548,7 @@ impl ShmStamp {
     #[cfg(feature = "group")]
     pub(crate) const UNHANDED: Self = Self {
         negotiated: true,
+        protocols: None,
         handoff: Some(None),
     };
 
@@ -552,9 +557,11 @@ impl ShmStamp {
     pub(crate) fn stamp(self, set: &mut FaceRow) {
         let Self {
             negotiated,
+            protocols,
             handoff,
         } = self;
         set.peer.subscribers_mut().set_shm_negotiated(negotiated);
+        set.peer.subscribers_mut().set_shm_peer_protocols(protocols);
         set.peer.queries.set_shm_negotiated(negotiated);
         #[cfg(feature = "query")]
         set.replies.set_shm_negotiated(negotiated);

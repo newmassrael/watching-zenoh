@@ -3604,6 +3604,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.set_shm_negotiated(negotiated)
     }
 
+    /// [`SubscriberPeer::set_shm_peer_protocols`] through the view.
+    #[cfg(feature = "transport-shm")]
+    pub fn set_shm_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.parts().0.set_shm_peer_protocols(protocols)
+    }
+
     /// R3040 (transport-shm) -- install or withdraw the means of acknowledging the
     /// peer's shared-memory slices. `None` withdraws, which a new establishment
     /// does first, so a registry never writes the counters of a peer the session
@@ -3804,6 +3810,20 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "transport-shm")]
     pub fn set_shm_negotiated(&mut self, negotiated: bool) {
         self.shm.set_negotiated(negotiated);
+    }
+
+    /// Restamp the protocols the peer's reader resolves, beside the capability
+    /// ([`crate::extshm::ShmReceiveState::set_peer_protocols`]).
+    #[cfg(feature = "transport-shm")]
+    pub fn set_shm_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.shm.set_peer_protocols(protocols);
+    }
+
+    /// Whether a put sends this peer a buffer of `protocol` as its descriptor, by the rule its
+    /// link's leg chooses it by ([`crate::extshm::admits_protocol`]).
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_admits(&self, protocol: u32) -> bool {
+        self.shm.admits(protocol)
     }
 
     /// R3040 (transport-shm) -- install or withdraw the means of acknowledging the

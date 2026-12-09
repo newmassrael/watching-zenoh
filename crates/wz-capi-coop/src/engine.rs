@@ -17960,16 +17960,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (Some(Answer::Through(keyexpr)), sent)
     }
 
-    /// Tell a buffer of shared memory the put sends how many references its legs may take, under
-    /// the take that decided the put (`Self::put_on_faces`): one for each face it reached
-    /// (`faces`, `None` for a put sent to its groups alone), one for each group the session
-    /// joined, and one for the session's own subscribers when one of them matches the put's key
-    /// now. A count no leg exceeds, so a buffer its owner gave up hands the owner's reference on to
-    /// the last receiver with every other reference already taken
-    /// (`ShmSendBuffer::plan_receivers`). A face that does not read shared memory is counted and
-    /// takes none, which only leaves a reference to its owner's drop. A put the router speaks
-    /// for, and one to more faces than the set of places names, plan nothing: their legs take
-    /// references as they go.
+    /// Tell a buffer of shared memory the put sends how many references its legs take, under the
+    /// take that decided the put (`Self::put_on_faces`): one for each face it reached (`faces`,
+    /// `None` for a put sent to its groups alone) whose leg sends the descriptor, one for each
+    /// group the session joined, and one for the session's own subscribers when one of them
+    /// matches the put's key now. A face sent the bytes is not counted: its stamp says so by the
+    /// rule its leg chooses by, so no reference is planned that no receiver is handed, and the last
+    /// receiver holds the buffer alone however the faces are made up. A count no leg exceeds, so a
+    /// buffer its owner gave up hands the owner's reference on to the last receiver with every
+    /// other reference already taken (`ShmSendBuffer::plan_receivers`). A put the router speaks
+    /// for plans nothing: its legs take references as they go.
     #[cfg(all(wz_face_places, feature = "transport-shm"))]
     fn plan_shm_uses(
         &self,
@@ -17986,13 +17986,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.router().is_some() {
             return;
         }
-        let mut uses = 0usize;
-        if let Some(faces) = faces {
-            if faces.is_every() {
-                return;
-            }
-            uses = faces.len();
+        // A deletion is sent as no descriptor on any leg (`LinkLeg::shm_push`).
+        if kind != SampleKind::Put {
+            return;
         }
+        let protocol = buffer.protocol();
+        // Each face the put reached whose tables say its link's leg sends the descriptor: the
+        // stamp of the link's session (`registry::ShmStamp`), read by the rule that leg reads it
+        // by (`wz_session_core::extshm::admits_protocol`).
+        let mut uses = faces.map_or(0, |faces| {
+            core.faces
+                .placed()
+                .filter(|(at, place)| {
+                    faces.contains(*at) && place.row.peer.subscribers().shm_admits(protocol)
+                })
+                .count()
+        });
         #[cfg(feature = "group")]
         if self.joins_groups {
             uses = uses.saturating_add(core.engine.groups.joins().count());
@@ -18002,7 +18011,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "local-subscriber")]
         if let PutBy::Options(opts) = put.by {
             if self.local_subscribers
-                && kind == SampleKind::Put
                 && opts.allowed_destination.allows_local()
                 && opts.target_peer().is_none()
                 && tables(&core.app).own_sample_reaches_any(keyexpr)
@@ -18011,9 +18019,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         #[cfg(not(feature = "local-subscriber"))]
-        let _ = (keyexpr, kind);
-        #[cfg(not(any(feature = "group", feature = "local-subscriber")))]
-        let _ = core;
+        let _ = keyexpr;
         buffer.plan_receivers(uses);
     }
 

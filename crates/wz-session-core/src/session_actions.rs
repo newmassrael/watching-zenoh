@@ -8889,17 +8889,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// every protocol, which is what this was before the list was read.
     #[cfg(feature = "transport-shm")]
     pub fn shm_admits(&self, protocol: u32) -> bool {
+        // The rule answers no for a session that did not negotiate whatever the list says, so
+        // such a session's list is not locked to read.
         if !self.is_shm() {
             return false;
         }
         #[cfg(feature = "session-extshm")]
         {
-            R::with_own_lock(&self.shm_auth, |d| d.peer_supports_protocol(protocol))
+            R::with_own_lock(&self.shm_auth, |d| {
+                crate::extshm::admits_protocol(true, d.peer_protocols(), protocol)
+            })
         }
         #[cfg(not(feature = "session-extshm"))]
         {
-            let _ = protocol;
-            true
+            crate::extshm::admits_protocol(true, None, protocol)
+        }
+    }
+
+    /// The protocols the peer's reader resolves, as its segment lists them, `None` while no list
+    /// is known: what a face's tables are stamped with beside the capability, so a put counts the
+    /// legs [`Self::shm_admits`] sends the descriptor on by the same rule.
+    #[cfg(feature = "transport-shm")]
+    pub fn shm_peer_protocols(&self) -> Option<alloc::sync::Arc<[u32]>> {
+        #[cfg(feature = "session-extshm")]
+        {
+            R::with_own_lock(&self.shm_auth, |d| {
+                d.peer_protocols().map(alloc::sync::Arc::from)
+            })
+        }
+        #[cfg(not(feature = "session-extshm"))]
+        {
+            None
         }
     }
 

@@ -1176,11 +1176,24 @@ pub struct ShmReceiveState {
     /// missing resolver is a readable counter and not a mystery of vanishing
     /// payloads.
     unresolved_drops: u64,
+    /// The shared-memory protocols the peer's reader resolves, as its segment lists them: what a
+    /// put asks of the face, under the take that decides it, for the legs it will send the
+    /// descriptor on ([`Self::admits`]). None while no list is known, which admits every one.
+    peer_protocols: crate::bounded::ZeroOption<alloc::sync::Arc<[u32]>>,
 }
 
-// SAFETY: nothing negotiated is `false`, a resolver and a handoff of none are `ZeroOption`s of
-// zero bytes, and no drop counted is a zero count.
+// SAFETY: nothing negotiated is `false`, a resolver, a handoff and a protocol list of none are
+// `ZeroOption`s of zero bytes, and no drop counted is a zero count.
 unsafe impl crate::bounded::ZeroEmpty for ShmReceiveState {}
+
+/// Whether a buffer of shared-memory `protocol` is sent to a peer as its descriptor: the session
+/// negotiated shared memory with it and its reader resolves the protocol, a reader whose list
+/// (`protocols`) is not known resolving every one. The one rule a link's leg chooses the descriptor
+/// by ([`crate::session_actions::SessionLinkActions::shm_admits`]) and a put counts the
+/// references its legs take by ([`ShmReceiveState::admits`]), so the two cannot part.
+pub fn admits_protocol(negotiated: bool, protocols: Option<&[u32]>, protocol: u32) -> bool {
+    negotiated && protocols.is_none_or(|list| list.contains(&protocol))
+}
 
 impl ShmReceiveState {
     /// A state of nothing negotiated, installed or counted, as `Default` makes it; `const`, so
@@ -1192,6 +1205,7 @@ impl ShmReceiveState {
             handoff: crate::bounded::ZeroOption::NONE,
             unnegotiated_drops: 0,
             unresolved_drops: 0,
+            peer_protocols: crate::bounded::ZeroOption::NONE,
         }
     }
 
@@ -1221,6 +1235,19 @@ impl ShmReceiveState {
         self.negotiated = false;
         self.resolver.set(None);
         self.handoff.set(None);
+        self.peer_protocols.set(None);
+    }
+
+    /// Restamp the protocols the peer's reader resolves, `None` while no list is known, beside
+    /// the capability ([`Self::set_negotiated`]).
+    pub fn set_peer_protocols(&mut self, protocols: Option<alloc::sync::Arc<[u32]>>) {
+        self.peer_protocols.set(protocols);
+    }
+
+    /// Whether a buffer of `protocol` goes to this peer as its descriptor, by the rule its link's
+    /// leg chooses it by ([`admits_protocol`]).
+    pub fn admits(&self, protocol: u32) -> bool {
+        admits_protocol(self.negotiated, self.peer_protocols.as_deref(), protocol)
     }
 
     /// Whether the un-swap will currently honour a descriptor.
@@ -1612,9 +1639,12 @@ impl ShmAuthDispatch {
     /// whose list is known and does not name the protocol cannot resolve the descriptor, so the
     /// buffer is sent as its bytes; a peer whose list is unknown is sent the descriptor as before.
     pub fn peer_supports_protocol(&self, protocol: u32) -> bool {
-        self.peer_protocols
-            .as_ref()
-            .is_none_or(|list| list.contains(&protocol))
+        admits_protocol(true, self.peer_protocols(), protocol)
+    }
+
+    /// The protocols the peer's segment lists, `None` while no list is known.
+    pub fn peer_protocols(&self) -> Option<&[u32]> {
+        self.peer_protocols.as_deref()
     }
 
     /// R3040 -- open the handoff for the counter block the peer named, once the
@@ -1925,6 +1955,38 @@ impl ShmAuthDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A peer is sent a buffer's descriptor exactly when the session negotiated shared memory with
+    /// it and its reader resolves the buffer's protocol, a reader whose list is not known
+    /// resolving every one; the stamp of a face reads the same, and a state let go of admits
+    /// none. Turned red by a rule that admits a protocol the list leaves out (a peer sent a
+    /// descriptor it drops), or one that ignores the capability (a put would count a face its leg
+    /// sends the bytes, and the last receiver would not hold the buffer alone).
+    #[test]
+    fn a_peer_admits_a_protocol_its_reader_resolves_on_a_negotiated_session() {
+        assert!(
+            admits_protocol(true, None, 7),
+            "a list not known admits every one"
+        );
+        assert!(admits_protocol(true, Some(&[0, 7]), 7));
+        assert!(
+            !admits_protocol(true, Some(&[0]), 7),
+            "a protocol the list leaves out"
+        );
+        assert!(!admits_protocol(false, None, 0), "nothing negotiated");
+
+        let mut state = ShmReceiveState::new();
+        assert!(!state.admits(0), "a state never stamped admits none");
+        state.set_negotiated(true);
+        assert!(state.admits(7), "CONTROL: negotiated with no list known");
+        state.set_peer_protocols(Some(alloc::sync::Arc::from([0u32].as_slice())));
+        assert!(state.admits(0));
+        assert!(!state.admits(7));
+        state.let_go();
+        assert!(!state.admits(0), "a state let go of admits none");
+        state.set_negotiated(true);
+        assert!(state.admits(7), "and its list went with it");
+    }
 
     /// A state let go of holds nothing of the session's resolver or handoff and honours no
     /// descriptor, its drop counts kept. The CONTROL is the state while they are installed, which

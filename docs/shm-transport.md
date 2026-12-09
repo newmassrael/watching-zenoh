@@ -146,8 +146,11 @@ it: the owner's reference is moved into a frame rather than copied beside it.
 
 - Under the take that decides the put, the engine counts the references the put's legs may take:
   each face it reached, each group the session joined, and one for the session's own subscribers
-  when one of them matches the key then (`Session::plan_shm_uses`). The count is an upper bound:
-  a face that does not read shared memory takes none.
+  when one of them matches the key then (`Session::plan_shm_uses`). A face is counted only when
+  its leg sends the descriptor: the face's tables are stamped with what its link negotiated and
+  the protocols its peer's reader resolves, and the count reads them by the rule the leg reads
+  its link by (`extshm::admits_protocol`), so a face sent the bytes holds back no reference and
+  the last receiver holds the buffer alone however the faces are made up.
 - The buffer takes all but one of them at once, before any frame is written
   (`ShmSendBuffer::plan_receivers`), and holds them with the owner's. A receiver that lets go
   early then never brings the header to none while a later frame still names the buffer, which
