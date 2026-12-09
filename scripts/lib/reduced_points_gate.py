@@ -168,12 +168,15 @@ def touched_features(
     return named | doc_feature_sets.named_features(features, texts)
 
 
-def points_of(package: dict, named: set[str], touched: set[str]) -> list[Point]:
+def points_of(
+    package: dict, named: set[str], touched: set[str], workspace: doc_feature_sets.Workspace
+) -> list[Point]:
     """The reduced points of `package` that give up a feature in `touched`, with their clippy
-    arguments: the targets the largest set declares, then the features."""
+    arguments: the targets the largest set declares, then the features. The guards of
+    `workspace` settle each point as they settle Layer C1bzr's."""
     try:
         targets = doc_feature_sets.declared_targets(package)
-        reduced = doc_feature_sets.reduced_points(package, named)
+        reduced = doc_feature_sets.reduced_points(package, named, workspace)
     except doc_feature_sets.ManifestError as error:
         raise GateError(f"{package['name']}: {error}") from error
     selected: list[Point] = []
@@ -274,6 +277,7 @@ def select(
     if unknown:
         raise GateError(f"not workspace members: {unknown}")
     changed = changed_paths(rng)
+    workspace = doc_feature_sets.Workspace(list(packages.values()), doc_feature_sets.tree_guards)
 
     def manifest_diff(path: str) -> str:
         return git(["diff", "-U0", rng, "--", CRATES_PREFIX + path])
@@ -287,7 +291,7 @@ def select(
             continue
         texts = [p.read_text(encoding="utf-8", errors="replace") for p in all_target_sources(package)]
         named = doc_feature_sets.named_features(package["features"], texts)
-        mine = points_of(package, named, touched)
+        mine = points_of(package, named, touched, workspace)
         if not mine:
             print(
                 f"  reduced-points: {crate}: the features its changed files name "
@@ -368,10 +372,13 @@ def selftest() -> int:
     )
     assert touched == {"udp", "quic"}, touched
     named = {"udp", "quic", "unicast"}
-    labels = [label for _, label, _, _ in points_of(package, named, touched)]
+    unguarded = doc_feature_sets.Workspace([package], lambda _p, _built: [])
+    labels = [label for _, label, _, _ in points_of(package, named, touched, unguarded)]
     # The point that dies is "everything but udp": quic on, the import gone.
     assert "all-without-udp" in labels and "all-without-unicast" not in labels, labels
-    without_udp = dict((label, args) for _, label, _, args in points_of(package, named, touched))
+    without_udp = dict(
+        (label, args) for _, label, _, args in points_of(package, named, touched, unguarded)
+    )
     assert without_udp["all-without-udp"] == [
         "--all-targets",
         "--no-default-features",
@@ -399,7 +406,15 @@ def selftest() -> int:
             ]
         }
     }
-    args = {label: a for _, label, _, a in points_of(declared, {"alloc", "slot", "tls"}, {"tls"})}
+    args = {
+        label: a
+        for _, label, _, a in points_of(
+            declared,
+            {"alloc", "slot", "tls"},
+            {"tls"},
+            doc_feature_sets.Workspace([declared], lambda _p, _built: []),
+        )
+    }
     assert args == {
         "heap-without-tls": ["--all-targets", "--no-default-features", "--features=alloc"],
         "lean-without-tls": ["--lib", "--no-default-features", "--features=slot"],

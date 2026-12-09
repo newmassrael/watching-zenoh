@@ -23,10 +23,13 @@
 //! 3. A non-string item of an `except`, `refused` or `keeps` list is read as no feature, where
 //!    the script would compare it as a value; the manifests are TOML lists of names.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
 
-use wz_corpus::py::{py_repr, strip, J};
+use wz_corpus::py::{
+    basename, dirname, is_space, join, lstrip, normpath, py_repr, py_repr_str, strip, J,
+};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
@@ -146,7 +149,31 @@ the set gives up a feature it keeps, nor a feature one it keeps reaches, which w
 kept one with it. So a set that names what it keeps is asked for no configuration its crate
 refuses for the want of it.
 
-What this does not reach, stated: a link into a DEPENDENCY's item that a forwarded feature
+The rest of what a crate refuses it states in its sources, as a guard: a `compile_error!` under a
+`cfg` (`#[cfg(all(feature = "a", not(feature = "b")))] compile_error!(..)`), its own or one of a
+workspace crate its build reaches. Giving up `g` can leave a feature a guard refuses without `g`:
+`wz-capi-c`'s TLS links reach `tls-material-at-link` and `tls-empty-roots-refused`, so giving
+up the first takes the links with it, and its guard then refuses the second with no link to
+read it; giving up the feature that hands a dependency its lock leaves the dependency's features
+that take the lock. Such a configuration is no build and its docs are never read, so a reduction
+reads the guards and gives up, with `g`, the least that leaves none of them firing. For a guard
+that fires, the features it names that are on are switched off, a feature of the set's crate by
+giving it up and a dependency's by giving up every feature of the set that turns it on (through
+the manifests, the dependencies' declarations and their default features); of the ways that stop
+the guard, the one that gives up the fewest features is taken, then the one first in the
+manifest's order, and the next guard is read on what is left. A reduction that no way rescues,
+or that only giving up a feature the set keeps does, is no build and is not listed. So the
+guards are the crate's own statement of what it refuses, read where they are written, and no
+list beside them repeats them.
+
+A guard is read without a target: one that names one (`unix`, `target_os = ".."`, a `cfg` the
+build sets) fires only where its features alone decide that it fires, since the configurations
+are the same on every host that plans them; and a dependency declared for a target is followed
+whatever the target, as a host build takes them all.
+
+What this does not reach, stated: a guard a macro expands, or one in a build dependency, is not
+read, and a configuration it refuses is reported refused by the lanes that build it. And a link
+into a DEPENDENCY's item that a forwarded feature
 (`dep/x`) gates, when the crate names no cfg of its own on that feature. Telling those apart
 would make a forwarded feature part of the identity, and measured when this was written that is
 1188 configurations across the workspace instead of 525, `wz` alone 587 instead of 25. The links a dependency's own
@@ -564,11 +591,929 @@ fn named_features(features: &Features, texts: &[&str]) -> BTreeSet<String> {
     named
 }
 
+// ---- the guards ------------------------------------------------------------------------------
+
+/// A `cfg` predicate as the script reads it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Predicate {
+    /// `feature = "name"`.
+    Feature(String),
+    /// Every other option, as written: a target, or a `cfg` the build sets.
+    Other(String),
+    All(Vec<Predicate>),
+    Any(Vec<Predicate>),
+    Not(Box<Predicate>),
+}
+
+/// The spellings of the macro a guard's `cfg` gates.
+const GUARD_CALLS: [&str; 5] = [
+    "compile_error!",
+    "::core::compile_error!",
+    "core::compile_error!",
+    "::std::compile_error!",
+    "std::compile_error!",
+];
+/// The most features of one guard whose every combination is tried; a guard naming more is
+/// stopped by switching all of them off.
+const GUARD_FEATURES_TRIED: usize = 10;
+/// The cargo targets a dependency's build compiles.
+const LIBRARY_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
+
+fn unreadable(text: &str) -> String {
+    format!("cannot read the cfg {}", py_repr_str(strip(text)))
+}
+
+/// One token of a `cfg`: a word, a string literal's content, or one of `(),=`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Token {
+    Word(String),
+    Text(String),
+    Punct(char),
+}
+
+/// `text` without its line comments.
+fn without_line_comments(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("//") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = match rest.find('\n') {
+            Some(newline) => &rest[newline..],
+            None => "",
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_word_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn tokens_of(text: &str, source: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut rest = source;
+    while !rest.is_empty() {
+        rest = rest.trim_start_matches(is_space);
+        let Some(first) = rest.chars().next() else {
+            return Err(unreadable(text));
+        };
+        if is_word_start(first) {
+            let end = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
+            tokens.push(Token::Word(rest[..end].to_string()));
+            rest = &rest[end..];
+        } else if first == '"' {
+            let bytes = rest.as_bytes();
+            let mut at = 1;
+            while at < bytes.len() && bytes[at] != b'"' {
+                at += if bytes[at] == b'\\' { 2 } else { 1 };
+            }
+            if at >= bytes.len() {
+                return Err(unreadable(text));
+            }
+            tokens.push(Token::Text(rest[1..at].to_string()));
+            rest = &rest[at + 1..];
+        } else if "(),=".contains(first) {
+            tokens.push(Token::Punct(first));
+            rest = &rest[1..];
+        } else {
+            return Err(unreadable(text));
+        }
+    }
+    Ok(tokens)
+}
+
+/// A `cfg` predicate as a tree; the error names the text it could not read.
+fn parse_cfg(text: &str) -> Result<Predicate, String> {
+    let source = without_line_comments(text);
+    let tokens = tokens_of(text, strip(&source))?;
+    fn take(tokens: &[Token], at: usize, text: &str) -> Result<(Predicate, usize), String> {
+        let Some(Token::Word(value)) = tokens.get(at) else {
+            return Err(unreadable(text));
+        };
+        match tokens.get(at + 1) {
+            Some(Token::Punct('(')) => {
+                let mut args = Vec::new();
+                let mut at = at + 2;
+                while tokens.get(at) != Some(&Token::Punct(')')) {
+                    let (arg, next) = take(tokens, at, text)?;
+                    args.push(arg);
+                    at = next;
+                    match tokens.get(at) {
+                        Some(Token::Punct(',')) => at += 1,
+                        Some(Token::Punct(')')) => {}
+                        _ => return Err(unreadable(text)),
+                    }
+                }
+                match value.as_str() {
+                    "all" => Ok((Predicate::All(args), at + 1)),
+                    "any" => Ok((Predicate::Any(args), at + 1)),
+                    "not" if args.len() == 1 => {
+                        let arg = args.pop().expect("one argument");
+                        Ok((Predicate::Not(Box::new(arg)), at + 1))
+                    }
+                    _ => Err(unreadable(text)),
+                }
+            }
+            Some(Token::Punct('=')) => match tokens.get(at + 2) {
+                Some(Token::Text(literal)) if value == "feature" => {
+                    Ok((Predicate::Feature(literal.clone()), at + 3))
+                }
+                Some(Token::Text(literal)) => {
+                    Ok((Predicate::Other(format!("{value} = \"{literal}\"")), at + 3))
+                }
+                _ => Err(unreadable(text)),
+            },
+            _ => Ok((Predicate::Other(value.clone()), at + 1)),
+        }
+    }
+    let (predicate, end) = take(&tokens, 0, text)?;
+    if end != tokens.len() {
+        return Err(unreadable(text));
+    }
+    Ok(predicate)
+}
+
+/// Whether `predicate` holds where the features `on` are: `None` where an option that is no
+/// feature decides it, which a build that names no target cannot tell.
+fn evaluate(predicate: &Predicate, on: &BTreeSet<String>) -> Option<bool> {
+    match predicate {
+        Predicate::Feature(name) => Some(on.contains(name)),
+        Predicate::Other(_) => None,
+        Predicate::Not(arg) => evaluate(arg, on).map(|v| !v),
+        Predicate::All(args) => {
+            let values: Vec<Option<bool>> = args.iter().map(|a| evaluate(a, on)).collect();
+            if values.contains(&Some(false)) {
+                Some(false)
+            } else if values.contains(&None) {
+                None
+            } else {
+                Some(true)
+            }
+        }
+        Predicate::Any(args) => {
+            let values: Vec<Option<bool>> = args.iter().map(|a| evaluate(a, on)).collect();
+            if values.contains(&Some(true)) {
+                Some(true)
+            } else if values.contains(&None) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+    }
+}
+
+/// Every feature `predicate` names.
+fn predicate_features(predicate: &Predicate) -> BTreeSet<String> {
+    match predicate {
+        Predicate::Feature(name) => BTreeSet::from([name.clone()]),
+        Predicate::Other(_) => BTreeSet::new(),
+        Predicate::Not(arg) => predicate_features(arg),
+        Predicate::All(args) | Predicate::Any(args) => {
+            args.iter().flat_map(predicate_features).collect()
+        }
+    }
+}
+
+/// Where the parenthesis at `opening` closes, past the string literals between.
+fn closing_parenthesis(text: &str, opening: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = opening;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Where each line of `text` starts, past its blanks and tabs.
+fn line_starts(text: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(text.match_indices('\n').map(|(at, _)| at + 1));
+    starts
+}
+
+fn past_blanks(text: &str, mut at: usize) -> usize {
+    let bytes = text.as_bytes();
+    while at < bytes.len() && (bytes[at] == b' ' || bytes[at] == b'\t') {
+        at += 1;
+    }
+    at
+}
+
+/// The `cfg` of every guard `text` holds: a `#[cfg(..)]` that starts its line and whose item
+/// is `compile_error!`, with only blanks and line comments between.
+fn guards(text: &str) -> Result<Vec<Predicate>, String> {
+    let mut found = Vec::new();
+    for start in line_starts(text) {
+        let at = past_blanks(text, start);
+        if !text[at..].starts_with("#[cfg(") {
+            continue;
+        }
+        let opening = at + "#[cfg".len();
+        let Some(closing) = closing_parenthesis(text, opening) else {
+            continue;
+        };
+        if text.as_bytes().get(closing + 1) != Some(&b']') {
+            continue;
+        }
+        let mut after = closing + 2;
+        loop {
+            let stripped = text.len() - lstrip(&text[after..]).len();
+            if text[stripped..].starts_with("//") {
+                after = text[stripped..]
+                    .find('\n')
+                    .map_or(text.len(), |newline| stripped + newline);
+                continue;
+            }
+            after = stripped;
+            break;
+        }
+        if GUARD_CALLS
+            .iter()
+            .any(|call| text[after..].starts_with(call))
+        {
+            found.push(parse_cfg(&text[opening + 1..closing])?);
+        }
+    }
+    Ok(found)
+}
+
+/// Where the attribute that opens at `start` (its `#`) ends, past its `]`.
+fn attribute_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut at = start + 1;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => {
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'(' | b'[' => depth += 1,
+            close @ (b')' | b']') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return (close == b']').then_some(at + 1);
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// `{where an outer attribute ends: (where it starts, what its brackets hold)}`.
+fn attribute_spans(text: &str) -> BTreeMap<usize, (usize, String)> {
+    let mut spans = BTreeMap::new();
+    for (start, _) in text.match_indices("#[") {
+        if let Some(end) = attribute_end(text, start) {
+            spans.insert(end, (start, text[start + 2..end - 1].to_string()));
+        }
+    }
+    spans
+}
+
+/// What the brackets of each attribute of the item at `at` hold, nearest first: the
+/// attributes directly above it, comments and blanks between.
+fn attributes_above(
+    text: &str,
+    spans: &BTreeMap<usize, (usize, String)>,
+    at: usize,
+) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut found = Vec::new();
+    let mut at = at;
+    loop {
+        let mut end = at;
+        while end > 0 && matches!(bytes[end - 1], b' ' | b'\t' | b'\r' | b'\n') {
+            end -= 1;
+        }
+        let line_start = text[..end].rfind('\n').map_or(0, |newline| newline + 1);
+        if lstrip(&text[line_start..end]).starts_with("//") {
+            at = line_start;
+            continue;
+        }
+        let Some((start, inner)) = spans.get(&end) else {
+            return found;
+        };
+        found.push(inner.clone());
+        at = *start;
+    }
+}
+
+/// The module name of a `mod x;` at `at`, an optional visibility before it.
+fn declaration_at(text: &str, at: usize) -> Option<String> {
+    let blanks = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+    let mut rest = &text[at..];
+    if let Some(after_pub) = rest.strip_prefix("pub") {
+        let mut tail = after_pub;
+        if tail.starts_with('(') {
+            if let Some(close) = tail
+                .find([')', '\n'])
+                .filter(|&i| tail.as_bytes()[i] == b')')
+            {
+                tail = &tail[close + 1..];
+            }
+        }
+        let gap = blanks(tail);
+        if gap > 0 {
+            rest = &tail[gap..];
+        }
+    }
+    let after_mod = rest.strip_prefix("mod")?;
+    let gap = blanks(after_mod);
+    if gap == 0 {
+        return None;
+    }
+    let name_text = &after_mod[gap..];
+    if !name_text.starts_with(is_word_start) {
+        return None;
+    }
+    let end = name_text
+        .find(|c: char| !is_word(c))
+        .unwrap_or(name_text.len());
+    let after_name = &name_text[end..];
+    after_name[blanks(after_name)..]
+        .starts_with(';')
+        .then(|| name_text[..end].to_string())
+}
+
+/// `(where it starts, x)` of every `mod x;` that starts its line, or follows attributes that
+/// do.
+fn module_declarations(text: &str) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    for start in line_starts(text) {
+        let mut at = past_blanks(text, start);
+        while text[at..].starts_with("#[") {
+            let Some(end) = attribute_end(text, at) else {
+                break;
+            };
+            at = past_blanks(text, end);
+        }
+        if let Some(name) = declaration_at(text, at) {
+            found.push((at, name));
+        }
+    }
+    found
+}
+
+/// The predicate of an attribute that is a `cfg`, from what its brackets hold.
+fn cfg_of(inner: &str) -> Result<Option<Predicate>, String> {
+    let stripped = strip(inner);
+    let Some(after) = stripped.strip_prefix("cfg") else {
+        return Ok(None);
+    };
+    if !lstrip(after).starts_with('(') {
+        return Ok(None);
+    }
+    let opening = stripped.find('(').expect("a parenthesis follows");
+    match closing_parenthesis(stripped, opening) {
+        Some(closing) if strip(&stripped[closing + 1..]).is_empty() => {
+            parse_cfg(&stripped[opening + 1..closing]).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The file a `path = ".."` attribute names.
+fn path_of(inner: &str) -> Option<String> {
+    let rest = strip(inner).strip_prefix("path")?;
+    let rest = lstrip(rest).strip_prefix('=')?;
+    let rest = lstrip(rest).strip_prefix('"')?;
+    let (name, tail) = rest.split_once('"')?;
+    (!name.is_empty() && tail.is_empty()).then(|| name.to_string())
+}
+
+/// The guards of the module tree under `root` (a path of the tree), each under the `cfg` of
+/// every module it is in: an outer `#[cfg]` on a `mod x;`, an inner `#![cfg]` of the file. A
+/// module's file is found as rustc finds it, `#[path]` first.
+fn module_guards(
+    read: &dyn Fn(&str) -> Option<String>,
+    root: &str,
+) -> Result<Vec<Predicate>, String> {
+    let mut found = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut work: Vec<(String, Vec<Predicate>, bool)> = vec![(normpath(root), Vec::new(), true)];
+    while let Some((path, mut gate, owns_directory)) = work.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some(text) = read(&path) else {
+            continue;
+        };
+        for start in line_starts(&text) {
+            let at = past_blanks(&text, start);
+            if !text[at..].starts_with("#![cfg(") {
+                continue;
+            }
+            let opening = at + "#![cfg".len();
+            if let Some(closing) = closing_parenthesis(&text, opening) {
+                gate.push(parse_cfg(&text[opening + 1..closing])?);
+            }
+        }
+        for guard in guards(&text)? {
+            let mut all = gate.clone();
+            all.push(guard);
+            found.push(Predicate::All(all));
+        }
+        let spans = attribute_spans(&text);
+        let parent = dirname(&path);
+        let directory = if owns_directory {
+            parent.clone()
+        } else {
+            let stem = basename(&path)
+                .strip_suffix(".rs")
+                .unwrap_or(basename(&path));
+            join(&parent, stem)
+        };
+        for (at, name) in module_declarations(&text) {
+            let above = attributes_above(&text, &spans, at);
+            let mut inner_gate = gate.clone();
+            for inner in &above {
+                if let Some(predicate) = cfg_of(inner)? {
+                    inner_gate.push(predicate);
+                }
+            }
+            if let Some(named) = above.iter().find_map(|inner| path_of(inner)) {
+                work.push((normpath(&join(&parent, &named)), inner_gate, true));
+                continue;
+            }
+            work.push((
+                normpath(&join(&join(&directory, &name), "mod.rs")),
+                inner_gate.clone(),
+                true,
+            ));
+            work.push((
+                normpath(&join(&directory, &format!("{name}.rs"))),
+                inner_gate,
+                false,
+            ));
+        }
+    }
+    Ok(found)
+}
+
+/// The guards a build compiles of `package`, read from `corpus`: its library's, and its
+/// binaries' when it is the package built (`built`).
+fn corpus_guards(corpus: &Corpus, package: &J, built: bool) -> Result<Vec<Predicate>, String> {
+    let root = corpus
+        .root()
+        .map(|root| format!("{}/", root.display()))
+        .unwrap_or_default();
+    let read = |path: &str| corpus.text(path).ok().flatten().map(str::to_string);
+    let mut found = Vec::new();
+    let targets = match package.get("targets") {
+        Some(J::List(targets)) => targets.as_slice(),
+        _ => &[],
+    };
+    for target in targets {
+        let kinds = names_of(target.get("kind"));
+        let compiled = kinds.iter().any(|k| {
+            if built {
+                DOCUMENTED_KINDS.contains(&k.as_str())
+            } else {
+                LIBRARY_KINDS.contains(&k.as_str())
+            }
+        });
+        let Some(src) = target
+            .get("src_path")
+            .and_then(J::as_str)
+            .and_then(|path| path.strip_prefix(&root))
+        else {
+            continue;
+        };
+        if compiled {
+            found.extend(module_guards(&read, src)?);
+        }
+    }
+    Ok(found)
+}
+
+/// What a build of one workspace member turns on: `(member -> its features on, member -> the
+/// dependencies it enables)`.
+type Activation = (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+);
+
+/// One step of an activation.
+enum Step {
+    Feature(String, String),
+    Dependency(String, String),
+    Inner(String, String, String),
+}
+
+/// How a workspace reads the guards of one of its members.
+type GuardsOf<'a> = Box<dyn Fn(&J, bool) -> Result<Vec<Predicate>, String> + 'a>;
+
+/// The workspace members a build of one of them compiles, with the features each gets, and the
+/// guards each states. A dependency that is not a member is not followed.
+struct Workspace<'a> {
+    packages: BTreeMap<String, J>,
+    features: BTreeMap<String, Features>,
+    guards_of: GuardsOf<'a>,
+    guards_read: RefCell<BTreeMap<(String, bool), Vec<Predicate>>>,
+    dependencies_read: RefCell<BTreeMap<String, BTreeMap<String, Vec<J>>>>,
+}
+
+impl<'a> Workspace<'a> {
+    fn new(packages: &[J], guards_of: GuardsOf<'a>) -> Workspace<'a> {
+        let mut by_name = BTreeMap::new();
+        let mut features = BTreeMap::new();
+        for package in packages {
+            let name = package.get("name").and_then(J::as_str).unwrap_or_default();
+            features.insert(name.to_string(), features_of(package));
+            by_name.insert(name.to_string(), package.clone());
+        }
+        Workspace {
+            packages: by_name,
+            features,
+            guards_of,
+            guards_read: RefCell::new(BTreeMap::new()),
+            dependencies_read: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// The guards of member `name`, in the order its sources hold them.
+    fn guards(&self, name: &str, built: bool) -> Result<Vec<Predicate>, String> {
+        let key = (name.to_string(), built);
+        if let Some(found) = self.guards_read.borrow().get(&key) {
+            return Ok(found.clone());
+        }
+        let package = &self.packages[name];
+        let found = (self.guards_of)(package, built).map_err(|error| format!("{name}: {error}"))?;
+        self.guards_read.borrow_mut().insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// Member `name`'s normal dependencies by the name its features use for them. One declared
+    /// for a target is taken unless its `cfg` holds on none.
+    fn dependencies(&self, name: &str) -> Result<BTreeMap<String, Vec<J>>, String> {
+        if let Some(found) = self.dependencies_read.borrow().get(name) {
+            return Ok(found.clone());
+        }
+        let mut by_key: BTreeMap<String, Vec<J>> = BTreeMap::new();
+        let declared = match self.packages[name].get("dependencies") {
+            Some(J::List(items)) => items.as_slice(),
+            _ => &[],
+        };
+        for dependency in declared {
+            if !matches!(dependency.get("kind"), None | Some(J::Null)) {
+                continue;
+            }
+            if let Some(cfg) = dependency
+                .get("target")
+                .and_then(J::as_str)
+                .and_then(|t| t.strip_prefix("cfg("))
+                .and_then(|t| t.strip_suffix(')'))
+            {
+                if evaluate(&parse_cfg(cfg)?, &BTreeSet::new()) == Some(false) {
+                    continue;
+                }
+            }
+            let key = dependency
+                .get("rename")
+                .and_then(J::as_str)
+                .filter(|r| !r.is_empty())
+                .or_else(|| dependency.get("name").and_then(J::as_str))
+                .unwrap_or_default();
+            by_key
+                .entry(key.to_string())
+                .or_default()
+                .push(dependency.clone());
+        }
+        self.dependencies_read
+            .borrow_mut()
+            .insert(name.to_string(), by_key.clone());
+        Ok(by_key)
+    }
+
+    /// What a build of `root` with exactly `features` turns on. A `dep?/x` turns `x` on where
+    /// the dependency is enabled, or where `weak` holds it enabled: a build of one feature asked
+    /// what it contributes to a build `weak` describes.
+    fn activation(
+        &self,
+        root: &str,
+        features: &[String],
+        weak: Option<&BTreeMap<String, BTreeSet<String>>>,
+    ) -> Result<Activation, String> {
+        let mut on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut enabled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut waiting: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut work: VecDeque<Step> = VecDeque::new();
+        let start = |name: &str,
+                     on: &mut BTreeMap<String, BTreeSet<String>>,
+                     enabled: &mut BTreeMap<String, BTreeSet<String>>,
+                     work: &mut VecDeque<Step>|
+         -> Result<(), String> {
+            if on.contains_key(name) {
+                return Ok(());
+            }
+            on.insert(name.to_string(), BTreeSet::new());
+            enabled.insert(name.to_string(), BTreeSet::new());
+            for (key, declared) in self.dependencies(name)? {
+                let optional = |d: &J| matches!(d.get("optional"), Some(J::Bool(true)));
+                if !declared.iter().all(optional) {
+                    work.push_back(Step::Dependency(name.to_string(), key));
+                }
+            }
+            Ok(())
+        };
+        start(root, &mut on, &mut enabled, &mut work)?;
+        work.extend(
+            features
+                .iter()
+                .map(|f| Step::Feature(root.to_string(), f.clone())),
+        );
+        while let Some(step) = work.pop_front() {
+            match step {
+                Step::Feature(name, feature) => {
+                    let own = &self.features[&name];
+                    let Some((_, entries)) = own.iter().find(|(n, _)| *n == feature) else {
+                        continue;
+                    };
+                    if !on.get_mut(&name).expect("started").insert(feature.clone()) {
+                        continue;
+                    }
+                    for entry in entries {
+                        if let Some(key) = entry.strip_prefix("dep:") {
+                            work.push_back(Step::Dependency(name.clone(), key.to_string()));
+                        } else if let Some((key, inner)) = entry.split_once('/') {
+                            if let Some(key) = key.strip_suffix('?') {
+                                let held = enabled[&name].contains(key)
+                                    || weak.is_some_and(|w| {
+                                        w.get(&name).is_some_and(|keys| keys.contains(key))
+                                    });
+                                if held {
+                                    work.push_back(Step::Dependency(name.clone(), key.to_string()));
+                                    work.push_back(Step::Inner(
+                                        name.clone(),
+                                        key.to_string(),
+                                        inner.to_string(),
+                                    ));
+                                } else {
+                                    waiting
+                                        .entry((name.clone(), key.to_string()))
+                                        .or_default()
+                                        .push(inner.to_string());
+                                }
+                            } else {
+                                work.push_back(Step::Dependency(name.clone(), key.to_string()));
+                                work.push_back(Step::Inner(
+                                    name.clone(),
+                                    key.to_string(),
+                                    inner.to_string(),
+                                ));
+                            }
+                        } else if has(own, entry) {
+                            work.push_back(Step::Feature(name.clone(), entry.clone()));
+                        } else {
+                            work.push_back(Step::Dependency(name.clone(), entry.clone()));
+                        }
+                    }
+                }
+                Step::Dependency(name, key) => {
+                    let all = self.dependencies(&name)?;
+                    let Some(declared) = all.get(&key) else {
+                        continue;
+                    };
+                    if !enabled.get_mut(&name).expect("started").insert(key.clone()) {
+                        continue;
+                    }
+                    for dependency in declared {
+                        let member = dependency
+                            .get("name")
+                            .and_then(J::as_str)
+                            .unwrap_or_default();
+                        if !self.packages.contains_key(member) {
+                            continue;
+                        }
+                        start(member, &mut on, &mut enabled, &mut work)?;
+                        if !matches!(
+                            dependency.get("uses_default_features"),
+                            Some(J::Bool(false))
+                        ) {
+                            work.push_back(Step::Feature(
+                                member.to_string(),
+                                "default".to_string(),
+                            ));
+                        }
+                        for f in names_of(dependency.get("features")) {
+                            work.push_back(Step::Feature(member.to_string(), f));
+                        }
+                    }
+                    for inner in waiting
+                        .remove(&(name.clone(), key.clone()))
+                        .unwrap_or_default()
+                    {
+                        work.push_back(Step::Inner(name.clone(), key.clone(), inner));
+                    }
+                }
+                Step::Inner(name, key, inner) => {
+                    let all = self.dependencies(&name)?;
+                    for dependency in all.get(&key).map(Vec::as_slice).unwrap_or_default() {
+                        let member = dependency
+                            .get("name")
+                            .and_then(J::as_str)
+                            .unwrap_or_default();
+                        if self.packages.contains_key(member) {
+                            start(member, &mut on, &mut enabled, &mut work)?;
+                            work.push_back(Step::Feature(member.to_string(), inner.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok((on, enabled))
+    }
+
+    /// The guards that fire in a build of `root` with `features`, by member in name order.
+    fn firing(
+        &self,
+        root: &str,
+        on: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<Vec<(String, Predicate)>, String> {
+        let mut found = Vec::new();
+        for (name, features) in on {
+            for guard in self.guards(name, name == root)? {
+                if evaluate(&guard, features) == Some(true) {
+                    found.push((name.clone(), guard));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// `kept` less the least that leaves no guard of the build firing, or `None` when no giving
+    /// up that spares `keeps` does (the script's docstring says which is the least).
+    fn settle(
+        &self,
+        root: &str,
+        kept: &[String],
+        keeps: &BTreeSet<String>,
+    ) -> Result<Option<Vec<String>>, String> {
+        let order: BTreeMap<String, usize> = self.features[root]
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| (name.clone(), index))
+            .collect();
+        let mut dead: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+        self.walk(root, kept.to_vec(), keeps, &order, &mut dead)
+    }
+
+    fn walk(
+        &self,
+        root: &str,
+        current: Vec<String>,
+        keeps: &BTreeSet<String>,
+        order: &BTreeMap<String, usize>,
+        dead: &mut BTreeSet<BTreeSet<String>>,
+    ) -> Result<Option<Vec<String>>, String> {
+        let key: BTreeSet<String> = current.iter().cloned().collect();
+        if dead.contains(&key) {
+            return Ok(None);
+        }
+        let (on, enabled) = self.activation(root, &current, None)?;
+        let firing = self.firing(root, &on)?;
+        if firing.is_empty() {
+            return Ok(Some(current));
+        }
+        let (base, _) = self.activation(root, &[], Some(&enabled))?;
+        let switchable = |name: &str, guard: &Predicate| -> Vec<String> {
+            predicate_features(guard)
+                .into_iter()
+                .filter(|f| {
+                    on.get(name).is_some_and(|set| set.contains(f))
+                        && !base.get(name).is_some_and(|set| set.contains(f))
+                })
+                .collect()
+        };
+        if firing
+            .iter()
+            .any(|(name, guard)| switchable(name.as_str(), guard).is_empty())
+        {
+            dead.insert(key);
+            return Ok(None);
+        }
+        let (name, guard) = &firing[0];
+        let atoms = switchable(name.as_str(), guard);
+        let mut singles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for f in &current {
+            let (single, _) = self.activation(root, std::slice::from_ref(f), Some(&enabled))?;
+            singles.insert(f.clone(), single.get(name).cloned().unwrap_or_default());
+        }
+        let choices: Vec<Vec<String>> = if atoms.len() > GUARD_FEATURES_TRIED {
+            vec![atoms.clone()]
+        } else {
+            combinations(&atoms)
+        };
+        let mut options: Vec<(BTreeSet<String>, Vec<String>)> = Vec::new();
+        for chosen in choices {
+            let removal: BTreeSet<String> = current
+                .iter()
+                .filter(|f| chosen.iter().any(|a| singles[*f].contains(a)))
+                .cloned()
+                .collect();
+            if removal.is_empty()
+                || !removal.is_disjoint(keeps)
+                || options.iter().any(|(r, _)| *r == removal)
+            {
+                continue;
+            }
+            let rest: Vec<String> = current
+                .iter()
+                .filter(|f| !removal.contains(*f))
+                .cloned()
+                .collect();
+            let (after, _) = self.activation(root, &rest, None)?;
+            if after
+                .get(name)
+                .is_some_and(|set| evaluate(guard, set) == Some(true))
+            {
+                continue;
+            }
+            options.push((removal, rest));
+        }
+        let rank = |removal: &BTreeSet<String>| -> (usize, Vec<usize>) {
+            let mut indices: Vec<usize> = removal.iter().map(|f| order[f]).collect();
+            indices.sort_unstable();
+            (removal.len(), indices)
+        };
+        options.sort_by_key(|(removal, _)| rank(removal));
+        for (_, rest) in options {
+            if let Some(settled) = self.walk(root, rest, keeps, order, dead)? {
+                return Ok(Some(settled));
+            }
+        }
+        dead.insert(key);
+        Ok(None)
+    }
+}
+
+/// Every non-empty combination of `items`, by size and then in their order, as Python's
+/// `itertools.combinations` gives them size by size.
+fn combinations(items: &[String]) -> Vec<Vec<String>> {
+    fn extend(
+        items: &[String],
+        size: usize,
+        from: usize,
+        prefix: &mut Vec<String>,
+        out: &mut Vec<Vec<String>>,
+    ) {
+        if prefix.len() == size {
+            out.push(prefix.clone());
+            return;
+        }
+        for (at, item) in items.iter().enumerate().skip(from) {
+            prefix.push(item.clone());
+            extend(items, size, at + 1, prefix, out);
+            prefix.pop();
+        }
+    }
+    let mut out = Vec::new();
+    for size in 1..=items.len() {
+        extend(items, size, 0, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
 /// One reduced configuration: its label, its largest set, the features given up, the kept.
 type Point = (String, String, Vec<String>, Vec<String>);
 
-/// Every largest set without one feature it holds, one per distinct compiled crate.
-fn reduced_points(package: &J, named: &BTreeSet<String>) -> Result<Vec<Point>, String> {
+/// Every largest set without one feature it holds, one per distinct compiled crate, each settled
+/// against the guards of `workspace`.
+fn reduced_points(
+    package: &J,
+    named: &BTreeSet<String>,
+    workspace: &Workspace,
+) -> Result<Vec<Point>, String> {
+    let root = package.get("name").and_then(J::as_str).unwrap_or_default();
     let features = features_of(package);
     let largest = largest_sets(package)?;
     let keeps = declared_keeps(package)?;
@@ -599,6 +1544,10 @@ fn reduced_points(package: &J, named: &BTreeSet<String>) -> Result<Vec<Point>, S
             if !set_keeps.iter().all(|k| kept.contains(k)) {
                 continue;
             }
+            let set_keeps: BTreeSet<String> = set_keeps.into_iter().collect();
+            let Some(kept) = workspace.settle(root, &kept, &set_keeps)? else {
+                continue;
+            };
             let key = identity(&kept);
             if largest_identities.contains(&key) {
                 continue;
@@ -623,27 +1572,36 @@ fn reduced_points(package: &J, named: &BTreeSet<String>) -> Result<Vec<Point>, S
 }
 
 /// `reduced_points` without the provenance.
-fn reduced_sets(package: &J, named: &BTreeSet<String>) -> Result<Vec<Set>, String> {
-    Ok(reduced_points(package, named)?
+fn reduced_sets(
+    package: &J,
+    named: &BTreeSet<String>,
+    workspace: &Workspace,
+) -> Result<Vec<Set>, String> {
+    Ok(reduced_points(package, named, workspace)?
         .into_iter()
         .map(|(label, _, _, kept)| (label, kept))
         .collect())
 }
 
-/// `[(label, cargo arguments)]`, one per reduced configuration of the crate.
-fn reduced_arguments(package: &J, corpus: &Corpus) -> Result<Vec<Set>, String> {
+/// `[(label, cargo arguments)]`, one per reduced configuration of the crate, its guards and
+/// those of the members it builds read from `corpus`.
+fn reduced_arguments(package: &J, packages: &[J], corpus: &Corpus) -> Result<Vec<Set>, String> {
     let texts = documented_texts(package, corpus);
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
     let named = named_features(&features_of(package), &texts);
-    Ok(reduced_sets(package, &named)?
+    let workspace = Workspace::new(
+        packages,
+        Box::new(|member: &J, built: bool| corpus_guards(corpus, member, built)),
+    );
+    Ok(reduced_sets(package, &named, &workspace)?
         .into_iter()
         .map(|(name, kept)| (name, features_argument(&kept)))
         .collect())
 }
 
-/// The workspace member `crate_name`, as `cargo metadata` describes it; the error is the run's
+/// Every workspace member, as `cargo metadata --no-deps` describes it; the error is the run's
 /// own report.
-fn workspace_package(corpus: &Corpus, crate_name: &str) -> Result<J, Report> {
+fn workspace_packages(corpus: &Corpus) -> Result<Vec<J>, Report> {
     let run = corpus
         .cargo_metadata("crates", &["--no-deps", "--format-version", "1"])
         .map_err(|e| Report::refused(format!("doc-feature-sets: cargo metadata failed: {e}")))?;
@@ -656,18 +1614,23 @@ fn workspace_package(corpus: &Corpus, crate_name: &str) -> Result<J, Report> {
     let metadata = run
         .json()
         .map_err(|e| Report::refused(format!("doc-feature-sets: cargo metadata failed: {e}")))?;
-    let metadata = J::from_serde(metadata);
-    if let Some(J::List(packages)) = metadata.get("packages") {
-        if let Some(package) = packages
-            .iter()
-            .find(|p| p.get("name").and_then(J::as_str) == Some(crate_name))
-        {
-            return Ok(package.clone());
-        }
+    match J::from_serde(metadata).get("packages") {
+        Some(J::List(packages)) => Ok(packages.clone()),
+        _ => Ok(Vec::new()),
     }
-    Err(Report::refused(format!(
-        "doc-feature-sets: {crate_name} is not a workspace member"
-    )))
+}
+
+/// The workspace member `crate_name` of `packages`; the error is the run's own report.
+fn workspace_package(packages: &[J], crate_name: &str) -> Result<J, Report> {
+    packages
+        .iter()
+        .find(|p| p.get("name").and_then(J::as_str) == Some(crate_name))
+        .cloned()
+        .ok_or_else(|| {
+            Report::refused(format!(
+                "doc-feature-sets: {crate_name} is not a workspace member"
+            ))
+        })
 }
 
 /// The modes the script answers for a crate.
@@ -679,13 +1642,18 @@ enum Mode {
     Tests,
 }
 
-fn configurations(mode: Mode, package: &J, corpus: &Corpus) -> Result<Configurations, String> {
+fn configurations(
+    mode: Mode,
+    package: &J,
+    packages: &[J],
+    corpus: &Corpus,
+) -> Result<Configurations, String> {
     let some = |sets: Vec<Set>| -> Configurations {
         sets.into_iter().map(|(l, a)| (l, Some(a))).collect()
     };
     Ok(match mode {
         Mode::Largest => some(cargo_arguments(package)?),
-        Mode::Reduced => some(reduced_arguments(package, corpus)?),
+        Mode::Reduced => some(reduced_arguments(package, packages, corpus)?),
         Mode::Clippy => some(clippy_arguments(package)?),
         Mode::Tests => test_arguments(package)?,
     })
@@ -944,7 +1912,7 @@ fn selftest_reduced() -> Result<(), String> {
             == set_of(&["forward"]),
         "a build script's variable does not name the feature it spells"
     );
-    let sets = reduced_sets(&lone, &named)?;
+    let sets = reduced_sets(&lone, &named, &unguarded(&lone))?;
     let labels: Vec<&str> = sets.iter().map(|(l, _)| l.as_str()).collect();
     ensure!(
         labels == ["all-without-slot", "all-without-group"],
@@ -967,7 +1935,7 @@ fn selftest_reduced() -> Result<(), String> {
         "{sets:?}"
     );
     ensure!(
-        reduced_sets(&lone, &BTreeSet::new())?.is_empty(),
+        reduced_sets(&lone, &BTreeSet::new(), &unguarded(&lone))?.is_empty(),
         "a crate that names no feature has a reduction"
     );
 
@@ -977,7 +1945,7 @@ fn selftest_reduced() -> Result<(), String> {
         vec![],
     );
     let labels_of = |named: &[&str]| -> Result<Vec<String>, String> {
-        Ok(reduced_sets(&twin, &set_of(named))?
+        Ok(reduced_sets(&twin, &set_of(named), &unguarded(&twin))?
             .into_iter()
             .map(|(l, _)| l)
             .collect())
@@ -987,7 +1955,7 @@ fn selftest_reduced() -> Result<(), String> {
         labels == ["no-a-without-b", "no-a-without-c", "no-b-without-c"],
         "{labels:?}"
     );
-    let points = reduced_points(&twin, &set_of(&["a", "b", "c"]))?;
+    let points = reduced_points(&twin, &set_of(&["a", "b", "c"]), &unguarded(&twin))?;
     let provenance: Vec<(String, Vec<String>)> = points
         .iter()
         .map(|(_, set_name, given, _)| (set_name.clone(), given.clone()))
@@ -1026,7 +1994,8 @@ fn selftest_reduced() -> Result<(), String> {
         )
     };
     let every = set_of(&["runtime", "alloc", "slot", "tls"]);
-    let kept_labels: Vec<String> = reduced_sets(&selector(list(&["alloc"])), &every)?
+    let heap = selector(list(&["alloc"]));
+    let kept_labels: Vec<String> = reduced_sets(&heap, &every, &unguarded(&heap))?
         .into_iter()
         .map(|(l, _)| l)
         .collect();
@@ -1053,7 +2022,8 @@ fn selftest_reduced() -> Result<(), String> {
             == BTreeMap::from([("all".to_string(), Vec::new())]),
         "a crate with no sets keeps something"
     );
-    let free_labels: Vec<String> = reduced_sets(&selector(list(&[])), &every)?
+    let free = selector(list(&[]));
+    let free_labels: Vec<String> = reduced_sets(&free, &every, &unguarded(&free))?
         .into_iter()
         .map(|(l, _)| l)
         .collect();
@@ -1097,10 +2067,433 @@ fn selftest_reduced() -> Result<(), String> {
     Ok(())
 }
 
+fn feature(name: &str) -> Predicate {
+    Predicate::Feature(name.to_string())
+}
+
+fn other(text: &str) -> Predicate {
+    Predicate::Other(text.to_string())
+}
+
+fn not(predicate: Predicate) -> Predicate {
+    Predicate::Not(Box::new(predicate))
+}
+
+/// A workspace of `packages` whose guards are the texts `sources` gives by package name.
+fn guarded<'a>(packages: &[J], sources: Vec<(&'a str, &'a str)>) -> Workspace<'a> {
+    let by_name: BTreeMap<&str, &str> = sources.into_iter().collect();
+    Workspace::new(
+        packages,
+        Box::new(move |package: &J, _built: bool| {
+            let name = package.get("name").and_then(J::as_str).unwrap_or_default();
+            guards(by_name.get(name).copied().unwrap_or_default())
+        }),
+    )
+}
+
+/// A workspace of `package` alone, with no guard.
+fn unguarded(package: &J) -> Workspace<'static> {
+    Workspace::new(
+        std::slice::from_ref(package),
+        Box::new(|_: &J, _: bool| Ok(Vec::new())),
+    )
+}
+
+fn dependency(entries: Vec<(&str, J)>) -> J {
+    let mut items = vec![
+        ("kind", J::Null),
+        ("optional", J::Bool(false)),
+        ("uses_default_features", J::Bool(false)),
+        ("features", list(&[])),
+        ("target", J::Null),
+    ];
+    for (key, value) in entries {
+        match items.iter_mut().find(|(k, _)| *k == key) {
+            Some(item) => item.1 = value,
+            None => items.push((key, value)),
+        }
+    }
+    dict(items)
+}
+
+fn on_map(items: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
+    items
+        .iter()
+        .map(|(name, features)| (name.to_string(), set_of(features)))
+        .collect()
+}
+
+/// The guards: how a `cfg` is read, which items are guards, and what a reduction gives up with
+/// its feature so that none fires.
+fn selftest_guards() -> Result<(), String> {
+    let read = parse_cfg(r#"all(feature = "a", not(any(unix, target_os = "linux")),)"#)?;
+    ensure!(
+        read == Predicate::All(vec![
+            feature("a"),
+            not(Predicate::Any(vec![
+                other("unix"),
+                other(r#"target_os = "linux""#)
+            ])),
+        ]),
+        "{read:?}"
+    );
+    let on = set_of(&["a"]);
+    let value = |text: &str| parse_cfg(text).map(|p| evaluate(&p, &on));
+    ensure!(
+        value(r#"all(feature = "a", not(feature = "b"))"#)? == Some(true),
+        "a feature on and one off"
+    );
+    ensure!(
+        value(r#"all(feature = "a", not(target_os = "linux"))"#)?.is_none(),
+        "a target decided"
+    );
+    ensure!(
+        value(r#"any(feature = "a", unix)"#)? == Some(true),
+        "any of one on"
+    );
+    ensure!(
+        value(r#"all(feature = "b", unix)"#)? == Some(false),
+        "all of one off"
+    );
+    ensure!(
+        value("any()")? == Some(false) && value("all()")? == Some(true),
+        "the empty any and all"
+    );
+    for bad in [
+        r#"all(feature = "a""#,
+        "feature =",
+        r#"nope(feature = "a")"#,
+        "not(unix, windows)",
+        "all() b",
+    ] {
+        ensure!(parse_cfg(bad).is_err(), "read the cfg {}", py_repr_str(bad));
+    }
+
+    let text = [
+        "#[cfg(all(",
+        r#"    feature = "mat", // the policies"#,
+        r#"    not(any(feature = "tls", feature = "quic"))"#,
+        "))]",
+        "// why it is refused",
+        r#"compile_error!("refused");"#,
+        r#"#[cfg(feature = "tls")]"#,
+        "mod tls;",
+        r#"/// #[cfg(feature = "doc")] compile_error!("in a doc comment");"#,
+        r#"    #[cfg(feature = "inner")]"#,
+        r#"    ::core::compile_error!("indented, by path");"#,
+        r#"#[cfg(feature = "s")] const S: &str = "compile_error!(";"#,
+    ]
+    .join("\n");
+    let found = guards(&text)?;
+    let want = vec![
+        parse_cfg(r#"all(feature = "mat", not(any(feature = "tls", feature = "quic")))"#)?,
+        feature("inner"),
+    ];
+    ensure!(found == want, "{found:?}");
+
+    let lib = [
+        r#"#[cfg(feature = "posix")]"#,
+        "mod posix;",
+        "#[cfg(windows)] mod win;",
+        r#"#[cfg(feature = "x")]"#,
+        "// the odd one",
+        r#"#[path = "other/odd.rs"]"#,
+        "pub(crate) mod odd;",
+        "mod plain;",
+        r#"#[cfg(feature = "a")]"#,
+        r#"compile_error!("root");"#,
+    ]
+    .join("\n");
+    let tree: BTreeMap<&str, &str> = BTreeMap::from([
+        ("c/src/lib.rs", lib.as_str()),
+        ("c/src/posix.rs", "mod inner;\n"),
+        (
+            "c/src/posix/inner.rs",
+            "#[cfg(not(feature = \"alloc\"))]\ncompile_error!(\"inner\");\n",
+        ),
+        (
+            "c/src/win/mod.rs",
+            "#[cfg(not(feature = \"alloc\"))]\ncompile_error!(\"win\");\n",
+        ),
+        (
+            "c/src/other/odd.rs",
+            "#![cfg(feature = \"y\")]\n#[cfg(feature = \"b\")]\ncompile_error!(\"odd\");\n",
+        ),
+        ("c/src/plain.rs", "// nothing\n"),
+        (
+            "c/src/orphan.rs",
+            "#[cfg(feature = \"b\")]\ncompile_error!(\"orphan\");\n",
+        ),
+    ]);
+    let read_tree = |path: &str| tree.get(path).map(|text| text.to_string());
+    let mut walked = module_guards(&read_tree, "c/src/lib.rs")?;
+    let mut expected = vec![
+        Predicate::All(vec![feature("a")]),
+        Predicate::All(vec![feature("posix"), not(feature("alloc"))]),
+        Predicate::All(vec![other("windows"), not(feature("alloc"))]),
+        Predicate::All(vec![feature("x"), feature("y"), feature("b")]),
+    ];
+    let posix = set_of(&["posix"]);
+    ensure!(
+        evaluate(&expected[1], &posix) == Some(true) && evaluate(&expected[2], &posix).is_none(),
+        "the posix guard fires without alloc and the Windows one is a target's"
+    );
+    walked.sort();
+    expected.sort();
+    ensure!(walked == expected, "{walked:?}");
+
+    let tls_crate = dict(vec![
+        ("name", s("tls-crate")),
+        (
+            "features",
+            dict(vec![
+                ("link", list(&[])),
+                ("tls", list(&["mat", "roots"])),
+                ("quic", list(&["mat", "roots"])),
+                ("mat", list(&[])),
+                ("roots", list(&[])),
+                ("other", list(&[])),
+            ]),
+        ),
+    ]);
+    let tls_guard = [
+        r#"#[cfg(all(any(feature = "mat", feature = "roots"), not(any(feature = "tls", feature = "quic"))))]"#,
+        r#"compile_error!("a TLS policy with no TLS link");"#,
+    ]
+    .join("\n");
+    let workspace = guarded(
+        std::slice::from_ref(&tls_crate),
+        vec![("tls-crate", tls_guard.as_str())],
+    );
+    let every = set_of(&["link", "tls", "quic", "mat", "roots", "other"]);
+    let points = reduced_points(&tls_crate, &every, &workspace)?;
+    let read_points: Vec<(String, Vec<String>, Vec<String>)> = points
+        .into_iter()
+        .map(|(label, _, given, kept)| (label, given, kept))
+        .collect();
+    let point = |label: &str, given: &[&str], kept: &[&str]| {
+        (label.to_string(), strings(given), strings(kept))
+    };
+    ensure!(
+        read_points
+            == vec![
+                point(
+                    "all-without-link",
+                    &["link"],
+                    &["tls", "quic", "mat", "roots", "other"]
+                ),
+                point(
+                    "all-without-tls",
+                    &["tls"],
+                    &["link", "quic", "mat", "roots", "other"]
+                ),
+                point(
+                    "all-without-quic",
+                    &["quic"],
+                    &["link", "tls", "mat", "roots", "other"]
+                ),
+                point("all-without-mat", &["mat", "roots"], &["link", "other"]),
+                point(
+                    "all-without-other",
+                    &["other"],
+                    &["link", "tls", "quic", "mat", "roots"]
+                ),
+            ],
+        "{read_points:?}"
+    );
+
+    let abi = dict(vec![
+        ("name", s("abi")),
+        (
+            "features",
+            dict(vec![
+                ("lock", list(&["clock?/sync"])),
+                ("events", list(&["dep:clock", "clock/ring"])),
+                ("hlc", list(&["clock?/hlc"])),
+                ("default", list(&["lock", "events"])),
+                ("quiet", list(&[])),
+            ]),
+        ),
+        (
+            "dependencies",
+            J::List(vec![dependency(vec![
+                ("name", s("clock")),
+                ("rename", J::Null),
+                ("optional", J::Bool(true)),
+            ])]),
+        ),
+    ]);
+    let clock = dict(vec![
+        ("name", s("clock")),
+        (
+            "features",
+            dict(vec![
+                ("sync", list(&[])),
+                ("ring", list(&[])),
+                ("hlc", list(&[])),
+                ("std", list(&[])),
+            ]),
+        ),
+    ]);
+    let clock_guard = [
+        r#"#[cfg(all(any(feature = "ring", feature = "hlc"), not(any(feature = "std", feature = "sync"))))]"#,
+        r#"compile_error!("takes the lock");"#,
+    ]
+    .join("\n");
+    let graph = guarded(
+        &[abi.clone(), clock.clone()],
+        vec![("clock", clock_guard.as_str())],
+    );
+    let (on, _) = graph.activation("abi", &strings(&["events", "hlc"]), None)?;
+    ensure!(
+        on == on_map(&[("abi", &["events", "hlc"]), ("clock", &["ring", "hlc"])]),
+        "{on:?}"
+    );
+    let (on, _) = graph.activation("abi", &strings(&["hlc"]), None)?;
+    ensure!(on == on_map(&[("abi", &["hlc"])]), "{on:?}");
+    let abi_named = set_of(&["lock", "events", "hlc", "quiet"]);
+    let without_lock = |workspace: &Workspace| -> Result<Vec<String>, String> {
+        Ok(reduced_sets(&abi, &abi_named, workspace)?
+            .into_iter()
+            .find(|(label, _)| label == "all-without-lock")
+            .map(|(_, kept)| kept)
+            .unwrap_or_default())
+    };
+    let settled = without_lock(&graph)?;
+    ensure!(settled == strings(&["hlc", "quiet"]), "{settled:?}");
+    let unchecked = without_lock(&unguarded(&abi))?;
+    ensure!(
+        unchecked == strings(&["events", "hlc", "quiet"]),
+        "{unchecked:?}"
+    );
+
+    let edges = dict(vec![
+        ("name", s("edges")),
+        ("features", dict(vec![])),
+        (
+            "dependencies",
+            J::List(vec![
+                dependency(vec![
+                    ("name", s("clock")),
+                    ("features", list(&["ring"])),
+                    ("target", s("cfg(unix)")),
+                ]),
+                dependency(vec![
+                    ("name", s("clock")),
+                    ("rename", s("never")),
+                    ("features", list(&["hlc"])),
+                    ("target", s("cfg(any())")),
+                ]),
+                dependency(vec![
+                    ("name", s("clock")),
+                    ("rename", s("tests")),
+                    ("kind", s("dev")),
+                    ("features", list(&["std"])),
+                ]),
+            ]),
+        ),
+    ]);
+    let (on, _) = guarded(&[edges, clock], vec![]).activation("edges", &[], None)?;
+    ensure!(
+        on == on_map(&[("edges", &[]), ("clock", &["ring"])]),
+        "{on:?}"
+    );
+
+    let systems = package_of(
+        dict(vec![
+            ("os", list(&[])),
+            ("zephyr", list(&[])),
+            ("extra", list(&[])),
+        ]),
+        J::List(vec![
+            named_set("host", &["zephyr"]),
+            named_set("image", &["os"]),
+        ]),
+        vec![],
+    );
+    let systems = match systems {
+        J::Dict(mut items) => {
+            items.push(("name".to_string(), s("systems")));
+            J::Dict(items)
+        }
+        package => package,
+    };
+    let no_system =
+        "#[cfg(not(any(feature = \"os\", feature = \"zephyr\")))]\ncompile_error!(\"none\");";
+    let labels: Vec<String> = reduced_sets(
+        &systems,
+        &set_of(&["os", "zephyr", "extra"]),
+        &guarded(std::slice::from_ref(&systems), vec![("systems", no_system)]),
+    )?
+    .into_iter()
+    .map(|(label, _)| label)
+    .collect();
+    ensure!(
+        labels == ["host-without-extra", "image-without-extra"],
+        "{labels:?}"
+    );
+
+    let kept_a = |keeps: &[&str], guard: &str| -> Result<Vec<String>, String> {
+        let package = dict(vec![
+            ("name", s("kept")),
+            (
+                "features",
+                dict(vec![("a", list(&[])), ("b", list(&[])), ("c", list(&[]))]),
+            ),
+            (
+                "metadata",
+                dict(vec![(
+                    METADATA_KEY,
+                    dict(vec![(
+                        "feature-sets",
+                        J::List(vec![dict(vec![
+                            ("name", s("all")),
+                            ("except", list(&[])),
+                            (KEEPS_KEY, list(keeps)),
+                        ])]),
+                    )]),
+                )]),
+            ),
+        ]);
+        let workspace = guarded(std::slice::from_ref(&package), vec![("kept", guard)]);
+        Ok(
+            reduced_sets(&package, &set_of(&["a", "b", "c"]), &workspace)?
+                .into_iter()
+                .map(|(label, kept)| format!("{label}={}", kept.join(",")))
+                .collect(),
+        )
+    };
+    let needs_b =
+        "#[cfg(all(feature = \"a\", not(feature = \"b\")))]\ncompile_error!(\"a needs b\");";
+    let kept = kept_a(&["a"], needs_b)?;
+    ensure!(kept == ["all-without-c=a,b"], "{kept:?}");
+    let kept = kept_a(&[], needs_b)?;
+    ensure!(
+        kept == ["all-without-a=b,c", "all-without-b=c", "all-without-c=a,b"],
+        "{kept:?}"
+    );
+    let on_linux =
+        "#[cfg(all(feature = \"a\", not(target_os = \"linux\")))]\ncompile_error!(\"x\");";
+    let kept = kept_a(&[], on_linux)?;
+    ensure!(
+        kept == [
+            "all-without-a=b,c",
+            "all-without-b=a,c",
+            "all-without-c=a,b"
+        ],
+        "{kept:?}"
+    );
+    Ok(())
+}
+
 fn selftest() -> Report {
     let mut report = Report::default();
-    let parts: [fn() -> Result<(), String>; 3] =
-        [selftest_sets, selftest_targets, selftest_reduced];
+    let parts: [fn() -> Result<(), String>; 4] = [
+        selftest_sets,
+        selftest_targets,
+        selftest_reduced,
+        selftest_guards,
+    ];
     for part in parts {
         if let Err(failure) = part() {
             report.code = 1;
@@ -1170,11 +2563,15 @@ impl Gate for DocFeatureSets {
             Ok(corpus) => corpus,
             Err(e) => return Report::refused(format!("doc-feature-sets: {e}")),
         };
-        let package = match workspace_package(corpus, crate_name) {
+        let packages = match workspace_packages(corpus) {
+            Ok(packages) => packages,
+            Err(report) => return report,
+        };
+        let package = match workspace_package(&packages, crate_name) {
             Ok(package) => package,
             Err(report) => return report,
         };
-        match configurations(mode, &package, corpus) {
+        match configurations(mode, &package, &packages, corpus) {
             Ok(lines) => {
                 let mut report = Report::default();
                 for (label, arguments) in lines {
@@ -1217,6 +2614,53 @@ mod tests {
     #[test]
     fn doc_feature_sets_reduced_configurations_hold() {
         assert_eq!(selftest_reduced(), Ok(()));
+    }
+
+    #[test]
+    fn doc_feature_sets_guards_settle_the_reductions() {
+        assert_eq!(selftest_guards(), Ok(()));
+    }
+
+    #[test]
+    fn doc_feature_sets_reads_guards_under_the_modules_of_the_corpus() {
+        let corpus = Corpus::in_memory([
+            (
+                "crates/c/src/lib.rs",
+                "#[cfg(feature = \"posix\")]\nmod sys;\n#[cfg(feature = \"a\")]\ncompile_error!(\"a\");\n",
+            ),
+            (
+                "crates/c/src/sys.rs",
+                "#[cfg(not(feature = \"alloc\"))]\ncompile_error!(\"sys\");\n",
+            ),
+            (
+                "crates/c/src/main.rs",
+                "#[cfg(feature = \"bin\")]\ncompile_error!(\"bin\");\n",
+            ),
+        ]);
+        let package = dict(vec![(
+            "targets",
+            J::List(vec![
+                dict(vec![
+                    ("kind", list(&["lib"])),
+                    ("src_path", s("crates/c/src/lib.rs")),
+                ]),
+                dict(vec![
+                    ("kind", list(&["bin"])),
+                    ("src_path", s("crates/c/src/main.rs")),
+                ]),
+            ]),
+        )]);
+        let library = vec![
+            Predicate::All(vec![feature("a")]),
+            Predicate::All(vec![feature("posix"), not(feature("alloc"))]),
+        ];
+        assert_eq!(corpus_guards(&corpus, &package, false), Ok(library.clone()));
+        let mut built = library;
+        built.push(Predicate::All(vec![feature("bin")]));
+        let mut read = corpus_guards(&corpus, &package, true).expect("the guards read");
+        read.sort();
+        built.sort();
+        assert_eq!(read, built);
     }
 
     #[test]
