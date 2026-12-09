@@ -1600,6 +1600,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-rustls/src/expiry.rs` | S9 | |
 | `crates/wz-tls-rustls/src/lib.rs` | S9 | |
 | `crates/wz-tls-rustls/src/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-tls-rustls/src/tests/channel.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-tls-rustls/src/trust.rs` | S9 | |
 | `crates/wz-tls-rustls/src/verify.rs` | S9 | |
 | `crates/wz-volume-abi/src/lib.rs` | S10 | |
