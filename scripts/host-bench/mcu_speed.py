@@ -11,7 +11,7 @@ deploy/pico_perf_ceiling_mcu.json.
 
     mcu_speed.py run --images DIR --peer FILE --pacer FILE --zenohd FILE --run DIR [--board mps2/an385]
                      [--qemu-machine MACHINE] [--qemu qemu-system-arm] [--reps 3] [--sizes 8,64,1024]
-                     [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be] [--puts 2000] [--window-ms 2000]
+                     [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be,hold] [--puts 2000] [--window-ms 2000]
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
                      [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER]
         the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, --peer the
@@ -63,6 +63,8 @@ QEMU's user network and runs the workload against the host probe, which is a pee
          best effort in the other, so each reliability's chain is rejoined. Their heap is the two libraries'
          under the same reassembly: zenoh-pico's buffer of a reliability taken when its first fragment comes,
          wz's reserved at the open. The --sizes list does not apply to them.
+  * hold the frag-rel workload run by a program that first holds every payload block and config the
+         preset holds for a program at once (HOLD), held by its RAM alone: the same promise in both arms.
   * rtt  the probe answers perf/ping on perf/pong; the image times --round-trips after
          --warmup-round-trips, each waited for up to --timeout-ms: the percentiles in microseconds and the
          instructions per round trip.
@@ -89,9 +91,10 @@ every section the image lays out in RAM but Zephyr's noinit, which holds the ker
 threads' stacks and the network's buffers, sized alike in both arms, whose use heap_peak_bytes and
 stack_bytes read) plus the cell's heap peak. One image runs every cell, so the RAM it needs is its worst
 cell's: the gate holds one row per image, <machine>/<threads>/image/worst/ram_bytes, the largest
-ram_bytes of each repetition that ran every cell of the run on that threading arm. A cell's heap and RAM
-are read and reported, not held, since a cell compares the reservations one library makes at its open
-with what the other took for that cell alone.
+ram_bytes of each repetition that ran every cell of the run on that threading arm but the hold cell. A
+cell's heap and RAM are read and reported, not held, since a cell compares the reservations one library
+makes at its open with what the other took for that cell alone; the hold cell, whose program holds what
+arm W reserves for, holds its RAM.
 """
 
 from __future__ import annotations
@@ -125,7 +128,7 @@ TABLE = ROOT / "deploy" / "pico_perf_ceiling_mcu.json"
 PAIR = "W/P"
 ARMS = ("P", "W")
 THREADS = ("st", "mt")
-WORKLOADS = ("put", "sub", "rtt", "frag-rel", "frag-be")
+WORKLOADS = ("put", "sub", "rtt", "frag-rel", "frag-be", "hold")
 DEFAULT_SIZES = (8, 64, 1024)
 #: The workloads that receive samples rejoined from fragments, each the image's `sub` offered by a
 #: publisher of one reliability: zenoh-pico keeps a defragmentation buffer for each reliability and takes
@@ -136,6 +139,11 @@ FRAG_WORKLOADS = {"frag-rel": "reliable", "frag-be": "best-effort"}
 #: The payload of a fragmenting cell: past the 2,048-byte batch both libraries advertise, so it is sent
 #: in fragments, and within the 4,096-byte message both rejoin, with its key and headers.
 FRAG_SIZE = 3072
+#: The workload of the same promise (THE RAM): the image's `sub` at FRAG_SIZE, reliable, run by a
+#: program that first holds every payload block and config the preset holds for it at once
+#: (deploy/zephyr-mcu-speed/src/main.c, run_hold), so the two libraries' RAM is read under the
+#: promise arm W reserves for at its open.
+HOLD = "hold"
 #: The guest's clock advances 2^ICOUNT_SHIFT ns per instruction. At 0 the emulated core is faster than the
 #: host emulates it, so a busy guest's clock runs behind the host's and no lease the guest holds expires
 #: early; and the busy nanoseconds are the instructions themselves.
@@ -176,6 +184,7 @@ GATED = {
     "rtt": ("rtt_p50_us", "rtt_p99_us", "instr_per_rtt", "stack_bytes"),
     "frag-rel": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
     "frag-be": ("instr_per_sample", "sub_msgs_per_busy_s", "stack_bytes"),
+    HOLD: ("ram_bytes",),
 }
 #: The row of one image (THE RAM): the workload and size its key carries in their places, and its figures.
 IMAGE, IMAGE_SIZE = "image", "worst"
@@ -189,12 +198,12 @@ SHF_WRITE, SHF_ALLOC, SHF_TLS = 0x1, 0x2, 0x400
 
 def image_workload(workload: str) -> str:
     """The workload the image runs for a cell of `workload`: a fragmenting cell is its `sub`."""
-    return "sub" if workload in FRAG_WORKLOADS else workload
+    return "sub" if workload in FRAG_WORKLOADS or workload == HOLD else workload
 
 
 def sizes_of(workload: str, sizes) -> tuple[int, ...]:
     """The payload sizes a workload's cells run at: a fragmenting one at FRAG_SIZE alone."""
-    return (FRAG_SIZE,) if workload in FRAG_WORKLOADS else tuple(sizes)
+    return (FRAG_SIZE,) if workload in FRAG_WORKLOADS or workload == HOLD else tuple(sizes)
 
 TAG = "MCU-SPEED"
 RESULT_KEYS = {
@@ -555,7 +564,7 @@ def cell_args(plan: Plan, workload: str, size: int) -> list[str]:
     if kind == "put":
         tail = [plan.puts, 0, 0]
     elif kind == "sub":
-        tail = [plan.window_ms, plan.warmup_ms, 0]
+        tail = [plan.window_ms, plan.warmup_ms, 1 if workload == HOLD else 0]
     else:
         tail = [plan.round_trips, plan.warmup_round_trips, plan.timeout_ms]
     return ["mcu-speed", plan.locator, kind, str(size)] + [str(v) for v in tail]
@@ -927,7 +936,7 @@ def image_reading(cells: list[dict], threads: str) -> pm.Reading | None:
     in which an arm measured every cell the run has on that threading arm, so the two arms' worst cells
     are over the same cells. A cell wz lost fails the row, as it fails its own; None when an arm ran no
     cell of it."""
-    mine = [c for c in cells if c["threads"] == threads and c["workload"] in GATED]
+    mine = [c for c in cells if c["threads"] == threads and c["workload"] in GATED and c["workload"] != HOLD]
     wanted = {(c["workload"], c["size"]) for c in mine}
     worst: dict[str, list[float]] = {}
     lost: dict[str, list[str]] = {}
@@ -1282,6 +1291,11 @@ def cmd_selftest() -> int:
            "enable=on,target=native,arg=mcu-speed,arg=udp/10.0.2.2:1,arg=rtt,arg=64,arg=500,arg=50,arg=200")
     expect("a put cell carries its puts", cell_args(plan, "put", 8)[4:] == ["2000", "0", "0"])
     expect("a sub cell carries its window and warm-up", cell_args(plan, "sub", 8)[4:] == ["2000", "500", "0"])
+    expect("the hold cell runs the image's sub workload at the fragmenting size, holding the promise first",
+           cell_args(plan, HOLD, FRAG_SIZE)[2:] == ["sub", str(FRAG_SIZE), "2000", "500", "1"]
+           and sizes_of(HOLD, DEFAULT_SIZES) == (FRAG_SIZE,) and image_workload(HOLD) == "sub")
+    expect("the hold cell's pacer publishes reliable", "-u" not in probe_argv(plan, "pub", FRAG_SIZE,
+                                                                          FRAG_WORKLOADS.get(HOLD) == "best-effort"))
     expect("a fragmenting cell runs the image's sub workload at its size",
            cell_args(plan, "frag-be", FRAG_SIZE)[2:] == ["sub", str(FRAG_SIZE), "2000", "500", "0"])
     expect("the best-effort cell's pacer publishes best effort, and every other publishes reliable",
@@ -1391,6 +1405,12 @@ def cmd_selftest() -> int:
                                     [small] * 3), "st")
     expect("a cell of the image wz lost fails the image's row", row.state == "wz-lost" and "frag-rel" in row.why)
     expect("an image an arm ran no cell of has no row", image_reading(image_cells([both] * 3, []), "st") is None)
+    held_too = [dict(got, **{(HOLD, FRAG_SIZE): 99000.0}) for got in [both] * 3]
+    row = image_reading(image_cells(held_too, [small] * 3), "st")
+    expect("the hold cell is no cell of the image's row",
+           row.state == "ratio" and math.isclose(row.point, 61000.0 / 30000.0))
+    found = readings(image_cells(held_too, [dict(got, **{(HOLD, FRAG_SIZE): 90000.0}) for got in [small] * 3]), "m")
+    expect("the hold cell's RAM is held", math.isclose(found[f"m/st/{HOLD}/{FRAG_SIZE}/ram_bytes"].point, 1.1))
     with tempfile.TemporaryDirectory() as tmp:
         images = pathlib.Path(tmp)
         (images / "W-st.elf").write_bytes(elf)

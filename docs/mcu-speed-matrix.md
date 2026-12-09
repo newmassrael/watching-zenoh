@@ -100,6 +100,14 @@ perf/thr, a sequence number in the first eight bytes):
   never took its buffers; these compare the two under the same reassembly. A datagram of the batch is
   past the Ethernet MTU, so the image's stack reassembles IPv4 fragments (`CONFIG_NET_IPV4_FRAGMENT`,
   prj.conf, both arms). `--sizes` does not apply to them.
+- **hold.** The frag-rel cell run by a program that first holds, and keeps over the whole cell, every
+  payload block the preset holds for a program at once (128 payloads of 48 bytes, 8 of 1,024 and 4 of
+  4,096, each the most its block holds past its head) and a config besides the open's
+  (`run_hold` of src/main.c; a build assertion ties the counts to arm W's `CONFIG_WZ_LIMIT_HELD_*`).
+  Arm W reserves room for that promise at its open whatever the program does, and zenoh-pico takes from
+  its heap what the program holds, so this cell reads the two libraries' RAM under the same promise. The
+  image's command line says so in the sub workload's last argument (1). No sample is kept: a kept
+  sample's payload takes a block of the same pools, all held already. `--sizes` does not apply.
 
 A publisher waits for its match before the first counted put because zenoh-pico's put returns success
 and sends nothing while its write filter knows of no subscriber, so a loop started before the probe's
@@ -127,8 +135,8 @@ After its workload every image reports every thread's stack high-water mark (Zep
 | `instr_per_rtt` | rtt | busy instructions over the counted round trips, per round trip attempted | lower | yes |
 | `stack_bytes` | every | the sum of every thread's stack high-water mark after the workload | lower | yes |
 | `heap_peak_bytes` | every | the kernel heap's peak over the boot | lower | no |
-| `ram_bytes` | every | the image's static RAM (every RAM section but Zephyr's `noinit`) plus `heap_peak_bytes` | lower | no |
-| `ram_bytes` of the image | the image row | the largest `ram_bytes` of a repetition that ran every cell of the run on that threading arm | lower | yes |
+| `ram_bytes` | every | the image's static RAM (every RAM section but Zephyr's `noinit`) plus `heap_peak_bytes` | lower | hold only |
+| `ram_bytes` of the image | the image row | the largest `ram_bytes` of a repetition that ran every cell of the run on that threading arm but hold | lower | yes |
 
 The stacks are summed because the two arms run different threads: pico's multi-threaded arm runs a read
 task and a lease task beside the program, and wz's runs its read task, so one thread's mark compared with
@@ -145,7 +153,7 @@ heap's pool, the threads' stacks and the network's buffers, configured alike in 
 heap and stack figures read. One image runs every cell, so the RAM it needs is its worst cell's: the row
 held is the image's, `<machine>/<threads>/image/worst/ram_bytes`. A cell's own heap and RAM compare the
 reservations one library makes at its open with what the other took for that cell alone, so they are
-read and not held.
+read and not held, but in the hold cell, whose program holds what arm W reserves for.
 
 ## 3. Running it
 
