@@ -50,16 +50,6 @@ const _: () = assert!(RECORD_HEAD_BYTES <= CHUNK_BYTES);
 #[cfg(feature = "engine-host")]
 const NONE: u32 = u32::MAX;
 
-/// The bytes of a record's stream, its header's included: what its chain holds past the links.
-fn stream_bytes(sample: &WalkedSample<'_>) -> Option<usize> {
-    sample
-        .parts()
-        .iter()
-        .try_fold(RECORD_HEAD_BYTES - LINK_BYTES, |sum, part| {
-            sum.checked_add(part.len())
-        })
-}
-
 /// How many chunks a record whose key, payload, schema and attachment take `sample_bytes` holds.
 #[cfg(feature = "engine-host")]
 fn chunks_of_record(sample_bytes: usize) -> Option<usize> {
@@ -166,14 +156,30 @@ impl Held {
     // one body.
     #[inline(never)]
     fn place(&mut self, sample: &WalkedSample<'_>) -> Option<ChunkId> {
-        let stream = stream_bytes(sample)?;
+        let schema = sample.schema();
+        // The record's parts in its stream's order, each part's length read once for the stream's
+        // bytes and the header alike.
+        let parts = [
+            sample.keyexpr,
+            schema.unwrap_or(RunRef::EMPTY),
+            sample.payload,
+            sample.attachment.unwrap_or(RunRef::EMPTY),
+        ];
+        let lens = parts.map(|part| part.len());
+        // The stream holds the header past the first link, then every part.
+        let stream = lens
+            .iter()
+            .try_fold(RECORD_HEAD_BYTES - LINK_BYTES, |sum, len| {
+                sum.checked_add(*len)
+            })?;
+        let [key, schema_len, payload, attachment] = lens;
         let timestamp = sample.timestamp_hint();
         let head = self.table().take_chain(stream)?;
         let chunks = self.chunks;
         // SAFETY: the chain was taken for this record, its stream whole, and nothing else reaches
         // it until it is linked or its token handed out.
         unsafe {
-            set_u32(chunks.bytes_mut(head), R_KEY, word(sample.keyexpr.len()));
+            set_u32(chunks.bytes_mut(head), R_KEY, word(key));
             write_record(
                 chunks,
                 head,
@@ -181,22 +187,17 @@ impl Held {
                 RECORD_HEAD_BYTES - LINK_BYTES,
                 &HeadIn {
                     kind: sample.kind,
-                    payload: sample.payload.len(),
-                    attachment: sample.attachment.map(|attachment| attachment.len()),
+                    payload,
+                    attachment: sample.attachment.map(|_| attachment),
                     encoding: sample.encoding.map(|(packed_id, _)| packed_id),
-                    schema: sample.schema().map(|schema| schema.len()),
+                    schema: schema.map(|_| schema_len),
                     source_info: sample.source_info,
                     timestamp: timestamp.as_ref(),
                     qos: sample.qos,
                     reliability: sample.reliability,
                     shared: false,
                 },
-                &[
-                    sample.keyexpr,
-                    sample.schema().unwrap_or(RunRef::EMPTY),
-                    sample.payload,
-                    sample.attachment.unwrap_or(RunRef::EMPTY),
-                ],
+                &parts,
             );
         }
         Some(head)
