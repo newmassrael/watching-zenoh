@@ -132,6 +132,9 @@ pub struct ScoutWindow {
 
 impl ScoutWindow {
     /// A window over `params`, not yet open.
+    // Out of line: `z_scout`, the open's lookup and the scout's window each make one, from one
+    // body rather than a copy of the machine's making in each.
+    #[inline(never)]
     pub fn new(params: ScoutParams) -> Self {
         Self {
             machine: ScoutingMachine::new(ScoutingPolicy::new_with_checked_session_id(

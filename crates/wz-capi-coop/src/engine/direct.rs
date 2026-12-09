@@ -5236,6 +5236,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The face is not moved from `at` until it is dropped there.
+    // Out of line: the open makes every row and a row is made again later, from one body rather
+    // than a copy of the row's fields in each.
+    #[inline(never)]
     unsafe fn init_at(
         at: NonNull<Self>,
         row: usize,
