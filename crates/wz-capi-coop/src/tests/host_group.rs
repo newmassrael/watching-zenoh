@@ -286,8 +286,8 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
 /// host's sockets as a transport of the registry, its one link labelled UDP, as upstream opens a
 /// multicast transport of one link (`io/zenoh-transport/src/multicast/transport.rs` @
 /// `.multicast_transport_stats(config.link.link.get_dst().to_string());`). The CONTROL is the
-/// same peer in no group, which counts no transport. Turned red by a join whose group the
-/// registry does not hold (`EngineState::join_group`, `Session::stats_registry`) or a group
+/// same peer listening in no group, which counts no transport. Turned red by a join whose group
+/// the registry does not hold (`EngineState::join_group`, `Session::stats_registry`) or a group
 /// transport that tells no address its datagrams leave from (`GroupTransport::source_addr`).
 #[cfg(all(
     target_os = "linux",
@@ -299,17 +299,17 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
     use wz_session_core::stats_registry::MetricsQuery;
 
     let policy = SessionPolicy::defaults();
-    let open = |groups: Vec<GroupJoin>| {
-        let config = CoopConfig {
+    let open = |tune: &dyn Fn(&mut CoopConfig)| {
+        let mut config = CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(1),
-            groups,
             stats: Some(crate::SessionStats {
                 filters: Default::default(),
                 registry: true,
             }),
             ..client_config()
         };
+        tune(&mut config);
         let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
@@ -337,19 +337,22 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
         )
     };
 
-    let alone = open(Vec::new());
+    // A peer with nothing to open is refused; this one listens, which opens no transport.
+    let alone = open(&|config| config.listen = vec!["tcp/127.0.0.1:0".to_owned()]);
     let none = counted(&alone);
     wz_capi_port::SessionDrive::close(&*alone);
     assert_eq!(none, (String::from("0"), None), "CONTROL: in no group");
 
-    let member = open(vec![GroupJoin {
-        endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
-        profile: profile(),
-        is_shm: false,
-        declarations: GroupDeclarations::Entities,
-        slot: wz_session_core::link_restriction::LinkSlot::group(0),
-        loopback: None,
-    }]);
+    let member = open(&|config| {
+        config.groups = vec![GroupJoin {
+            endpoint: "udp/224.0.0.1:0#iface=lo".to_owned(),
+            profile: profile(),
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
+        }];
+    });
     let joined = counted(&member);
     wz_capi_port::SessionDrive::close(&*member);
     assert_eq!(joined, (String::from("1"), Some(String::from("1"))));
