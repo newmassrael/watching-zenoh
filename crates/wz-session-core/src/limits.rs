@@ -1501,10 +1501,10 @@ mod enforcement {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
             kind: PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 encoding: None,
                 timestamp: None,
-                attachment: attachment.map(crate::byte_run::RunRef::Flat),
+                attachment: attachment.map(crate::byte_run::RunRef::of),
                 source_info: None,
             },
         }

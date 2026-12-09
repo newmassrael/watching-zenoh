@@ -18,14 +18,14 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::byte_run::RunRef;
-use wz_session_core::chunks::{ChunkId, ChunkShare, LINK_BYTES};
+use wz_session_core::byte_run::{ChainRun, RunRef};
+use wz_session_core::chunks::{ChunkId, ChunkShare, ChunkSpan, LINK_BYTES};
 use wz_session_core::sample::TimestampHint;
 
 use super::state::sn_follows;
 use super::walked::WalkedSample;
 use crate::advanced_cache::chunks::{
-    lent_table, read_record, write_record, ChainRun, Chunks, RecordRuns, CHUNK_BYTES,
+    lent_table, read_record, write_record, RecordRuns, CHUNK_BYTES,
 };
 #[cfg(feature = "advanced-history")]
 use crate::sample_head::Head;
@@ -131,7 +131,7 @@ fn head_of(first: &[u8]) -> Option<&Head> {
 #[derive(Clone, Copy)]
 pub(crate) struct Held {
     share: NonNull<ChunkShare>,
-    chunks: Chunks<'static>,
+    chunks: ChunkSpan<'static>,
 }
 
 impl Held {
@@ -147,7 +147,7 @@ impl Held {
             return None;
         }
         // SAFETY: the caller's: the chunks stand while the hold-back does.
-        let chunks = unsafe { Chunks::standing(held.table()) };
+        let chunks = unsafe { ChunkSpan::of(held.table()).standing() };
         Some(Self { share, chunks })
     }
 
@@ -368,7 +368,7 @@ impl Held {
 
     /// The record `id`, read where it lies, for as long as its caller's borrow of what holds it.
     fn runs<'r>(&self, id: ChunkId) -> Option<HeldRuns<'r>> {
-        let chunks: Chunks<'r> = self.chunks;
+        let chunks: ChunkSpan<'r> = self.chunks;
         let key = get_u32(chunks.bytes(id), R_KEY) as usize;
         read_record(chunks, id, R_HEAD, RECORD_HEAD_BYTES - LINK_BYTES, key).map(HeldRuns)
     }
@@ -388,8 +388,7 @@ impl HeldRuns<'_> {
         self.0.head.timestamp.clone()
     }
 
-    /// The record as a sample a subscriber hands on, each part lent where it lies: in one slice
-    /// where it lies in one chunk, else walked.
+    /// The record as a sample a subscriber hands on, each part lent where it lies along its chain.
     pub(crate) fn sample(&self) -> WalkedSample<'_> {
         let RecordRuns {
             head,
@@ -399,13 +398,14 @@ impl HeldRuns<'_> {
             attachment,
         } = &self.0;
         WalkedSample {
-            keyexpr: keyexpr.as_run(),
-            payload: payload.as_run(),
+            lent: None,
+            keyexpr: keyexpr.run(),
+            payload: payload.run(),
             kind: head.kind,
             encoding: head
                 .encoding
-                .map(|packed_id| (packed_id, schema.as_ref().map(ChainRun::as_run))),
-            attachment: attachment.as_ref().map(ChainRun::as_run),
+                .map(|packed_id| (packed_id, schema.as_ref().map(ChainRun::run))),
+            attachment: attachment.as_ref().map(ChainRun::run),
             source_info: head.source_info.as_ref(),
             timestamp: head.timestamp.clone(),
             qos: head.qos,
@@ -745,34 +745,23 @@ mod tests {
         assert_eq!(held.free(), 4, "let go of, its chunk comes back");
     }
 
-    /// A reply whose parts lie walked is kept whole, every part in order, and reads back as it
-    /// came; an error reply holds no sample. Turned red by a record that keeps a walked part's
-    /// first slice alone, or counts its length short.
+    /// A reply whose parts lie along chains of chunks is kept whole, every part in order, and reads
+    /// back as it came; an error reply holds no sample. Turned red by a record that keeps a chained
+    /// part's first slice alone, or counts its length short.
     #[cfg(feature = "engine-host")]
     #[test]
     fn a_walked_reply_is_kept_whole() {
-        use wz_session_core::byte_run::RunWalk;
+        use wz_session_core::byte_run::laid_in_chunks;
         use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
-        struct Two(&'static [u8], &'static [u8]);
-        impl RunWalk for Two {
-            fn len(&self) -> usize {
-                self.0.len() + self.1.len()
-            }
-            fn each(&self, f: &mut dyn FnMut(&[u8])) {
-                f(self.0);
-                f(self.1);
-            }
-        }
-        let (payload, schema, attachment) = (
-            Two(b"PAY", b"LOAD"),
-            Two(b"te", b"xt"),
-            Two(b"ATT", b"ACHED"),
-        );
+        let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
+        let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
+        let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
+        let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
         let reply = ReplyRef {
-            payload: RunRef::Walked(&payload),
-            encoding: Some((0x0B, Some(RunRef::Walked(&schema)))),
-            attachment: Some(RunRef::Walked(&attachment)),
+            payload: payload.run(),
+            encoding: Some((0x0B, Some(schema.run()))),
+            attachment: Some(attachment.run()),
             ..ReplyRef::new(1, "demo/k", ReplyKind::Put, &[])
         };
         let mut span = Span::of(4);

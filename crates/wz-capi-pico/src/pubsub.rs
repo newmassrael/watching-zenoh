@@ -607,7 +607,7 @@ impl SampleParts {
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
         ]
-        .map(RunRef::Flat);
+        .map(RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;

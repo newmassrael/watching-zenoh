@@ -1257,7 +1257,7 @@ impl Outlet<'_> {
     fn hold(&mut self, chain: &mut Chain, order: Order, sample: &Delivery<'_>) -> bool {
         self.held
             .as_mut()
-            .is_some_and(|held| held.hold_in(chain, order, &sample.walked()))
+            .is_some_and(|held| held.hold_in(chain, order, sample.walked()))
     }
 
     /// Hold `sample`, under `key` read in `order`, back in `chain` until
@@ -1336,7 +1336,7 @@ impl Outlet<'_> {
     #[inline(never)]
     fn pass(&mut self, mut held: Held, kept: Kept) {
         if let Some(runs) = held.read(&kept) {
-            self.deliver(Delivery::Walked(&runs.sample()));
+            self.deliver(Delivery(&runs.sample()));
         }
         held.let_go(kept);
     }
@@ -1439,70 +1439,45 @@ pub type PeriodicList = wz_session_core::bounded::BoundedVec<
     wz_session_core::bounded::Static,
 >;
 
-/// A sample the machine is handed or hands on: a live one read where the session lent it, or
-/// one the machine owns, because it held it in a reorder buffer or recovered it from a reply. A
-/// sample is copied out of the session's memory only when the machine must keep it past the call
-/// that lent it, so a sample delivered as it arrives takes no memory of its own. Both are borrowed,
-/// so a delivery is as small as a reference whatever a sample holds.
-pub enum Delivery<'a> {
-    /// Read where it lies, for the length of the call.
-    Lent(&'a SampleRef<'a>),
-    /// One the machine owns, which the callback may take ([`Self::into_sample`]).
-    Held(&'a mut Sample),
-    /// Read where it lies for the length of the call, a part of it in several slices: one the
-    /// subscriber held back in its chunks, or a reply lent walked across its answerer's memory.
-    Walked(&'a WalkedSample<'a>),
-}
+/// A sample the machine is handed or hands on, read where it lies for the length of the call: a
+/// live one where the session lent it, one the subscriber held back where its chunks hold it, or a
+/// reply where its answerer lent it, each part in one slice or along a chain of chunks. A sample is
+/// copied only where the machine keeps it past the call, into its chunks, so a delivery is a
+/// reference whatever the sample holds.
+#[derive(Clone, Copy)]
+pub struct Delivery<'a>(&'a WalkedSample<'a>);
 
-impl Delivery<'_> {
-    /// The sample, read where it lies, each part in one slice or walked.
-    pub fn walked(&self) -> WalkedSample<'_> {
-        match self {
-            Self::Lent(view) => WalkedSample::of(view),
-            Self::Held(sample) => WalkedSample::of(&sample.record()),
-            Self::Walked(sample) => (*sample).clone(),
-        }
+impl<'a> Delivery<'a> {
+    /// The sample, read where it lies.
+    pub fn walked(&self) -> &'a WalkedSample<'a> {
+        self.0
     }
 
-    /// Read the sample with each part in one slice: where it lies, or, where a part is walked,
-    /// from a copy of the whole sample made for the call.
+    /// Read the sample with each part in one slice: where it lies, or, where a part goes on along
+    /// a chain, from a copy of the whole sample made for the call.
     pub fn with_view<R>(&self, read: impl FnOnce(&SampleRef<'_>) -> R) -> R {
-        match self {
-            Self::Lent(view) => read(view),
-            Self::Held(sample) => read(&sample.record()),
-            Self::Walked(sample) => match sample.flat() {
-                Some(view) => read(&view),
-                None => {
-                    let mut whole = alloc::vec![0; sample.whole_len()];
-                    read(&sample.copy_whole(&mut whole))
-                }
-            },
+        match self.0.flat() {
+            Some(view) => read(&view),
+            None => {
+                let mut whole = alloc::vec![0; self.0.whole_len()];
+                read(&self.0.copy_whole(&mut whole))
+            }
         }
     }
 
     /// Who published the sample, when it says.
-    pub fn source_info(&self) -> Option<&wz_session_core::sample::SourceInfo> {
-        match self {
-            Self::Lent(view) => view.source_info,
-            Self::Held(sample) => sample.record().source_info,
-            Self::Walked(sample) => sample.source_info(),
-        }
+    pub fn source_info(&self) -> Option<&'a wz_session_core::sample::SourceInfo> {
+        self.0.source_info
     }
 
-    /// The sample's timestamp, when it carries one: read as [`Self::walked`] reads it, so every
-    /// form of a sample has its stamp read once.
+    /// The sample's timestamp, when it carries one.
     pub fn timestamp_hint(&self) -> Option<wz_session_core::sample::TimestampHint> {
-        self.walked().timestamp_hint()
+        self.0.timestamp_hint()
     }
 
-    /// The sample as a value of its own: a lent or walked one is copied out once, a held one
-    /// moved out, leaving the machine an empty one to drop, which holds no memory.
+    /// The sample as a value of its own, copied out once.
     pub fn into_sample(self) -> Sample {
-        match self {
-            Self::Lent(view) => Sample::from_record(view),
-            Self::Held(sample) => core::mem::replace(sample, Sample::new_del(String::new())),
-            walked @ Self::Walked(_) => walked.with_view(Sample::from_record),
-        }
+        self.with_view(Sample::from_record)
     }
 }
 
@@ -1956,7 +1931,7 @@ impl State {
 
     /// [`Self::handle_recovered`] of a recovery or history reply, read where it lies: lent when its
     /// parts lie in one slice each (`super::plans::recovered_record`), and walked across its
-    /// answerer's memory otherwise ([`Delivery::Walked`]), copied only where it is held back. An
+    /// answerer's memory otherwise, copied only where it is held back. An
     /// error reply recovers nothing.
     // Out of line: every host's walk of its machine reads a reply through this one body.
     #[cfg(feature = "engine-host")]
@@ -2226,7 +2201,8 @@ impl State {
     /// in a build with no retransmission reports a [`Miss`] and advances past
     /// it, where the recovery build buffers and asks.
     pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
-        let Some((source, sn, sample)) = self.route_sample(Delivery::Lent(view), now_ms) else {
+        let walked = WalkedSample::of(view);
+        let Some((source, sn, sample)) = self.route_sample(Delivery(&walked), now_ms) else {
             return;
         };
         let (sources, mut out) = self.parts();
@@ -2272,7 +2248,7 @@ impl State {
     /// source needs a `_sn`-range recovery GET; the caller issues it OUTSIDE
     /// the state lock. `now_ms` is the host's clock reading.
     pub fn handle_live(&mut self, view: &SampleRef<'_>, now_ms: u64) -> Option<RecoveryRequest> {
-        self.admit(Delivery::Lent(view), true, now_ms)
+        self.admit(Delivery(&WalkedSample::of(view)), true, now_ms)
     }
 
     /// R2554 — THE ONE INGEST ENTRY of a recovery-enabled build, and upstream's
@@ -2284,13 +2260,8 @@ impl State {
     /// one thing: whether a forward gap may trigger a NEW recovery GET. A
     /// recovered sample must not, because the GET that produced it is the one
     /// already in flight.
-    pub fn ingest(
-        &mut self,
-        mut sample: Sample,
-        live: bool,
-        now_ms: u64,
-    ) -> Option<RecoveryRequest> {
-        self.admit(Delivery::Held(&mut sample), live, now_ms)
+    pub fn ingest(&mut self, sample: Sample, live: bool, now_ms: u64) -> Option<RecoveryRequest> {
+        self.admit(Delivery(&WalkedSample::of(&sample.record())), live, now_ms)
     }
 
     /// Ingest a RECOVERED sample read where its reply lies (a recovery or history get's reply),
@@ -2301,7 +2272,7 @@ impl State {
         view: &SampleRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        self.admit(Delivery::Lent(view), false, now_ms)
+        self.admit(Delivery(&WalkedSample::of(view)), false, now_ms)
     }
 
     /// [`Self::ingest`] of a sample read where it lies with a part of it walked: one its host kept
@@ -2313,7 +2284,7 @@ impl State {
         live: bool,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        self.admit(Delivery::Walked(sample), live, now_ms)
+        self.admit(Delivery(sample), live, now_ms)
     }
 
     /// [`Self::ingest`] of a sample lent, held or walked.

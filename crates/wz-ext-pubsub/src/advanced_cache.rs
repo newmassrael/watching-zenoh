@@ -313,7 +313,7 @@ mod lent;
 
 use chunks::{CacheTable, ChunkQueue, Reserved};
 pub use lent::{lent_span_bytes, LentCache, Overflow};
-use wz_session_core::byte_run::RunRef;
+use wz_session_core::byte_run::{ChainRun, RunRef};
 use wz_session_core::reply_stage::ReplyEncoding;
 
 /// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
@@ -401,7 +401,7 @@ impl<'a> Held<'a> {
     fn of(sample: &'a CachedSample) -> Self {
         Self {
             keyexpr: &sample.keyexpr,
-            payload: RunRef::Flat(sample.bytes()),
+            payload: RunRef::of(sample.bytes()),
             source_info: sample.source_info.as_ref(),
             timestamp: Some(&sample.timestamp),
             kind: sample.kind,
@@ -409,7 +409,7 @@ impl<'a> Held<'a> {
                 .encoding
                 .as_ref()
                 .map(|encoding| ReplyEncoding::of(encoding.view())),
-            attachment: sample.attachment.as_deref().map(RunRef::Flat),
+            attachment: sample.attachment.as_deref().map(RunRef::of),
             #[cfg(feature = "transport-shm")]
             shared: sample.shared.as_ref(),
         }
@@ -446,7 +446,7 @@ impl HeldSamples for QueuedSamples<'_> {
             let head = &record.head;
             each(Held {
                 keyexpr: self.keyexpr,
-                payload: record.payload.as_run(),
+                payload: record.payload.run(),
                 #[cfg(feature = "transport-shm")]
                 shared: kept.shared(head),
                 source_info: head.source_info.as_ref(),
@@ -454,9 +454,9 @@ impl HeldSamples for QueuedSamples<'_> {
                 kind: head.kind,
                 encoding: head.encoding.map(|packed_id| ReplyEncoding {
                     packed_id,
-                    schema: record.schema.as_ref().map(chunks::ChainRun::as_run),
+                    schema: record.schema.as_ref().map(ChainRun::run),
                 }),
-                attachment: record.attachment.as_ref().map(chunks::ChainRun::as_run),
+                attachment: record.attachment.as_ref().map(ChainRun::run),
             });
         });
     }

@@ -40,6 +40,7 @@
 //! A table is reached by one holder at a time (`&mut`): a table several threads take from is
 //! held behind its owner's lock.
 
+use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 /// The bytes at the start of a chunk that link it to another: a `u32`, aligned as one. A chunk's
@@ -529,6 +530,126 @@ impl ChunkTable<1> {
             given = given.wrapping_add(1);
         }
         given
+    }
+}
+
+/// Where the chunks of a one-class table lie, read once from it ([`Self::of`]): what a chain is
+/// read and written through by its holder with no borrow of the table, whose free list another
+/// holder may change meanwhile. The chunks lie one after another, so where a chunk lies is its
+/// index times their size. A chunk is reached only by the holder of the chain it is of.
+#[derive(Clone, Copy)]
+pub struct ChunkSpan<'t> {
+    first: NonNull<u8>,
+    size: usize,
+    count: usize,
+    _span: PhantomData<&'t [u8]>,
+}
+
+// SAFETY: a span reads a chunk only for the holder of its chain, which keeps it unwritten while it
+// is read, and writes one only through `ChunkSpan::bytes_mut`, whose caller keeps every other
+// reference to it away: it is reached from any thread as a shared slice is.
+unsafe impl Send for ChunkSpan<'_> {}
+// SAFETY: as `Send`'s.
+unsafe impl Sync for ChunkSpan<'_> {}
+
+impl<'t> ChunkSpan<'t> {
+    /// The span of no chunk.
+    pub const NONE: Self = Self {
+        first: NonNull::dangling(),
+        size: 0,
+        count: 0,
+        _span: PhantomData,
+    };
+
+    /// The chunks of `table`, standing while it is borrowed.
+    pub fn of(table: &'t ChunkTable<1>) -> Self {
+        Self {
+            first: table.place(ChunkId(0)).unwrap_or(NonNull::dangling()),
+            size: table.size(0),
+            count: table.capacity(0),
+            _span: PhantomData,
+        }
+    }
+
+    /// The chunks of `size` bytes `span` holds whole, one after another from its start, each
+    /// linked by the word at its start as a chain's chunk is.
+    pub fn over_bytes(span: &'t mut [u8], size: usize) -> Self {
+        Self {
+            count: span.len().checked_div(size).unwrap_or(0),
+            first: NonNull::from(span).cast::<u8>(),
+            size,
+            _span: PhantomData,
+        }
+    }
+
+    /// The span for as long as its reader says.
+    ///
+    /// # Safety
+    /// The chunks stand, and their table is not laid again, for as long as the answer or anything
+    /// made of it is read.
+    pub unsafe fn standing(self) -> ChunkSpan<'static> {
+        ChunkSpan {
+            first: self.first,
+            size: self.size,
+            count: self.count,
+            _span: PhantomData,
+        }
+    }
+
+    /// Whether `address` lies in the chunks.
+    pub fn holds(&self, address: usize) -> bool {
+        let start = self.first.as_ptr() as usize;
+        (start..start.saturating_add(self.count.saturating_mul(self.size))).contains(&address)
+    }
+
+    /// The first byte of chunk `id`; `None` for an index of no chunk.
+    fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
+        // SAFETY: the index is below the count, so the chunk lies in the span.
+        (id.index() < self.count)
+            .then(|| unsafe { self.first.add(id.index().wrapping_mul(self.size)) })
+    }
+
+    /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
+    // Out of line: every walk of a chain reads its chunks through this one body.
+    #[inline(never)]
+    pub fn bytes(&self, id: ChunkId) -> &'t [u8] {
+        match self.place(id) {
+            // SAFETY: the chunk lies in the span, and its holder reads it while nothing writes it.
+            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size) },
+            None => &[],
+        }
+    }
+
+    /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
+    ///
+    /// # Safety
+    /// The chunk is of a chain the caller holds, and no other reference to its bytes lives while
+    /// the answer does.
+    // Out of line: every write of a chain reaches its chunks through this one body.
+    #[inline(never)]
+    pub unsafe fn bytes_mut(&self, id: ChunkId) -> &'t mut [u8] {
+        match self.place(id) {
+            // SAFETY: as `Self::bytes`'s, and the caller's: the bytes are reached through this
+            // slice alone.
+            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size) },
+            None => &mut [],
+        }
+    }
+
+    /// The bytes chunk `id` of a chain holds after its link, to read.
+    pub fn chained(&self, id: ChunkId) -> &'t [u8] {
+        self.bytes(id).get(LINK_BYTES..).unwrap_or_default()
+    }
+
+    /// The chunk after `id` in its chain: the link at its start, `None` at the chain's end.
+    // Out of line: one body for every step along a chain.
+    #[inline(never)]
+    pub fn after(&self, id: ChunkId) -> Option<ChunkId> {
+        let link = self
+            .bytes(id)
+            .first_chunk::<4>()
+            .map_or(END, |word| u32::from_ne_bytes(*word));
+        ((link as usize) < self.count).then_some(ChunkId(link))
     }
 }
 

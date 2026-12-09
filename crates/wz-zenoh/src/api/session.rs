@@ -3233,7 +3233,7 @@ mod tokio_engine {
             ReplyRef {
                 encoding: (kind != ReplyKind::Del)
                     .then_some(TEXT_UTF8)
-                    .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::Flat))),
+                    .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
                 timestamp: Some(TimestampParts {
                     time: 0x99,
                     zid: &[5, 6],

@@ -20,17 +20,16 @@
 //! never fragments. A put takes its chain when it is admitted, before it is sent, so no other
 //! cache's put takes that room before the sample is kept.
 
-use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-use wz_session_core::byte_run::{RunRef, RunWalk};
+use wz_session_core::byte_run::{ChainRun, RunRef};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::cache_chunk::SAMPLE_SHARED as S_SHARED;
 pub(crate) use wz_session_core::cache_chunk::{
     CacheTable, ALIGN, CHUNK_BYTES, CLASSES as CACHE_CLASSES, SAMPLE_HEAD_BYTES,
 };
 use wz_session_core::cache_chunk::{SAMPLE_HEAD as S_SAMPLE, SAMPLE_NEXT as S_NEXT};
-use wz_session_core::chunks::{ChunkId, LINK_BYTES};
+use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{SourceInfo, TimestampHint};
@@ -114,120 +113,23 @@ fn linked(link: u32) -> Option<ChunkId> {
 
 /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
 fn chunk(table: &CacheTable, id: ChunkId) -> &[u8] {
-    Chunks::of(table).bytes(id)
+    ChunkSpan::of(table).bytes(id)
 }
 
 /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
 fn chunk_mut(table: &mut CacheTable, id: ChunkId) -> &mut [u8] {
     // SAFETY: the table is borrowed mutably, so no other slice of its chunks is formed meanwhile.
-    unsafe { Chunks::of(table).bytes_mut(id) }
+    unsafe { ChunkSpan::of(table).bytes_mut(id) }
 }
 
 /// The chunk after `id` in its chain.
 fn after(table: &CacheTable, id: ChunkId) -> Option<ChunkId> {
-    Chunks::of(table).after(id)
+    ChunkSpan::of(table).after(id)
 }
 
 // Every table of cached or held samples is of one class, whose chunks lie one after another, so
 // where a chunk lies is its index times the chunk's bytes.
 const _: () = assert!(CACHE_CLASSES == 1);
-
-/// Where the chunks of a table lie, read once from it: what a chain is read and written through
-/// by its holder, with no borrow of the table, whose free list another holder may change
-/// meanwhile. A chunk is reached only by the holder of the chain it is of.
-#[derive(Clone, Copy)]
-pub(crate) struct Chunks<'t> {
-    first: NonNull<u8>,
-    size: usize,
-    count: usize,
-    _table: PhantomData<&'t CacheTable>,
-}
-
-impl<'t> Chunks<'t> {
-    /// The chunks of `table`, standing while it is borrowed.
-    pub(crate) fn of(table: &'t CacheTable) -> Self {
-        Self {
-            first: table
-                .place(ChunkId::from_index(0))
-                .unwrap_or(NonNull::dangling()),
-            size: table.size(0),
-            count: table.capacity(0),
-            _table: PhantomData,
-        }
-    }
-
-    /// The chunks of `table` for as long as its reader says.
-    ///
-    /// # Safety
-    /// The chunks stand, and the table is not laid again, for as long as the answer or anything
-    /// made of it is read.
-    // The hold-back alone keeps its chunks past a borrow of its table.
-    #[cfg(feature = "advanced-recovery")]
-    pub(crate) unsafe fn standing(table: &CacheTable) -> Chunks<'static> {
-        let chunks = Chunks::of(table);
-        Chunks {
-            first: chunks.first,
-            size: chunks.size,
-            count: chunks.count,
-            _table: PhantomData,
-        }
-    }
-
-    /// Whether `address` lies in the chunks.
-    #[cfg(feature = "advanced-recovery")]
-    pub(crate) fn holds(&self, address: usize) -> bool {
-        let start = self.first.as_ptr() as usize;
-        (start..start.saturating_add(self.count.saturating_mul(self.size))).contains(&address)
-    }
-
-    /// The first byte of chunk `id`; `None` for an index of no chunk.
-    fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
-        // SAFETY: the index is below the count, so the chunk lies in the table's span.
-        (id.index() < self.count)
-            .then(|| unsafe { self.first.add(id.index().wrapping_mul(self.size)) })
-    }
-
-    /// The bytes of chunk `id`, to read: nothing for an index of no chunk.
-    // Out of line: every walk of a queue or a chain reads its chunks through this one body.
-    #[inline(never)]
-    pub(crate) fn bytes(&self, id: ChunkId) -> &'t [u8] {
-        match self.place(id) {
-            // SAFETY: the chunk lies in the table's span, and its holder reads it while nothing
-            // writes it.
-            Some(at) => unsafe { core::slice::from_raw_parts(at.as_ptr(), self.size) },
-            None => &[],
-        }
-    }
-
-    /// The bytes of chunk `id`, to write: nothing for an index of no chunk.
-    ///
-    /// # Safety
-    /// The chunk is of a chain the caller holds, and no other reference to its bytes lives while
-    /// the answer does.
-    // Out of line: every write of a queue or a chain reaches its chunks through this one body.
-    #[inline(never)]
-    pub(crate) unsafe fn bytes_mut(&self, id: ChunkId) -> &'t mut [u8] {
-        match self.place(id) {
-            // SAFETY: as `Self::bytes`'s, and the caller's: the bytes are reached through this
-            // slice alone.
-            Some(at) => unsafe { core::slice::from_raw_parts_mut(at.as_ptr(), self.size) },
-            None => &mut [],
-        }
-    }
-
-    /// The bytes chunk `id` of a chain holds after its link, to read.
-    fn chained(&self, id: ChunkId) -> &'t [u8] {
-        self.bytes(id).get(LINK_BYTES..).unwrap_or_default()
-    }
-
-    /// The chunk after `id` in its chain: the link at its start, `None` at the chain's end.
-    // Out of line: one body for every step along a chain.
-    #[inline(never)]
-    pub(crate) fn after(&self, id: ChunkId) -> Option<ChunkId> {
-        let link = get_u32(self.bytes(id), 0);
-        ((link as usize) < self.count).then(|| ChunkId::from_index(link))
-    }
-}
 
 /// The bytes of a sample's stream, its header's included: what its chain holds after the links.
 fn stream_bytes(body: &SampleBody<'_>) -> Option<usize> {
@@ -528,20 +430,20 @@ fn write_sample(
         shared: false,
     };
     fn flat(part: Option<&[u8]>) -> RunRef<'_> {
-        part.map_or(RunRef::EMPTY, RunRef::Flat)
+        part.map_or(RunRef::EMPTY, RunRef::of)
     }
     // SAFETY: the chain was taken for this sample, its stream whole, and the table is borrowed
     // mutably, so nothing else reaches its chunks.
     unsafe {
         write_record(
-            Chunks::of(table),
+            ChunkSpan::of(table),
             head,
             S_SAMPLE,
             SAMPLE_HEAD_BYTES - LINK_BYTES,
             &sample,
             &[
                 flat(schema),
-                RunRef::Flat(body.payload),
+                RunRef::of(body.payload),
                 flat(body.attachment),
             ],
         );
@@ -557,7 +459,7 @@ fn write_sample(
 // Out of line: a cached sample and a held-back one are written through this one body.
 #[inline(never)]
 pub(crate) unsafe fn write_record(
-    chunks: Chunks<'_>,
+    chunks: ChunkSpan<'_>,
     id: ChunkId,
     head_at: usize,
     stream_at: usize,
@@ -602,7 +504,7 @@ impl Stream {
     /// The chain is the caller's, and no other reference to its chunks lives during the call.
     // Out of line: a cached sample's parts and a held record's are written through this one body.
     #[inline(never)]
-    pub(crate) unsafe fn put(&mut self, chunks: Chunks<'_>, mut from: &[u8]) {
+    pub(crate) unsafe fn put(&mut self, chunks: ChunkSpan<'_>, mut from: &[u8]) {
         while !from.is_empty() {
             let Some(id) = self.at else {
                 return;
@@ -639,7 +541,7 @@ impl<'t> Kept<'t> {
     /// a buffer of shared memory) and its attachment, when the put carried one.
     pub(crate) fn record(&self) -> Option<RecordRuns<'t>> {
         read_record(
-            Chunks::of(self.table),
+            ChunkSpan::of(self.table),
             self.head,
             S_SAMPLE,
             SAMPLE_HEAD_BYTES - LINK_BYTES,
@@ -685,7 +587,7 @@ pub(crate) struct RecordRuns<'t> {
 // Out of line: a cached sample and a held-back one are read through this one body.
 #[inline(never)]
 pub(crate) fn read_record(
-    chunks: Chunks<'_>,
+    chunks: ChunkSpan<'_>,
     id: ChunkId,
     head_at: usize,
     stream_at: usize,
@@ -708,92 +610,6 @@ pub(crate) fn read_record(
         attachment: head.attachment.map(|len| run(after_payload, len)),
         head,
     })
-}
-
-/// A part of a kept sample, lying across its chain: the slices it is cut into by the chunks, read
-/// in order where they lie.
-#[derive(Clone, Copy)]
-pub(crate) struct ChainRun<'t> {
-    chunks: Chunks<'t>,
-    head: ChunkId,
-    /// Where it starts in the stream of the chain.
-    start: usize,
-    len: usize,
-}
-
-// SAFETY: a run reads chunks of a chain its holder keeps unwritten for `'t`, so it may be read from
-// any thread that reaches it.
-unsafe impl Sync for ChainRun<'_> {}
-
-impl<'t> ChainRun<'t> {
-    /// The `len` bytes at `start` of the stream of the chain `head` names, past its links.
-    pub(crate) fn of(chunks: Chunks<'t>, head: ChunkId, start: usize, len: usize) -> Self {
-        Self {
-            chunks,
-            head,
-            start,
-            len,
-        }
-    }
-
-    /// The bytes, when they lie in one chunk.
-    pub(crate) fn flat(&self) -> Option<&'t [u8]> {
-        let mut one = None;
-        let mut slices = 0usize;
-        self.each(&mut |slice| {
-            slices += 1;
-            one = Some(slice);
-        });
-        match slices {
-            0 => Some(&[]),
-            1 => one,
-            _ => None,
-        }
-    }
-
-    /// The run as a reply carries it: lent whole where it lies in one chunk, else walked.
-    // Out of line: an answer reads a sample's schema, payload and attachment through this one body.
-    #[inline(never)]
-    pub(crate) fn as_run(&self) -> RunRef<'_> {
-        match self.flat() {
-            Some(bytes) => RunRef::Flat(bytes),
-            None => RunRef::Walked(self),
-        }
-    }
-
-    /// Call `each` with each slice in order: one for a part that lies in one chunk.
-    // Out of line: a run is lent, tested for one chunk and walked through this one body.
-    #[inline(never)]
-    pub(crate) fn each(&self, each: &mut dyn FnMut(&'t [u8])) {
-        let (mut at, mut skip, mut left) = (Some(self.head), self.start, self.len);
-        while left != 0 {
-            let Some(id) = at else {
-                return;
-            };
-            let bytes = self.chunks.chained(id);
-            at = self.chunks.after(id);
-            let Some(here) = bytes.get(skip..) else {
-                skip -= bytes.len();
-                continue;
-            };
-            skip = 0;
-            let (now, _) = here.split_at(here.len().min(left));
-            if !now.is_empty() {
-                each(now);
-            }
-            left -= now.len();
-        }
-    }
-}
-
-impl RunWalk for ChainRun<'_> {
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        ChainRun::each(self, &mut |slice| f(slice));
-    }
 }
 
 #[cfg(test)]

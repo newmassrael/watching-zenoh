@@ -14,6 +14,10 @@ use wz_session_core::sink::SampleRef;
 /// A sample read where its parts lie, each in one slice or walked ([`RunRef`]), with its stamps.
 #[derive(Clone)]
 pub struct WalkedSample<'a> {
+    /// The view the sample was lent as, when the session lent it whole: what [`Self::flat`] hands
+    /// back, with every field the session lent it with (the storage its parts lie in, the peer of
+    /// its link), which the runs do not carry.
+    pub(crate) lent: Option<&'a SampleRef<'a>>,
     pub(crate) keyexpr: RunRef<'a>,
     pub(crate) payload: RunRef<'a>,
     pub(crate) kind: SampleKind,
@@ -30,19 +34,20 @@ impl<'a> WalkedSample<'a> {
     // Out of line: the machine's steps, its delivery and its hand-outs each read a lent sample
     // walked, and a copy in line at each is the same code again.
     #[inline(never)]
-    pub(crate) fn of(view: &SampleRef<'a>) -> Self {
+    pub(crate) fn of(view: &'a SampleRef<'a>) -> Self {
         let sample = *view;
         Self {
-            keyexpr: RunRef::Flat(sample.keyexpr.as_bytes()),
-            payload: RunRef::Flat(sample.payload),
+            lent: Some(view),
+            keyexpr: RunRef::of(sample.keyexpr.as_bytes()),
+            payload: RunRef::of(sample.payload),
             kind: sample.kind,
             encoding: sample
                 .encoding
-                .map(|(packed_id, schema)| (packed_id, schema.map(RunRef::Flat))),
+                .map(|(packed_id, schema)| (packed_id, schema.map(RunRef::of))),
             attachment: sample
                 .attachment
                 .or_else(|| sample.attachment_shared.map(|bytes| &**bytes))
-                .map(RunRef::Flat),
+                .map(RunRef::of),
             source_info: sample.source_info,
             timestamp: sample.timestamp_hint(),
             qos: sample.qos,
@@ -64,13 +69,14 @@ impl<'a> WalkedSample<'a> {
             ReplyKind::Put => (SampleKind::Put, reply.payload),
         };
         Some(Self {
-            keyexpr: RunRef::Flat(reply.keyexpr.as_bytes()),
+            lent: None,
+            keyexpr: RunRef::of(reply.keyexpr.as_bytes()),
             payload,
             kind,
             encoding: reply.encoding,
             attachment: reply
                 .attachment
-                .or_else(|| reply.attachment_shared.map(|bytes| RunRef::Flat(bytes))),
+                .or_else(|| reply.attachment_shared.map(|bytes| RunRef::of(bytes))),
             source_info: reply.source_info,
             timestamp: reply
                 .timestamp
@@ -119,8 +125,12 @@ impl<'a> WalkedSample<'a> {
             .fold(0usize, |sum, part| sum.saturating_add(part.len()))
     }
 
-    /// The sample, every part lent in one slice where it lies; `None` where a part is walked.
+    /// The sample, every part lent in one slice where it lies: the view it was lent as, when it was
+    /// lent whole; `None` where a part is walked.
     pub fn flat(&self) -> Option<SampleRef<'_>> {
+        if let Some(view) = self.lent {
+            return Some(*view);
+        }
         let [keyexpr, payload, attachment, schema] = self.parts().map(|part| part.flat());
         Some(self.view_over(keyexpr?, payload?, attachment?, schema?))
     }
@@ -208,25 +218,13 @@ impl<'a> WalkedSample<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::byte_run::RunWalk;
+    use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
 
-    /// Bytes walked as two slices.
-    struct Two(&'static [u8], &'static [u8]);
-
-    impl RunWalk for Two {
-        fn len(&self) -> usize {
-            self.0.len() + self.1.len()
-        }
-        fn each(&self, f: &mut dyn FnMut(&[u8])) {
-            f(self.0);
-            f(self.1);
-        }
-    }
-
-    /// A sample of `view` with its payload walked as `payload`.
-    fn walked_payload<'a>(view: &SampleRef<'a>, payload: &'a Two) -> WalkedSample<'a> {
+    /// A sample of `view` with its payload the run `payload` lends along its chain.
+    fn walked_payload<'a>(view: &SampleRef<'a>, payload: &'a ChainRun<'a>) -> WalkedSample<'a> {
         WalkedSample {
-            payload: RunRef::Walked(payload),
+            lent: None,
+            payload: payload.run(),
             ..WalkedSample::of(view)
         }
     }
@@ -243,8 +241,9 @@ mod tests {
         let read = flat.flat().expect("every part in one slice");
         assert_eq!((read.keyexpr, read.payload), ("k/a", &b"pay"[..]));
         assert_eq!(read.attachment, Some(&b"att"[..]));
-        let two = Two(b"pa", b"y");
-        assert!(walked_payload(&view, &two).flat().is_none());
+        let mut span = [0u8; 16];
+        let chain = laid_in_chunks(&mut span, 2, b"pay").expect("a chain");
+        assert!(walked_payload(&view, &chain).flat().is_none());
     }
 
     /// A whole copy lays the key, payload, attachment and schema one after another and reads each
@@ -257,8 +256,9 @@ mod tests {
             encoding: Some((7, Some(b"sch"))),
             ..SampleRef::new("k/a", b"", SampleKind::Put, Reliability::Reliable)
         };
-        let two = Two(b"PAY", b"LOAD");
-        let sample = walked_payload(&view, &two);
+        let mut span = [0u8; 32];
+        let chain = laid_in_chunks(&mut span, 3, b"PAYLOAD").expect("a chain");
+        let sample = walked_payload(&view, &chain);
         assert_eq!(sample.whole_len(), 3 + 7 + 3 + 3);
         let mut whole = [0u8; 16];
         let read = sample.copy_whole(&mut whole);
@@ -278,9 +278,11 @@ mod tests {
         let view = SampleRef::new("k/a", b"", SampleKind::Del, Reliability::Reliable);
         let mut into = [0u8; 3];
         assert_eq!(WalkedSample::of(&view).keyexpr_in(&mut []), Some("k/a"));
-        let two = Two(b"k/", b"a");
+        let mut span = [0u8; 16];
+        let chain = laid_in_chunks(&mut span, 2, b"k/a").expect("a chain");
         let sample = WalkedSample {
-            keyexpr: RunRef::Walked(&two),
+            lent: None,
+            keyexpr: chain.run(),
             ..WalkedSample::of(&view)
         };
         assert_eq!(sample.keyexpr_in(&mut into), Some("k/a"));

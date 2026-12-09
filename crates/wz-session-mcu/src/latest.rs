@@ -256,7 +256,7 @@ impl SampleSink for LatestSink {
             self.index,
             self.capacity,
             sample.keyexpr,
-            RunRef::Flat(sample.payload),
+            RunRef::of(sample.payload),
             sample.kind,
         );
     }
@@ -352,20 +352,11 @@ mod tests {
     /// stops at a slice's end, or a copy that writes a slice at the cell's start.
     #[test]
     fn a_payload_lent_in_slices_is_kept_in_order_and_cut_at_the_capacity() {
-        use wz_session_core::byte_run::RunWalk;
-        struct Two(&'static [u8], &'static [u8]);
-        impl RunWalk for Two {
-            fn len(&self) -> usize {
-                self.0.len() + self.1.len()
-            }
-            fn each(&self, f: &mut dyn FnMut(&[u8])) {
-                f(self.0);
-                f(self.1);
-            }
-        }
         let slots = slots();
-        let run = Two(b"abc", b"defgh");
-        slots.put(0, 5, "demo/k", RunRef::Walked(&run), SampleKind::Put);
+        let mut span = [0u8; 32];
+        let chain = wz_session_core::byte_run::laid_in_chunks(&mut span, 3, b"abcdefgh")
+            .expect("a chain of three chunks");
+        slots.put(0, 5, "demo/k", chain.run(), SampleKind::Put);
         assert_eq!(
             read(slots, 0),
             Some((
@@ -376,7 +367,7 @@ mod tests {
                 1
             ))
         );
-        slots.put(1, 8, "demo/k", RunRef::Walked(&run), SampleKind::Put);
+        slots.put(1, 8, "demo/k", chain.run(), SampleKind::Put);
         assert_eq!(
             read(slots, 1).map(|kept| kept.1),
             Some(b"abcdefgh".to_vec())

@@ -289,7 +289,7 @@ impl<P: Storage> HeldReply<P> {
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
-        append(&mut self.bytes, RunRef::Flat(key))?;
+        append(&mut self.bytes, RunRef::of(key))?;
         let payload_len = append(&mut self.bytes, payload)?;
         let schema_len = append(&mut self.bytes, schema.unwrap_or(RunRef::EMPTY))?;
         let attachment_len = append(&mut self.bytes, attachment.unwrap_or(RunRef::EMPTY))?;
@@ -381,7 +381,7 @@ impl<P: Storage> HeldReply<P> {
                 (
                     id,
                     self.schema_len
-                        .map(|len| RunRef::Flat(self.part(self.after_payload(), len))),
+                        .map(|len| RunRef::of(self.part(self.after_payload(), len))),
                 )
             }),
         };
@@ -389,7 +389,7 @@ impl<P: Storage> HeldReply<P> {
             encoding,
             attachment: self
                 .attachment_len
-                .map(|len| RunRef::Flat(self.part(self.after_schema(), len))),
+                .map(|len| RunRef::of(self.part(self.after_schema(), len))),
             source_info: self.source_info.as_ref(),
             timestamp: self.stamp(),
             qos: self.qos,

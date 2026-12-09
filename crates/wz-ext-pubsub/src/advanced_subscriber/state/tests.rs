@@ -1242,12 +1242,12 @@ fn every_token_of_a_timestamped_publisher_asks_its_history() {
     assert_eq!(ts(&state, &ts_src(&zid)).pending_queries, 1);
 }
 
-/// What the machine hands its callback, recorded as whether it was read where it lies (lent, or
-/// walked from where it is held) and its payload's first byte, read with no copy of the sample.
+/// What the machine hands its callback, recorded as whether its payload is read in one slice where
+/// it lies and its payload's first byte, read with no copy of the sample.
 #[cfg(feature = "advanced-recovery")]
 fn lent_recording(record: Arc<Mutex<Vec<(bool, u8)>>>) -> Box<dyn FnMut(Delivery<'_>) + Send> {
     Box::new(move |delivery: Delivery<'_>| {
-        let lent = !matches!(delivery, Delivery::Held(_));
+        let lent = delivery.walked().payload.flat().is_some();
         let mut byte = [0u8; 1];
         delivery.walked().payload.copy_into(&mut byte);
         record.lock().unwrap().push((lent, byte[0]));
@@ -1536,9 +1536,11 @@ fn a_boxed_closure_is_called_through_the_lent_form_and_dropped_once() {
         let _kept = &guard;
         counted.fetch_add(1, Ordering::SeqCst);
     }));
-    let mut sample = Sample::new_del(std::string::String::from("demo/k"));
-    on_sample.call(Delivery::Held(&mut sample));
-    on_sample.call(Delivery::Held(&mut sample));
+    let sample = Sample::new_del(std::string::String::from("demo/k"));
+    let record = sample.record();
+    let walked = WalkedSample::of(&record);
+    on_sample.call(Delivery(&walked));
+    on_sample.call(Delivery(&walked));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(
         dropped.load(Ordering::SeqCst),
@@ -1638,7 +1640,11 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             sample.source_info = Some(SourceInfo::new(&[0x02], 7, sn));
             let chain = if in_drained { &mut drained } else { &mut other };
             assert!(
-                out.hold(chain, Order::Sn, &Delivery::Lent(&sample.record())),
+                out.hold(
+                    chain,
+                    Order::Sn,
+                    &Delivery(&WalkedSample::of(&sample.record()))
+                ),
                 "the span has chunks free"
             );
         }
@@ -1908,26 +1914,16 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
 }
 
 /// A recovered reply that fills the hole a full ring waits on is handed on where it lies, its
-/// parts walked across its answerer's memory and read whole, taking no room of the ring; what the
+/// parts along a chain of its answerer's chunks and read whole, taking no room of the ring; what the
 /// ring held goes on after it, and a walked reply in order after them goes on where it lies too.
 /// Turned red by a reply in order copied into the ring first (refused while it is full), or a
-/// walked one read as its first slice alone.
+/// chained one read as its first slice alone.
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
-    use wz_session_core::byte_run::{RunRef, RunWalk};
+    use wz_session_core::byte_run::laid_in_chunks;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
-    struct Two(&'static [u8], &'static [u8]);
-    impl RunWalk for Two {
-        fn len(&self) -> usize {
-            self.0.len() + self.1.len()
-        }
-        fn each(&self, f: &mut dyn FnMut(&[u8])) {
-            f(self.0);
-            f(self.1);
-        }
-    }
     let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
@@ -1969,9 +1965,10 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     assert_eq!(sns(), [0], "sn 2 and 3 fill the ring, waiting for sn 1");
 
     let one = SourceInfo::new(&[0x02], 7, 1);
-    let walked = Two(b"\x01", b"one");
+    let mut walked = [0u8; 32];
+    let walked = laid_in_chunks(&mut walked, 2, b"\x01one").expect("a chain");
     let walked_one = ReplyRef {
-        payload: RunRef::Walked(&walked),
+        payload: walked.run(),
         source_info: Some(&one),
         ..ReplyRef::new(1, "demo/data", ReplyKind::Put, &[])
     };
@@ -1988,9 +1985,10 @@ fn a_recovered_reply_in_order_goes_on_where_it_lies_while_the_ring_is_full() {
     );
 
     let four = SourceInfo::new(&[0x02], 7, 4);
-    let walked = Two(b"\x04", b"four");
+    let mut walked = [0u8; 32];
+    let walked = laid_in_chunks(&mut walked, 2, b"\x04four").expect("a chain");
     let walked_four = ReplyRef {
-        payload: RunRef::Walked(&walked),
+        payload: walked.run(),
         source_info: Some(&four),
         ..ReplyRef::new(4, "demo/data", ReplyKind::Put, &[])
     };

@@ -257,7 +257,7 @@ impl<'a> ReplyMeta<'a> {
     }
     /// Set the opaque attachment side-band (the body ext id 0x03, Put-only).
     pub fn with_attachment(mut self, attachment: Option<&'a [u8]>) -> Self {
-        self.attachment = attachment.map(crate::byte_run::RunRef::Flat);
+        self.attachment = attachment.map(crate::byte_run::RunRef::of);
         self
     }
     /// Set the attachment as a run that may lie in several slices its holder walks.
@@ -364,7 +364,7 @@ impl<'a> PartsBody<'a> {
             Self::Put(payload) => Some(payload),
             Self::Del => None,
             #[cfg(feature = "transport-shm")]
-            Self::Shared(shared) => Some(crate::byte_run::RunRef::Flat(shared.bytes())),
+            Self::Shared(shared) => Some(crate::byte_run::RunRef::of(shared.bytes())),
         }
     }
 }
@@ -432,7 +432,7 @@ impl<'a> AnswerParts<'a> {
     pub const fn put(payload: &'a [u8]) -> Self {
         Self::bare(
             None,
-            PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+            PartsBody::Put(crate::byte_run::RunRef::of(payload)),
             true,
         )
     }
@@ -447,7 +447,7 @@ impl<'a> AnswerParts<'a> {
     pub const fn keyed(key: &'a str, payload: &'a [u8]) -> Self {
         Self::bare(
             Some(key),
-            PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+            PartsBody::Put(crate::byte_run::RunRef::of(payload)),
             true,
         )
     }
@@ -482,7 +482,7 @@ impl<'a> AnswerParts<'a> {
             let _ = (packed_id, schema);
             Self::bare(
                 Some(key),
-                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 false,
             )
         }
@@ -500,7 +500,7 @@ impl<'a> AnswerParts<'a> {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
             ..Self::bare(
                 Some(key),
-                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 false,
             )
         }
@@ -521,7 +521,7 @@ impl<'a> AnswerParts<'a> {
             timestamp: Some(timestamp),
             ..Self::bare(
                 Some(key),
-                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 false,
             )
         }
@@ -539,10 +539,10 @@ impl<'a> AnswerParts<'a> {
     ) -> Self {
         Self {
             encoding: crate::reply_stage::ReplyEncoding::of_some(encoding),
-            attachment: Some(crate::byte_run::RunRef::Flat(attachment)),
+            attachment: Some(crate::byte_run::RunRef::of(attachment)),
             ..Self::bare(
                 Some(key),
-                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 false,
             )
         }
@@ -564,7 +564,7 @@ impl<'a> AnswerParts<'a> {
             source_info,
             ..Self::bare(
                 Some(key),
-                PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 false,
             )
         }
@@ -599,7 +599,7 @@ impl<'a> AnswerParts<'a> {
     /// names one.
     #[cfg(feature = "alloc")]
     pub fn keyed_meta(key: &'a str, payload: &'a [u8], meta: ReplyMeta<'a>) -> Self {
-        Self::keyed_meta_run(key, crate::byte_run::RunRef::Flat(payload), meta)
+        Self::keyed_meta_run(key, crate::byte_run::RunRef::of(payload), meta)
     }
 
     /// [`Self::keyed_meta`] of a payload in whichever form it lies: one slice, or a run its

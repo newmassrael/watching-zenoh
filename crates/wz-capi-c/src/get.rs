@@ -1988,7 +1988,7 @@ mod tests {
     ) -> ReplyRef<'static> {
         ReplyRef {
             encoding: encoding
-                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::Flat))),
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::of))),
             timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],

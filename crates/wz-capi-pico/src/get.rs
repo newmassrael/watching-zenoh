@@ -817,7 +817,7 @@ fn lend_copied(view: &ReplyRef<'_>, then: &mut dyn FnMut(&ReplyRef<'_>)) -> bool
     let whole_of = |start: *const u8, run: RunRef<'_>| {
         // SAFETY: `kept_parts` wrote each run whole at its start of `block`, which is held until
         // `then` returns, and nothing writes it meanwhile.
-        RunRef::Flat(unsafe { core::slice::from_raw_parts(start, run.len()) })
+        RunRef::of(unsafe { core::slice::from_raw_parts(start, run.len()) })
     };
     let mut whole = *view;
     whole.payload = whole_of(payload_at, view.payload);
@@ -2506,43 +2506,25 @@ mod tests {
         );
     }
 
-    /// A reply whose byte strings its answerer lends walked across its memory, as a cache of the
-    /// session answers its own get out of its chunks, is marshalled with each of them whole, in
-    /// order, read from a copy held for the call: its payload, attachment, schema and timestamp.
-    /// An error lent walked is read whole the same way; a reply that lies whole is lent where it
+    /// A reply whose byte strings its answerer lends along chains of its chunks, as a cache of the
+    /// session answers its own get, is marshalled with each of them whole, in order, read from a
+    /// copy held for the call: its payload, attachment, schema and timestamp. An error lent along
+    /// a chain is read whole the same way; a reply that lies whole is lent where it
     /// lies, with no copy; and one the pools have no room to copy is not lent at all. Turned red by
     /// a copy of a walked run's first slice alone, a part of the copy dropped, a copy made of a
     /// reply that lies whole (`lies_whole`), or a reply lent with no room for its copy.
     #[test]
     fn a_reply_lent_walked_is_read_whole_from_a_copy_held_for_the_call() {
-        use wz_session_core::byte_run::RunWalk;
-        struct Two(&'static [u8], &'static [u8]);
-        impl RunWalk for Two {
-            fn len(&self) -> usize {
-                self.0.len() + self.1.len()
-            }
-            fn each(&self, f: &mut dyn FnMut(&[u8])) {
-                f(self.0);
-                f(self.1);
-            }
-        }
-        /// A run longer than any block of the pools.
-        struct Huge;
-        impl RunWalk for Huge {
-            fn len(&self) -> usize {
-                usize::MAX / 2
-            }
-            fn each(&self, _: &mut dyn FnMut(&[u8])) {}
-        }
-        let (payload, schema, attachment) = (
-            Two(b"PAY", b"LOAD"),
-            Two(b"te", b"xt"),
-            Two(b"ATT", b"ACHED"),
-        );
+        use wz_session_core::byte_run::{laid_in_chunks, ChainRun};
+        use wz_session_core::chunks::{ChunkId, ChunkSpan};
+        let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
+        let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
+        let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
+        let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
         let view = ReplyRef {
-            payload: RunRef::Walked(&payload),
-            encoding: Some((0x0B, Some(RunRef::Walked(&schema)))),
-            attachment: Some(RunRef::Walked(&attachment)),
+            payload: payload.run(),
+            encoding: Some((0x0B, Some(schema.run()))),
+            attachment: Some(attachment.run()),
             ..stamped(Some(42))
         };
         let mut read = None;
@@ -2581,7 +2563,7 @@ mod tests {
         );
 
         let error = ReplyRef {
-            payload: RunRef::Walked(&payload),
+            payload: payload.run(),
             ..ReplyRef::new(1, "demo/err", ReplyKind::Err, &[])
         };
         let mut error_read = None;
@@ -2603,9 +2585,17 @@ mod tests {
             "a reply that lies whole is lent where it lies"
         );
 
-        let huge = Huge;
+        // A run longer than any block of the pools: one chunk's bytes, its length claimed past them.
+        let mut one = [0u8; 8];
+        laid_in_chunks(&mut one, 4, b"huge").expect("a chunk");
+        let huge = ChainRun::of(
+            ChunkSpan::over_bytes(&mut one, 8),
+            ChunkId::from_index(0),
+            0,
+            usize::MAX / 2,
+        );
         let too_long = ReplyRef {
-            payload: RunRef::Walked(&huge),
+            payload: huge.run(),
             ..stamped(None)
         };
         let mut called = false;
@@ -2669,7 +2659,7 @@ mod tests {
     #[test]
     fn a_kept_reply_reads_back_the_parts_it_was_lent() {
         let view = ReplyRef {
-            attachment: Some(wz_session_core::byte_run::RunRef::Flat(b"att")),
+            attachment: Some(wz_session_core::byte_run::RunRef::of(b"att")),
             ..stamped(Some(42))
         };
         // SAFETY: the marshal is dropped before `view`.

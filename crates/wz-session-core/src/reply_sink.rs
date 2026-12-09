@@ -133,7 +133,7 @@ impl<'a> ReplyRef<'a> {
             keyexpr,
             held: None,
             kind,
-            payload: crate::byte_run::RunRef::Flat(payload),
+            payload: crate::byte_run::RunRef::of(payload),
             encoding: None,
             attachment: None,
             #[cfg(feature = "storage-profile")]

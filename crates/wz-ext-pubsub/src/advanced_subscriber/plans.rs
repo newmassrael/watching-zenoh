@@ -103,11 +103,11 @@ pub fn recovered_sample_from_reply(reply: &ReplyRef<'_>) -> Option<Sample> {
         .and_then(|(_, schema)| schema)
         .map(|run| run.as_cow());
     let whole = ReplyRef {
-        payload: RunRef::Flat(&payload),
-        attachment: attachment.as_deref().map(RunRef::Flat),
+        payload: RunRef::of(&payload),
+        attachment: attachment.as_deref().map(RunRef::of),
         encoding: reply
             .encoding
-            .map(|(packed_id, _)| (packed_id, schema.as_deref().map(RunRef::Flat))),
+            .map(|(packed_id, _)| (packed_id, schema.as_deref().map(RunRef::of))),
         ..*reply
     };
     recovered_record(&whole).map(|record| Sample::from_record(&record))

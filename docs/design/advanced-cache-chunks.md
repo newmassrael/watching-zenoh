@@ -148,9 +148,9 @@ header, error code or layout changes.
 
 Every consumer reads the gathered form through one pair of out-of-line bodies, `RunRef::each` and
 `RunRef::copy_into`: one slice is a run of one piece, and no consumer keeps a second path for it.
-The subscriber's hold-back uses the same chunks and the same chain body (`Chunks`, `ChainRun`),
+The subscriber's hold-back uses the same chunks and the same chain body (`ChunkSpan`, `ChainRun`),
 by the coordinator's decision of 2026-12-08, which replaces the ring it kept until then. A held
-sample goes on as its runs (`WalkedSample`, `Delivery::Walked`), each part one slice or a walk
+sample goes on as its runs (`WalkedSample`, `Delivery`), each part one slice or a walk
 across chunks, the way upstream `ZBytes` lends a fragmented payload. It is gathered once, and
 only at a door that must hand one slice on: the pico library copies it into a block of its
 payload pool, and the Rust door into a sample of its own (`Delivery::with_view`,

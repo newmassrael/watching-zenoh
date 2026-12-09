@@ -79,7 +79,8 @@ fn numbers(queue: &ChunkQueue, table: &CacheTable) -> Vec<u32> {
 }
 
 /// The bytes of `run`, and how many slices they came in.
-fn gathered(run: ChainRun<'_>) -> (Vec<u8>, usize) {
+fn gathered(chain: ChainRun<'_>) -> (Vec<u8>, usize) {
+    let run = chain.run();
     let (mut bytes, mut slices) = (Vec::new(), 0);
     run.each(&mut |slice| {
         bytes.extend_from_slice(slice);

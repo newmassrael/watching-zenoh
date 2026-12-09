@@ -645,7 +645,7 @@ impl QueryMarshal {
                 .and_then(|encoding| encoding.view().schema)
                 .unwrap_or_default(),
         ]
-        .map(wz_session_core::byte_run::RunRef::Flat);
+        .map(wz_session_core::byte_run::RunRef::of);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block =
             crate::bytes::Block::kept_parts(&lent, &mut starts).ok_or(crate::bytes::NoRoom)?;

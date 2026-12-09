@@ -2583,8 +2583,8 @@ mod block_tests {
     fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
         let like = ByteBuf::copy_of(b"cd").expect("room");
         let parts = [
-            wz_session_core::byte_run::RunRef::Flat(b"ab"),
-            wz_session_core::byte_run::RunRef::Flat(b"cd"),
+            wz_session_core::byte_run::RunRef::of(b"ab"),
+            wz_session_core::byte_run::RunRef::of(b"cd"),
         ];
         let mut starts = [core::ptr::null::<u8>(); 2];
         let block = Block::kept_parts(&parts, &mut starts).expect("room");

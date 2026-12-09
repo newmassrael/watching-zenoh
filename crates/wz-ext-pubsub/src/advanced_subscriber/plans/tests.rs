@@ -560,36 +560,25 @@ fn a_recovered_record_reads_the_reply_where_it_lies() {
     );
 }
 
-/// A reply whose parts lie walked across their answerer's memory reads as no lent record, which
+/// A reply whose parts lie along chains of their answerer's chunks reads as no lent record, which
 /// could lend only one slice of each, and a sample copied out of it holds every part whole, in
-/// order. Turned red by a lent record that reads a walked part's first slice alone, or a copy that
+/// order. Turned red by a lent record that reads a chained part's first slice alone, or a copy that
 /// drops a part or a slice of one.
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn a_walked_reply_is_no_lent_record_and_is_copied_whole() {
-    use wz_session_core::byte_run::{RunRef, RunWalk};
+    use wz_session_core::byte_run::laid_in_chunks;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
     use wz_session_core::sample::EncodingHint;
 
-    struct Two(&'static [u8], &'static [u8]);
-    impl RunWalk for Two {
-        fn len(&self) -> usize {
-            self.0.len() + self.1.len()
-        }
-        fn each(&self, f: &mut dyn FnMut(&[u8])) {
-            f(self.0);
-            f(self.1);
-        }
-    }
-    let (payload, schema, attachment) = (
-        Two(b"PAY", b"LOAD"),
-        Two(b"te", b"xt"),
-        Two(b"ATT", b"ACHED"),
-    );
+    let (mut payload, mut schema, mut attachment) = ([0u8; 32], [0u8; 32], [0u8; 32]);
+    let payload = laid_in_chunks(&mut payload, 3, b"PAYLOAD").expect("a chain");
+    let schema = laid_in_chunks(&mut schema, 2, b"text").expect("a chain");
+    let attachment = laid_in_chunks(&mut attachment, 3, b"ATTACHED").expect("a chain");
     let reply = ReplyRef {
-        payload: RunRef::Walked(&payload),
-        encoding: Some((0x0B, Some(RunRef::Walked(&schema)))),
-        attachment: Some(RunRef::Walked(&attachment)),
+        payload: payload.run(),
+        encoding: Some((0x0B, Some(schema.run()))),
+        attachment: Some(attachment.run()),
         ..ReplyRef::new(1, "demo/recovered", ReplyKind::Put, &[])
     };
     assert!(recovered_record(&reply).is_none(), "no one slice to lend");
@@ -607,7 +596,7 @@ fn a_walked_reply_is_no_lent_record_and_is_copied_whole() {
         })
     );
     let walked_payload = ReplyRef {
-        payload: RunRef::Walked(&payload),
+        payload: payload.run(),
         ..ReplyRef::new(1, "demo/recovered", ReplyKind::Put, &[])
     };
     assert!(
@@ -615,7 +604,7 @@ fn a_walked_reply_is_no_lent_record_and_is_copied_whole() {
         "a walked payload alone is no lent record either"
     );
     let err = ReplyRef {
-        payload: RunRef::Walked(&payload),
+        payload: payload.run(),
         ..ReplyRef::new(1, "demo/recovered", ReplyKind::Err, &[])
     };
     assert!(

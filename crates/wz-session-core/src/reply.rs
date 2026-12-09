@@ -428,8 +428,8 @@ impl InboundReply {
             };
         ReplyRef {
             encoding: encoding
-                .map(|(id, schema)| (*id, schema.as_deref().map(crate::byte_run::RunRef::Flat))),
-            attachment: attachment.map(|bytes| crate::byte_run::RunRef::Flat(bytes.as_slice())),
+                .map(|(id, schema)| (*id, schema.as_deref().map(crate::byte_run::RunRef::of))),
+            attachment: attachment.map(|bytes| crate::byte_run::RunRef::of(bytes.as_slice())),
             source_info,
             timestamp: timestamp.map(crate::reply_stage::TimestampParts::of),
             qos: self.qos,
@@ -1007,14 +1007,14 @@ impl LocalReplyView<'_> {
                 #[cfg(feature = "transport-shm")]
                 PartsBody::Shared(handle) => (
                     ReplyKind::Put,
-                    RunRef::Flat(match &self.shared {
+                    RunRef::of(match &self.shared {
                         Some(page) => page.as_slice(),
                         None => handle.bytes(),
                     }),
                 ),
             },
             #[cfg(feature = "query-reply-err")]
-            PartsKind::Err { payload, .. } => (ReplyKind::Err, RunRef::Flat(payload)),
+            PartsKind::Err { payload, .. } => (ReplyKind::Err, RunRef::of(payload)),
         };
         let encoding = match &self.parts.kind {
             // The responder names the id and the schema apart; a reply read off the wire says
@@ -1024,7 +1024,7 @@ impl LocalReplyView<'_> {
             PartsKind::Err { encoding, .. } => encoding.map(|(id, schema)| {
                 (
                     (id << 1) | u32::from(schema.is_some()),
-                    schema.map(RunRef::Flat),
+                    schema.map(RunRef::of),
                 )
             }),
             #[cfg(feature = "pubsub-encoding")]
@@ -5001,18 +5001,18 @@ mod tests {
         );
         let kinds = [
             local_data(
-                PartsBody::Put(crate::byte_run::RunRef::Flat(b"value")),
+                PartsBody::Put(crate::byte_run::RunRef::of(b"value")),
                 &clock,
                 &source,
             ),
             local_data(PartsBody::Del, &clock, &source),
             local_data(
-                PartsBody::Put(crate::byte_run::RunRef::Flat(b"value")),
+                PartsBody::Put(crate::byte_run::RunRef::of(b"value")),
                 &unstampable,
                 &source,
             ),
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::Flat(b"bare")),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(b"bare")),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
@@ -5104,7 +5104,7 @@ mod tests {
     fn a_local_reply_is_kept_as_a_copy_of_a_plain_payload() {
         let responders = b"value".to_vec();
         let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            crate::byte_run::RunRef::Flat(&responders),
+            crate::byte_run::RunRef::of(&responders),
         )));
         assert_ne!(kept_payload_address(&kept), responders.as_ptr() as usize);
         drop(responders);
@@ -5136,7 +5136,7 @@ mod tests {
         let kept = kept_local(&local_put(crate::reply_stage::PartsBody::Shared(&handle)));
         assert_eq!(kept_payload_address(&kept), storage_address);
         let plain = kept_local(&local_put(crate::reply_stage::PartsBody::Put(
-            crate::byte_run::RunRef::Flat(b"hello shm!!"),
+            crate::byte_run::RunRef::of(b"hello shm!!"),
         )));
         assert_ne!(
             kept_payload_address(&plain),

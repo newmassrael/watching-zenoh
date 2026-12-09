@@ -52,7 +52,7 @@ impl<'a> ReplyEncoding<'a> {
         Self {
             packed_id: encoding.packed_id,
             schema: match encoding.schema {
-                Some(schema) => Some(RunRef::Flat(schema)),
+                Some(schema) => Some(RunRef::of(schema)),
                 None => None,
             },
         }
@@ -473,7 +473,7 @@ mod tests {
             responder,
             QosLevel::DEFAULT,
             PartsKind::Reply {
-                body: PartsBody::Put(crate::byte_run::RunRef::Flat(payload)),
+                body: PartsBody::Put(crate::byte_run::RunRef::of(payload)),
                 encoding: None,
                 timestamp: None,
                 attachment: None,
