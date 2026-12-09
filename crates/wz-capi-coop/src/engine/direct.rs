@@ -66,7 +66,7 @@ use crate::form::{lock_ranked, try_lock_ranked, RankedGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, OnFull, Plan, PlanSlot};
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_finals_kept))]
 use wz_session_core::session_actions::RoomAsk;
 #[cfg(wz_plans)]
 use wz_session_core::session_tables::DeclaredRow;
@@ -1907,6 +1907,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// Each face's link generation, which a change kept under a take is owed by.
+#[cfg(wz_send_lock)]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> super::kept::LinksOf
+    for DirectRows<L, C, Abi>
+{
+    fn link_of(&self, at: usize) -> Option<u16> {
+        self.get(at).map(|face| face.gate.link())
+    }
+}
+
 /// The faces' legs of the plans are a column of the face table, a row's own.
 #[cfg(wz_plans)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> plan::LegsOf
@@ -2164,6 +2174,19 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
     took
 }
 
+/// Name how `actions` asks its link for room for a send of the session's reader (`reads`), which
+/// waits for no room (`Session::waits_for_no_room`), where the send is made in the operation's own
+/// decision and no plan's write named a way (`RoomAsk::Waits`): once, with no wait, so what the
+/// link has no room for is owed rather than waited for. The way named before, which the caller
+/// names back; `None` where nothing was named.
+#[cfg(wz_finals_kept)]
+fn reader_asks_once<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    actions: &LinkActions<C, D>,
+    reads: bool,
+) -> Option<RoomAsk> {
+    (reads && actions.room_ask() == RoomAsk::Waits).then(|| actions.set_room_ask(RoomAsk::Tries))
+}
+
 /// Send a reply held for its link's room as it was written, `written` and its `bytes`, over
 /// `actions`, asking as `ask` says. Under the face's send place the caller holds.
 #[cfg(wz_finals_kept)]
@@ -2237,9 +2260,10 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
 
-#[cfg(wz_plans)]
+#[cfg(any(wz_plans, wz_send_lock))]
 impl FaceGate {
-    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`):
+    /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
+    /// and a kept change's face is owed it by (`kept::KeptChanges::on_link`):
     /// the face's one count of its links, which moves as the read retires a link and as the next
     /// is placed.
     fn link(&self) -> u16 {
@@ -11035,6 +11059,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answers_owed.count_unheld();
             return;
         };
+        // Where the faces share the session's send lock, it is taken before the face's place.
+        #[cfg(wz_send_lock)]
+        let _send = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the hold
         // reaches the place's cell for the Final and, for a group, its counts, as borrows of the
         // hold that end before it.
@@ -11125,6 +11152,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Seen before the place is held: a place found with no parts let go of the Final this mark
         // names with them, and a mark set after it names one in another link's parts.
         let before = face.owes.seen();
+        // Where the faces share the session's send lock, it is taken before the face's place.
+        #[cfg(wz_send_lock)]
+        let _send = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: each answer
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
@@ -11228,9 +11258,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// whether it is sent or held, `false` where its link had no room and the store had no head
     /// or bytes left to hold it (`owed::OwedAnswers::hold`). A writer that waits for room is told
     /// to, its reply unsent, while a reply of its query is held, so the query's replies leave in
-    /// the order they were made.
+    /// the order they were made. A reader's reply made where no plan's write named how the link is
+    /// asked for room asks it once (`reader_asks_once`).
     #[cfg(wz_finals_kept)]
     pub(super) fn reply_behind_owed(
+        &self,
+        actions: &LinkActions<C, SinkOf<L>>,
+        to: wz_session_core::query_plane::UnsentFinal,
+        parts: ReplyParts<'_>,
+        reads: bool,
+    ) -> bool {
+        let named = reader_asks_once(actions, reads);
+        let sent = self.reply_asked(actions, to, parts, reads);
+        if let Some(before) = named {
+            actions.set_room_ask(before);
+        }
+        sent
+    }
+
+    /// `Self::reply_behind_owed` with the way its link is asked for room named.
+    #[cfg(wz_finals_kept)]
+    fn reply_asked(
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
@@ -11267,21 +11315,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Send the Final of the query `to` names over `actions`, its link's, on the share of the
     /// link's room kept for it (`send_final_reserved`), behind what the reader holds for its
     /// place: whether the link took it, `false` while a reply of the query is still held, the
-    /// Final then left in its row (`Self::send_answers_owed`).
+    /// Final then left in its row (`Self::send_answers_owed`). What the reader held is sent before
+    /// it as the reader asks (`reader_asks_once`).
     #[cfg(wz_finals_kept)]
     pub(super) fn final_behind_owed(
         &self,
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
     ) -> bool {
+        let named = reader_asks_once(actions, self.waits_for_no_room());
         let owes = self.direct.get(to.place()).map(|face| &face.owes);
-        if owes.is_some_and(owed::OwesMark::holds_replies) {
+        let holds = owes.is_some_and(owed::OwesMark::holds_replies);
+        if holds {
             self.send_owed_before(actions, &to);
-            if self.holds_replies_for(&to) {
-                return false;
-            }
         }
-        send_final_reserved(actions, to.rid(), to.qos(), RoomAsk::Tries)
+        let took = !(holds && self.holds_replies_for(&to))
+            && send_final_reserved(actions, to.rid(), to.qos(), RoomAsk::Tries);
+        if let Some(before) = named {
+            actions.set_room_ask(before);
+        }
+        took
     }
 
     /// Send `unsent` on the link of the face its query came by, or on the group it came in on,
@@ -11303,6 +11356,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             RoomAsk::Tries
         };
+        // Where the faces share the session's send lock, it is taken before the face's place.
+        #[cfg(wz_send_lock)]
+        let _send = self.send_held();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the Final
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
@@ -11649,6 +11705,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|stats| &stats.filters)
                 .filter(|filters| !filters.is_empty()),
             program_sender: self.program_sender(),
+            #[cfg(feature = "queryable")]
+            finals_in: state.engine.config.wire_dialect,
         };
         let placed = state.engine.transport.place_wire(
             &mut calls,
@@ -12044,9 +12102,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), made once the
     /// look let go of the session's lock, through the hold every operation takes. `None` once the
     /// session is closed.
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_send_lock)))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
         self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
+    }
+
+    /// [`Self::replay_face`] where the faces share the session's send lock: the turn's sends to
+    /// the face made behind the changes kept for it (`Legs::behind_kept`).
+    #[cfg(wz_send_lock)]
+    fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
+        self.live_on_link_kept(|core, tx, keep, links| {
+            let ahead = super::kept::Ahead::new(keep, links);
+            self.turn_replay(
+                core,
+                at,
+                now_us,
+                &mut Legs::now(tx, None).behind_kept(ahead),
+            )
+        })
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
@@ -13366,6 +13439,35 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     groups: self,
                 },
             },
+        ))
+    }
+
+    /// [`Self::live_on_link`] where the faces share the session's send lock (`wz_send_lock`): `f`
+    /// handed besides the changes kept under that lock, which the hold takes first, and each
+    /// face's link generation, so an operation keeps what it tells a face to write after the take
+    /// (`Session::planned`). `None` once the session is closed.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    pub(super) fn live_on_link_kept<U>(
+        &self,
+        f: impl FnOnce(
+            &mut EngineState<L, C, Abi>,
+            LinkTxOf<'_, C, L>,
+            &mut super::kept::KeptChanges,
+            &dyn super::kept::LinksOf,
+        ) -> U,
+    ) -> Option<U> {
+        let mut guard = self.live_to_send()?;
+        let (core, keep) = guard.with_kept()?;
+        Some(f(
+            core,
+            FaceTx {
+                every: PhantomData,
+                #[cfg(feature = "group")]
+                groups: self,
+            },
+            keep,
+            &self.direct,
         ))
     }
 

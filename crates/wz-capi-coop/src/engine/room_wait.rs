@@ -21,6 +21,15 @@ const NAMED_SENDER: u64 = 1 << 63;
 /// past the names the count gives under `NAMED_SENDER` and every plan leg's.
 const PROGRAM_SENDER: u64 = u64::MAX;
 
+/// How the passes of a send that waits for its links' room ended (`Session::passes_until_room`):
+/// with the last pass's outcome as it is, or with it handed to the answer of a sender that waits
+/// for no room and found none.
+#[derive(Clone, Copy)]
+enum PassesEnded {
+    Done,
+    ToReader,
+}
+
 /// How long a send waits for its links' room with nothing held (`Session::until_room`): its
 /// message's own deadline (`PushDeadline`). A message that may not be dropped waits its
 /// `wait_before_close`, within the lease (`blocking_wait_us`), and under
@@ -36,6 +45,9 @@ const PROGRAM_SENDER: u64 = u64::MAX;
 /// went furthest names the extension.
 pub(super) struct SendWait {
     droppable: bool,
+    /// Whether the send stands in the line of each face it waits on (`LinkRooms::waiting_on`).
+    #[cfg(wz_behind_waiters)]
+    lined: bool,
     /// The most fragments that left of a chain a face's link keeps for the send.
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
@@ -47,6 +59,22 @@ impl SendWait {
     pub(super) const fn of(droppable: bool) -> Self {
         Self {
             droppable,
+            #[cfg(wz_behind_waiters)]
+            lined: true,
+            sent: core::cell::Cell::new(0),
+            left: core::cell::Cell::new(false),
+        }
+    }
+
+    /// The wait of a message that may not be dropped and stands in no line of the faces it waits
+    /// on: a write of the changes kept under a take (`Session::write_kept`), whose operation stood
+    /// behind the sends waiting before its take, and which is passed over for none of them after
+    /// it (`Session::passes_over_kept`).
+    #[cfg(wz_send_lock)]
+    pub(super) const fn outside_lines() -> Self {
+        Self {
+            droppable: false,
+            lined: false,
             sent: core::cell::Cell::new(0),
             left: core::cell::Cell::new(false),
         }
@@ -184,7 +212,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the send's own stands on (`Self::passes_over`), as one with no room: the room a waiting
     /// send is owed is not taken by one that came after it. A send passed over on every face it
     /// waits on waits a tick for the line to move, as the generation ahead of it leaves by its own
-    /// sends or expiries. Once its wait is spent the send is counted out of every line at once
+    /// sends or expiries; a send whose wait stands in no line (`SendWait::outside_lines`) waits in
+    /// none and is passed over for none. Once its wait is spent the send is counted out of every line at once
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
     pub(super) fn until_room<O>(
@@ -194,6 +223,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
+        let pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O = &mut pass;
+        let mut out = None;
+        let ended = self.passes_until_room(mark, wait, &mut |spent, again, no_room| {
+            out = Some(pass(spent, again, no_room));
+        });
+        // The passes make their first before anything ends them; a send that made none makes its
+        // last, its wait spent.
+        let out = match out {
+            Some(out) => out,
+            None => pass(true, None, &mut DroppedOn::none(mark)),
+        };
+        match ended {
+            PassesEnded::Done => out,
+            PassesEnded::ToReader => to_reader(out),
+        }
+    }
+
+    /// The passes of [`Self::until_room`], each handed to `pass`: how they ended. One body for
+    /// every send that waits for its links' room.
+    #[inline(never)]
+    fn passes_until_room(
+        &self,
+        mark: u64,
+        wait: &SendWait,
+        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn),
+    ) -> PassesEnded {
         let mut spent = false;
         #[cfg(wz_behind_waiters)]
         let mut again: Option<WaitingOnSet<'_, L::Waits>> = None;
@@ -208,7 +263,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let handed = again.as_deref();
             #[cfg(not(wz_behind_waiters))]
             let handed = again.as_ref();
-            let out = pass(spent, handed, &mut no_room);
+            pass(spent, handed, &mut no_room);
             #[cfg(wz_behind_waiters)]
             let behind = match again.as_mut() {
                 Some(waiting) => {
@@ -218,21 +273,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 None => 0,
             };
             if no_room.is_empty() || spent {
-                return out;
+                return PassesEnded::Done;
             }
             if self.waits_for_no_room() {
                 if wait.droppable() {
                     self.count_unsent_drop();
-                    return out;
+                    return PassesEnded::Done;
                 }
-                return to_reader(out);
+                return PassesEnded::ToReader;
             }
             #[cfg(all(test, feature = "listen"))]
             if _counted.is_none() {
                 _counted = Some(SlotWaiting::begin(&self.takes));
             }
             #[cfg(wz_behind_waiters)]
-            let behind = if again.is_some() {
+            let behind = if again.is_some() || !wait.lined {
                 behind
             } else {
                 again
@@ -240,7 +295,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .behind_on(&no_room)
             };
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             let now_us = core.0.now_us();
             let config = &core.0.engine.config;
@@ -264,7 +319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.look_for_room(&no_room, &owing, left_us);
             }
             let Some(core) = self.live() else {
-                return out;
+                return PassesEnded::Done;
             };
             core.0.engine.transport.links.write_owed_now(&core.0.faces);
             spending.spend_to(core.0.now_us());
@@ -340,6 +395,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// chain for, as `keeps_chain` answers (`SessionLinkActions::keeps_chain_for`): the link
     /// writes nothing else until that send comes back, so a send ahead of it in the line waits on
     /// its chain, and it would wait on that send in turn until one of the two spent its wait.
+    /// What the reader owes a face's link stands first in its line (`Self::owed_first`): a send
+    /// that waits takes the room only once those answers left, since the reader asks the link once
+    /// a pass and a send that waits beside it would take each room the link makes.
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -349,9 +407,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let behind = self.rooms.behind(at, again.map(|again| &again.line))
-                && !self.reads_here()
-                && !keeps_chain();
+            let ahead = self.rooms.behind(at, again.map(|again| &again.line));
+            let behind = (ahead || self.owed_first(at)) && !self.reads_here() && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -365,6 +422,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = (at, again, keeps_chain);
             false
         }
+    }
+
+    /// Whether a write of the changes an operation kept under its take (`Self::write_kept_on`)
+    /// passes over the face at place `at`, as one with no room: only for what the session's reader
+    /// owes the face's link (`Self::owed_first`), which no send that waits for room goes before. It
+    /// stands in no line: its operation stood behind the sends that waited before its take
+    /// (`Self::behind_waiting_sends`), and the changes kept are written in the order they were
+    /// kept by whichever operation writes them, so a line of writers would hold one behind the
+    /// changes another writes for it. Nor is it passed over for a chain its own name keeps
+    /// (`keeps_chain`), as [`Self::passes_over`] is not.
+    #[cfg(wz_send_lock)]
+    pub(super) fn passes_over_kept(&self, at: usize, keeps_chain: impl FnOnce() -> bool) -> bool {
+        #[cfg(wz_behind_waiters)]
+        {
+            self.owed_first(at) && !self.reads_here() && !keeps_chain()
+        }
+        #[cfg(not(wz_behind_waiters))]
+        {
+            let _ = (at, keeps_chain);
+            false
+        }
+    }
+
+    /// Whether the session's reader owes the link of the face at place `at` answers it had no room
+    /// for (`Self::face_owes`): a reply it held and a Final left in its query's row, which no send
+    /// that waits for room goes before (`Self::passes_over`). Its read of that link stops until
+    /// they left, so a peer that waits on that read for room of its own would otherwise wait on
+    /// the sends of this side's program, and a get there for its Final, for as long as they keep
+    /// the link full.
+    #[cfg(wz_finals_kept)]
+    fn owed_first(&self, at: usize) -> bool {
+        self.face_owes(at)
+    }
+
+    /// A build that keeps no answer for its link's room sends each as it is made.
+    #[cfg(all(wz_behind_waiters, not(wz_finals_kept)))]
+    fn owed_first(&self, _at: usize) -> bool {
+        false
     }
 
     /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's

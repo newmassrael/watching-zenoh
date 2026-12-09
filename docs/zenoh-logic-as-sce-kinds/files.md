@@ -206,6 +206,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/cache_ring.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/column.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/copied.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/decl_watch.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/deliveries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/direct.rs` | S7 | |
@@ -220,6 +221,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/gossip/held.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/group.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/hold.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/kept.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/ingress.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/leader_seat.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/lease_task.rs` | S7 | |

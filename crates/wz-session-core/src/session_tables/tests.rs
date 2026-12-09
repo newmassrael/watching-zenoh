@@ -12157,6 +12157,56 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     assert_eq!((gone.id, gone.told), (told.id, true));
 }
 
+/// A told declaration whose last holder lets go with its retraction owed stays, `RetractionOwed`,
+/// answering nothing; the next declaration of its key holds it again with nothing to tell, which
+/// leaves nothing owed; and the retraction taken out later is answered told, the row gone. One no
+/// peer was told goes at once with nothing owed, and a hold that is not the last owes nothing. The
+/// CONTROL is the hold that is not the last. Turned red by an owed release that removes the row or
+/// answers it (`release_keyexpr`), a declaration that makes a new row beside an owed one
+/// (`SessionTables::declare_keyexpr_on`), or a repayment that takes a held row.
+#[test]
+fn a_retraction_owed_stays_until_it_is_repaid_or_its_key_is_declared_again() {
+    let mut tables = of_build::<Calls>();
+    let declared = tables.declare_keyexpr("demo/owed").unwrap();
+    assert!(tables.retain_keyexpr(declared.handle));
+    assert!(
+        !tables.owe_keyexpr_retraction(declared.handle),
+        "CONTROL: one hold left"
+    );
+    assert!(tables.owe_keyexpr_retraction(declared.handle));
+    assert_eq!(stage_of(&tables, &declared), KeyexprStage::RetractionOwed);
+    assert!(tables.owes_keyexpr_retraction());
+
+    let again = tables.declare_keyexpr("demo/owed").unwrap();
+    assert!(!again.new, "nothing new to tell");
+    assert_eq!((again.handle, again.id), (declared.handle, declared.id));
+    assert_eq!(stage_of(&tables, &again), KeyexprStage::OnWire);
+    assert!(
+        !tables.owes_keyexpr_retraction(),
+        "the declaration again ends the debt"
+    );
+    assert_eq!(tables.repay_keyexpr_retraction(), None);
+
+    assert!(tables.owe_keyexpr_retraction(again.handle));
+    let gone = tables
+        .repay_keyexpr_retraction()
+        .expect("the owed retraction");
+    assert_eq!((gone.id, gone.told), (again.id, true));
+    assert!(tables.keyexprs().is_empty());
+    assert!(!tables.owes_keyexpr_retraction());
+
+    let mut local = ruled(
+        crate::policy::DeclaredKeyAnnounce::AtFirstEntity,
+        crate::policy::DeclaredKeyRetire::AtUndeclare,
+    );
+    let untold = local.declare_keyexpr("demo/local").unwrap();
+    assert!(
+        !local.owe_keyexpr_retraction(untold.handle),
+        "no peer was told it"
+    );
+    assert!(local.keyexprs().is_empty());
+}
+
 /// A full table under `at-close` makes room of a retired declaration, answered to be retracted,
 /// and refuses while none is retired. Turned red by an eviction that takes a held row, or answers
 /// a retired one untold (`SessionTables::evict_retired_keyexpr`).

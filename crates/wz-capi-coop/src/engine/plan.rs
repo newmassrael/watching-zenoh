@@ -31,6 +31,7 @@ use wz_platform::os::{self, Condvar, Mutex};
 use wz_session_core::caps;
 use wz_session_core::session_tables::DeclaredRow;
 
+use super::copied::{Copies, Span};
 use super::replay::Told;
 
 /// The entries one plan holds at most, as many as a face's word has bits for: an operation's
@@ -53,25 +54,6 @@ const ENTRY_BITS: u32 = 16;
 const LEG: u16 = 1 << (ENTRY_BITS - 1);
 /// The bits past them that name the face's link the decision found up.
 const LINK_BITS: u32 = 16;
-
-/// Where a text copied into a plan lies in its text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Span {
-    at: u32,
-    len: u32,
-}
-
-impl Span {
-    /// The last `len` bytes of this text: a rest of a key after a declaration, read where the
-    /// key was copied rather than copied again.
-    pub(super) fn tail(self, len: usize) -> Option<Self> {
-        let len = u32::try_from(len).ok()?;
-        Some(Self {
-            at: self.at.checked_add(self.len.checked_sub(len)?)?,
-            len,
-        })
-    }
-}
 
 /// One message of a plan, and the declaration whose place in the replay's order it holds, if it
 /// is one: what a refusal at its write moves the face's replay back to.
@@ -195,6 +177,16 @@ impl Plan {
         let entry = self.entries.get(index).filter(|_| index < self.len)?;
         // SAFETY: every entry before `len` was written by `push`.
         Some(unsafe { entry.assume_init_ref() })
+    }
+}
+
+impl Copies for Plan {
+    fn copy(&mut self, text: &str) -> Option<Span> {
+        Plan::copy(self, text)
+    }
+
+    fn text(&self, span: Span) -> &str {
+        Plan::text(self, span)
     }
 }
 

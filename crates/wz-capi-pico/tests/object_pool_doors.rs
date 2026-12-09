@@ -65,6 +65,23 @@ fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
 }
 
+/// The bytes a region holds after `pools` bytes of pools: the block of the process's instruments
+/// (`event-ring`, `clock-source`), as many slots as the process's runtime limits lend them, placed
+/// at the next multiple of its alignment; none in a build that has neither.
+fn instruments_after(pools: usize) -> usize {
+    #[cfg(any(feature = "event-ring", feature = "clock-source"))]
+    {
+        use wz_node_time::instruments::{block_layout, slots_held};
+        let block = block_layout(slots_held()).expect("a block an address space holds");
+        pools.next_multiple_of(block.align()) + block.size() - pools
+    }
+    #[cfg(not(any(feature = "event-ring", feature = "clock-source")))]
+    {
+        let _ = pools;
+        0
+    }
+}
+
 /// The pool of one kind as `zext_object_pool_get_kind` reports it.
 fn kind(number: usize) -> zext_object_pool_kind_t {
     let mut out = zext_object_pool_kind_t::default();
@@ -290,8 +307,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         let reported = configs_reported + 4;
         assert_eq!(slots(), reported);
         let laid: usize = classes().iter().map(|class| class.bytes).sum();
+        let pools = laid + (1 - configs_reported) * config_slot;
         assert_eq!(
-            laid + (1 - configs_reported) * config_slot,
+            pools + instruments_after(pools),
             bytes,
             "the reservation is the bytes the door answered"
         );

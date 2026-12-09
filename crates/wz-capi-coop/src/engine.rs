@@ -324,7 +324,40 @@ pub(crate) mod owners;
 mod runtime_variable;
 #[cfg(wz_owners)]
 pub use runtime_variable::RuntimeVariableRefused;
+/// The changes one operation keeps at most of what it decides where the faces share the
+/// session's send lock (`kept::KeptChanges`): an entity's declaration with the key it declares
+/// and the Interest it asks, or its retraction with the key it lets go of and the Interest it
+/// ends. A declaration reserves them before it decides (`Legs::reserve`).
+pub(crate) const OPERATION_CHANGES: usize = 3;
+
+/// The bytes of text one operation keeps at most: the key it declares and its entity's key, each
+/// of the longest key the session takes.
+pub(crate) const OPERATION_TEXT: usize = 2 * caps::MAX_KEYEXPR_BYTES;
+
+/// The changes of the Interest a liveliness subscriber with history asks once it was handed the
+/// tokens the session knows, a later operation than its declaration, whose room the declaration
+/// reserves for it.
+#[cfg(feature = "liveliness")]
+const HISTORY_ASK_CHANGES: usize = 1;
+
+/// The bytes of text of that Interest: its key, of the longest the session takes.
+#[cfg(feature = "liveliness")]
+const HISTORY_ASK_TEXT: usize = caps::MAX_KEYEXPR_BYTES;
+
+/// The changes of a key expression declaration's retraction, which names it by its id alone.
+const KEY_RETRACTION_CHANGES: usize = 1;
+
 // An operation's sends decided under the session's lock and written after it.
+#[cfg(any(wz_plans, wz_send_lock))]
+mod copied;
+#[cfg(wz_send_lock)]
+mod kept;
+
+/// A decision of an operation of the send lock's form, made under its take with what it tells
+/// kept (`Session::planned_kept_once`), handed to the one body that makes and writes it.
+#[cfg(wz_send_lock)]
+type Decision<'d, L, C, Abi> =
+    dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) + 'd;
 #[cfg(wz_plans)]
 mod plan;
 // The delivery of a lent Push such a read makes, one subscriber at a time (`pinned`).
@@ -2362,9 +2395,10 @@ pub struct Session<
     /// step, a timer or the drive, which it waits for.
     sending_on: AtomicU64,
     /// The session's send lock (`SendHeld`), where the faces share one send place beside a read
-    /// task that steps them under the face's locks.
+    /// task that steps them under the face's locks, over the changes an operation decided under
+    /// its take and writes after it (`kept::KeptChanges`).
     #[cfg(wz_send_lock)]
-    send_lock: wz_host_sync::in_place::Mutex<()>,
+    send_lock: wz_host_sync::in_place::Mutex<kept::KeptChanges>,
     /// The droppable publishes that found the session held and were dropped on the faces its
     /// holder waits on, owed to the session's other faces ([`HandedTable`]), in the order they
     /// were handed. A build of the dial face alone owes a dropped publish to no face, and keeps
@@ -2637,8 +2671,9 @@ pub(crate) struct Takes {
     /// read by the host's tests alone (`tests::plain_put`, `std`).
     #[cfg(feature = "std")]
     pub(crate) face_marks: core::sync::atomic::AtomicUsize,
-    /// The faces' send places a publish's walk of the faces tried or held for a leg (`direct`).
-    #[cfg(wz_face_places)]
+    /// The faces' send places a publish's walk of the faces tried or held for a leg, in every form
+    /// of the places: each face's own (`direct`), or the place the faces share under the session's
+    /// send lock or its lock (`Session::legs_after_take`, `Session::send_on_links`).
     pub(crate) place_tries: core::sync::atomic::AtomicUsize,
     /// The waits between the passes of a publish that states an admission retry, each followed by
     /// a write of what every link owes (`Session::retry_on_faces`).
@@ -6288,10 +6323,18 @@ type LinkStage = OwnStage;
 /// send that tries a place under the session's lock finds no holder waiting there for the lock.
 #[cfg(wz_send_lock)]
 struct SendHeld<'a> {
-    _guard: wz_host_sync::in_place::MutexGuard<'a, ()>,
+    guard: wz_host_sync::in_place::MutexGuard<'a, kept::KeptChanges>,
     _rank: RankHeld,
     #[cfg(all(debug_assertions, feature = "std"))]
     _here: SendHere,
+}
+
+#[cfg(wz_send_lock)]
+impl SendHeld<'_> {
+    /// The changes kept under the lock (`kept::KeptChanges`), which only a holder of it reads.
+    fn kept(&mut self) -> &mut kept::KeptChanges {
+        &mut self.guard
+    }
 }
 
 /// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
@@ -6372,6 +6415,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[cfg(not(wz_on_use))]
     fn keys_locked(&self) -> KeysLocked<'_> {
         self.core.keys_locked()
+    }
+
+    /// The session's state and the changes kept under the send lock the hold took first
+    /// (`Session::live_to_send`): `None` for a hold that took none.
+    #[cfg(wz_send_lock)]
+    fn with_kept(&mut self) -> Option<(&mut EngineState<L, C, Abi>, &mut kept::KeptChanges)> {
+        let kept = self.send.as_mut()?.kept();
+        let core: &mut Confined<EngineState<L, C, Abi>> = &mut self.core;
+        Some((&mut core.0, kept))
     }
 }
 
@@ -8753,7 +8805,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     // A leg the plan's write found on no link was decided on a link that ended before the write:
     // passed over where the session passes over a link that ends under its send, and the link's
     // refusal otherwise, as `face_took` reads a link that ends under the send itself.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
@@ -9536,6 +9588,10 @@ struct LinkMaking<'a, Abi: EngineCallbacks> {
     /// The name of every send of a session its program drives (`Session::program_sender`),
     /// which each of its links makes its own sends under from its making; `None` in any other.
     program_sender: Option<u64>,
+    /// The dialect the session's wire is written in ([`CoopConfig::wire_dialect`]), which each
+    /// link sends its Finals as from its making.
+    #[cfg(feature = "queryable")]
+    finals_in: WireDialect,
 }
 
 impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
@@ -9568,6 +9624,10 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             actions.set_chain_sender(program);
             actions.set_drops_for_room(false);
         }
+        // A Final the link sends, owed or answered at once, is sent in its dialect's class from
+        // the first: zenoh-pico's is never dropped for room, whatever its wire leaves out.
+        #[cfg(feature = "queryable")]
+        actions.send_finals_in(self.finals_in);
         // The namespace decorates the link's sends and filters its receive before the link
         // carries anything, as upstream installs it on the session's face at its open.
         #[cfg(feature = "routing-namespace")]
@@ -11234,6 +11294,28 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// Keep the retractions of key expression declarations the peers are owed
+    /// (`SessionTables::repay_keyexpr_retraction`) ahead of anything the operation decides, in
+    /// the table's order, each once room is reserved for it: how many were kept. Where the room
+    /// runs out the rest stay owed, for the next operation, and for the writer that next makes
+    /// room (`Session::repay_owed`), to keep.
+    fn repay_retractions(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize
+    where
+        C: Clone;
+
+    /// Reserve `changes` and `text` for the operation deciding now (`Legs::reserve`), behind the
+    /// retractions the peers are owed, each kept first ([`Self::repay_retractions`]): whether
+    /// every one was and the room is the operation's. Refused, nothing of the operation's own is
+    /// decided, so what the peers are told stays in the order the session decided it.
+    fn reserve_behind_owed(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        changes: usize,
+        text: usize,
+    ) -> bool
+    where
+        C: Clone;
+
     /// Take back the key expression declaration `row` names, which failed whole as it was announced
     /// (`Replays::announce_whole`): its place is read while it stands, its row goes, and every face's
     /// replay is moved past the place it counted it at. No destination is told: none took it, and
@@ -11664,6 +11746,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let gone = tables_mut(&mut self.app).let_go_of_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
         self.retract_keyexpr(gone, legs);
+    }
+
+    fn repay_retractions(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize
+    where
+        C: Clone,
+    {
+        let mut repaid = 0usize;
+        while legs.owes_retraction() {
+            if !tables(&self.app).owes_keyexpr_retraction() {
+                legs.owe_retraction(false);
+                break;
+            }
+            if !legs.reserve(KEY_RETRACTION_CHANGES, 0) {
+                break;
+            }
+            let gone = tables_mut(&mut self.app).repay_keyexpr_retraction();
+            self.retract_keyexpr(gone, legs);
+            repaid = repaid.saturating_add(1);
+        }
+        repaid
+    }
+
+    fn reserve_behind_owed(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        changes: usize,
+        text: usize,
+    ) -> bool
+    where
+        C: Clone,
+    {
+        self.repay_retractions(legs);
+        !legs.owes_retraction() && legs.reserve(changes, text)
     }
 
     fn take_back_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>)
@@ -14598,7 +14713,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).wire_dialect).write(wire_dialect);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(wz_send_lock)]
-            addr_of_mut!((*at).send_lock).write(wz_host_sync::in_place::Mutex::new(()));
+            kept::KeptChanges::init_at(
+                wz_host_sync::in_place::Mutex::init_lock_at(NonNull::new_unchecked(addr_of_mut!(
+                    (*at).send_lock
+                )))
+                .as_ptr(),
+            );
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
             addr_of_mut!((*at).program_drive).write(ProgramDrive::new());
@@ -15018,6 +15138,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn excluded_faces(&self) -> usize {
         self.lock().0.excluded_faces()
+    }
+
+    /// The changes the keep of changes that wait for their links' room has room for now: what a
+    /// test fills it by.
+    #[cfg(all(test, feature = "std", wz_send_lock))]
+    pub(crate) fn kept_room(&self) -> usize {
+        self.send_held().kept().room()
     }
 
     /// What the session's key arena holds now, closed or not.
@@ -15920,7 +16047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let here = SendHere::enter(&self.send_lock);
         let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
         SendHeld {
-            _guard: self.send_lock.lock(),
+            guard: self.send_lock.lock(),
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,
@@ -15932,7 +16059,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn try_send_held(&self) -> Option<SendHeld<'_>> {
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
-            _guard: guard,
+            guard,
             _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
@@ -16002,7 +16129,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// nothing to keep waiting behind a face's write. The one-lock form first stands behind the
     /// sends that wait for their room with nothing held (`Self::behind_waiting_sends`), whose room
     /// a send under the lock would take. `None` once the session is closed.
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_send_lock)))]
     #[inline(always)]
     fn planned<U>(
         &self,
@@ -16013,14 +16140,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
     /// the faces it chooses (`Legs::own`).
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_send_lock)))]
     #[inline(always)]
     fn planned_with<U>(
         &self,
         own: Option<&dyn SendTo<C, SinkOf<L>>>,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<U> {
-        #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
+        #[cfg(all(wz_one_lock, wz_behind_waiters))]
         self.behind_waiting_sends();
         self.live_on_link(|core, tx| decide(core, &mut Legs::now(tx, own)))
     }
@@ -16028,7 +16155,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
     /// (`Replays::announce_whole`), and whether a write after the lock refused it: never, where no
     /// plan is written, as each refusal is found under the hold as the face is sent to.
-    #[cfg(not(wz_plans))]
+    #[cfg(not(any(wz_plans, wz_send_lock)))]
     #[inline(always)]
     fn planned_whole<U>(
         &self,
@@ -16036,6 +16163,298 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Option<(U, bool)> {
         self.planned(decide).map(|decided| (decided, false))
     }
+    /// `decide` on the session's state where the faces share the session's send lock beside a read
+    /// task (`wz_send_lock`): under the take of that lock and the session's, each change `decide`
+    /// tells a face kept rather than sent (`kept::KeptChanges`), and written once the take is let
+    /// go of, with nothing of the session held while a link's room is waited for
+    /// (`Self::write_kept`), as zenoh-pico registers a declaration under its session's lock and
+    /// sends it after (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `z_result_t res = _z_send_declare(_Z_RC_IN_VAL(zn), &n_msg);`). A change refused at that write
+    /// has its face leave the view, as one refused under the take does. `None` once the session is
+    /// closed.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn planned<U>(
+        &self,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<U> {
+        self.planned_kept(false, decide).map(|(decided, _)| decided)
+    }
+
+    /// [`Self::planned`] of an operation with a message of its own, `own`, which `decide` tells
+    /// the faces it chooses (`Legs::own`): sent now under the take, as is every change it tells,
+    /// the operation first standing behind the sends that wait for their room
+    /// (`Self::behind_waiting_sends`), whose room a send under the take would take, and each
+    /// send to a face behind the changes kept for it (`Legs::behind_kept`). One with none is
+    /// [`Self::planned`].
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn planned_with<U>(
+        &self,
+        own: Option<&dyn SendTo<C, SinkOf<L>>>,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<U> {
+        let Some(own) = own else {
+            return self.planned(decide);
+        };
+        let mut decide = Some(decide);
+        let mut decided = None;
+        self.planned_now(own, &mut |core, legs| {
+            if let Some(decide) = decide.take() {
+                decided = Some(decide(core, legs));
+            }
+        })?;
+        decided
+    }
+
+    /// The one body of [`Self::planned_with`] of an operation with a message of its own, whatever
+    /// its caller: `decide` runs once, under the take.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_now(
+        &self,
+        own: &dyn SendTo<C, SinkOf<L>>,
+        decide: &mut Decision<'_, L, C, Abi>,
+    ) -> Option<()> {
+        #[cfg(wz_behind_waiters)]
+        self.behind_waiting_sends();
+        self.live_on_link_kept(|core, tx, keep, links| {
+            decide(
+                core,
+                &mut Legs::now(tx, Some(own)).behind_kept(kept::Ahead::new(keep, links)),
+            );
+        })
+    }
+
+    /// [`Self::planned`] of an operation whose declaration fails whole where a link refuses it
+    /// (`Replays::announce_whole`), or where the keep has no room for a change of it, and whether
+    /// either befell it after the take: the operation's to take back, as it does one refused
+    /// under the take.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn planned_whole<U>(
+        &self,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<(U, bool)> {
+        self.planned_kept(true, decide)
+    }
+
+    /// The decision of [`Self::planned`], its changes kept, then their write
+    /// (`Self::write_kept`), the operation first standing behind the sends that wait for room on
+    /// the session's faces (`Self::behind_waiting_sends`) as every operation of this form does
+    /// before its take: what `decide` answered, and whether the operation fails whole, by a
+    /// change the keep had no room for where `fails_short`, or by its declaration refused at the
+    /// write.
+    ///
+    /// The retractions the peers are owed are kept first, each as room is found for it
+    /// (`Declarations::repay_retractions`), so what the peers are told stays in the order the
+    /// session decided it; an operation that reserves room for its own changes reserves it behind
+    /// them (`Declarations::reserve_behind_owed`), and one that reserves none keeps what it
+    /// decides unchecked. Once its changes are written, the room they held is the owed
+    /// retractions' (`Self::repay_owed`).
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn planned_kept<U>(
+        &self,
+        fails_short: bool,
+        decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    ) -> Option<(U, bool)> {
+        let mut decide = Some(decide);
+        let mut decided = None;
+        let fails = self.planned_kept_body(fails_short, &mut |core, legs| {
+            if let Some(decide) = decide.take() {
+                decided = Some(decide(core, legs));
+            }
+        })?;
+        decided.map(|decided| (decided, fails))
+    }
+
+    /// The one body of [`Self::planned_kept`], whatever its caller: `decide` runs once, under
+    /// the take, behind the retractions owed; whether the operation fails whole.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_kept_body(
+        &self,
+        fails_short: bool,
+        decide: &mut Decision<'_, L, C, Abi>,
+    ) -> Option<bool> {
+        let fails = self.planned_kept_once(fails_short, &mut |core, legs| {
+            core.repay_retractions(legs);
+            legs.unreserve();
+            decide(core, legs);
+        });
+        self.repay_owed();
+        fails
+    }
+
+    /// Keep the retractions the peers are owed once a write made room in the keep, until none is
+    /// owed or the keep has no room for the next: each pass an operation of its own
+    /// (`Self::planned_kept_once`), written as every operation's changes are. A retraction owed
+    /// so is sent once the writer of the changes that held its room has written them, whatever
+    /// operation comes next, or none.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn repay_owed(&self) {
+        while self.send_held().kept().owes_retraction() {
+            let mut repaid = 0;
+            let ran = self.planned_kept_once(false, &mut |core, legs| {
+                repaid = core.repay_retractions(legs);
+            });
+            if ran.is_none() || repaid == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Give back the room a declaration pledged to a later operation of its own that will not be
+    /// made (`kept::KeptChanges::unpledge`); nothing where nothing is kept.
+    #[cfg(feature = "liveliness")]
+    fn unpledge(&self, changes: usize, text: usize) {
+        #[cfg(wz_send_lock)]
+        self.send_held().kept().unpledge(changes, text);
+        let _ = (changes, text);
+    }
+
+    /// One decision of [`Self::planned_kept`], its changes kept and written, with no retraction
+    /// owed kept ahead of it and none kept after: whether the operation fails whole. One body for
+    /// every operation of this form.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_kept_once(
+        &self,
+        fails_short: bool,
+        decide: &mut Decision<'_, L, C, Abi>,
+    ) -> Option<bool> {
+        #[cfg(wz_behind_waiters)]
+        self.behind_waiting_sends();
+        let sender = self.chain_sender();
+        let made = self.live_on_link_kept(|core, tx, keep, links| {
+            let mut legs = Legs::kept(tx, kept::Keeping::new(keep, links, sender, fails_short));
+            decide(core, &mut legs);
+            legs.made()
+        })?;
+        Some(made.is_some_and(|made| self.write_kept(&made)))
+    }
+
+    /// Write what an operation's decision kept (`made`) once its take is let go of, where the faces
+    /// share the session's send lock: by passes under that lock alone, each writing every face it
+    /// kept a change for the changes owed to it in the order they were kept, another operation's
+    /// ahead of its own among them, until the face is owed none of its own, each change asked for
+    /// room once (`RoomAsk::Tries`) and the faces that had none waited for with nothing of the
+    /// session held (`Self::until_room`). Once the wait is spent the last pass asks for its own
+    /// changes once more with the wait spent (`RoomAsk::Spent`), and gives up what another's
+    /// change ahead of them still holds back. The session's reader, which waits for no room, gives
+    /// up what its links had none for. Then its changes are taken out of the keep, and a face that
+    /// did not take one leaves the view (`Replays::exclude_refused_now`), but for the declaration the
+    /// operation fails whole by: whether the operation fails whole, by that refusal or by a change
+    /// the keep had no room for.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn write_kept(&self, made: &kept::Made) -> bool {
+        if !made.kept {
+            return made.short;
+        }
+        if !made.to.is_empty() {
+            self.until_room(
+                0,
+                &SendWait::outside_lines(),
+                |spent, again, no_room| {
+                    let mut send = self.send_held();
+                    for at in made.to.places() {
+                        // A pass after a wait for room writes to the faces the pass before found
+                        // none on alone.
+                        if again.is_some_and(|again| !again.contains(at)) {
+                            continue;
+                        }
+                        if !self.write_kept_on(send.kept(), at, made.ticket, spent) {
+                            no_room.insert(at);
+                        }
+                    }
+                },
+                |()| (),
+            );
+        }
+        let collected = self.send_held().kept().collect(made.ticket, made.whole);
+        if collected.whole_refused {
+            return true;
+        }
+        if !collected.refused.is_empty() {
+            if let Some(mut live) = self.live() {
+                for at in collected.refused.places() {
+                    live.0.exclude_refused_now(at);
+                }
+            }
+        }
+        made.short
+    }
+
+    /// Write the face at place `at` the changes `keep` owes it, in the order they were kept, until
+    /// it is owed none of the operation of `ticket`, under the session's send lock the caller
+    /// holds: whether it is owed none, `false` where its link had no room. Each change's send is
+    /// named as its keeper named it, whoever writes it, so a chain its link keeps goes on with
+    /// whoever comes back; only the operation's own changes are asked with its wait `spent`. A
+    /// face whose place holds no link by now, or another link than the one the changes were kept
+    /// for, is owed nothing more: its next link's join tells it everything. What the reader owes
+    /// the face's link is written first (`Self::passes_over_kept`).
+    #[cfg(wz_send_lock)]
+    fn write_kept_on(
+        &self,
+        keep: &mut kept::KeptChanges,
+        at: usize,
+        ticket: u64,
+        spent: bool,
+    ) -> bool {
+        use wz_session_core::session_actions::RoomAsk;
+        match kept::LinksOf::link_of(&self.direct, at) {
+            Some(link) => keep.on_link(at, link),
+            None => keep.forget(at),
+        }
+        while keep.owes(at, ticket) {
+            let Some(index) = keep.head(at) else {
+                break;
+            };
+            let Some((keeper, sender)) = keep.owner(index) else {
+                break;
+            };
+            let own_spent = spent && keeper == ticket;
+            let ask = if own_spent {
+                RoomAsk::Spent
+            } else {
+                RoomAsk::Tries
+            };
+            let read: &kept::KeptChanges = keep;
+            let wrote = self.lend_after_take(at, |actions: &LinkHandle<C, SinkOf<L>>| {
+                if self.passes_over_kept(at, || actions.keeps_chain_for(sender)) {
+                    return None;
+                }
+                let _sending =
+                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                let delta = read.delta(index);
+                let send = replay::KeptSend::new(&delta, sender, ask);
+                let took = send.send_to(actions);
+                Some((took, send.no_room()))
+            });
+            match wrote {
+                None => {
+                    keep.forget(at);
+                    return true;
+                }
+                Some(None) => return false,
+                // No room for a change of another's, or of its own with its wait not spent: a
+                // wait spent behind another's change gives its own up there.
+                Some(Some((_, true))) if !own_spent => {
+                    if spent {
+                        keep.give_up(at, ticket);
+                        return true;
+                    }
+                    return false;
+                }
+                Some(Some((took, no_room))) => keep.written(index, at, took && !no_room),
+            }
+        }
+        true
+    }
+
     /// The session's state for a publish's leg to its links. A publish that may not be dropped
     /// waits for it ([`Self::live`]). One that may is not held behind a send that holds the
     /// session while it waits for room on a link, up to `wait_before_close` for a blocking one:
@@ -18461,10 +18880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
             }
-            let Some(face) = self.direct.get(at) else {
-                continue;
-            };
-            let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+            let step = |actions: &LinkHandle<C, SinkOf<L>>| {
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 if asks_room && self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
@@ -18480,11 +18896,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));
                 }
                 Some(sent)
-            });
-            let Some(sent) = face
-                .lend_actions(move |actions| OnThisThread(step.get()(actions)))
-                .map(OnThisThread::get)
-            else {
+            };
+            let Some(sent) = self.lend_after_take(at, step) else {
                 continue;
             };
             let Some(sent) = sent else {
@@ -18515,6 +18928,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// `step` on the link of the face at place `at`, lent under the session's send lock the caller
+    /// holds with the session's lock let go of, as every send this form makes after the take that
+    /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
+    /// place holds no link by now, as a link that is down.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn lend_after_take<T>(
+        &self,
+        at: usize,
+        step: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> T,
+    ) -> Option<T> {
+        let face = self.direct.get(at)?;
+        #[cfg(test)]
+        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+        let step = OnThisThread(step);
+        face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
+            .map(OnThisThread::get)
+    }
+
+    /// The operation's own message `own` written to each face of `to` once the take that decided
+    /// it is let go of, where the faces share the session's send lock: by passes under that lock
+    /// alone, as a put's legs are (`Self::fan_out_unheld`), each asking a face's link for room once
+    /// (`RoomAsk::Tries`) and the faces that had none waited for with nothing of the session held
+    /// (`Self::until_room`), the last pass asking once the wait is spent (`RoomAsk::Spent`), whose
+    /// want of room is the message's expiry. Each face is told what came of it (`SendTo::told`), a
+    /// face whose place holds no link by now as one whose link ended before the write
+    /// (`SendTo::told_no_link`). The session's reader, which waits for no room, tells a face that
+    /// had none that its link did not take the message.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn own_after_take(&self, own: &dyn SendTo<C, SinkOf<L>>, to: &DroppedOn) {
+        use wz_session_core::session_actions::RoomAsk;
+        let reader = self.waits_for_no_room();
+        let sender = self.chain_sender();
+        self.until_room(
+            0,
+            &SendWait::of(false),
+            |spent, again, no_room| {
+                let _send = self.send_held();
+                let ask = if spent {
+                    RoomAsk::Spent
+                } else {
+                    RoomAsk::Tries
+                };
+                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| to.contains(at)) {
+                    // A pass after a wait for room writes to the faces the pass before found none
+                    // on alone.
+                    if again.is_some_and(|again| !again.contains(at)) {
+                        continue;
+                    }
+                    let wrote = self.lend_after_take(at, |actions: &LinkHandle<C, SinkOf<L>>| {
+                        // A face another send's wait for its room stands ahead of this one on is
+                        // one with no room (`Self::passes_over`).
+                        if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                            return None;
+                        }
+                        let _sending =
+                            SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                        let before = actions.set_room_ask(ask);
+                        let named = actions.set_chain_sender(sender);
+                        // A refusal before this send was another send's.
+                        let _ = actions.take_room_refused();
+                        let took = own.send_to(actions);
+                        let refused = actions.take_room_refused();
+                        actions.set_chain_sender(named);
+                        actions.set_room_ask(before);
+                        Some((took, refused))
+                    });
+                    match wrote {
+                        None => own.told_no_link(at),
+                        Some(None) => no_room.insert(at),
+                        Some(Some((_, true))) if !reader => no_room.insert(at),
+                        Some(Some((took, refused))) => own.told(at, took && !refused),
+                    }
+                }
+            },
+            |()| (),
+        );
     }
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
@@ -18731,6 +19224,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(place));
             #[cfg(all(test, feature = "std"))]
             self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             // What the face's link kept of the send's chain before this send, read only for a send
             // that waits for its room.
             let kept = fan
@@ -19131,6 +19626,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() {
             return Err(closed);
         }
+        // No room for what the declaration keeps declares nothing: refused before the key step.
+        let no_room = naming.refused(Declined::ExceedsCapacity);
+        // A liveliness subscriber with history asks its Interest once it was handed the tokens
+        // the session knows, after the take (`Self::liveliness_subscriber_declared`): the
+        // declaration reserves that ask's room with its own and pledges it to the ask, so the two
+        // are made or refused as one.
+        #[cfg(feature = "liveliness")]
+        let asks_after = matches!(
+            unmade.as_ref(),
+            Some(RowOrder::Entity { order, .. })
+                if order.ask().kind() == ListenerKind::Tokens && order.ask().history()
+        );
+        #[cfg(feature = "liveliness")]
+        let (ask_changes, ask_text) = if asks_after {
+            (HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT)
+        } else {
+            (0, 0)
+        };
+        #[cfg(not(feature = "liveliness"))]
+        let (ask_changes, ask_text) = (0, 0);
+        // Whether the declaration pledged its ask's room, which a declaration that fails gives back.
+        #[cfg(feature = "liveliness")]
+        let mut pledged = false;
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
@@ -19198,6 +19716,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
             |core, legs| -> Result<Declared<EntityRow>, DeclareRefusal> {
+                if !core.reserve_behind_owed(
+                    legs,
+                    OPERATION_CHANGES.saturating_add(ask_changes),
+                    OPERATION_TEXT.saturating_add(ask_text),
+                ) {
+                    return Err(no_room);
+                }
+                #[cfg(feature = "liveliness")]
+                if asks_after {
+                    legs.pledge(ask_changes, ask_text);
+                    pledged = true;
+                }
                 // Taken once: the declaration runs once.
                 let Some(mut order) = unmade.take() else {
                     return Err(DeclareRefusal::Entity(Declined::NoEntityId));
@@ -19474,6 +20004,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(unmade);
         drop(refused);
         drop(unbuilt);
+        // The ask a declaration that failed pledged its room to will not be made.
+        #[cfg(feature = "liveliness")]
+        if pledged && !matches!(declared, Some((Ok(_), false))) {
+            self.unpledge(ask_changes, ask_text);
+        }
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
@@ -20151,7 +20686,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // asks the faces for the session (`EngineHalf::speaks_on_faces`), once the lock is let go.
         #[cfg(feature = "router")]
         let routed = core::cell::Cell::new(None);
+        // Where the faces share the session's send lock, the faces whose links the request is
+        // written to once the take is let go of (`Self::own_after_take`).
+        #[cfg(wz_send_lock)]
+        let mut after = DroppedOn::none(0);
         let decided = self.planned_with(Some(&send), |core, legs| {
+            // The request is written after the take, not through the take's legs.
+            #[cfg(wz_send_lock)]
+            let _ = legs;
             // The tables' row of the get is what bounds the gets of its kind pending
             // (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), whatever room the
             // legs have: a get past it is refused here, before anything is sent, as
@@ -20313,6 +20855,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let mut asked = None;
+            #[cfg(not(wz_send_lock))]
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
                 asked = Some(face);
@@ -20368,10 +20911,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 send.rid.set(rid);
                 planned_get = Some(get);
-                match core
+                #[cfg(not(wz_send_lock))]
+                let sent = core
                     .up_wire(face)
-                    .and_then(|link| legs.own(at, &link, &mut entry))
-                {
+                    .and_then(|link| legs.own(at, &link, &mut entry));
+                // Claimed under the take and written after it, as a plan's leg is where the build
+                // writes plans: a face whose link is up is one the request is owed to.
+                #[cfg(wz_send_lock)]
+                let sent = core.up_wire(face).map(|_| {
+                    after.insert(at);
+                    true
+                });
+                match sent {
                     // Planned, or taken by its link where the build writes no plan.
                     Some(true) => {
                         let _ = planned.owe(at, wz_session_core::get_legs::LegOwes::Final);
@@ -20419,6 +20970,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.end_asker_in(core, &mut *ask.get, ended, refused);
             }
         });
+        // The request leaves once the take is let go of, its wait for its links' room made with
+        // nothing of the session held, as a put's legs are.
+        #[cfg(wz_send_lock)]
+        if !after.is_empty() {
+            self.own_after_take(&send, &after);
+        }
         #[cfg(test)]
         self.hand_out_mid_issue();
         if closing {
@@ -20503,6 +21060,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 from = at.saturating_add(1);
                 over |= tables_mut(&mut core.app).unsent_leg(get, at) == Some(LegEnded::Over);
                 refused_by_a_link |= !link_ended.owes(at);
+                // A link that refused the request written after the take, or ended under it, leaves
+                // the view at the refusal, as one that refused it under the take would
+                // (`Replays::exclude_refused_now`).
+                #[cfg(wz_send_lock)]
+                core.exclude_refused_now(at);
             }
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
@@ -21299,7 +21861,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
+        // The declaration not made for want of room is let go of with the callback it carries
+        // once neither is held.
+        let mut declare = Some(declare);
         let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(Declined::ExceedsCapacity);
+            }
+            let Some(declare) = declare.take() else {
+                return Err(Declined::Closed);
+            };
             let watching = match declare(core) {
                 Ok(watching) => watching,
                 Err(refused) => {
@@ -21322,6 +21893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(watching.handle.to_word())
         });
         drop(refused_call);
+        drop(declare);
         match declared {
             Some(Ok(id)) => {
                 self.tell_matching(true);
@@ -21989,16 +22561,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle = row_of(row_id_of(declared.id)).ok_or(gone)?;
+        let Some(handle): Option<LivelinessSubscriberHandle> = row_of(row_id_of(declared.id))
+        else {
+            if history {
+                self.unpledge(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT);
+            }
+            return Err(gone);
+        };
         // With `history`, the subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
+        // The ask takes the room its declaration pledged to it, given back where it is not made.
         if history {
             self.hand_history(handle);
-            self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
-                .ok_or(gone)?;
+            self.planned(|core, legs| {
+                legs.redeem(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT);
+                core.ask_liveliness_subscriber(handle, legs)
+            })
+            .ok_or(gone)
+            .inspect_err(|_| self.unpledge(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT))?;
         }
         // A subscriber its own history's callback undeclared names no key, there being no record
         // left to lend one from, so the door binds no loan, as for a subscriber already gone. One
@@ -22583,10 +23166,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = self.redeclare_faces();
         #[cfg(all(any(wz_one_lock, wz_send_lock), wz_behind_waiters))]
         self.behind_waiting_sends();
-        #[cfg(not(wz_plans))]
+        #[cfg(not(any(wz_plans, wz_send_lock)))]
         let told = self.live_on_link(|core, tx| {
             let now_ms = core.engine.clock.now_us() / 1000;
             core.redeclare(now_ms, &mut Legs::now(tx, None))
+        });
+        // Each face told behind the changes kept for it.
+        #[cfg(wz_send_lock)]
+        let told = self.live_on_link_kept(|core, tx, keep, links| {
+            let now_ms = core.engine.clock.now_us() / 1000;
+            let ahead = kept::Ahead::new(keep, links);
+            core.redeclare(now_ms, &mut Legs::now(tx, None).behind_kept(ahead))
         });
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
@@ -22600,8 +23190,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
             return Err(wz_capi_port::RedeclareRefusal::Undeclared);
         };
-        self.planned(|core, legs| core.reannounce(declared, legs))
-            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+        self.planned(|core, legs| {
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(wz_capi_port::RedeclareRefusal::NoRoom);
+            }
+            core.reannounce(declared, legs)
+        })
+        .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
     /// The session's [`SessionApi::undeclare_entity`].
@@ -23019,6 +23614,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The declaration a new key was made in, which a refusal at a plan's write takes back.
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
+            // No room for what the declaration keeps declares nothing.
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(Declined::ExceedsCapacity);
+            }
             let declared = core.declare_own_key(keyexpr, links, legs)?;
             if declared.new {
                 made = Some(declared.handle);
@@ -23948,7 +24547,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.holds.fetch_sub(1, Ordering::Relaxed);
         let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
-            core.let_go_of_keyexpr(row, legs);
+            // Where no room is found for its retraction, the hold goes all the same and the
+            // retraction is owed, kept once a writer makes room (`Self::repay_owed`): the release
+            // answers nothing, and the program may let go as it drops what held it.
+            if core.reserve_behind_owed(legs, KEY_RETRACTION_CHANGES, 0) {
+                core.let_go_of_keyexpr(row, legs);
+            } else if tables_mut(&mut core.app).owe_keyexpr_retraction(row) {
+                legs.owe_retraction(true);
+            }
         });
         // On a session a step ended the hold goes back to the tables alone, the last taking the
         // row, with nothing told ([`Self::unreleased`]), as zenoh-pico unregisters a declaration
