@@ -8118,21 +8118,26 @@ layer_c1ad_cargo_test_lowlatency() {
 #      conduit, not the trigger) + the narrowest-band tie-break;
 #   7. proves the wz facade + wz-runtime-tokio feature forwards resolve.
 layer_c1bb_cargo_test_qos() {
-    _runci_guarded_test "C1bb wz-session-core lib" cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib --quiet \
-        || return 1
-_runci_guarded_test "C1bb qos" cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib qos --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-core --all-targets --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features transport-fragmentation --quiet -- -D warnings \
-        && cargo check -p wz-session-core --no-default-features --features transport-qos --quiet \
-        && cargo clippy -p wz-session-core --all-targets --features transport-qos,transport-multilink,codec-push --quiet -- -D warnings \
-        && cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings) \
-        || return 1
+    _c1bb_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bb || return 1
+    _runci_leg wz-session-core-lib -- _runci_guarded_test "C1bb wz-session-core lib" cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib --quiet
+    _runci_leg qos -- _runci_guarded_test "C1bb qos" cargo test -p wz-session-core --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --lib qos --quiet
+    _runci_leg clippy-session-core-alltargets.transport-qos.transport-fragmentation..reassembly.session-multicast -- \
+        _c1bb_cargo clippy -p wz-session-core --all-targets --features transport-qos,transport-fragmentation,transport-batching,reassembly,session-multicast --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.transport-fragmentation -- \
+        _c1bb_cargo clippy -p wz-session-core --no-default-features --features transport-fragmentation --quiet -- -D warnings
+    _runci_leg check-session-core-nodefault.transport-qos -- \
+        _c1bb_cargo check -p wz-session-core --no-default-features --features transport-qos --quiet
+    _runci_leg clippy-session-core-alltargets.transport-qos.transport-multilink.codec-push -- \
+        _c1bb_cargo clippy -p wz-session-core --all-targets --features transport-qos,transport-multilink,codec-push --quiet -- -D warnings
+    _runci_leg check-session-core.transport-qos.transport-lowlatency -- \
+        _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
+        _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
     wz_test_args wz-runtime-tokio qos_e2e
-    _runci_guarded_test "C1bb qos_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg qos-e2e -- _runci_guarded_test "C1bb qos_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3366 -- the stream writer packs what is queued into one write. This is the
     # session's side of that claim: a burst over three priorities arrives whole, once and
     # in order, which a join that cut or doubled a frame would fail. The file also holds
@@ -8140,52 +8145,44 @@ _runci_guarded_test "C1bb qos" cargo test -p wz-session-core --features transpor
     # declaration, and a long stream of kilobyte puts is never stalled by the writer's
     # flush waiting for a lock a sender holds.
     wz_test_args wz-runtime-tokio packed_writer_e2e
-    _runci_guarded_test "C1bb packed_writer_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    _runci_guarded_test "C1bb is_qos_negotiates_by_and_and_is_lowlatency_exclusive" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,transport-unicast --lib is_qos_negotiates_by_and_and_is_lowlatency_exclusive --quiet \
-        || return 1
+    _runci_leg packed-writer-e2e -- _runci_guarded_test "C1bb packed_writer_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg is-qos-negotiates-by-and-and-is-lowlatency-exclusive -- _runci_guarded_test "C1bb is_qos_negotiates_by_and_and_is_lowlatency_exclusive" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,transport-unicast --lib is_qos_negotiates_by_and_and_is_lowlatency_exclusive --quiet
     # `session-extqos` is in this lane's feature set: the tests that pin the
     # negotiated metadata onto the link's egress-selection inputs (zenoh's
     # `link.reconfigure` at the end of establishment) compile only with it.
-    _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet \
-        || return 1
+    _runci_leg multilink -- _runci_guarded_test "C1bb multilink::" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --lib multilink:: --quiet
     # The `QoSLink` arm of the establishment-extension rejects: the Close reason
     # an acceptor sends for a body it cannot read, and the control that a readable
     # one is answered. The file is gated on `session-extqos`, which no default run
     # builds.
     wz_test_args wz-runtime-tokio init_qos_link_reject
-    _runci_guarded_test "C1bb init_qos_link_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg init-qos-link-reject -- _runci_guarded_test "C1bb init_qos_link_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet
     # The multilink arm of the same rejects, on the same build: the Close reason an
     # acceptor sends for an initiator key it cannot read, and the control that the
     # key a wz initiator offers is answered. Gated on `transport-multilink`, which no
     # default run builds.
     wz_test_args wz-runtime-tokio init_multilink_reject
-    _runci_guarded_test "C1bb init_multilink_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg init-multilink-reject -- _runci_guarded_test "C1bb init_multilink_reject" cargo test -p wz-runtime-tokio --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast "${WZ_TEST_ARGS[@]}" --quiet
     # R311y835 — the per-priority TX staging + strict-priority drain. `batch_tx_tests`
     # otherwise rides the DEFAULT Layer C1 workspace run, and `transport-qos` is not a
     # default feature of wz-runtime-tokio: its `cfg(transport-qos)` cases would be
     # compiled out there, so without this line the scheduling claim has no lane that
     # sees it. The fragmentation-interplay case needs transport-fragmentation and runs
     # in Layer C1l instead.
-    _runci_guarded_test "C1bb batch_tx_tests::" cargo test -p wz-runtime-tokio --features transport-qos,transport-batching,codec-push,codec-close,transport-unicast --lib batch_tx_tests:: --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings) \
-        || return 1
+    _runci_leg batch-tx-tests -- _runci_guarded_test "C1bb batch_tx_tests::" cargo test -p wz-runtime-tokio --features transport-qos,transport-batching,codec-push,codec-close,transport-unicast --lib batch_tx_tests:: --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-qos.session-extqos..codec-close.transport-unicast -- \
+        _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,session-extqos,transport-multilink,transport-batching,codec-push,codec-close,transport-unicast --quiet -- -D warnings
     # R311y514 — the `cfg(not(transport-multilink))` twin of the write-back seam.
     # A session with no aggregation set never runs `select_link`, so there is no
     # per-link selection input to reconfigure; the arm must still COMPILE, and
     # only a build that omits multilink while keeping `session-extqos` proves it.
-    (cd crates \
-        && cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings) \
-        || return 1
-    _runci_guarded_test "C1bb linkstate" cargo test -p wz-runtime-tokio --features routing-router-hat,transport-qos --lib linkstate --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,transport-qos --quiet -- -D warnings \
-        && cargo check -p wz --features transport-qos --quiet)
+    _runci_leg clippy-session-core-nodefault-alltargets.session-extqos.codec-init-body.codec-push.codec-close -- \
+        _c1bb_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg linkstate -- _runci_guarded_test "C1bb linkstate" cargo test -p wz-runtime-tokio --features routing-router-hat,transport-qos --lib linkstate --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.transport-qos -- \
+        _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,transport-qos --quiet -- -D warnings
+    _runci_leg check-wz.transport-qos -- _c1bb_cargo check -p wz --features transport-qos --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1bc — multicast per-priority QoS conduit ACTIVATION (R311y232) ─
