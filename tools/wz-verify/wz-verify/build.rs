@@ -71,8 +71,8 @@ fn main() {
     out.push_str("];\n");
     // One test per gate, so each is run, and fails, by its name.
     out.push_str(
-        "\n/// Each gate over this repository, held to what its port declares a run reads\n\
-         /// (`gate::hold_over_this_repository`).\n#[cfg(test)]\nmod over_this_repository {\n",
+        "\n/// Each gate over this repository, held to its exit code and to what its port declares a\n\
+         /// run reads (`gate::hold_over_this_repository`).\n#[cfg(test)]\nmod over_this_repository {\n",
     );
     for (name, _) in &gates {
         writeln!(

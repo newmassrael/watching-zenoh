@@ -524,10 +524,11 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 
 /// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
 /// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]),
-/// held to what its port declares a run reads: `READS` covers every run, and the selftest alone
-/// is held to `SELFTEST_READS` too ([`declared_reads`]). A read a declaration does not cover
-/// fails, and so does a port that declares no `READS`, each with the declaration that covers what
-/// the runs read ([`covering`]), of every run and of the selftest alone.
+/// held to its exit code, 0 for each, and to what its port declares a run reads: `READS` covers
+/// every run, and the selftest alone is held to `SELFTEST_READS` too ([`declared_reads`]). A run
+/// that exits other than 0 fails, as does a read a declaration does not cover, and a port that
+/// declares no `READS`, each with the declaration that covers what the runs read ([`covering`]),
+/// of every run and of the selftest alone.
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &'static dyn Gate) {
     hold_within(gate, HOLD_RUN_LIMIT);
@@ -562,7 +563,9 @@ const FAILED_LINES: usize = 40;
 /// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
 /// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
 /// are, the number of its runs and its longest, so the limit can be held to what runs take, and
-/// each run's exit code: what the gate judged of this repository, which the hold does not judge.
+/// each run's exit code. A run that exits other than 0 is a finding too, with what it printed: it
+/// is what the gate judged of this repository, which a lane running that form fails on, so a hold
+/// that passed while a run did not would be a green the gate never gave.
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
@@ -586,6 +589,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let mut longest = (std::time::Duration::ZERO, String::new());
     let mut count = 0;
     let mut exits = Vec::new();
+    let mut red = Vec::new();
     for run in runs {
         let argv = run.argv.clone();
         let traced = wz_corpus::hold::within(limit, move || {
@@ -610,11 +614,7 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
         count += 1;
         exits.push(format!("`{}` {code}", argv.join(" ")));
         if code != 0 {
-            wz_corpus::hold::note(&format!(
-                "{HOLD} hold {}: `{}` exited {code}:\n{failed}",
-                gate.name(),
-                argv.join(" ")
-            ));
+            red.push(format!("`{}` exited {code}:\n{failed}", argv.join(" ")));
         }
         if took >= longest.0 {
             longest = (took, argv.join(" "));
@@ -656,19 +656,27 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
             ),
         );
     }
+    let mut found = Vec::new();
+    if !red.is_empty() {
+        found.push(format!(
+            "{} of its {count} run(s) over this repository did not pass, which the lane running \
+             each fails on:\n{}",
+            red.len(),
+            red.join("\n")
+        ));
+    }
     if !uncovered.is_empty() {
-        wz_corpus::hold::failed(
-            HOLD,
-            name,
-            &format!(
-                "runs over this repository read outside what its port declares:\n{}\n\
-                 what covers every form (READS):\n{}\n\
-                 what covers the selftest alone (SELFTEST_READS):\n{}",
-                uncovered.join("\n"),
-                covering(&every),
-                covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
-            ),
-        );
+        found.push(format!(
+            "runs over this repository read outside what its port declares:\n{}\n\
+             what covers every form (READS):\n{}\n\
+             what covers the selftest alone (SELFTEST_READS):\n{}",
+            uncovered.join("\n"),
+            covering(&every),
+            covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
+        ));
+    }
+    if !found.is_empty() {
+        wz_corpus::hold::failed(HOLD, name, &found.join("\n"));
     }
 }
 
@@ -998,9 +1006,12 @@ mod tests {
         assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
     }
 
-    /// A gate whose every run naps for `nap` and reads nothing.
+    /// A gate whose every run naps for `nap` and reads nothing; its check exits `check`, its
+    /// selftest `selftest`.
     struct Napper {
         nap: std::time::Duration,
+        check: u8,
+        selftest: u8,
     }
 
     impl Gate for Napper {
@@ -1019,12 +1030,58 @@ mod tests {
 
         fn check(&self, _cx: &Context) -> Report {
             std::thread::sleep(self.nap);
-            Report::default()
+            let mut report = Report {
+                code: self.check,
+                ..Report::default()
+            };
+            if self.check != 0 {
+                report.err("napping-gate: FAIL -- the tree holds what the gate refuses");
+            }
+            report
         }
 
         fn selftest(&self, _cx: &Context) -> Report {
-            Report::default()
+            Report {
+                code: self.selftest,
+                ..Report::default()
+            }
         }
+    }
+
+    /// The finding of a hold that failed.
+    fn hold_finding(gate: &'static Napper, limit: std::time::Duration) -> String {
+        std::panic::catch_unwind(|| hold_within(gate, limit))
+            .expect_err("the hold fails")
+            .downcast::<String>()
+            .map(|text| *text)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_hold_fails_on_a_run_that_does_not_pass_and_names_it() {
+        use std::time::Duration;
+        static RED_CHECK: Napper = Napper {
+            nap: Duration::ZERO,
+            check: 1,
+            selftest: 0,
+        };
+        static NO_VERDICT: Napper = Napper {
+            nap: Duration::ZERO,
+            check: 0,
+            selftest: 2,
+        };
+        // Red when a check that exits 1 over this repository leaves its hold green, or fails it
+        // without the run, its exit code and what the gate printed.
+        let finding = hold_finding(&RED_CHECK, Duration::from_secs(60));
+        assert!(
+            finding
+                .starts_with("napping_gate: 1 of its 2 run(s) over this repository did not pass")
+                && finding.contains("`--check` exited 1:\nnapping-gate: FAIL -- the tree holds"),
+            "{finding}"
+        );
+        // Red when a run that gives no verdict (exit 2) is taken for a pass.
+        let finding = hold_finding(&NO_VERDICT, Duration::from_secs(60));
+        assert!(finding.contains("`--selftest` exited 2"), "{finding}");
     }
 
     #[test]
@@ -1032,16 +1089,15 @@ mod tests {
         use std::time::Duration;
         static SLOW: Napper = Napper {
             nap: Duration::from_secs(3),
+            check: 0,
+            selftest: 0,
         };
         static QUICK: Napper = Napper {
             nap: Duration::ZERO,
+            check: 0,
+            selftest: 0,
         };
-        let held = std::panic::catch_unwind(|| hold_within(&SLOW, Duration::from_millis(300)));
-        let finding = held
-            .expect_err("a run past the limit fails the hold")
-            .downcast::<String>()
-            .map(|text| *text)
-            .unwrap_or_default();
+        let finding = hold_finding(&SLOW, Duration::from_millis(300));
         // Red when a run past the limit holds the hold until it ends, or fails it without naming
         // the gate, the run and the limit.
         assert!(
