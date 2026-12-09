@@ -5081,6 +5081,53 @@ mod staged_replies {
         );
     }
 
+    /// An Err leaves with the query's key under `reply-err-key` = `query-key` and with none under
+    /// `empty`, the session's value read where the reply is written: the frame of the second is
+    /// shorter by the key's length and its text, and holds no byte of the key. Turned red by a
+    /// `send_reply_parts` that writes the parts as staged whatever the session's value.
+    #[cfg(feature = "query-reply-err")]
+    #[test]
+    fn an_err_leaves_with_the_key_the_sessions_policy_names() {
+        use crate::policy::ReplyErrKey;
+        use alloc::sync::Arc;
+        let key = "demo/asked/err";
+        let frame_for = |value: ReplyErrKey| {
+            let link = Arc::new(super::CountingLink::default());
+            let mut params = super::params();
+            params
+                .policy
+                .select_reply_err_key(value)
+                .expect("the policy's domain holds every value");
+            let actions =
+                super::SessionLinkActions::<super::PlainRuntime, super::StillClock>::new_generic(
+                    super::sink_of(&link),
+                    params,
+                    super::StillClock,
+                )
+                .expect("the heap has room");
+            actions.enter_established();
+            actions.send_reply_parts(ReplyParts {
+                kind: PartsKind::Err {
+                    encoding: None,
+                    payload: b"refused",
+                },
+                ..staged(key, None)
+            });
+            let frames = link.frames.lock().expect("no write panicked").clone();
+            assert_eq!(frames.len(), 1, "{value:?}: one frame");
+            frames[0].clone()
+        };
+        let keyed = frame_for(ReplyErrKey::QueryKey);
+        let keyless = frame_for(ReplyErrKey::Empty);
+        let holds_key = |frame: &[u8]| frame.windows(key.len()).any(|at| at == key.as_bytes());
+        assert!(
+            holds_key(&keyed),
+            "CONTROL: query-key carries the query's key"
+        );
+        assert!(!holds_key(&keyless), "empty carries none of it");
+        assert_eq!(keyed.len() - keyless.len(), 1 + key.len());
+    }
+
     /// A staged reply written from its parts is counted once, as the owned reply of the same parts
     /// is counted by a session that sends that record: one network message, one reply in the space
     /// of the key it is stamped with, by its payload.

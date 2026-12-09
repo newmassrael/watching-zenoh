@@ -180,6 +180,32 @@ impl<'a> ReplyParts<'a> {
         }
     }
 
+    /// The parts as the wire carries them under `reply-err-key` = `key`: an Err names no key under
+    /// `empty` (an empty `keyexpr`, which every writer of a reply writes as id 0 and no text), and
+    /// every other reply, and every reply under `query-key`, is as it is.
+    pub fn with_err_key(self, key: crate::policy::ReplyErrKey) -> Self {
+        #[cfg(feature = "query-reply-err")]
+        if key == crate::policy::ReplyErrKey::Empty && matches!(self.kind, PartsKind::Err { .. }) {
+            return Self {
+                keyexpr: "",
+                ..self
+            };
+        }
+        #[cfg(not(feature = "query-reply-err"))]
+        let _ = key;
+        self
+    }
+
+    /// Whether the parts are an Err that names no key ([`Self::with_err_key`]): the one reply a
+    /// writer writes with no key.
+    pub fn is_keyless_err(&self) -> bool {
+        #[cfg(feature = "query-reply-err")]
+        if matches!(self.kind, PartsKind::Err { .. }) {
+            return self.keyexpr.is_empty();
+        }
+        false
+    }
+
     /// The lengths a reply's payload bound (`MAX_REPLY_PAYLOAD_BYTES`) is read on: its payload's,
     /// none for a Del or for a buffer of shared memory, which is not copied, and its attachment's.
     /// What a reply is refused by as too large ([`ReplyBounds`]).

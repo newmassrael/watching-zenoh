@@ -712,6 +712,13 @@ mod tests {
             original_default("redeclared-key-announce", Original::ZenohC),
             None
         );
+        // zenoh-pico's Err names no key; zenoh's names the query's, and zenoh-c's is zenoh's.
+        assert_eq!(
+            original_default("reply-err-key", Original::ZenohPico),
+            Some("empty")
+        );
+        assert_eq!(original_default("reply-err-key", Original::Zenoh), None);
+        assert_eq!(original_default("reply-err-key", Original::ZenohC), None);
         assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
@@ -820,6 +827,9 @@ mod tests {
                     RedeclaredKeyAnnounce::STATED,
                 ))
                 .expect("inside the domain");
+            build
+                .select_reply_err_key(own_or_build(original, ReplyErrKey::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -851,6 +861,7 @@ mod tests {
                     "aggregate-filter-match",
                     "held-replies-at-deadline",
                     "redeclared-key-announce",
+                    "reply-err-key",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -909,6 +920,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).redeclared_key_announce(),
                     RedeclaredKeyAnnounce::Again
+                );
+            }
+            if !ReplyErrKey::STATED && !ReplyErrKey::own_allowance_stated(pico) {
+                assert!(ReplyErrKey::DOMAIN.contains(ReplyErrKey::Empty));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).reply_err_key(),
+                    ReplyErrKey::Empty
                 );
             }
         }

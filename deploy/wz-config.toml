@@ -9179,6 +9179,33 @@ id and one declaration in the session.
 # `_z_declaration_t declaration = _z_make_decl_keyexpr(*out_id, &expr);`).
 zenoh-pico = "again"
 
+[[policy]]
+id = "reply-err-key"
+kind = "choice"
+kconfig = "WZ_POLICY_REPLY_ERR_KEY"
+choices = ["query-key", "empty"]
+default = "query-key"
+upstream = "Writes the query's key into the Response that carries an Err (`zenoh/src/api/builders/reply.rs` @ `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: an Err carries the query's key or none.
+wire = "visible"
+since = 2
+help = '''
+Which key the Response that carries an Err names. `query-key` is zenoh's: the
+key of the query it answers. `empty`, as zenoh-pico does, names no key: id 0
+and no text. Neither original reads the key of an Err it receives, which goes
+to its query by the request id, so `empty` saves the key's bytes on every
+Err and changes nothing a querier reads.
+'''
+
+[policy.original_default]
+# zenoh-pico's Err names the empty key (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+# `dst->_body._response._key = _z_wireexpr_null();`), sent by `_z_send_reply_err`
+# (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_err(&msg, &zn->_local_zid, query->_request_id, Z_RELIABILITY_DEFAULT, qos, payload, encoding,`).
+zenoh-pico = "empty"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9272,6 +9299,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9358,6 +9386,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9441,6 +9470,7 @@ tls-material-at-link = "off"
 tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
+reply-err-key = "query-key"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

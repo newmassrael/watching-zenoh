@@ -3286,14 +3286,16 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         if self.send_reply_as_descriptor(&parts) {
             return;
         }
+        // The parts as the wire carries them: an Err under `reply-err-key` = `empty` names no key.
+        let wire = parts.with_err_key(self.params.policy.reply_err_key());
         #[cfg(feature = "alloc")]
         if !self.reply_can_be_written_from_parts() {
-            if let Ok(response) = crate::query::QueryReply::from_parts(&parts).into_response() {
+            if let Ok(response) = crate::query::QueryReply::from_parts(&wire).into_response() {
                 self.send_response(response);
             }
             return;
         }
-        let Ok(writer) = crate::lent_response::ResponseWriter::new(parts) else {
+        let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
             return;
         };
         #[cfg(feature = "shared-key-ids")]
@@ -16504,7 +16506,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if !self.reply_can_be_written_from_parts() {
             return None;
         }
-        let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
+        let wire = parts.with_err_key(self.params.policy.reply_err_key());
+        let writer = crate::lent_response::ResponseWriter::new(wire).ok()?;
         #[cfg(feature = "shared-key-ids")]
         let writer = writer.naming(self.with_facts(|facts| {
             let keys = &mut facts.link_keys;

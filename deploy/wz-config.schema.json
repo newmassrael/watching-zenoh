@@ -874,6 +874,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "reply-err-key": {
+              "description": "Which key the Response that carries an Err names.",
+              "enum": [
+                "query-key",
+                "empty"
+              ],
+              "default": "query-key",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

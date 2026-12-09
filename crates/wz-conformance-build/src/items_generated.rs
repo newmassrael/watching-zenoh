@@ -1005,6 +1005,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["once", "again"],
         "once",
     ),
+    (
+        "reply-err-key",
+        "WZ_POLICY_REPLY_ERR_KEY",
+        &["query-key", "empty"],
+        "query-key",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1096,6 +1102,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "discard",
     ),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
+    ("WZ_POLICY_REPLY_ERR_KEY", "zenoh-pico", "empty"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

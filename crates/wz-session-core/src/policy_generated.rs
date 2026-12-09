@@ -1293,6 +1293,47 @@ impl Default for RedeclaredKeyAnnounce {
     }
 }
 
+/// `reply-err-key`: Which key the Response that carries an Err names. `query-key` is
+/// zenoh's: the key of the query it answers. `empty`, as zenoh-pico does, names no key: id
+/// 0 and no text. Neither original reads the key of an Err it receives, which goes to its
+/// query by the request id, so `empty` saves the key's bytes on every Err and changes
+/// nothing a querier reads.
+/// Upstream: Writes the query's key into the Response that carries an Err
+/// (`zenoh/src/api/builders/reply.rs` @
+/// `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyErrKey {
+    /// `query-key`.
+    QueryKey,
+    /// `empty`.
+    Empty,
+}
+
+impl ReplyErrKey {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::QueryKey => "query-key",
+            Self::Empty => "empty",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["query-key", "empty"];
+    const ALL: [Self; 2] = [Self::QueryKey, Self::Empty];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_REPLY_ERR_KEY");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::QueryKey)
+    }
+}
+
+impl Default for ReplyErrKey {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1349,6 +1390,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("declare-qos-ext", Original::ZenohPico, "implied"),
     ("held-replies-at-deadline", Original::ZenohPico, "discard"),
     ("redeclared-key-announce", Original::ZenohPico, "again"),
+    ("reply-err-key", Original::ZenohPico, "empty"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1680,6 +1722,10 @@ pub struct SessionPolicy {
     /// session declared already and sends no declaration of it again
     /// (`zenoh/src/api/session.rs` @ `Some((expr_id, res)) if force || res.declared => {`).
     redeclared_key_announce: RedeclaredKeyAnnounceBound,
+    /// `reply-err-key`. Upstream: Writes the query's key into the Response that carries an
+    /// Err (`zenoh/src/api/builders/reply.rs` @
+    /// `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
+    reply_err_key: ReplyErrKeyBound,
 }
 
 impl SessionPolicy {
@@ -1758,6 +1804,7 @@ impl SessionPolicy {
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
+            reply_err_key: Bound::build_default(),
         }
     }
 
@@ -1793,6 +1840,7 @@ impl SessionPolicy {
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
+            reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2785,6 +2833,20 @@ impl SessionPolicy {
         value: RedeclaredKeyAnnounce,
     ) -> Result<(), OutsideDomain<RedeclaredKeyAnnounce>> {
         self.redeclared_key_announce = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `reply-err-key` as this snapshot holds it.
+    pub const fn reply_err_key(&self) -> ReplyErrKey {
+        self.reply_err_key.get()
+    }
+
+    /// Selects `reply-err-key`, when the build's domain holds `value`.
+    pub fn select_reply_err_key(
+        &mut self,
+        value: ReplyErrKey,
+    ) -> Result<(), OutsideDomain<ReplyErrKey>> {
+        self.reply_err_key = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10217,6 +10279,93 @@ impl PolicyField for RedeclaredKeyAnnounce {
     }
 }
 
+/// How `reply-err-key` is held: in no byte when its domain is one value.
+type ReplyErrKeyBound = Bound<ReplyErrKey, { ReplyErrKey::HELD }>;
+
+impl PolicyValue for ReplyErrKey {
+    const POLICY: &'static str = "reply-err-key";
+    const ALL: &'static [Self] = &[Self::QueryKey, Self::Empty];
+    const IDS: &'static [&'static str] = &["query-key", "empty"];
+    const NAMES: &'static str = "reply-err-key\0query-key\0empty";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_QUERY_KEY"),
+            option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY"),
+        Self::Empty as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::QueryKey,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReplyErrKey {
+    /// Whether the build's environment states `reply-err-key` (`WZ_POLICY_REPLY_ERR_KEY`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_REPLY_ERR_KEY").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Empty,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ReplyErrKey::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ReplyErrKey>(ReplyErrKey::DEFAULT as usize),
+    "the default of reply-err-key is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ReplyErrKey {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reply_err_key(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reply_err_key.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10268,7 +10417,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 41 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 42 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10374,6 +10523,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
+    PolicyEntry::of::<ReplyErrKey>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -10483,11 +10633,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 41 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10599,11 +10750,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 41 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10711,11 +10863,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
+        Statement::new("reply-err-key", "query-key"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 40 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 41 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
