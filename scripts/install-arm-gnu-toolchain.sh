@@ -13,7 +13,8 @@
 # one pin moves with the SCE pin rather than beside it. This script is that installer,
 # reached under the name the hosted steps and bx's tool store give a provisioning script
 # of this repository; it adds nothing to it. ARM_GNU_TOOLCHAIN_ROOT, when set, is where it
-# installs, as the installer reads it.
+# installs, as the installer reads it. bx names the release from scripts/arm-gnu-toolchain.pins,
+# the installer's pins copied, which Layer C0 holds to it (scripts/lib/sce_pin_copies.py).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
