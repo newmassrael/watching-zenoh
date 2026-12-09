@@ -46,13 +46,45 @@ Its edges, each read from one instruction or one relocation:
   region's edges are the relocations inside it (a vtable's methods, a table of handlers, a pointer
   to another region).
 
-What no edge can say is a call through a register or through memory that is no GOT slot (a
-`dyn` method, a C callback, a function pointer read from writable memory). Such an instruction
-is an UNRESOLVED call, counted as reaching a panic (the conservative reading: its target is not
-known, so it is not known to be safe), and the doors that reach a panic only through one are
-counted apart (`indirect_only`). The one indirect jump read as no call is LLVM's position-
-independent jump table: `movslq (%B,%I,4),%R` then `add %B,%R` then `jmp *%R`, whose targets
-are offsets inside the function; any other `jmp *` is an unresolved call.
+What no edge says alone is a call through a register or through memory that is no GOT slot (a
+`dyn` method, a C callback, a function pointer read from memory): an INDIRECT call. The one
+indirect jump read as no call is LLVM's position-independent jump table: `movslq (%B,%I,4),%R`
+then `add %B,%R` then `jmp *%R`, whose targets are offsets inside the function; any other
+`jmp *` is an indirect call.
+
+## Indirect calls
+
+An indirect call is read as a call to each of its CANDIDATES, the functions it may call, and the
+set is never narrower than the truth (a candidate left out is a panic not counted):
+
+- (i) the word of a constant table: `call *OFF(%r)` after `lea X(%rip),%r`, or `call *%r` after
+  `mov OFF(%b),%r` after `lea X(%rip),%b`, when the definitions and the call are one block (no
+  jump lands between them, no call between that a caller-saved register does not survive,
+  nothing between that writes a register it does not name) and the word lies in a constant
+  section: the call calls the function that word holds, and is an edge like any call;
+- otherwise the ESCAPING functions, those whose address can be in memory or a register for a
+  reason no instruction shows: every function any code takes the address of (an entry's and a
+  continuation's too, though their calls are not read), and every function a word of writable
+  data or of a constant region that is no vtable holds;
+- and, for a slot-form call `call *OFF(%r)` (`%r` no stack register), the method at offset OFF of
+  every VTABLE: a region of a constant section whose words are functions, none at offsets 8 and
+  16 (the size and the alignment) and one at 24 or past; for any other form, every method of
+  every vtable.
+
+The vtable candidates are coarse: no vtable's size or slot signature is known, so a call is read
+as able to reach the method at its offset in every vtable, of every trait. They are sound as long
+as a vtable's word is read only to be called, which is how a `dyn` call reads it (a Rust program
+cannot take a `dyn` method out as a function pointer), and while a vtable is addressed at its start
+(an address any instruction or word names starts a region of its own). A door is no candidate
+though the program can hand one back: a panic it reaches is counted at that door, so the counts
+are zero with the doors as candidates exactly when they are zero without. The program's own
+functions are not the library's, and are not read.
+
+A door with no path to a panic entry over the edges, but with one once each indirect call is an
+edge to its candidates, is counted apart (`indirect_only`), with the indirect call its path ends
+at, the candidate that panics and why it is one: the function taking its address, the word
+holding it, or the vtable and offset it is the method at. A data site names the regions, by
+section and offset, from the one its own function names to the one holding its callee.
 
 ## Panic entries, end entries, and what is neither
 
@@ -100,11 +132,11 @@ The reading of a case:
 
   exports         the exported functions;
   reaching        the doors with a path to a panic entry;
-  indirect_only   the doors with no such path that reach an unresolved call;
+  indirect_only   the doors with no such path that have one through an indirect call's candidates;
   sites           the distinct (own function, foreign callee) pairs reached from a door;
   ending          the doors with a path to an end entry;
   end_sites       the sites of the end entries, as `sites` are of the panic entries;
-  unresolved      the unresolved calls reached from a door (printed, not held).
+  unresolved      the indirect calls reached from a door (printed, not held).
 
 ## The rule
 
@@ -263,6 +295,9 @@ class Section:
     start: int
     end: int
     code: bool
+    #: A data section no store writes once the library is loaded: read-only, or relocated and then
+    #: made read-only (`.data.rel.ro`, under the full RELRO a Rust library links with).
+    constant: bool = False
 
 
 @dataclass
@@ -343,8 +378,13 @@ def parse_sections(text: str) -> list[Section]:
         flags = found.group(4)
         if "ALLOC" not in flags:
             continue
+        if "THREAD_LOCAL" in flags and "CONTENTS" not in flags:
+            # `.tbss` takes no address of its own: its addresses are those of the sections after it.
+            continue
         start, size = int(found.group(3), 16), int(found.group(2), 16)
-        out.append(Section(found.group(1), start, start + size, "CODE" in flags))
+        name, code = found.group(1), "CODE" in flags
+        constant = not code and ("READONLY" in flags or name.startswith((".rodata", ".data.rel.ro")))
+        out.append(Section(name, start, start + size, code, constant))
     return sorted(out, key=lambda s: s.start)
 
 
@@ -412,6 +452,8 @@ def read_image(lib: pathlib.Path) -> Image:
 
 #: A data region's node id: its start with this bit set, apart from every function's start.
 DATA = 1 << 62
+#: The mark of a node that stands for the candidates of an indirect call.
+CANDIDATES = 1 << 61
 
 
 @dataclass
@@ -421,6 +463,18 @@ class Graph:
     unresolved: dict[int, list[int]]  # function start -> addresses of its unresolved calls
     imports: dict[int, set[str]]  # function start -> names it calls out of the library
     doors: dict[str, int]  # door -> its function's start
+    #: function start -> its indirect calls: (address, the offset of a slot-form call or None).
+    indirect: dict[int, list[tuple[int, int | None]]] = field(default_factory=dict)
+    #: The functions an indirect call of any form may call: those whose address escapes.
+    escaping: set[int] = field(default_factory=set)
+    #: offset -> the methods at that offset of every vtable, the candidates of a slot-form call.
+    slots: dict[int, set[int]] = field(default_factory=dict)
+    #: escaping function -> why it escapes: the function taking its address, or the word holding it.
+    why: dict[int, str] = field(default_factory=dict)
+    #: (offset, method) -> the start of a vtable holding the method at that offset.
+    vtables: dict[tuple[int, int], int] = field(default_factory=dict)
+    #: The data sections, to name a region by its section and offset.
+    data_sections: list[Section] = field(default_factory=list)
 
 
 def _jump_table(insns: list[tuple[int, str]], at: int, reg: str) -> bool:
@@ -438,6 +492,132 @@ def _jump_table(insns: list[tuple[int, str]], at: int, reg: str) -> bool:
         if found is not None and found.group(1) == base and found.group(2) == reg:
             return True
     return False
+
+
+def _register_names() -> dict[str, str]:
+    """Each x86-64 register name, its narrower forms among them, to the 64-bit register it is part of."""
+    out = {}
+    for full, parts in {"rax": ("eax", "ax", "al", "ah"), "rcx": ("ecx", "cx", "cl", "ch"),
+                        "rdx": ("edx", "dx", "dl", "dh"), "rbx": ("ebx", "bx", "bl", "bh"),
+                        "rsi": ("esi", "si", "sil"), "rdi": ("edi", "di", "dil"),
+                        "rbp": ("ebp", "bp", "bpl"), "rsp": ("esp", "sp", "spl")}.items():
+        for part in (full, *parts):
+            out[part] = full
+    for n in range(8, 16):
+        for part in (f"r{n}", f"r{n}d", f"r{n}w", f"r{n}b"):
+            out[part] = f"r{n}"
+    return out
+
+
+_REGISTER = _register_names()
+#: The registers a call does not preserve (the System V AMD64 calling convention).
+_CALLER_SAVED = frozenset(("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"))
+#: The mnemonics that write a register their operands do not name, or end the block.
+_IMPLICIT = re.compile(r"(?:i?mul|i?div|xchg|xadd|pop|ret|leave|enter|jmp)[bwlq]?|cmpxchg\w*|rep\w*|"
+                       r"(?:movs|stos|lods|scas|cmps|ins|outs)[bwlq]?|c(?:btw|wtl|ltq|wtd|ltd|qto)|"
+                       r"in[bwl]?|xlatb?|lahf|syscall|sysenter|cpuid|rdtscp?|rdpmc|rdmsr|xgetbv|loop\w*|j[er]?cxz")
+_OPERAND_REG = re.compile(r"%(\w+)")
+_SLOT_CALL = re.compile(r"^\*(-?0x[0-9a-f]+)?\(%(\w+)\)$")
+_LEA_RIP = re.compile(r"^lea\w*\s+-?0x[0-9a-f]+\(%rip\),%\w+$")
+_LOAD = re.compile(r"^mov\w*\s+(-?0x[0-9a-f]+)?\(%(\w+)\),%\w+$")
+
+
+def _operands(rest: str) -> list[str]:
+    """An instruction's operands, split at the commas outside parentheses."""
+    out, depth, cur = [], 0, ""
+    for ch in rest:
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+            continue
+        depth += ch == "("
+        depth -= ch == ")"
+        cur += ch
+    return out + [cur.strip()] if cur.strip() else out
+
+
+def _block_starts(f: Function, end: int) -> set[int] | None:
+    """The places a jump of `f` lands on inside it; None when a jump table's are among them, which
+    no instruction names."""
+    out = set()
+    for k, (_, raw) in enumerate(f.insns):
+        branch = _BRANCH.match(_PREFIX.sub("", raw))
+        if branch is None:
+            continue
+        op = branch.group(2).strip()
+        direct = _DIRECT.match(op)
+        if direct is not None and f.start <= int(direct.group(1), 16) < end:
+            out.add(int(direct.group(1), 16))
+        reg = _REG_JMP.match(op)
+        if branch.group(1) == "jmp" and reg is not None and _jump_table(f.insns, k, reg.group(1)):
+            return None
+    return out
+
+
+def _definition(insns: list[tuple[int, str]], k: int, reg: str | None,
+                starts: set[int]) -> tuple[int, str] | None:
+    """The instruction before index `k` that last wrote `reg`, when every path to `k` runs through
+    it: the same block (no jump lands after it), no call between that a caller-saved `reg` would
+    not survive, and nothing between that writes a register unnamed. None otherwise."""
+    if reg is None:
+        return None
+    for j in range(k - 1, max(-1, k - 24), -1):
+        if any(insns[i][0] in starts for i in range(j + 1, k + 1)):
+            return None
+        text = re.sub(r"\s+#.*$", "", _PREFIX.sub("", insns[j][1])).strip()
+        mnem, _, rest = text.partition(" ")
+        if mnem.startswith("call"):
+            if reg in _CALLER_SAVED:
+                return None
+            continue
+        if _IMPLICIT.fullmatch(mnem):
+            return None
+        if reg not in {_REGISTER.get(r) for r in _OPERAND_REG.findall(rest)}:
+            continue
+        if mnem.startswith(("cmp", "test", "push")) or mnem in ("bt", "btl", "btq"):
+            continue
+        ops = _operands(rest)
+        dst = re.fullmatch(r"%(\w+)", ops[-1]) if ops else None
+        if dst is not None and _REGISTER.get(dst.group(1)) == reg:
+            return j, text
+    return None
+
+
+def _table_base(insns: list[tuple[int, str]], k: int, reg: str | None, starts: set[int]) -> int | None:
+    """The address a `lea X(%rip),%reg` left in `reg` for the instruction at `k` (`_definition`)."""
+    found = _definition(insns, k, reg, starts)
+    if found is None or _LEA_RIP.match(found[1]) is None:
+        return None
+    comment = _COMMENT.search(insns[found[0]][1])
+    return int(comment.group(1), 16) if comment is not None else None
+
+
+def _table_word(insns: list[tuple[int, str]], k: int, op: str, starts: set[int]) -> int | None:
+    """The address of the word an indirect call at `k` calls through, when its block took the
+    table's address itself: `call *OFF(%r)` after `lea X(%rip),%r`, or `call *%r` after
+    `mov OFF(%b),%r` after `lea X(%rip),%b`."""
+    slot = _SLOT_CALL.match(op)
+    if slot is not None:
+        base = _table_base(insns, k, _REGISTER.get(slot.group(2)), starts)
+        return None if base is None else base + int(slot.group(1) or "0", 16)
+    reg = _REG_JMP.match(op)
+    if reg is None:
+        return None
+    found = _definition(insns, k, _REGISTER.get(reg.group(1)), starts)
+    load = _LOAD.match(found[1]) if found is not None else None
+    if load is None:
+        return None
+    base = _table_base(insns, found[0], _REGISTER.get(load.group(2)), starts)
+    return None if base is None else base + int(load.group(1) or "0", 16)
+
+
+def _slot_of(op: str) -> int | None:
+    """The offset of a slot-form call (`call *OFF(%r)`, `%r` no stack register), None for any other
+    form: through a register, an indexed operand, the stack or a writable static."""
+    slot = _SLOT_CALL.match(op)
+    if slot is None or _REGISTER.get(slot.group(2)) in (None, "rsp", "rbp"):
+        return None
+    return int(slot.group(1) or "0", 16)
 
 
 def build_graph(image: Image) -> Graph:
@@ -465,6 +645,9 @@ def build_graph(image: Image) -> Graph:
     names = {f.start: clean(f.name) for f in funcs}
     edges: dict[int, set[tuple[int, str]]] = {}
     unresolved: dict[int, list[int]] = {}
+    indirect: dict[int, list[tuple[int, int | None]]] = {}
+    taken: dict[int, int] = {}  # function -> a function not read that takes its address
+    taken_by: dict[int, str] = {}  # function -> the first read instruction taking its address
     imports: dict[int, set[str]] = {}
     refs: list[tuple[int, int]] = []  # (function start, data address)
 
@@ -477,15 +660,30 @@ def build_graph(image: Image) -> Graph:
         if section_of(addr, data_sections) is not None:
             refs.append((src, addr))
 
+    def constant_word(addr: int) -> int | None:
+        """The function a word of a constant section holds once loaded, if it holds one."""
+        sec = section_of(addr, data_sections)
+        held = image.relocs.get(addr)
+        if sec is None or not sec.constant or sec.name.startswith(".got") or not isinstance(held, int):
+            return None
+        f = function_at(held)
+        return None if f is None else f.start
+
     named: set[int] = set()  # every data address any instruction names, a bound of the regions
     for i, f in enumerate(funcs):
         end = funcs[i + 1].start if i + 1 < len(funcs) else 1 << 62
         name = names[f.start]
+        landings: set[int] | None | bool = False  # read when an indirect call first needs them
         if is_continuation(name) or is_entry(name) or is_end(name) or f.name.endswith("@plt"):
             for _, raw in f.insns:
                 comment = _COMMENT.search(raw)
                 if comment is not None and _RIP in raw:
-                    named.add(int(comment.group(1), 16))
+                    where = int(comment.group(1), 16)
+                    named.add(where)
+                    held = image.relocs.get(where)
+                    for f_taken in (function_at(where), function_at(held) if isinstance(held, int) else None):
+                        if f_taken is not None and f_taken.start != f.start:
+                            taken.setdefault(f_taken.start, f.start)
             continue
         for k, (addr, raw) in enumerate(f.insns):
             text = _PREFIX.sub("", raw)
@@ -505,7 +703,15 @@ def build_graph(image: Image) -> Graph:
                     reg = _REG_JMP.match(op)
                     if branch.group(1) == "jmp" and reg is not None and _jump_table(f.insns, k, reg.group(1)):
                         continue
+                    if landings is False:
+                        landings = _block_starts(f, end)
+                    word = _table_word(f.insns, k, op, landings) if landings is not None else None
+                    called = constant_word(word) if word is not None else None
+                    if called is not None:
+                        edges.setdefault(f.start, set()).add((called, "call"))
+                        continue
                     unresolved.setdefault(f.start, []).append(addr)
+                    indirect.setdefault(f.start, []).append((addr, _slot_of(op)))
                     continue
                 direct = _DIRECT.match(op)
                 if direct is not None:
@@ -524,20 +730,26 @@ def build_graph(image: Image) -> Graph:
                 continue
             where = int(comment.group(1), 16)
             held = image.relocs.get(where)
-            if text.startswith("lea"):
-                target_node(where, "addr", f.start)
-            elif isinstance(held, int):
-                target_node(held, "addr", f.start)
-            elif held is None:
-                target_node(where, "addr", f.start)
+            taken_at_this = where if text.startswith("lea") or held is None else held
+            if isinstance(taken_at_this, int):
+                target_node(taken_at_this, "addr", f.start)
+                f_taken = function_at(taken_at_this)
+                if f_taken is not None and f_taken.start != f.start and f_taken.start not in taken_by:
+                    # the instruction and the few after it: what the address is taken for
+                    after = " ; ".join(re.sub(r"\s+", " ", _COMMENT.sub("", t)).strip()
+                                       for _, t in f.insns[k:k + 4])
+                    taken_by[f_taken.start] = f"{names[f.start]} at {addr:#x}: {after}"
 
     # Data regions: bounded by every address code or a relocation names, every data symbol and
-    # every section's start, so a region never spans two objects something names apart.
+    # every section's start, so a region never spans two objects something names apart; and each
+    # word of a GOT is a region of its own, since code loads one slot and never walks to the next
+    # (a slot no relocation fills, a TLS offset, holds no address at all).
     pointed = [v for v in image.relocs.values() if isinstance(v, int)]
+    got_words = [a for s in data_sections if s.name.startswith(".got") for a in range(s.start, s.end, 8)]
     bounds = sorted(set([a for _, a in refs] + [a for a in named if section_of(a, data_sections)]
                         + [v for v in pointed if section_of(v, data_sections)]
                         + image.data_symbols + [s.start for s in data_sections]
-                        + [s.end for s in data_sections]))
+                        + [s.end for s in data_sections] + got_words))
     words = sorted(image.relocs)
 
     def region(addr: int) -> int:
@@ -570,12 +782,53 @@ def build_graph(image: Image) -> Graph:
                     seen.add(nxt)
                     todo.append(nxt)
 
+    # The candidates of the indirect calls (module doc, "Indirect calls"): every function whose
+    # address the code takes or a word outside a vtable holds, and the methods of the vtables by
+    # their offset.
+    why: dict[int, str] = {}
+    for src in sorted(edges):
+        for dst, kind in sorted(edges[src]):
+            if kind == "addr" and not src & DATA and dst not in why:
+                why[dst] = f"its address is taken in {taken_by.get(dst, names[src])}"
+    for dst, src in sorted(taken.items()):
+        why.setdefault(dst, f"its address is taken in {names[src]}")
+    tables: dict[int, list[tuple[int, int]]] = {}  # constant region -> (offset, function) words
+    shapeless: set[int] = set()  # constant regions holding a word that is no function of the library
+    for where, held in sorted(image.relocs.items()):
+        sec = section_of(where, data_sections)
+        if sec is None or sec.name.startswith(".got"):
+            continue
+        f = function_at(held) if isinstance(held, int) else None
+        if not sec.constant:
+            if f is not None:
+                why.setdefault(f.start, f"a word of {sec.name} holds it, at {sec.name}+{where - sec.start:#x}")
+            continue
+        start = bounds[region(where)]
+        if f is None:
+            shapeless.add(start)
+        else:
+            tables.setdefault(start, []).append((where - start, f.start))
+    slots: dict[int, set[int]] = {}
+    vtables: dict[tuple[int, int], int] = {}
+    for start, words in sorted(tables.items()):
+        offsets = {o for o, _ in words}
+        vtable = (start not in shapeless and not offsets & {8, 16} and max(offsets) >= 24
+                  and all(o % 8 == 0 for o in offsets))
+        sec = section_of(start, data_sections)
+        for offset, f_start in words:
+            if vtable:
+                slots.setdefault(offset, set()).add(f_start)
+                vtables.setdefault((offset, f_start), start)
+            elif sec is not None:
+                why.setdefault(f_start, f"a region that is no vtable holds it, at "
+                                        f"{sec.name}+{start - sec.start:#x}+{offset:#x}")
+
     doors = {}
     for door, addr in image.doors.items():
         f = function_at(addr)
         if f is not None:
             doors[door] = f.start
-    return Graph(names, edges, unresolved, imports, doors)
+    return Graph(names, edges, unresolved, imports, doors, indirect, set(why), slots, why, vtables, data_sections)
 
 
 # ── the reading ──────────────────────────────────────────────────────────────────────────────────
@@ -587,6 +840,8 @@ class Site:
     callee: int  # the foreign function it reaches a panic through
     kind: str  # the edge kind: call, addr or data
     chain: list[int]  # callee ... entry, foreign functions alone
+    #: For a data site, the regions from the one the own function names to the one holding callee.
+    regions: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -603,6 +858,14 @@ class Reading:
     ending: list[str] = field(default_factory=list)
     end_sites: list[Site] = field(default_factory=list)
     end_paths: dict[str, tuple[list[int], Site | None]] = field(default_factory=dict)
+    #: door -> the candidate that panics of the indirect call its path ends at, for each
+    #: indirect-only door.
+    via: dict[str, int] = field(default_factory=dict)
+    #: door -> why that candidate is one.
+    why: dict[str, str] = field(default_factory=dict)
+    #: Each candidate of an indirect call that reaches a panic over the edges alone, and why it is
+    #: a candidate: the roots every indirect-only door goes through.
+    panicking: dict[int, str] = field(default_factory=dict)
 
     def row(self) -> dict[str, int]:
         return {"reaching": len(self.reaching), "indirect_only": len(self.indirect_only),
@@ -669,23 +932,30 @@ def read(graph: Graph) -> Reading:
                 reach.add(nxt)
                 todo.append(nxt)
 
-    through: dict[int, list[int]] = {}
+    through: dict[int, tuple[list[int], dict[int, int]]] = {}
 
     def functions_through(region: int) -> list[int]:
         """The functions a data region leads to through data regions alone."""
         if region not in through:
-            seen, found, queue = {region}, set(), deque([region])
+            # node -> the region it was first found from; a region's own entry is itself
+            parent, queue = {region: region}, deque([region])
             while queue:
                 node = queue.popleft()
-                for nxt, _ in graph.edges.get(node, ()):
-                    if nxt & DATA:
-                        if nxt not in seen:
-                            seen.add(nxt)
+                for nxt, _ in sorted(graph.edges.get(node, ())):
+                    if nxt not in parent:
+                        parent[nxt] = node
+                        if nxt & DATA:
                             queue.append(nxt)
-                    else:
-                        found.add(nxt)
-            through[region] = sorted(found)
-        return through[region]
+            through[region] = (sorted(n for n in parent if not n & DATA), parent)
+        return through[region][0]
+
+    def regions_to(region: int, callee: int) -> list[int]:
+        """The regions from `region` to the one holding `callee` (`functions_through`)."""
+        parent = through[region][1]
+        path = [parent[callee]]
+        while path[-1] != region:
+            path.append(parent[path[-1]])
+        return path[::-1]
 
     owns = sorted(n for n in reach if not n & DATA and not foreign(n))
 
@@ -701,7 +971,8 @@ def read(graph: Graph) -> Reading:
                 for callee in callees:
                     if foreign(callee) and callee in foreign_hop and (own, callee) not in sites:
                         chain = [n for n in _follow(callee, foreign_hop) if not n & DATA]
-                        sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain)
+                        sites[(own, callee)] = Site(own, callee, "data" if nxt & DATA else kind, chain,
+                                                    regions_to(nxt, callee) if nxt & DATA else [])
         nearest: dict[int, Site] = {}
         for key in sorted(sites):
             nearest.setdefault(sites[key].own, sites[key])
@@ -718,17 +989,60 @@ def read(graph: Graph) -> Reading:
                 paths[door] = ([start], None)
         return doors, [sites[k] for k in sorted(sites)], paths
 
-    reaching, sites, paths = reading_of({n for n, name in names.items() if is_entry(name)})
+    panic_entries = {n for n, name in names.items() if is_entry(name)}
+    reaching, sites, paths = reading_of(panic_entries)
     ending, end_sites, end_paths = reading_of({n for n, name in names.items() if is_end(name)})
-    unresolved_hop = _next_hops(graph.unresolved, back)
-    indirect_only = []
+
+    # Each indirect call is an edge to a node of its candidates (module doc, "Indirect calls"); a
+    # door that reaches a panic only over such an edge is indirect-only.
+    augmented = {node: set(outs) for node, outs in graph.edges.items()}
+    every_slot = set().union(*graph.slots.values())
+    candidates: dict[int | None, int] = {}
+    for holder, calls in graph.indirect.items():
+        for _, offset in calls:
+            if offset not in candidates:
+                node = CANDIDATES | len(candidates)
+                candidates[offset] = node
+                members = graph.escaping | (every_slot if offset is None else graph.slots.get(offset, set()))
+                augmented[node] = {(m, "indirect") for m in members}
+            augmented.setdefault(holder, set()).add((candidates[offset], "indirect"))
+    indirect_hop = _next_hops(panic_entries, _reverse(augmented))
+    offset_of = {node: offset for offset, node in candidates.items()}
+    indirect_only, via, why = [], {}, {}
     for door, start in sorted(graph.doors.items()):
-        if door not in paths and start in unresolved_hop:
-            indirect_only.append(door)
-            paths[door] = ([n for n in _follow(start, unresolved_hop) if not n & DATA], None)
+        if door in paths or start not in indirect_hop:
+            continue
+        path = _follow(start, indirect_hop)
+        at = next(i for i, n in enumerate(path) if n & CANDIDATES)
+        indirect_only.append(door)
+        paths[door] = ([n for n in path[:at] if not n & DATA], None)
+        via[door] = path[at + 1]
+        why[door] = _candidate_why(graph, offset_of[path[at]], path[at + 1])
     unresolved = sum(len(v) for k, v in graph.unresolved.items() if k in reach)
+    panic_closure = _back_closure(panic_entries, back)
+    panicking = {m: _candidate_why(graph, None, m) for m in sorted(graph.escaping | every_slot)
+                 if m in panic_closure}
     return Reading(len(graph.doors), reaching, indirect_only, sites, unresolved, paths,
-                   ending, end_sites, end_paths)
+                   ending, end_sites, end_paths, via, why, panicking)
+
+
+def region_label(graph: Graph, node: int) -> str:
+    """A data region's node named by its section and offset."""
+    start = node & ~DATA
+    for sec in graph.data_sections:
+        if sec.start <= start < sec.end:
+            return f"[{sec.name}+{start - sec.start:#x}]"
+    return f"[{start:#x}]"
+
+
+def _candidate_why(graph: Graph, offset: int | None, candidate: int) -> str:
+    """Why `candidate` is a candidate of an indirect call of `offset` (module doc, "Indirect calls")."""
+    if candidate in graph.why:
+        return f"it escapes: {graph.why[candidate]}"
+    for (slot, method), start in sorted(graph.vtables.items()):
+        if method == candidate and (offset is None or slot == offset):
+            return f"it is the method at {slot:#x} of the vtable {region_label(graph, start)}"
+    return "it is a candidate"
 
 
 def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) -> list[str]:
@@ -736,8 +1050,9 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
     it, then each door's paths (all of them when `shown` is None)."""
     name = graph.names.get
     lines = [f"no-panic: {case_id}: {reading.exports} doors, {len(reading.reaching)} reach a panic, "
-             f"{len(reading.indirect_only)} more reach an unresolved call, {len(reading.sites)} sites, "
-             f"{reading.unresolved} unresolved calls reached; {len(reading.ending)} reach an end, "
+             f"{len(reading.indirect_only)} more reach one only through an indirect call, "
+             f"{len(reading.sites)} sites, {reading.unresolved} indirect calls reached; "
+             f"{len(reading.ending)} reach an end, "
              f"{len(reading.end_sites)} end sites"]
     # One path from a door to each function, shortest from the first door that reaches it.
     parent: dict[int, int] = {}
@@ -766,16 +1081,20 @@ def describe(reading: Reading, graph: Graph, case_id: str, shown: int | None) ->
                 lines.append(f"  ... {len(sites) - shown} more {label}s ({MEASURE} {case_id})")
                 break
             chain = " -> ".join(name(n, hex(n)) for n in site.chain)
-            lines.append(f"  {label} {name(site.own)} =[{site.kind}]=> {chain}")
+            through = "".join(f" {region_label(graph, r)}" for r in site.regions)
+            lines.append(f"  {label} {name(site.own)} =[{site.kind}{through}]=> {chain}")
             if site.own in parent:
                 door, route = route_to(site.own)
                 lines.append(f"    from {door}: " + " -> ".join(name(n, hex(n)) for n in route))
     if shown is None:
+        for candidate, why in reading.panicking.items():
+            lines.append(f"  candidate {name(candidate, hex(candidate))} panics, as {why}")
         for verb, door_paths in (("panics", reading.paths), ("ends", reading.end_paths)):
             for door, (path, site) in sorted(door_paths.items()):
                 route = " -> ".join(name(n, hex(n)) for n in path)
                 if site is None and door in reading.indirect_only:
-                    lines.append(f"  door {door}: unresolved call in {route}")
+                    lines.append(f"  door {door}: an indirect call in {route} may call "
+                                 f"{name(reading.via[door], hex(reading.via[door]))}, as {reading.why[door]}")
                 elif site is None:
                     lines.append(f"  door {door} {verb}: through no site: {route}")
                 else:
@@ -1054,13 +1373,114 @@ _SYNTH_DOORS = ["d_clean", "d_bounds", "d_got", "d_table", "d_indirect", "d_tail
                 "d_vtable", "d_unwind", "d_import", "d_generic", "d_alloc", "d_oom"]
 
 
-def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS) -> tuple[Graph, Reading]:
+def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS, sections: str = _SYNTH_SECTIONS,
+               door_names: Iterable[str] = _SYNTH_DOORS,
+               data_symbols: Iterable[int] = (0x2000, 0x2010)) -> tuple[Graph, Reading]:
     functions, _ = parse_disassembly(dis)
     by_name = {f.name: f.start for f in functions}
-    image = Image(functions, parse_sections(_SYNTH_SECTIONS), parse_relocs(relocs, {}),
-                  {d: by_name[d] for d in _SYNTH_DOORS}, [0x2000, 0x2010])
+    image = Image(functions, parse_sections(sections), parse_relocs(relocs, {}),
+                  {d: by_name[d] for d in door_names}, list(data_symbols))
     graph = build_graph(image)
     return graph, read(graph)
+
+
+# A synthetic library of indirect calls. A constant table T (0x2000) of two clean functions, no
+# vtable (a word at offset 8); a vtable V (0x2040): its drop, a clean method at 0x18 and one that
+# panics at 0x20. Doors: d_slot_clean and d_slot_panic call slot 0x18 and 0x20 of a vtable they are
+# handed, d_any calls through a register; d_const calls T's second word after taking T's address,
+# d_const_panic V's 0x20 word; d_joined does as d_const_panic with a jump landing between, and
+# d_clobbered with a call between that the register does not survive; d_kept keeps V in a register
+# a call preserves; d_loaded loads T's second word and calls it; d_tls loads a GOT slot no
+# relocation fills (a TLS offset), next to a slot that holds a function that panics.
+_SYNTH_IND_DIS = """
+libb.so:     file format elf64-x86-64
+
+Disassembly of section .text:
+
+0000000000001000 <d_slot_clean>:
+    1000:\tcall   *0x18(%rdi)
+    1003:\tret
+0000000000001010 <d_slot_panic>:
+    1010:\tcall   *0x20(%rdi)
+    1013:\tret
+0000000000001020 <d_any>:
+    1020:\tcall   *%rax
+    1022:\tret
+0000000000001030 <d_const>:
+    1030:\tlea    0xfc9(%rip),%rcx        # 2000 <anon.table>
+    1037:\tcall   *0x8(%rcx)
+    103a:\tret
+0000000000001040 <d_const_panic>:
+    1040:\tlea    0xff9(%rip),%rcx        # 2040 <anon.vtable>
+    1047:\tcall   *0x20(%rcx)
+    104a:\tret
+0000000000001050 <d_joined>:
+    1050:\tlea    0xfe9(%rip),%rcx        # 2040 <anon.vtable>
+    1057:\tjne    105c <d_joined+0xc>
+    1059:\tmov    %rdx,%rcx
+    105c:\tcall   *0x20(%rcx)
+    105f:\tret
+0000000000001070 <d_clobbered>:
+    1070:\tlea    0xfc9(%rip),%rcx        # 2040 <anon.vtable>
+    1077:\tcall   1100 <wz_b::t0>
+    107c:\tcall   *0x20(%rcx)
+    107f:\tret
+0000000000001090 <d_kept>:
+    1090:\tlea    0xfa9(%rip),%rbx        # 2040 <anon.vtable>
+    1097:\tcall   1100 <wz_b::t0>
+    109c:\tcall   *0x18(%rbx)
+    109f:\tret
+00000000000010b0 <d_loaded>:
+    10b0:\tlea    0xf49(%rip),%rsi        # 2000 <anon.table>
+    10b7:\tmov    0x8(%rsi),%rax
+    10bb:\tcall   *%rax
+    10bd:\tret
+00000000000010c0 <d_tls>:
+    10c0:\tmov    0x1f39(%rip),%rax        # 3000 <_GLOBAL_OFFSET_TABLE_>
+    10c7:\tmov    %fs:(%rax),%eax
+    10cb:\tret
+0000000000001100 <wz_b::t0>:
+    1100:\tret
+0000000000001110 <wz_b::t1>:
+    1110:\tret
+0000000000001120 <wz_b::drop>:
+    1120:\tret
+0000000000001130 <wz_b::m_clean>:
+    1130:\tret
+0000000000001140 <wz_b::m_panic>:
+    1140:\tcall   1300 <core::panicking::panic_bounds_check>
+0000000000001150 <wz_b::hand>:
+    1150:\tret
+0000000000001300 <core::panicking::panic_bounds_check>:
+    1300:\tcall   1400 <core::panicking::panic_fmt>
+0000000000001400 <core::panicking::panic_fmt>:
+    1400:\tcall   *%rax
+"""
+_SYNTH_IND_SECTIONS = """
+Sections:
+Idx Name          Size      VMA               LMA               File off  Algn  Flags
+  0 .text         00000700  0000000000001000  0000000000001000  00001000  2**4  CONTENTS, ALLOC, LOAD, READONLY, CODE
+  1 .data.rel.ro  00000100  0000000000002000  0000000000002000  00002000  2**3  CONTENTS, ALLOC, LOAD, DATA
+  2 .data         00000100  0000000000002100  0000000000002100  00002100  2**3  CONTENTS, ALLOC, LOAD, DATA
+  3 .got          00000100  0000000000003000  0000000000003000  00003000  2**3  CONTENTS, ALLOC, LOAD, DATA
+  4 .tbss         00000058  0000000000002000  0000000000002000  00002000  2**3  ALLOC, THREAD_LOCAL
+"""
+_SYNTH_IND_RELOCS = """
+DYNAMIC RELOCATION RECORDS
+OFFSET           TYPE              VALUE
+0000000000002000 R_X86_64_RELATIVE  *ABS*+0x0000000000001100
+0000000000002008 R_X86_64_RELATIVE  *ABS*+0x0000000000001110
+0000000000002040 R_X86_64_RELATIVE  *ABS*+0x0000000000001120
+0000000000002058 R_X86_64_RELATIVE  *ABS*+0x0000000000001130
+0000000000002060 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
+0000000000003008 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
+"""
+_SYNTH_IND_DOORS = ["d_slot_clean", "d_slot_panic", "d_any", "d_const", "d_const_panic", "d_joined",
+                    "d_clobbered", "d_kept", "d_loaded", "d_tls"]
+
+
+def _synthetic_indirect(dis: str = _SYNTH_IND_DIS, relocs: str = _SYNTH_IND_RELOCS) -> tuple[Graph, Reading]:
+    return _synthetic(dis, relocs, _SYNTH_IND_SECTIONS, _SYNTH_IND_DOORS, (0x2000, 0x2040))
 
 
 _FIXTURE_PANICS = """
@@ -1071,6 +1491,16 @@ pub extern "C" fn np_plain(x: u32) -> u32 { black_box(x).wrapping_mul(3) }
 pub extern "C" fn np_door(i: usize) -> u32 { let v = black_box([1u32, 2, 3]); v[black_box(i)] }
 #[no_mangle]
 pub extern "C" fn np_callback(f: extern "C" fn(u32) -> u32, x: u32) -> u32 { f(black_box(x)) }
+pub trait Op { fn run(&self, x: u32) -> u32; }
+pub struct Add;
+pub struct Index;
+impl Op for Add { fn run(&self, x: u32) -> u32 { x.wrapping_add(1) } }
+impl Op for Index { fn run(&self, x: u32) -> u32 { let v = black_box([1u32, 2, 3]); v[x as usize] } }
+static OPS: [&(dyn Op + Sync); 2] = [&Add, &Index];
+#[no_mangle]
+pub extern "C" fn np_op(k: u32) -> *const &'static (dyn Op + Sync) { &OPS[(k & 1) as usize] }
+#[no_mangle]
+pub extern "C" fn np_dyn(op: &&(dyn Op + Sync), x: u32) -> u32 { op.run(black_box(x)) }
 """
 _FIXTURE_CLEAN = """
 use std::hint::black_box;
@@ -1223,6 +1653,65 @@ def cmd_selftest() -> int:
     expect("CONTROL: the helper's panic taken out, its door reaches nothing",
            "d_bounds" not in without.reaching and "d_bounds" not in without.indirect_only)
 
+    # Indirect calls and their candidates.
+    graph, reading = _synthetic_indirect()
+    n = {v: k for k, v in graph.names.items()}.get
+    expect("a word of a constant region with a word at offset 8 is no vtable: its functions escape, and "
+           "the end of a .tbss, which takes no address, bounds no region",
+           {n("wz_b::t0"), n("wz_b::t1")} <= graph.escaping and n("wz_b::m_clean") not in graph.escaping
+           and graph.slots == {0: {n("wz_b::drop")}, 0x18: {n("wz_b::m_clean")}, 0x20: {n("wz_b::m_panic")}})
+    expect("CONTROL: a GOT slot's function does not escape by being in the GOT",
+           n("wz_b::m_panic") not in graph.escaping)
+    expect("a GOT slot is a region of its own: loading one reaches nothing its neighbour holds",
+           "d_tls" not in reading.reaching and "d_tls" not in reading.indirect_only
+           and (DATA | 0x3000, "data") in graph.edges.get(n("d_tls"), set())
+           and not graph.edges.get(DATA | 0x3000))
+    expect("a dyn call's candidates are the methods at its offset in every vtable: no vtable's size "
+           "or slot signature is known, so the set is coarse, and sound while a vtable's word is only "
+           "read to be called",
+           "d_slot_panic" in reading.indirect_only and reading.via.get("d_slot_panic") == n("wz_b::m_panic")
+           and "d_slot_clean" not in reading.indirect_only and "d_slot_clean" not in reading.reaching)
+    expect("a call through a register may call every method of every vtable and every escaping function",
+           "d_any" in reading.indirect_only)
+    expect(f"the candidates that panic are named, each once: {reading.panicking}",
+           reading.panicking == {n("wz_b::m_panic"): "it is the method at 0x20 of the vtable [.data.rel.ro+0x40]"})
+    expect(f"a candidate names why it is one: {reading.why.get('d_slot_panic')}",
+           reading.why.get("d_slot_panic") == "it is the method at 0x20 of the vtable [.data.rel.ro+0x40]")
+    expect("a call through a word of a constant table its block took the address of is that word's call",
+           (n("wz_b::t1"), "call") in graph.edges.get(n("d_const"), set())
+           and n("d_const") not in graph.unresolved and "d_const" not in reading.indirect_only
+           and "d_const_panic" in reading.reaching and "d_const_panic" not in reading.indirect_only)
+    expect("... and through a word a load from that table put in a register",
+           (n("wz_b::t1"), "call") in graph.edges.get(n("d_loaded"), set()))
+    expect("... and through a register a call between preserves",
+           (n("wz_b::m_clean"), "call") in graph.edges.get(n("d_kept"), set()))
+    for door, why in (("d_joined", "a jump landing between the address and the call"),
+                      ("d_clobbered", "a call between that the register does not survive")):
+        expect(f"CONTROL: {why} leaves the call indirect",
+               graph.indirect.get(n(door)) == [(n(door) + 0xc, 0x20)]
+               and (n("wz_b::m_panic"), "call") not in graph.edges.get(n(door), set()))
+    cpuid = _SYNTH_IND_DIS.replace("    1097:\tcall   1100 <wz_b::t0>\n", "    1097:\tcpuid\n")
+    cpuid_graph, _ = _synthetic_indirect(dis=cpuid)
+    expect("CONTROL: an instruction that writes a register it does not name leaves the call indirect",
+           (n("wz_b::m_clean"), "call") not in cpuid_graph.edges.get(n("d_kept"), set())
+           and cpuid_graph.indirect.get(n("d_kept")) == [(n("d_kept") + 0xc, 0x18)]
+           and _IMPLICIT.fullmatch("movslq") is None and _IMPLICIT.fullmatch("movsq") is not None)
+    expect("... and the resolved call is no indirect call",
+           (n("wz_b::m_panic"), "call") in graph.edges.get(n("d_const_panic"), set())
+           and n("d_const_panic") not in graph.indirect)
+    escaped = _SYNTH_IND_RELOCS + "0000000000002100 R_X86_64_RELATIVE  *ABS*+0x0000000000001140\n"
+    _, written = _synthetic_indirect(relocs=escaped)
+    expect("a function a word of writable data holds is a candidate of every indirect call",
+           "d_slot_clean" in written.indirect_only and written.via.get("d_slot_clean") == n("wz_b::m_panic")
+           and written.why.get("d_slot_clean") == "it escapes: a word of .data holds it, at .data+0x0")
+    handed = _SYNTH_IND_DIS.replace("    1150:\tret\n",
+                                    "    1150:\tlea    -0x17(%rip),%rax        # 1140 <wz_b::m_panic>\n")
+    _, taken = _synthetic_indirect(dis=handed)
+    expect("a function the code takes the address of is a candidate of every indirect call",
+           "d_slot_clean" in taken.indirect_only
+           and taken.why.get("d_slot_clean")
+           == "it escapes: its address is taken in wz_b::hand at 0x1150: lea -0x17(%rip),%rax")
+
     # The table and the rule.
     row = {"reaching": 3, "indirect_only": 2, "sites": 4, "ending": 1, "end_sites": 1}
     expect("a reading at its row holds", grade("c", dict(row), row) == ([], []))
@@ -1261,18 +1750,37 @@ def cmd_selftest() -> int:
             work = pathlib.Path(tmp)
             planted_graph = build_graph(read_image(_compile_fixture(work, "planted", _FIXTURE_PANICS, "unwind")))
             planted = read(planted_graph)
+            aborting_graph = build_graph(read_image(_compile_fixture(work, "aborting", _FIXTURE_PANICS, "abort")))
+            aborting = read(aborting_graph)
             clean_lib = read(build_graph(read_image(_compile_fixture(work, "clean", _FIXTURE_CLEAN, "unwind"))))
-            aborting = read(build_graph(read_image(_compile_fixture(work, "aborting", _FIXTURE_PANICS, "abort"))))
     except Unreadable as e:
         expect(f"the fixtures compile and read: {e}", False)
     else:
-        expect(f"a planted bounds panic is found, unwinding: {planted.row()} {planted.reaching}",
-               planted.reaching == ["np_door"] and planted.indirect_only == ["np_callback"])
-        expect(f"... and aborting: {aborting.row()} {aborting.reaching}",
-               aborting.reaching == ["np_door"] and aborting.indirect_only == ["np_callback"])
+        # np_op takes the address of the table of the two vtables, so it reaches Index's panic over
+        # the data edges; np_dyn and np_callback only call through what they are handed.
+        for form, graph, reading in (("unwinding", planted_graph, planted), ("aborting", aborting_graph, aborting)):
+            expect(f"a planted bounds panic is found, {form}: {reading.row()} {reading.reaching}",
+                   reading.reaching == ["np_door", "np_op"]
+                   and reading.indirect_only == ["np_callback", "np_dyn"])
+            n = {v: k for k, v in graph.names.items()}.get
+            crate = "planted" if form == "unwinding" else "aborting"
+            runs = [n(f"<{crate}::{t} as {crate}::Op>::run") for t in ("Add", "Index")]
+            expect(f"... the dyn call is a slot call whose candidates are the methods at its offset, "
+                   f"{form}",
+                   graph.indirect.get(graph.doors["np_dyn"]) is not None
+                   and [o for _, o in graph.indirect[graph.doors["np_dyn"]]] == [0x18]
+                   and None not in runs and all(r in graph.slots.get(0x18, set()) for r in runs)
+                   and not any(r in graph.escaping for r in runs))
+            expect(f"... and the C callback a call through a register, {form}",
+                   [o for _, o in graph.indirect.get(graph.doors["np_callback"], [])] == [None])
         named = sorted((planted_graph.names[s.own], planted_graph.names[s.callee]) for s in planted.sites)
-        expect(f"the planted panic's site is the door handing control to the bounds check: {named}",
-               named == [("np_door", "core::panicking::panic_bounds_check")])
+        expect(f"the planted panics' sites are where control leaves own code for them: {named}",
+               named == [("np_door", "core::panicking::panic_bounds_check"),
+                         ("np_op", "<planted::Index as planted::Op>::run")])
+        through = [[region_label(planted_graph, r) for r in s.regions] for s in planted.sites if s.kind == "data"]
+        expect(f"a data site names the regions it goes through, the table and then the vtable: {through}",
+               len(through) == 1 and len(through[0]) == 2
+               and all(r.startswith("[.data.rel.ro+") for r in through[0]))
         expect(f"CONTROL: the panic taken out, no door reaches one: {clean_lib.row()}",
                clean_lib.exports == 3 and clean_lib.reaching == [] and clean_lib.indirect_only == []
                and clean_lib.sites == [])

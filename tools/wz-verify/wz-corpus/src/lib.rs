@@ -28,6 +28,7 @@ mod cfg;
 pub mod git;
 pub mod hold;
 pub mod item_tables;
+pub mod jobs;
 mod lines;
 mod modules;
 pub mod parity;

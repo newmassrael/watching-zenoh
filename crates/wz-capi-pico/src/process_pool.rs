@@ -1246,6 +1246,12 @@ impl Reserved {
     /// No region is held, `base` and `origin` are as [`Pools::lay`] asks, and the memory holds
     /// [`region_bytes`] of `plan` and `tail`.
     unsafe fn lay(&mut self, base: NonNull<u8>, plan: &Plan, tail: Tail, origin: Origin) {
+        // Laid into the empty slot only, so nothing held before is let go of here: once the memory
+        // was asked for, the compiler cannot always see the slot is still empty, and an assignment
+        // kept the call that gives an old region back through its origin's memory.
+        let None = self.pools else {
+            return;
+        };
         let pools = self.pools.insert(Pools::unlaid(base, origin));
         pools.lay(plan);
         #[cfg(any(feature = "event-ring", feature = "clock-source"))]
@@ -3357,6 +3363,61 @@ mod tests {
             COUNTED.released.load(Ordering::SeqCst),
             bytes,
             "given back whole"
+        );
+    }
+
+    /// Laying a region over one held keeps the held one and lets nothing go: the slot is filled
+    /// only where it is empty. Turned red by a lay that assigns over the slot, which gives the held
+    /// region back to its memory and holds the new one.
+    #[test]
+    fn a_region_laid_over_one_held_keeps_the_held_one() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The allocator's memory, counting the bytes given back.
+        struct Counted {
+            released: AtomicUsize,
+        }
+
+        impl ArenaMemory for Counted {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                wz_capi_coop::arena::AllocatorMemory.reserve(layout)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                self.released.fetch_add(layout.size(), Ordering::SeqCst);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        static COUNTED: Counted = Counted {
+            released: AtomicUsize::new(0),
+        };
+        let mut reserved = Reserved::apart();
+        let held = reserved
+            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .expect("the test's heap has the memory")
+            .base;
+        let plan = first_plan().expect("pools");
+        let tail = Tail::taken();
+        let bytes = region_bytes(plan, tail).expect("a region");
+        let (base, origin) = arena_memory(&COUNTED, bytes).expect("the test's heap has the memory");
+        // SAFETY: `base` and `origin` are a block of the region's bytes from `arena_memory`; the
+        // slot holds a region, the case under test, so the block is left alone.
+        unsafe { reserved.lay(base, plan, tail, origin) };
+        assert_eq!(
+            reserved.pools.as_ref().map(|pools| pools.base),
+            Some(held),
+            "the held region is kept"
+        );
+        assert_eq!(COUNTED.released.load(Ordering::SeqCst), 0, "nothing let go");
+        // SAFETY: the block the lay left alone is nobody's, given back once and unused.
+        unsafe { origin.free(base) };
+        drop(reserved);
+        assert_eq!(
+            COUNTED.released.load(Ordering::SeqCst),
+            2 * bytes,
+            "each block given back once"
         );
     }
 

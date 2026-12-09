@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use indexmap::IndexMap;
@@ -961,48 +961,14 @@ impl Corpus {
         modules::test_only_files(self, &roots)
     }
 
-    /// `f` of every file of `files`, in their order, computed over the machine's cores.
+    /// `f` of every file of `files`, in their order, over the workers the run is given
+    /// ([`crate::jobs::jobs`]).
     pub fn par_map<'a, T, F>(&'a self, files: &[&'a SourceFile], f: F) -> Vec<T>
     where
         T: Send,
         F: Fn(&'a SourceFile) -> T + Sync,
     {
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(files.len());
-        if workers <= 1 {
-            return files
-                .iter()
-                .map(|file| crate::pyre::reading(&file.path, || f(file)))
-                .collect();
-        }
-        let next = AtomicUsize::new(0);
-        let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut got = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, AtomicOrdering::Relaxed);
-                            let Some(file) = files.get(i) else {
-                                return got;
-                            };
-                            got.push((i, crate::pyre::reading(&file.path, || f(file))));
-                        }
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| {
-                    handle
-                        .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                })
-                .collect()
-        });
-        done.sort_by_key(|(i, _)| *i);
-        done.into_iter().map(|(_, value)| value).collect()
+        crate::jobs::par_map(files, |file| crate::pyre::reading(&file.path, || f(file)))
     }
 }
 
