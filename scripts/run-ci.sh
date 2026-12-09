@@ -24995,7 +24995,7 @@ layer_e7b_router_connect_reconcile() {
         wz_router_hat_reconcile_dedups_already_dialed \
         wz_router_hat_reconnect_redials_dropped_peer; do
         wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
-        _runci_leg "reconcile.$e7b_test" --after demo -- _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
+        _runci_leg "reconcile.${e7b_test//_/-}" --after demo -- _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
             --exact "${WZ_TEST_PREFIX}$e7b_test"
     done
@@ -25442,7 +25442,7 @@ layer_e8t_router_hat_hlc_stamp_pico() {
         wz_router_hat_replaces_an_upstream_timestamp_beyond_the_drift_bound \
         wz_router_hat_told_to_drop_future_timestamps_delivers_nothing; do
         wz_test_args wz-integration-tests wz_router_hlc_stamp_to_pico_zsub
-        _runci_leg "arm-$_e8t_arm" --after demo,future-stamp-oracle -- _runci_guarded_test "E8t arm $_e8t_arm" \
+        _runci_leg "arm-${_e8t_arm//_/-}" --after demo,future-stamp-oracle -- _runci_guarded_test "E8t arm $_e8t_arm" \
             cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
             --exact "${WZ_TEST_PREFIX}$_e8t_arm"
@@ -25715,7 +25715,7 @@ layer_e12_apfull_adminspace_pico() {
             apfull_router_hat_linkstate_decoded_by_a_real_pico_z_get \
             apfull_storage_host_hotreload_state_flip_seen_by_a_real_pico; do
             wz_test_args wz-integration-tests apfull_adminspace_pico_interop
-            _runci_leg "adminspace.$leg" --after demo,admin-probe -- _runci_guarded_test "E12 adminspace $leg" \
+            _runci_leg "adminspace.${leg//_/-}" --after demo,admin-probe -- _runci_guarded_test "E12 adminspace $leg" \
                 cargo test -p wz-integration-tests \
                 "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
                 --exact "${WZ_TEST_PREFIX}$leg"
