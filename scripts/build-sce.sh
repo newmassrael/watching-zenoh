@@ -16,8 +16,23 @@
 # runs (`sce_codegen_store_entry`; "The store" in that file). When the store holds the build
 # already, nothing is built.
 # Re-runs are idempotent — cargo's incremental build skips unchanged work.
+#
+# `--entry <file>`: append to <file> where this tree's build is kept in the store, as
+# `path=<entry>` and `name=<its directory's name>` (the form a workflow step's output file
+# takes), and build nothing; append nothing when no entry would keep it. A hosted job restores
+# that entry from an earlier run's cache before it builds (.github/actions/sce-codegen).
 
 set -euo pipefail
+
+ENTRY_OUT=""
+case "$#:${1:-}" in
+    0:) ;;
+    2:--entry) ENTRY_OUT="$2" ;;
+    *)
+        echo "usage: build-sce.sh [--entry <file>]" >&2
+        exit 2
+        ;;
+esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCE_DIR="$ROOT/vendor/sce"
@@ -109,6 +124,12 @@ ENTRY="$(sce_codegen_store_entry "$SCE_DIR" || true)"
 if [[ -n "$ENTRY" ]] && ! sce_codegen_token_is_clean "$WANT"; then
     echo "build-sce: vendor/sce has changes of its own; built for this checkout only"
     ENTRY=""
+fi
+if [[ -n "$ENTRY_OUT" ]]; then
+    if [[ -n "$ENTRY" ]]; then
+        printf 'path=%s\nname=%s\n' "$ENTRY" "${ENTRY##*/}" >>"$ENTRY_OUT"
+    fi
+    exit 0
 fi
 if [[ -n "$ENTRY" ]]; then
     if sce_codegen_entry_holds "$ENTRY" "$WANT"; then
