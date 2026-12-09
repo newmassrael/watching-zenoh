@@ -261,6 +261,23 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
+      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
+      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
+      # tree or code is never read. On a miss the plan makes it; only main's runs keep it.
+      - name: Name the table of this commit's lanes
+        id: table
+        run: |
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the table of this commit's lanes
+        id: table-restore
+        if: ${{ steps.table.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
       - name: Plan the run against the manifest
         id: plan
         env:
@@ -272,12 +289,20 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
+            --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
             echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
             echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Keep the table of this commit's lanes
+        if: ${{ github.ref == 'refs/heads/main' && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
         uses: actions/upload-artifact@v4

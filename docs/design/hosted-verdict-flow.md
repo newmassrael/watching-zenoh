@@ -505,9 +505,9 @@ costs about what reading one workflow's does.
 **Who reads one commit.** A push starts one workflow, ci.yml, whose `plan` job every other job
 already `needs`: within a run the reading is made once. Across runs it is made again by each: the
 nights of CI, Nightly, Platform and Mutation, which `night-dispatch.yml` starts one at a time once
-`main` has moved, most often at the head the push run read; `lane-verdicts.yml`'s record of each
-run that ends, which reads the run's head again to file its passes (`keyer`); a re-run attempt;
-a candidate's dispatch at a `sha`. On 2026-12-09 the record's three plans took 414, 136 and 126 s.
+`main` has moved, most often at the head the push run read; a re-run attempt; a candidate's
+dispatch at a `sha`. `lane-verdicts.yml` reads each run's own plan and plans nothing. On
+2026-12-09 the three nights' plans the record read took 414, 136 and 126 s.
 
 **Why no caller workflow.** Calling ci.yml, Platform and Mutation from one workflow would make the
 push run start Platform and Mutation again (2.4 took them off the push), or make the night one run
@@ -515,7 +515,7 @@ of every night's jobs at once, which is the pool's wait that 2.4 and 4 measure; 
 readers find each night by its workflow and name. Runs started apart share a reading through a
 store, not through `needs`.
 
-**The table.** `lane_digest.py --table <rev> --out <file>` writes one JSON reading of a commit:
+**The table** (`make_table` in `lane_verdicts.py`) is one JSON reading of a commit:
 its format, the reader's version (`_reader_version`), the tree, the reader it was read with
 (`hosted`, the reader `keyer` uses: a runner's machine is its image, held in K), and for every unit
 of `lanes(root, rev)` its lane, part, `opaque`, `class` and `D(L, t)` (none for an opaque or S
@@ -524,17 +524,18 @@ About 476 entries of 150 bytes.
 
 **Where it is kept.** The Actions cache, class `lane-table`, key `lane-table-<tree>-<reader>` with
 no restore prefix: a table of another tree or another reader's code is never restored. The first
-job of a run that reads lanes (each `plan` job, the record) restores it by that key, which
-`lane_digest.py --table-key <rev>` prints without reading any lane; on a miss it makes the table
-and saves it. As with the manifest, only `main`'s runs save where `main`'s runs read, so a pull
+job of a run that reads lanes (each `plan` job) restores it by that key, which
+`lane_verdicts.py --table-key` prints without reading any lane; on a miss the plan makes the table
+where it would have read it (`--table <file>`), plans from it, and a later step saves it. As with the manifest, only `main`'s runs save where `main`'s runs read, so a pull
 request cannot place a table `main` reads. No ref and no commit holds it: a derived reading kept
 in the tree would be an input of the lanes that read the tree, and could disagree with it.
 
-**How it is read.** `WZ_LANE_TABLE` names the file. `lanes(root, rev, only)` and
-`digest(root, rev, unit, env_reader=hosted_reader)` answer from it when `rev`'s tree and this
-process's reader version are the table's; every other question (another commit, such as
-`red_lanes`'s base; `decls_from`; another reader; a unit it does not hold; a table that does not
-parse) is read as today. The table is the same function's answer to the same inputs, so reading it
+**How it is read.** The plan's `keyer` and `parts_reader` take their units and each `D` from
+the table when `rev`'s tree, this process's reader version and the hosted reader are the table's.
+A table of anything else, or none, is made again in its place; one that cannot be made leaves the
+plan to read the tree as before, and a unit the table lacks is read from the tree. The plan's
+summary says which (`the lanes' table: ...`). `lane_digest` itself is unchanged, so local readers (`red_lanes`, C0) and the Rust
+port read as they did. The table is the same function's answer to the same inputs, so reading it
 cannot reuse what making it would not.
 
 **Selftest.** At one tree and reader the plan reads the table and makes no record; one byte of a

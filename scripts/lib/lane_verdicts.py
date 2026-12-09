@@ -588,20 +588,137 @@ def _phase(name: str) -> Iterator[None]:
         SPENT[name] = SPENT.get(name, 0.0) + time.monotonic() - started
 
 
+# -- the table of a commit's lanes (docs/design/hosted-verdict-flow.md, 2.8) ------------------------
+
+#: The format of the table and its fields per unit.
+TABLE_FORMAT = "wz-lane-table 1"
+TABLE_FIELDS = {"id": str, "lane": str, "part": (str, type(None)), "class": str, "tier": (str, type(None)),
+                "opaque": bool, "digest": (str, type(None))}
+#: The reader every hosted plan keys with, and the one a table is made with.
+TABLE_READ_WITH = "hosted"
+#: What the plan of this process said of the table, for its summary.
+TABLE_NOTES: list[str] = []
+
+
+def hosted_reader(channel: str | None) -> dict:
+    """A hosted runner's machine is its image, which K holds; a probe of the planning one is not it."""
+    return {"channel": str(channel)}
+
+
+def reader_version() -> str:
+    """The version of the code that reads lanes, which a table is made by and read with."""
+    import lane_digest
+
+    return lane_digest._reader_version()
+
+
+def tree_of(root: Path, rev: str) -> str:
+    return git(root, "rev-parse", f"{rev}^{{tree}}").strip()
+
+
+def table_key(root: Path, rev: str) -> str:
+    """The cache key of `rev`'s table after its class prefix: its tree and the reader's version."""
+    return f"{tree_of(root, rev)}-{reader_version()[:16]}"
+
+
+class Table(NamedTuple):
+    """Every unit of `lane_digest.lanes` at one tree, in its order, with `D` read with the hosted
+    reader (none for an opaque or S unit, which is never keyed)."""
+    units: list[dict]
+
+    def lanes(self, only: set[str]) -> list[dict]:
+        return [dict(u) for u in self.units if u["lane"] in only]
+
+    def digest(self, unit_id: str) -> str | None:
+        return next((u["digest"] for u in self.units if u["id"] == unit_id), None)
+
+
+def make_table(root: Path, rev: str) -> dict:
+    import lane_digest
+
+    units = []
+    for u in lane_digest.lanes(root, rev):
+        keyed = not u["opaque"] and u["class"] != "S"
+        units.append({"id": u["id"], "lane": u["lane"], "part": u["part"], "class": u["class"],
+                      "tier": u["tier"], "opaque": bool(u["opaque"]),
+                      "digest": lane_digest.digest(root, rev, u["id"], env_reader=hosted_reader) if keyed else None})
+    return {"format": TABLE_FORMAT, "reader": reader_version(), "tree": tree_of(root, rev),
+            "read_with": TABLE_READ_WITH, "units": units}
+
+
+def read_table(text: str, tree: str, reader: str) -> tuple[Table | None, str]:
+    """The table a text holds when it is one of `tree` made by `reader`, and what was read of it."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None, "it does not parse"
+    if not isinstance(doc, dict) or doc.get("format") != TABLE_FORMAT:
+        return None, "it is not a table of this format"
+    if doc.get("read_with") != TABLE_READ_WITH:
+        return None, "it was read with another reader"
+    if doc.get("reader") != reader:
+        return None, "it was made by another reader's code"
+    if doc.get("tree") != tree:
+        return None, "it is another tree's"
+    units = doc.get("units")
+    if not isinstance(units, list) or not all(
+            isinstance(u, dict) and set(u) == set(TABLE_FIELDS)
+            and all(isinstance(u[k], t) for k, t in TABLE_FIELDS.items()) for u in units):
+        return None, "a unit of it is not one"
+    return Table(units), f"read, {len(units)} unit(s)"
+
+
+def table_for(root: Path, rev: str, path: Path | None) -> Table | None:
+    """The table at `path` when it is `rev`'s and this code's; else one made there, which a run
+    of another job keeps for the next run of this commit. None where there is no path or the
+    table could not be made, and the lanes are read from the tree."""
+    if path is None:
+        TABLE_NOTES.append("none asked")
+        return None
+    tree, reader = tree_of(root, rev), reader_version()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        note = "none kept for this commit"
+    else:
+        table, note = read_table(text, tree, reader)
+        if table is not None:
+            TABLE_NOTES.append(note)
+            return table
+    started = time.monotonic()
+    try:
+        doc = make_table(root, rev)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(doc, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception as err:  # noqa: BLE001 -- then the plan reads the lanes itself, and says why
+        TABLE_NOTES.append(f"{note}; not made ({type(err).__name__}: {err})")
+        return None
+    TABLE_NOTES.append(f"{note}; made, {len(doc['units'])} unit(s) in {time.monotonic() - started:.1f} s")
+    return Table(doc["units"])
+
+
 def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], context: dict,
-          wanted: set[str]) -> KeyOf:
-    """`KeyOf` at `rev`: `wanted` names the lanes whose steps it keys, the only ones analysed."""
+          wanted: set[str], table: Table | None = None) -> KeyOf:
+    """`KeyOf` at `rev`: `wanted` names the lanes whose steps it keys, the only ones analysed;
+    read from `table`, `rev`'s, when one is given."""
     import lane_digest
     import runci_plan
 
     with _phase("lanes"):
-        lanes = {u["id"]: u for u in lane_digest.lanes(root, rev, only=wanted)} if wanted else {}
+        if not wanted:
+            lanes = {}
+        elif table is not None:
+            lanes = {u["id"]: u for u in table.lanes(wanted)}
+        else:
+            lanes = {u["id"]: u for u in lane_digest.lanes(root, rev, only=wanted)}
     with _phase("tree"):
         tree = tree_digest(git(root, "ls-tree", "-r", rev))
 
-    def reader(channel: str | None) -> dict:
-        # A hosted runner's machine is its image, which the key holds; a probe of this one is not it.
-        return {"channel": str(channel)}
+    def digest_of(unit_id: str) -> str:
+        got = table.digest(unit_id) if table is not None else None
+        return got if got is not None else lane_digest.digest(root, rev, unit_id, env_reader=hosted_reader)
 
     def key_of(unit: Unit) -> tuple[str | None, str | None, str]:
         if unit.unkeyed:
@@ -621,14 +738,14 @@ def keyer(root: Path, rev: str, images: dict[str, dict], uses: dict[str, str], c
         if any(lanes[u].get("class") == "S" for u in ran):
             return None, None, "its lane is of class S"
         with _phase("digests"):
-            d = joint_digest([(u, lane_digest.digest(root, rev, u, env_reader=reader)) for u in ran])
+            d = joint_digest([(u, digest_of(u)) for u in ran])
         return d, hosted_key(d, unit, image, uses, context), ""
     return key_of
 
 
-def parts_reader(root: Path, rev: str) -> Callable[[dict, str], list[str] | None]:
+def parts_reader(root: Path, rev: str, table: Table | None = None) -> Callable[[dict, str], list[str] | None]:
     """The parts of the lane a dynamic matrix job runs, when its env sets the lane's part key from
-    the matrix key."""
+    the matrix key; read from `table`, `rev`'s, when one is given."""
     import lane_digest
     import runci_plan
 
@@ -641,7 +758,8 @@ def parts_reader(root: Path, rev: str) -> Callable[[dict, str], list[str] | None
             if m and m.group(1) == key:
                 if lane not in cache:
                     with _phase("parts"):
-                        cache[lane] = [u["id"] for u in lane_digest.lanes(root, rev, only={lane})]
+                        got = table.lanes({lane}) if table is not None else lane_digest.lanes(root, rev, only={lane})
+                        cache[lane] = [u["id"] for u in got]
                 return [u.split(":", 1)[1] for u in cache[lane] if u.startswith(lane + ":")]
         return None
     return parts
@@ -678,24 +796,26 @@ def on_event(job: dict, context: dict) -> bool:
 
 
 def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | None, rev: str,
-              images: dict[str, dict], context: dict, uses: dict[str, str] | None = None
-              ) -> tuple[list[Planned], list[str], dict, dict]:
+              images: dict[str, dict], context: dict, uses: dict[str, str] | None = None,
+              table_file: Path | None = None) -> tuple[list[Planned], list[str], dict, dict]:
     """The plan of one run: only the units of the jobs its event runs are keyed, and only their
-    lanes analysed."""
+    lanes analysed, or read from the commit's table at `table_file` (`table_for`)."""
     idle = frozenset(str(j) for j, v in (doc.get("jobs") or {}).items()
                      if str(j) != PLAN_JOB and not on_event(v or {}, context))
+    with _phase("table"):
+        table = table_for(ROOT, rev, table_file)
     with _phase("units"):
-        found = [u for u in units(workflow, doc, parts_reader(ROOT, rev)) if u.job not in idle]
+        found = [u for u in units(workflow, doc, parts_reader(ROOT, rev, table)) if u.job not in idle]
     with _phase("uses"):
         uses = resolve_uses(found, ROOT, rev) if uses is None else uses
     wanted = {u.lane for u in found if u.lane and not u.unkeyed}
-    planned = decide(found, keyer(ROOT, rev, images, uses, context, wanted), manifest, audit_day)
+    planned = decide(found, keyer(ROOT, rev, images, uses, context, wanted, table), manifest, audit_day)
     planned, jobs, matrices = settle(planned, doc, idle)
     return planned, jobs, matrices, uses
 
 
 def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, rev: str, run: str,
-             repo: str | None, apply: bool) -> int:
+             repo: str | None, apply: bool, table_file: Path | None = None) -> int:
     started = time.monotonic()
     commit = git(ROOT, "rev-parse", rev).strip()
     docs = load_docs(ROOT)
@@ -711,7 +831,8 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
         manifest = Manifest.read(text)
         images = plan_images(manifest, own_image())
         day = dt.datetime.now(dt.timezone.utc).date().isoformat() if audit else None
-        planned, jobs, matrices, uses = make_plan(workflow, doc, manifest, day, rev, images, context)
+        planned, jobs, matrices, uses = make_plan(workflow, doc, manifest, day, rev, images, context,
+                                                  table_file=table_file)
     except Exception as err:  # noqa: BLE001 -- a plan that fails runs everything, and says why
         failed = f"{type(err).__name__}: {err}"
         planned, jobs = [], every
@@ -737,6 +858,7 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
             f"{len(jobs)} of {len(every)} job(s) run; the plan took {spent:.1f} s")
     lines = [head] if not failed else [f"lane-verdicts: the plan failed ({failed}): every job runs", head]
     lines.append(f"lane-verdicts: seconds by phase: {phases or 'none'}")
+    lines.append(f"lane-verdicts: the lanes' table: {'; '.join(TABLE_NOTES) or 'not asked'}")
     if import_report is not None:
         lines.append(import_report.report())
     print("\n".join(lines))
@@ -1309,14 +1431,81 @@ def selftest() -> int:
     unread = {"jobs": {"x": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1"}]}}}
     check("a record call short of its options is named",
           len(check_calls({"lane-verdicts.yml": unread})) == 1)
+    import lane_digest
+
+    row = {"id": "L", "lane": "L", "part": None, "class": "D", "tier": "presubmit", "opaque": False, "digest": "dL"}
+    table_doc = {"format": TABLE_FORMAT, "reader": "r1", "tree": "t1", "read_with": TABLE_READ_WITH,
+                 "units": [row, dict(row, id="M:0", lane="M", part="0", digest="dM0"),
+                           dict(row, id="M:1", lane="M", part="1", digest="dM1")]}
+    got, note = read_table(json.dumps(table_doc), "t1", "r1")
+    check("a table of this tree and this reader's code is read, in its order",
+          got is not None and [u["id"] for u in got.lanes({"M"})] == ["M:0", "M:1"] and got.digest("M:1") == "dM1",
+          note)
+    # Red if a table any of whose terms differs from the plan's is read: it would reuse at another key.
+    for name, text, tree, reader in (
+            ("another tree's (one byte of an input moved)", json.dumps(table_doc), "t2", "r1"),
+            ("another reader code's", json.dumps(table_doc), "t1", "r2"),
+            ("one read with another reader", json.dumps(dict(table_doc, read_with="machine")), "t1", "r1"),
+            ("one of another format", json.dumps(dict(table_doc, format="x")), "t1", "r1"),
+            ("one that does not parse", "{", "t1", "r1"),
+            ("one whose unit lacks a field", json.dumps(dict(table_doc, units=[{"id": "L"}])), "t1", "r1")):
+        check(f"a table that is {name} is not read", read_table(text, tree, reader)[0] is None)
+    saved = lane_digest.lanes, lane_digest.digest
+
+    def refused(*_a, **_k):
+        raise AssertionError("the tree was read where the table answers")
+    lane_digest.lanes, lane_digest.digest = refused, refused
+    try:
+        step = Unit("ci.yml", "a", "A", "L", "L", (), "{}", PLAN_RUNNER, (), {})
+        images = {PLAN_RUNNER: {"label": PLAN_RUNNER, "series": "s", "version": "v"}}
+        key_of = keyer(ROOT, "HEAD", images, {}, {}, {"L"}, got)
+        kept = key_of(step)
+        want = hosted_key("dL", step, images[PLAN_RUNNER], {}, {})
+        check("a plan given its commit's table reads neither the lanes nor a digest from the tree",
+              kept == ("dL", want, ""), kept)
+    except AssertionError as err:
+        check("a plan given its commit's table reads neither the lanes nor a digest from the tree", False, err)
+    finally:
+        lane_digest.lanes, lane_digest.digest = saved
+    lane_digest.lanes = lambda *_a, **_k: []
+    try:
+        absent = keyer(ROOT, "HEAD", images, {}, {}, {"N"}, None)(step._replace(lane="N"))
+        check("with no table the lanes are read from the tree", absent[2] == "its lane is not a unit of the declaration",
+              absent)
+    finally:
+        lane_digest.lanes = saved[0]
+    with __import__("tempfile").TemporaryDirectory() as tmp:
+        path = Path(tmp) / "t" / "table.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(dict(table_doc, tree="another")), encoding="utf-8")
+        made_doc = dict(table_doc, tree=tree_of(ROOT, "HEAD"), reader=reader_version())
+        made_by = globals()["make_table"]
+        globals()["make_table"] = lambda _root, _rev: made_doc
+        try:
+            fresh = table_for(ROOT, "HEAD", path)
+            again = read_table(path.read_text(encoding="utf-8"), made_doc["tree"], made_doc["reader"])[0]
+            check("another tree's table is made again where it was kept, and the next run reads it",
+                  fresh is not None and again is not None and again.digest("L") == "dL", TABLE_NOTES[-1:])
+            globals()["make_table"] = refused
+            check("a commit's own table is read, not made", table_for(ROOT, "HEAD", path) is not None, TABLE_NOTES[-1:])
+            path.write_text("{", encoding="utf-8")
+            check("a table that cannot be made leaves the plan to the tree", table_for(ROOT, "HEAD", path) is None
+                  and "not made" in TABLE_NOTES[-1], TABLE_NOTES[-1:])
+        finally:
+            globals()["make_table"] = made_by
+        check("no table asked is no table", table_for(ROOT, "HEAD", None) is None)
+    check("the table's calls are the planner's own",
+          parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
+          and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
+          and parse_call(["--table-key", "--out", "t.json"]) is None)
     print(f"lane-verdicts selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
 
 #: The words of a call: flags, and options that take the next word as their value.
-FLAGS = ("--plan", "--record", "--audit", "--apply", "--profile")
+FLAGS = ("--plan", "--record", "--audit", "--apply", "--profile", "--table-key")
 VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
-          "--simulate")
+          "--simulate", "--table")
 
 
 def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
@@ -1342,6 +1531,8 @@ def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
         return "simulate", opts
     if "--plan" in opts and "--out" in opts and opts.get("--workflow") in WORKFLOWS:
         return "plan", opts
+    if "--table-key" in opts and set(opts) <= {"--table-key", "--rev"}:
+        return "table-key", opts
     if "--record" in opts and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
         return "record", opts
     return None
@@ -1359,6 +1550,9 @@ def main(argv: list[str]) -> int:
         return cmd_check()
     if cmd == "simulate":
         return cmd_simulate(opts["--simulate"], opts.get("--rev", "HEAD"))
+    if cmd == "table-key":
+        print(table_key(ROOT, opts.get("--rev", "HEAD")))
+        return 0
     if cmd == "record":
         return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
                           opts.get("--manifest"), Path(opts["--out"]))
@@ -1366,7 +1560,7 @@ def main(argv: list[str]) -> int:
     def plan() -> int:
         return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
                         opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"),
-                        "--apply" in opts)
+                        "--apply" in opts, Path(opts["--table"]) if opts.get("--table") else None)
     if "--profile" not in opts:
         return plan()
     import cProfile

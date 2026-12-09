@@ -395,6 +395,23 @@
       "note": "Its own environment hash on both hosts (it installs the router toolchain), so the host-workspace entry cannot serve it."
     },
     {
+      "id": "lane-table",
+      "kind": "actions-cache",
+      "prefixes": ["lane-table-"],
+      "owners": ["ci.yml:plan", "mutation.yml:plan", "nightly.yml:plan", "platform.yml:plan"],
+      "readers": [],
+      "budget_mb": 3,
+      "measured_mb": null,
+      "measured_on": "2026-12-09",
+      "churn": "run",
+      "generation_suffix": "-[0-9a-f]{40}-[0-9a-f]{16}$",
+      "keep": 4,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The table of one commit's lanes (scripts/lib/lane_verdicts.py --table, docs/design/hosted-verdict-flow.md 2.8): every unit of the planner at one tree with its digest, keyed by the tree and the reader's code. The plan job of each planned workflow restores it by that exact key, makes it on a miss and saves it from main, so the push run and the nights of one head read the lanes once. About 476 units of 150 bytes, 0.1 MB an entry; four kept are the heads a night or a re-run may still plan. Its 3 MB came from fuzz-corpus's headroom (45 to 42 MB). Losing it costs one reading of the lanes in the next plan and nothing else."
+    },
+    {
       "id": "lane-verdicts",
       "kind": "actions-cache",
       "prefixes": ["lane-verdicts-"],
@@ -416,7 +433,7 @@
       "kind": "actions-cache",
       "prefixes": ["fuzz-corpus-"],
       "owners": ["fuzz.yml:fuzz"],
-      "budget_mb": 45,
+      "budget_mb": 42,
       "measured_mb": 11.4,
       "measured_on": "2026-11-02",
       "churn": "run",
