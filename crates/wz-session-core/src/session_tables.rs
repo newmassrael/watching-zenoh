@@ -511,6 +511,9 @@ pub trait RowCallbacks {
     type FilterPresence: Presence;
     /// Whether the tables keep pending gets at all.
     type GetPresence: Presence;
+    /// What the tables keep of each face's peer's view of the declarations, and the retractions
+    /// owed ([`told::ToldState`]): of no bytes ([`told::Untold`]) where no writer reads it.
+    type Told<K>: told::ToldState<K>;
     /// The column of a pending get's row naming the faces its legs are owed a Final by
     /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
     /// word for tables that hold no get's legs.
@@ -3716,6 +3719,9 @@ pub struct GetBegun {
 
 /// The session's one table set. See the module.
 pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
+    /// What each face's peer was told of the declarations, and the retractions owed
+    /// ([`told::ToldState`]): first, so its debts' keys go before the key arena does.
+    told: F::Told<P::Key>,
     keys: P::Keys,
     /// The entity ids handed out.
     next_entity: EntityIds,
@@ -4629,6 +4635,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// subscribers' receive match cache `memo`.
     fn of(keys: P::Keys, memo: MatchMemo<P>) -> Self {
         Self {
+            told: Default::default(),
             keys,
             next_entity: EntityIds::default(),
             next_expr: 1,
@@ -4896,7 +4903,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.published.withdrawn(handle.place());
         }
         // The answer is handed back as it was made, so it is built once, in the caller's place.
-        let rules = self.keyexpr_rules;
+        let rules = self.release_rules();
         let (entities, keyexprs) = self.entities_and_keyexprs();
         let undeclared = undeclare_retracted::<_, _, P, _>(entities, keyexprs, handle, rules, into);
         if undeclared.is_some() {
@@ -5073,8 +5080,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// declaration the session's `declared-key-retire` keeps to the close stays, `Retired`, and
     /// nothing is answered.
     pub fn let_go_of_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprGone> {
-        let rules = self.keyexpr_rules;
-        release_keyexpr::<P>(self.keyexprs_mut(), handle, rules)
+        let rules = self.release_rules();
+        let gone = release_keyexpr::<P>(self.keyexprs_mut(), handle, rules);
+        self.drop_paid();
+        gone
+    }
+
+    /// The rules a declaration's last hold is let go of by: where the tables keep what each face
+    /// was told, a told declaration's retraction is owed, and told by the writer of what is owed
+    /// ([`Self::next_owed`]).
+    fn release_rules(&self) -> KeyexprRules {
+        KeyexprRules {
+            owe_retraction: self.keyexpr_rules.owe_retraction || Self::TOLD_KEPT,
+            ..self.keyexpr_rules
+        }
     }
 
     /// State what the session's policies say of its declarations' life on the wire
@@ -7822,6 +7841,8 @@ impl<F: RowCallbacks, P: Storage> Default for SessionTables<F, P> {
 // them: the set drops them, where they lie, as it goes.
 impl<F: RowCallbacks, P: Storage> Drop for SessionTables<F, P> {
     fn drop(&mut self) {
+        // The debts' keys go first, while the key arena they were taken from stands.
+        self.end_debts();
         if !P::ROWS_LENT_BY_SET {
             return;
         }
@@ -9001,6 +9022,8 @@ impl<F: RowCallbacks, P: Storage> crate::declare::liveliness_subscriber::LocalLi
         }
     }
 }
+
+pub mod told;
 
 #[cfg(test)]
 pub(crate) mod tests;

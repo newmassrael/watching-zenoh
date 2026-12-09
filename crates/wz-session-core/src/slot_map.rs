@@ -110,6 +110,11 @@ impl<K> Handle<K> {
         usize::from(self.index.get()).saturating_sub(1)
     }
 
+    /// The generation of the row: a row that takes its slot again is of another.
+    pub(crate) fn generation(self) -> u16 {
+        self.generation
+    }
+
     /// The handle as the word a port names its row by ([`Self::to_bits`], widened): what a get's
     /// key of cancellation or a key listener's id is.
     pub fn to_word(self) -> u64 {

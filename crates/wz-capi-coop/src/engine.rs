@@ -5755,6 +5755,7 @@ impl<Abi: EngineCallbacks> RowCallbacks for CoopRows<Abi> {
     #[cfg(not(feature = "query"))]
     type GetPresence = wz_session_core::session_tables::Absent;
     // A get's legs are a column of its row: a bit for each place of the face table.
+    type Told<K> = wz_session_core::session_tables::told::Untold<K>;
     type GetLegs = registry::GetColumn;
     // Where several threads read the session's links, a Push of a link is handed with nothing of
     // the session held, over the rows the tables tell (`published`).
