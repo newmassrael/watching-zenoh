@@ -7776,6 +7776,10 @@ layer_c1t_cargo_test_serial() {
 # R311y413 — HOSTED on ci.yml's feature-gates job. tls loopback uses
 # in-process self-signed certs -> pure cargo, hostable.
 layer_c1u_cargo_test_tls() {
+    _c1u_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1u || return 1
     # R311oe — also run session_reconnect_e2e here: its `tls_reconnect` module
     # (gated all(transport-link-tls, transport-unicast)) proves a TLS session's
     # reconnect re-dials with the RETAINED DialConfig. defaults+tls already
@@ -7796,20 +7800,18 @@ layer_c1u_cargo_test_tls() {
     # already covers it (no gate-skew). Same gate-skew reasoning: without this
     # invocation the module is empty and the cert-PEM/mTLS path is unexercised.
     #
-    _runci_guarded_test "C1u locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
+    _runci_leg locator -- _runci_guarded_test "C1u locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     wz_test_args wz-runtime-tokio tls_e2e
-    _runci_guarded_test "C1u tls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg tls-e2e -- _runci_guarded_test "C1u tls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio session_reconnect_e2e
-    _runci_guarded_test "C1u session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg session-reconnect-e2e -- _runci_guarded_test "C1u session_reconnect_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio tls_pem_mtls_e2e
-    _runci_guarded_test "C1u tls_pem_mtls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-tls --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-tls --quiet -- -D warnings)
+    _runci_leg tls-pem-mtls-e2e -- _runci_guarded_test "C1u tls_pem_mtls_e2e" cargo test -p wz-runtime-tokio --features transport-link-tls "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-tls -- \
+        _c1u_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-tls --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-tls -- \
+        _c1u_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-tls --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1v — WS link: locator parse + wz-runtime-tokio ws backend ─
