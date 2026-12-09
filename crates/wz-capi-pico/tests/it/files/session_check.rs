@@ -480,7 +480,7 @@ mod peer_loss {
     /// A peer whose only peer closed its link keeps its transport, as zenoh-pico's peer keeps its
     /// unicast transport with no peer in it and its batch calls answer `Z_OK` there
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-    /// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`;
+    /// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, which passes over an empty list of peers;
     /// `vendor/zenoh-pico/src/transport/transport.c` @
     /// `z_result_t _z_transport_start_batching(_z_transport_t *zt) {`): the three batch calls
     /// and a put answer `Z_OK`. The CONTROL is the same calls while the link is up. Turned red by

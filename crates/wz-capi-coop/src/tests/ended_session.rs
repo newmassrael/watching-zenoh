@@ -114,7 +114,8 @@ fn a_peer_goes_on_when_the_node_it_dialled_closes_the_link() {
 /// A peer that lost the only link it held keeps its transport until its close, as zenoh-pico's
 /// peer keeps its unicast transport with no peer in it, which its batch doors and its writes take
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `} else if (!_z_transport_peer_unicast_slist_is_empty(zn->_tp._transport._unicast._peers)) {`):
+/// `z_result_t _z_send_n_msg(_z_session_t *zn, const _z_network_message_t *z_msg, z_reliability_t reliability,` and `vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_send_n_batch(_z_session_t *zn, z_congestion_control_t cong_ctrl) {`, each of which passes over an empty list of peers):
 /// the session holds a transport after the loss, its close holds none, and a session its program
 /// drives takes a write after the loss. The CONTROL is the transport while the link is up, and the
 /// driven session's write refused before its link first came up, counted once. Turned red by a
