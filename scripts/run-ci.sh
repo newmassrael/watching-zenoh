@@ -11250,8 +11250,8 @@ layer_c1z_cargo_test_storage_driver() {
 # projection wire-ups. The first omits pubsub-encoding, pubsub-source-info
 # AND the QoS-byte feature (R311y307: `pubsub-qos`, formerly the three
 # pubsub-priority/-congestion-control/-express features it merged) — it
-# builds the cfg-off populators (body_encoding = None,
-# body_source_info = None, qos = None) under deny-warnings and runs the
+# builds the cfg-off populators (body_encoding, body_source_info and qos
+# each left empty) under deny-warnings and runs the
 # cautious-fire dedup tests that hold with that metadata absent. The
 # second adds pubsub-encoding + pubsub-source-info + the QoS
 # features — it builds the encoding projection + extract_source_info +
@@ -11272,7 +11272,7 @@ layer_c1z_cargo_test_storage_driver() {
 #
 # R311y321 — the 5th arm is the REPLY plane's metadata-OFF subset, the twin of
 # arms 3/4 for `reply::reply_timestamp_decode_isolation_tests`. Arms 1-4 are all
-# pubsub-plane: NONE of them enables `codec-response`, so none compiles
+# pubsub-plane: NOT ONE of them enables `codec-response`, so not one compiles
 # `dispatch_response` at all, and a reply-plane isolation guard placed in `mod
 # tests` would never run anywhere. `query-reply` (= `codec-response`) with every
 # `pubsub-*` metadata feature OFF is the profile that compiles the reply decode
@@ -11336,7 +11336,7 @@ layer_c1d_cargo_test_pubsub() {
 #     (a decoded byte is recorded as the peer sent it; y307 deliberately
 #     does NOT per-field mask, which would make wz report a QoS never sent).
 #   arm 2 (gate OFF): the SAME test filter must select ONLY the ungated
-#     `returns_none_without_qos` — i.e. the qos-gated tests must VANISH.
+#     outer-extension tests — i.e. the qos-gated tests must VANISH.
 #     `--exact` on a gated-out test name would pass vacuously, so this arm
 #     asserts the surviving COUNT via the filter, which is what makes the
 #     OFF arm a real gate proof rather than a skip reporting green.
