@@ -156,7 +156,7 @@ mod listener {
     use crate::CoopConfig;
 
     /// How many samples `engine`'s subscriber on `key` heard.
-    fn counting(engine: &Engine, key: &str) -> Arc<AtomicUsize> {
+    pub(super) fn counting(engine: &Engine, key: &str) -> Arc<AtomicUsize> {
         let heard = Arc::new(AtomicUsize::new(0));
         let into = heard.clone();
         engine
@@ -322,15 +322,20 @@ mod group {
 /// (`Session::put_prepared`), beside what else takes that lock on other threads.
 #[cfg(feature = "listen")]
 mod prepared {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     use wz_capi_port::{BareWrite, FilteredPut, FilteredWrite, SessionDrive, WireKey};
     use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
     use wz_session_core::qos::CongestionControl;
 
+    use wz_session_core::WhatAmI;
+
     use super::super::plain_put::{another_way, prepared, way_with};
-    use super::super::{open, CatchAll, Router};
+    use super::super::{client_config, config_zid, open, open_with, CatchAll, Engine, Router};
+    use super::listener::counting;
     use super::{arrives, eventually, quiet, within};
+    use crate::{CoopConfig, EngineHold};
 
     /// How many bare puts each thread makes.
     const PUTS: usize = 300;
@@ -348,21 +353,43 @@ mod prepared {
         FilteredWrite::Bare(BareWrite::of_plain(params))
     }
 
+    /// A peer that listens on TCP loopback and counts what its subscriber on `demo/**` hears, and
+    /// a client session that dials it: a stream link takes every byte the session hands it and
+    /// loses none, so a put that never arrives was lost in the session. A datagram link loses
+    /// what its receiver's socket has no room for (`tests::udp_loss`), which no count of the
+    /// session's could tell from a put the session lost.
+    fn over_tcp() -> (EngineHold<Engine>, Arc<AtomicUsize>, EngineHold<Engine>) {
+        let listener = open_with(CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xc1),
+            listen: vec!["tcp/127.0.0.1:0".to_owned()],
+            ..client_config()
+        });
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let heard = counting(&listener, "demo/**");
+        SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+        let engine = open_with(CoopConfig {
+            endpoints: vec![endpoint],
+            zid: config_zid(0xc2),
+            ..client_config()
+        });
+        (listener, heard, engine)
+    }
+
     /// The bare puts of two publishers, each publisher's on a thread of its own, all reach the
-    /// router, and some of them as their take prepared them: a prepared put and a take beside it
+    /// peer, and some of them as their take prepared them: a prepared put and a take beside it
     /// hold the send lock in turn. Turned red, by name within the stall, by a prepared put that
     /// sends with no hold of the send lock while another send holds it (a push lost or a link's
     /// frame broken), by one that keeps the lock, or by none sent as prepared.
     #[test]
-    fn the_bare_puts_of_two_publishers_on_two_threads_each_reach_the_router() {
+    fn the_bare_puts_of_two_publishers_on_two_threads_each_reach_the_peer() {
         within("two publishers putting on two threads", || {
-            let router = Router::start(CatchAll::None);
-            let engine = open(&router);
+            let (listener, heard, engine) = over_tcp();
             let params = blocking();
-            let (_first_hold, first) = way_with(&engine, &router, "demo/a", params);
+            let (_first_hold, first) = another_way(&engine, "demo/a", params);
             let (_second_hold, second) = another_way(&engine, "demo/b", params);
             SessionDrive::start_read_task(&*engine).expect("a read task");
-            let (before, ready) = (router.seen(|s| s.pushes), prepared(&engine));
+            let (before, ready) = (heard.load(Ordering::SeqCst), prepared(&engine));
             std::thread::scope(|scope| {
                 for filter in [first, second] {
                     let engine = &engine;
@@ -376,33 +403,34 @@ mod prepared {
                     });
                 }
             });
-            arrives("every put to reach the router", before + 2 * PUTS, || {
-                router.seen(|s| s.pushes)
+            arrives("every put to reach the peer", before + 2 * PUTS, || {
+                heard.load(Ordering::SeqCst)
             });
             assert!(
                 prepared(&engine) > ready,
                 "puts beside another publisher's are sent as prepared"
             );
             SessionDrive::close(&*engine);
+            SessionDrive::close(&*listener);
         });
     }
 
     /// A publisher's bare puts, while another thread declares and undeclares a subscriber on
-    /// another key, all reach the router: each of those holds moves the session's subscribers a
+    /// another key, all reach the peer: each of those holds moves the session's subscribers a
     /// plan stands on and forgets what was prepared, under the send lock, so a put is sent as
-    /// prepared before such a hold or by a take after it. The CONTROL is the router seeing the
-    /// declarations. Turned red, by name within the stall, by a prepared put read while such a
-    /// hold writes its slot and sent from words of two takes (a push lost or malformed).
+    /// prepared before such a hold or by a take after it. The CONTROL is the other thread having
+    /// declared while the puts were made. Turned red, by name within the stall, by a prepared put
+    /// read while such a hold writes its slot and sent from words of two takes (a push lost or
+    /// malformed).
     #[test]
-    fn the_bare_puts_beside_declarations_that_move_their_plan_each_reach_the_router() {
+    fn the_bare_puts_beside_declarations_that_move_their_plan_each_reach_the_peer() {
         within("puts beside declarations that move their plan", || {
-            let router = Router::start(CatchAll::None);
-            let engine = open(&router);
+            let (listener, heard, engine) = over_tcp();
             let params = blocking();
-            let (_hold, filter) = way_with(&engine, &router, "demo/x", params);
+            let (_hold, filter) = another_way(&engine, "demo/x", params);
             SessionDrive::start_read_task(&*engine).expect("a read task");
-            let (before, declared) = (router.seen(|s| s.pushes), router.seen(|s| s.declares));
-            let stop = AtomicBool::new(false);
+            let before = heard.load(Ordering::SeqCst);
+            let (stop, declared) = (AtomicBool::new(false), AtomicUsize::new(0));
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     while !stop.load(Ordering::SeqCst) {
@@ -411,7 +439,11 @@ mod prepared {
                             .expect("the session declares the subscriber")
                             .id;
                         engine.undeclare_entity(id);
+                        declared.fetch_add(1, Ordering::SeqCst);
                     }
+                });
+                eventually("CONTROL: the other thread to declare", || {
+                    declared.load(Ordering::SeqCst) > 0
                 });
                 for _ in 0..PUTS {
                     assert_eq!(
@@ -421,13 +453,11 @@ mod prepared {
                 }
                 stop.store(true, Ordering::SeqCst);
             });
-            arrives("every put to reach the router", before + PUTS, || {
-                router.seen(|s| s.pushes)
-            });
-            eventually("CONTROL: the router to see the declarations", || {
-                router.seen(|s| s.declares) > declared
+            arrives("every put to reach the peer", before + PUTS, || {
+                heard.load(Ordering::SeqCst)
             });
             SessionDrive::close(&*engine);
+            SessionDrive::close(&*listener);
         });
     }
 
