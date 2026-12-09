@@ -8080,15 +8080,20 @@ layer_c1ac_cargo_test_quic() {
 # R311y414 — the two test steps were BARE, so an `extlowlatency` rename or a
 # cfg-out of the e2e cases would have gone green by silence.
 layer_c1ad_cargo_test_lowlatency() {
-    _runci_guarded_test "C1ad extlowlatency" cargo test -p wz-session-core --features transport-lowlatency --lib extlowlatency --quiet \
-        || return 1
+    _c1ad_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ad || return 1
+    _runci_leg extlowlatency -- _runci_guarded_test "C1ad extlowlatency" cargo test -p wz-session-core --features transport-lowlatency --lib extlowlatency --quiet
     wz_test_args wz-runtime-tokio lowlatency_e2e
-    _runci_guarded_test "C1ad lowlatency_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,transport-unicast,transport-link-tcp --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features transport-lowlatency --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features transport-lowlatency --quiet -- -D warnings)
+    _runci_leg lowlatency-e2e -- _runci_guarded_test "C1ad lowlatency_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.transport-unicast.transport-link-tcp -- \
+        _c1ad_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,transport-unicast,transport-link-tcp --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.transport-lowlatency -- \
+        _c1ad_cargo clippy -p wz-session-core --no-default-features --features transport-lowlatency --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.transport-lowlatency -- \
+        _c1ad_cargo clippy -p wz-ap-demo --all-targets --features transport-lowlatency --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1bb — transport-qos: ext_qos wire + per-priority SN conduits ─
