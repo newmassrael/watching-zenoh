@@ -48,13 +48,17 @@ configuration to each router and compare what each answers to one scripted excha
         with --write, written into TABLE. A row only moves toward WIN.
     ap_matrix.py cells [SELECTOR]
         the cells of the matrix, each with its kind and, where it has none, why it has no harness
-    ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus 4-7]
-                     [--server-cpus 8-11] [--router-cpus 12-19] [--warmup-s 3] [--window-s 10]
+    ap_matrix.py run --cells SELECTOR[,SELECTOR...] --run DIR [--reps 5] [--client-cpus CPUS]
+                     [--server-cpus CPUS] [--router-cpus CPUS] [--warmup-s 3] [--window-s 10]
                      [--pings 20000] [--queries 20000] [--bin-dir DIR] [--table TABLE]
                      [--router-engines]
         build both sides (unless --bin-dir names the programs of an earlier run), measure the
         selected cells and write DIR/reading.json, then judge it. SELECTOR is a shell pattern over
-        cell keys (<pair>/<workload>/<topology>/<parameter>), or all.
+        cell keys (<pair>/<workload>/<topology>/<parameter>), or all. The client, server and router
+        sides are the roles of cpu_layout.py's plan `routed`: a side whose flag names CPUs is held to
+        them once checked, a side whose flag is unset is derived from the host's topology, and a host
+        no tier of the plan fits is refused before anything is built. The runner pins itself to the
+        harness's core once its build is done, and the reading's record carries the layout (`layout`).
 
 A ROW is one figure of one cell, keyed <pair>/<workload>/<topology>/<parameter>/<figure>. A
 performance or size row reads the COST RATIO of D10 (wz's figure over upstream's when lower is
@@ -96,6 +100,7 @@ LIB = ROOT / "scripts" / "lib"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(LIB))
 
+import cpu_layout  # noqa: E402  -- the one rule of the CPUs a measurement runs on
 import perf_matrix as pm  # noqa: E402  -- D10's reading, verdict and ratchet
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, foreign_tasks, task_seconds  # noqa: E402
 from parity import BARE_NUMBER, MIN_REPORTS, RTT_TAGGED, Lost, Process  # noqa: E402
@@ -107,6 +112,10 @@ PAIRS = ("router", "api")
 #: U upstream zenoh (zenohd, or a program built against upstream's crates), W wz.
 ARMS = ("U", "W")
 DEBT_PLACEHOLDER = "debt-TBD"
+#: The roles of a run's layout and the keys its record states their CPU lists under; and the CPUs a reading
+#: made before the layout record ran on when it records none: the flags' old fixed defaults.
+LAYOUT_FLAGS = {"client": "client_cpus", "server": "server_cpus", "router": "router_cpus"}
+LEGACY_LAYOUT = {"client": "4-7", "server": "8-11", "router": "12-19"}
 DEBT_ID = re.compile(r"debt-[a-z0-9][a-z0-9-]*")
 COMPLETE_KINDS = ("locked", "shortfall_at_most")
 
@@ -254,7 +263,8 @@ class Refusal(Exception):
 
 
 class Skipped(Exception):
-    """A cell this host cannot run as asked (too few CPUs on a side): neither arm's loss."""
+    """A cell this host cannot run as asked (too few cores on a side, a side the stream saturated): neither
+    arm's loss."""
 
 
 # -- the matrix -------------------------------------------------------------------------------------
@@ -617,7 +627,18 @@ def check_reading(doc: object, where: str) -> dict:
     for cell in doc["cells"]:
         if not isinstance(cell, dict) or not {"cell", "arm", "rep", "status"} <= set(cell):
             raise pm.Refused(f"{where}: a cell record lacks one of cell, arm, rep, status: {json.dumps(cell)[:120]}")
+    if doc["cells"] or doc["sizes"]:
+        try:
+            reading_layout(doc)
+        except (cpu_layout.Refused, ValueError) as why:
+            raise pm.Refused(f"{where}: {why}") from None
     return doc
+
+
+def reading_layout(doc: dict) -> dict:
+    """The CPU layout a reading ran on: its record's, or for a reading made before the record, the CPUs of its
+    recorded flags (or the flags' old defaults), marked LEGACY."""
+    return cpu_layout.recorded(doc.get("record"), LAYOUT_FLAGS, LEGACY_LAYOUT)
 
 
 # -- the gate ---------------------------------------------------------------------------------------
@@ -714,6 +735,8 @@ def cmd_gate(reading: pathlib.Path, table: pathlib.Path) -> int:
     except (KeyError, TypeError, ValueError, pm.Refused) as why:
         print(f"ap-gate: refused: {why}", file=sys.stderr, flush=True)
         return 2
+    if doc["cells"] or doc["sizes"]:
+        print(f"ap-gate: the reading's layout: {cpu_layout.describe(reading_layout(doc))}", flush=True)
     return pm.exit_status([print_judged(judged, rows, str(table), tolerance)])
 
 
@@ -850,21 +873,35 @@ def window_median(lines: list[str], figure: str) -> float:
     return median
 
 
-def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, window_s: float, router_cpus: int,
-                  server_cpus: int) -> str | None:
+def harness_bound(pair: str, router_cpu_s: float, subscriber_cpu_s: float, publisher_cpu_s: float,
+                  window_s: float, router_cpus: int, server_cpus: int, client_cpus: int) -> str | None:
     """Why a stream's figure reads the harness rather than the preset, or None. The router pair's figure is the
-    router's, so its subscribers, upstream's programs on the server side, must have had CPU to spare; the API pair's
-    is the programs', so its router, zenohd in both arms, must have. A side that used at least SIDE_SATURATED of
-    its CPUs over the window bounded the stream, and the cell says so instead of crediting either arm with it."""
+    router's, so its programs, upstream's in both arms, must have had CPU to spare on both their sides: the
+    subscribers on the server side and the publishers on the client side, either of which a small host's layout
+    of one core a side can saturate. The API pair's figure is the programs', so its router, zenohd in both arms,
+    must have had CPU to spare. A side that used at least SIDE_SATURATED of its CPUs over the window bounded the
+    stream, and the cell says so instead of crediting either arm with it."""
     if pair == "router":
-        side, used, cpus = "subscribers' (server)", subscriber_cpu_s, server_cpus
+        sides = [("subscribers' (server)", subscriber_cpu_s, server_cpus),
+                 ("publishers' (client)", publisher_cpu_s, client_cpus)]
     else:
-        side, used, cpus = "router", router_cpu_s, router_cpus
-    share = used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
-    if share < SIDE_SATURATED:
-        return None
-    return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream read "
-            f"that side, not the {pair}'s: give it more CPUs")
+        sides = [("router", router_cpu_s, router_cpus)]
+    for side, used, cpus in sides:
+        share = used / (window_s * cpus) if window_s > 0 and cpus > 0 else 0.0
+        if share >= SIDE_SATURATED:
+            return (f"the {side} side used {share * 100:.0f}% of its {cpus} CPU(s) over the window, so the stream "
+                    f"read that side, not the {pair}'s: give it more CPUs")
+    return None
+
+
+def scaling_cpus(layout: cpu_layout.Layout, cores: int) -> str:
+    """The router CPUs of a core-scaling cell of `cores` cores: one CPU of each of the router side's first
+    `cores` physical cores, since that many CPUs of SMT siblings would read the threads of fewer cores; Skipped
+    when the router side has fewer."""
+    have = len(layout.cores("router"))
+    if have < cores:
+        raise Skipped(f"the router side has {have} physical core(s) and the cell asks {cores}")
+    return ",".join(map(str, layout.spread("router")[:cores]))
 
 
 def flows_figures(sink: list[str], driver: list[str]) -> dict[str, float]:
@@ -1329,8 +1366,10 @@ def heap_peak(proc: Process) -> int:
 
 
 class Runner:
-    def __init__(self, args: argparse.Namespace, run: pathlib.Path, bins: dict[str, pathlib.Path]):
+    def __init__(self, args: argparse.Namespace, run: pathlib.Path, bins: dict[str, pathlib.Path],
+                 layout: cpu_layout.Layout):
         self.args = args
+        self.layout = layout
         self.bins = bins
         self.logs = run / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
@@ -1744,14 +1783,11 @@ class Runner:
                          "rtt_p99_us": percentile(rtts, 0.99)}, s.own() + sum(p.own_seconds() for p in procs))
             return self.timed(body)
         if workload == "scaling":
-            side = cpu_list(self.args.router_cpus)
-            if len(side) < value:
-                raise Skipped(f"the router side has {len(side)} CPU(s) and the cell asks {value}")
-            cpus = ",".join(map(str, side[:value]))
+            cpus = scaling_cpus(self.layout, value)
 
             def body():
                 s = self.stream(pair, topo, arm, label, 8, subs=value, pubs=value, cpus=cpus)
-                self.refuse_harness_bound(pair, s, len(side[:value]))
+                self.refuse_harness_bound(pair, s, value)
                 return {"msgs_per_s": s.delivered}, s.own()
             return self.timed(body)
         if workload == "flows":
@@ -1790,9 +1826,9 @@ class Runner:
 
     def refuse_harness_bound(self, pair: str, s: Stream, router_cpus: int | None = None) -> None:
         """Skipped when the side a stream's figure does not read was saturated (`harness_bound`)."""
-        bound = harness_bound(pair, s.cpu_routers, s.cpu_subscribers, s.window_s,
+        bound = harness_bound(pair, s.cpu_routers, s.cpu_subscribers, s.cpu_clients - s.cpu_subscribers, s.window_s,
                               router_cpus or len(cpu_list(self.args.router_cpus)),
-                              len(cpu_list(self.args.server_cpus)))
+                              len(cpu_list(self.args.server_cpus)), len(cpu_list(self.args.client_cpus)))
         if bound is not None:
             raise Skipped(bound)
 
@@ -1901,8 +1937,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     if run.exists() and any(run.iterdir()):
         print(f"ap-matrix: {run} is not empty; a run writes a directory of its own", file=sys.stderr)
         return 2
+    measured = [c for c in cells if kind_of(c) != STATIC and not no_harness(c)]
+    layout = None
+    if measured:
+        try:
+            layout = cpu_layout.resolve("routed", {role: getattr(args, key) for role, key in LAYOUT_FLAGS.items()},
+                                        {role: f"--{role}-cpus" for role in LAYOUT_FLAGS})
+        except cpu_layout.Refused as why:
+            print(f"ap-matrix: NOT-MEASURED, no layout on this host: {why}", flush=True)
+            return 2
+        for role, key in LAYOUT_FLAGS.items():
+            setattr(args, key, layout.spec(role))
+        print(f"ap-matrix: layout {layout.said()}", flush=True)
     run.mkdir(parents=True, exist_ok=True)
     doc = reading_document([], record=host_record(args))
+    doc["record"]["layout"] = layout.record() if layout is not None else None
     for cell in cells:
         why = no_harness(cell)
         if why:
@@ -1916,8 +1965,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         for cell in cells:
             if cell in figures:
                 doc["completeness"][cell] = {"shortfall": figures[cell][0], "said": figures[cell][1]}
-    measured = [c for c in cells if kind_of(c) != STATIC and not no_harness(c)]
-    if measured:
+    if measured and layout is not None:
         try:
             if args.bin_dir:
                 bins = given_bins(pathlib.Path(args.bin_dir), engines)
@@ -1928,7 +1976,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         except Refusal as why:
             print(f"ap-matrix: NOT-MEASURED, {why}", flush=True)
             return 2
-        runner = Runner(args, run, bins)
+        layout.pin_harness()
+        runner = Runner(args, run, bins, layout)
         for cell in measured:
             if kind_of(cell) == SINGLE:
                 doc["sizes"][cell] = runner.size(cell)
@@ -2335,11 +2384,43 @@ def cmd_selftest() -> int:
     expect("the churn figure is the watcher's median rate",
            window_median([f"ap tokens_per_s {r}" for r in (5, 1, 3, 4, 2)], "tokens_per_s") == 3.0)
     expect("a router-pair stream whose subscribers' side was saturated read the harness, not the router",
-           harness_bound("router", 1.0, 36.0, 10.0, 8, 4) is not None
-           and harness_bound("router", 79.0, 35.0, 10.0, 8, 4) is None)
+           harness_bound("router", 1.0, 36.0, 1.0, 10.0, 8, 4, 4) is not None
+           and harness_bound("router", 79.0, 35.0, 1.0, 10.0, 8, 4, 4) is None)
+    expect("a router-pair stream whose publishers' side was saturated read the harness, not the router",
+           (harness_bound("router", 30.0, 5.0, 37.0, 10.0, 8, 4, 4) or "").startswith("the publishers' (client)")
+           and harness_bound("router", 30.0, 5.0, 35.0, 10.0, 8, 4, 4) is None)
+    expect("on a small host's layout of one two-thread core a side, a side is saturated sooner and caught",
+           (harness_bound("router", 30.0, 2.0, 18.5, 10.0, 2, 2, 2) or "").startswith("the publishers' (client)")
+           and (harness_bound("router", 30.0, 19.0, 2.0, 10.0, 2, 2, 2) or "").startswith("the subscribers'")
+           and harness_bound("router", 30.0, 17.0, 17.0, 10.0, 2, 2, 2) is None)
     expect("an API-pair stream whose router was saturated read the router, not the programs",
-           harness_bound("api", 72.0, 39.0, 10.0, 8, 4) is not None
-           and harness_bound("api", 0.0, 40.0, 10.0, 0, 4) is None)
+           harness_bound("api", 72.0, 39.0, 39.0, 10.0, 8, 4, 4) is not None
+           and harness_bound("api", 0.0, 40.0, 40.0, 10.0, 0, 4, 4) is None)
+    with tempfile.TemporaryDirectory(prefix="ap-matrix-selftest-") as tmp:
+        # Sixteen cores of two threads, core i holding CPUs i and i + 16: the router side's eight cores.
+        wide = cpu_layout.read_topology(cpu_layout.fake_sys(pathlib.Path(tmp) / "wide",
+                                                            [[i, i + 16] for i in range(16)]),
+                                        set(range(32)), pathlib.Path(tmp) / "none")
+        # Four cores of two threads, core i holding CPUs i and i + 4: one core a side.
+        small = cpu_layout.read_topology(cpu_layout.fake_sys(pathlib.Path(tmp) / "small",
+                                                             [[i, i + 4] for i in range(4)]),
+                                         set(range(8)), pathlib.Path(tmp) / "none")
+    routed = cpu_layout.derive(wide, "routed", tuple(LAYOUT_FLAGS))
+    expect("a core-scaling cell takes one CPU of each of its cores, never two threads of one",
+           scaling_cpus(routed, 2) == "5,6" and scaling_cpus(routed, 8) == "5,6,7,8,9,10,11,12")
+    one_core = cpu_layout.derive(small, "routed", tuple(LAYOUT_FLAGS))
+    expect("a core-scaling cell of more cores than the router side has is skipped, though it has the CPUs",
+           len(one_core.cpus("router")) == 2 and raises(Skipped, lambda: scaling_cpus(one_core, 2))
+           and scaling_cpus(one_core, 1) == "3")
+    expect("a reading with no layout is read as its recorded flags, or the old fixed layout, marked LEGACY",
+           reading_layout(reading_document([], record={"client_cpus": "1,5", "server_cpus": "2,6",
+                                                        "router_cpus": "3,7"}))["legacy"] == "flags"
+           and reading_layout(reading_document([]))["roles"]["router"] == list(range(12, 20)))
+    expect("a reading's own layout is read, and one of another shape is refused",
+           reading_layout(reading_document([], record={"layout": routed.record()})) == routed.record()
+           and raises(pm.Refused, lambda: check_reading(
+               reading_document([{"cell": "c", "arm": "W", "rep": 1, "status": "lost"}],
+                                record={"layout": {"schema": "x"}}), "r")))
     import nodrop
     stat_line = "4242 (kworker/12:1-events) S 2 0 0 0 -1 69238880 0 0 0 0 30 20 " + " ".join(["0"] * 23) + " 12 0"
     parsed = nodrop.task_stat(stat_line)
@@ -2532,9 +2613,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--cells", required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--reps", type=int, default=5)
-    parser.add_argument("--client-cpus", default="4-7")
-    parser.add_argument("--server-cpus", default="8-11")
-    parser.add_argument("--router-cpus", default="12-19")
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--router-cpus", default="", help="the router side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--warmup-s", type=float, default=3.0)
     parser.add_argument("--window-s", type=float, default=10.0)
     parser.add_argument("--pings", type=int, default=20000)

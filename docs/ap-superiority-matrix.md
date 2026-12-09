@@ -68,8 +68,11 @@ linked routers), `bin` (a file). `ap_matrix.py cells` lists them with their kind
 
 The defaults of a run: 5 repetitions (3 at the least), a 3 s warm-up, a 10 s window, 20,000 round trips
 and 20,000 timed queries,
-the client side on CPUs 4-7, the server side on 8-11, the router side on 12-19; the run states them in
-its record.
+the client, server and router sides derived from the host's topology by the one rule of
+`scripts/host-bench/cpu_layout.py` (plan `routed`: whole physical cores a side, the core of CPU 0 left to
+the system and the runner, docs/design/measurement-cpu-layout.md) unless a flag names them; the run
+states the layout in its record (`layout`). Readings made before the record ran on CPUs 4-7, 8-11 and
+12-19 unless they say otherwise, and are read as LEGACY.
 
 ## 4. The verdict and the noise rule
 
