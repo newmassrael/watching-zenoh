@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/local-ci-gates", "watching-zenoh/build-and-verify"]
+decision = '''
+- Land batch 31; repays a build red: a retried group put held its rows.
+- The send-lock form writes a group put after take, like a plain put.
+- A leg builds the publication options with retry form.
+- A filter verdict walk writes each place with one store.
+- Placed channels bound their held payload bytes.
+- Liveliness interest and reply-err-key policies land.
+- Every peer link ends its initial push with a Final.
+'''
+changes = '''
+- grouprows-fix at f69a744539.
+- u-repay at 1965e1c28b.
+- chanbytes at 00dd9b0526.
+- livkx-dfinal at 91caa0a3a6.
+'''
+verification = '''
+- Build red seen on main with the failing form; check and clippy 0 after.
+- Each item: its named tests, red seen first for a defect, crate clippy.
+- Size verdict: the verdict walk shrinks nostd, api and pdef.
+- Merged tree: the coordinator's pre-land static gate set, no red.
+- Not run locally: 32-bit layout, Windows; hosted CI.
+'''
+carry = '''
+- P1 declare_row growth: repay after the parent explain.
+- Handle generations: table of holder slots, pool row N.
+- No-panic pico indirect 101 over 82: SCE pin, region drop.
+- One WZ_JOBS knob; reference parity S, R token, B and C.
+- Core defect: an interest answer sends no current state.
+'''
