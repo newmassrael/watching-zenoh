@@ -702,6 +702,7 @@ mod tests {
         world.turns_until("the dialler to hold the listener as its peer", || {
             peers() == 1
         });
+        world.turns_until("the world at rest", || world.rests());
         world.fall_silent();
         let still = world.now_ns();
         for _ in 0..TURNS {
