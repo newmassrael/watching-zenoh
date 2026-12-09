@@ -116,7 +116,7 @@ impl Link {
 }
 
 fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> WriteEnd {
-    write_owed(tables, at, LINK, budget, &mut |_, change| {
+    write_owed(tables, at, LINK, budget, &mut |_, _, change| {
         link.write(change)
     })
 }
@@ -169,7 +169,7 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
     let handle = row.handle().expect("a subscriber's row");
     let gone = tables.undeclare_subscriber(handle).expect("declared");
-    assert_eq!(tables.owe_retraction(row, gone.id, gone.retraction), Ok(()));
+    tables.owe_retraction(row, gone.id, gone.retraction);
     let mut untold = Link::with_room(8);
     assert_eq!(write(&mut tables, 1, 8, &mut untold), WriteEnd::Done);
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");

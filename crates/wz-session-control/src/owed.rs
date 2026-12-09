@@ -13,7 +13,7 @@
 use wz_session_core::bounded::Storage;
 use wz_session_core::link_restriction::FaceLink;
 use wz_session_core::named_key::NamedKey;
-use wz_session_core::session_tables::told::OwedChange;
+use wz_session_core::session_tables::told::{Owed, OwedChange};
 use wz_session_core::session_tables::{RowCallbacks, SessionTables};
 
 use crate::change::Change;
@@ -120,8 +120,8 @@ pub fn change_of(owed: OwedChange<'_>) -> Change<&str, NamedKey<'_>> {
 }
 
 /// Write the face at `at`, whose link is `link`, what it is owed, in the order the tables owe it,
-/// at most `budget` changes: each handed to `sink` with the tables it was read off, and told to
-/// the face where the sink took it. A thing owed that tells a link nothing is told to the face
+/// at most `budget` changes: each handed to `sink` with the tables it was read off and what is
+/// owed, and told to the face where the sink took it. A thing owed that tells a link nothing is told to the face
 /// with nothing written. The walk ends where the sink had no room or refused, where the budget is
 /// spent, or where the face is owed nothing, which the tables are told.
 pub fn write_owed<F: RowCallbacks, P: Storage>(
@@ -129,7 +129,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
     at: usize,
     link: FaceLink,
     budget: usize,
-    sink: &mut dyn FnMut(&SessionTables<F, P>, &Change<&str, NamedKey<'_>>) -> Wrote,
+    sink: &mut dyn FnMut(&SessionTables<F, P>, Owed, &Change<&str, NamedKey<'_>>) -> Wrote,
 ) -> WriteEnd {
     let mut left = budget;
     loop {
@@ -142,7 +142,7 @@ pub fn write_owed<F: RowCallbacks, P: Storage>(
         }
         let read: &SessionTables<F, P> = tables;
         let wrote = match read.owed_change(owed) {
-            Some(change) => sink(read, &change_of(change)),
+            Some(change) => sink(read, owed, &change_of(change)),
             None => Wrote::Took,
         };
         match wrote {
