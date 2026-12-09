@@ -1302,9 +1302,9 @@ jobs:
 
       - name: Cache Cargo registry + build artifacts
         # The SAVER of class `rust-codegen-verify`: this job's build set is
-        # sce-codegen + xtask + what Layer B compiles, a set `ci` does not
-        # build, so it keeps its own entry (warm saves about 6 of 17 minutes).
-        # validate-codegen and cross-mcu build the same set and only READ it.
+        # xtask + what Layer B compiles, a set `ci` does not build, so it
+        # keeps its own entry (warm saves about 6 of 17 minutes).
+        # validate-codegen builds the same set and only READS it.
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: codegen-verify
@@ -1317,7 +1317,8 @@ jobs:
             vendor/sce -> target
 
       - name: Build sce-codegen (vendor/sce)
-        run: bash scripts/build-sce.sh
+        uses: ./.github/actions/sce-codegen
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Prerequisites ready
         id: ready
@@ -4048,7 +4049,8 @@ jobs:
       # budget is 45; the bytes are better spent on the entries that save
       # five to nine (.github/cache-classes.json).
       - name: Build sce-codegen (vendor/sce)
-        run: bash scripts/build-sce.sh
+        uses: ./.github/actions/sce-codegen
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Prerequisites ready
         id: ready

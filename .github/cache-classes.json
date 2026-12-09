@@ -104,6 +104,22 @@
       "note": "The pinned mnemosyne-cli binary (scripts/install-mnemosyne-cli.sh, WZ_MNEMOSYNE_CLI_CACHE), keyed by the hash of that script, which holds the pin, and of rust-toolchain.toml. Its cargo build was about 110 s of the 130 to 161 s install step of both jobs on hosted run 47750295603. The size is the 58 MB binary of the pin compressed with zstd on a workstation, 2026-12-07; the first hosted save is the reading to take. Both jobs save it on a miss, and the key moves only when the pin, the script or the toolchain does."
     },
     {
+      "id": "sce-codegen",
+      "kind": "actions-cache",
+      "prefixes": ["sce-codegen-"],
+      "owners": ["ci.yml:codegen-verify", "ci.yml:cross-mcu", "nightly.yml:formal-models"],
+      "budget_mb": 25,
+      "measured_mb": 21.9,
+      "measured_on": "2026-12-09",
+      "churn": "pinned",
+      "generation_suffix": "-[0-9a-f]{40}-[0-9a-f]{40}-[0-9a-f]{40}-[A-Za-z0-9._+-]+$",
+      "keep": 1,
+      "protect": true,
+      "evict_priority": 100,
+      "allow_run_scoped": false,
+      "note": "vendor/sce's sce-codegen, the oracle store's entry for the tree's source state (.github/actions/sce-codegen, scripts/build-sce.sh --entry), keyed by the runner's image and arch and the entry's name: the SCE revision, the submodule's own changes, the recipe and the toolchain. Its cold build took 793 to 969 s of each of the three formal-models shards on nightly runs 48024251886 and 48069693628. The size is the 66.6 MB entry of the pin with zstd on a workstation, 2026-12-09; the first hosted save is the reading to take. Its 25 MB come from rust-codegen-verify, whose saver no longer builds sce-codegen at release once the entry is restored."
+    },
+    {
       "id": "apt-archives",
       "kind": "actions-cache",
       "prefixes": ["apt-debs-"],
@@ -214,7 +230,7 @@
       "stale_patterns": ["^v0-rust-codegen-verify-codegen-verify-"],
       "owners": ["ci.yml:codegen-verify"],
       "readers": ["ci.yml:validate-codegen"],
-      "budget_mb": 900,
+      "budget_mb": 875,
       "measured_mb": 832,
       "measured_on": "2026-10-09",
       "churn": "manifest",
@@ -223,7 +239,7 @@
       "protect": false,
       "evict_priority": 30,
       "allow_run_scoped": false,
-      "note": "The workspace plus the sce-codegen and xtask build set. Warm saves about 6 minutes of a 17 minute job."
+      "note": "The workspace plus the xtask build set; sce-codegen is class sce-codegen's, and 25 MB of this budget went to it. Warm saves about 6 minutes of a 17 minute job."
     },
     {
       "id": "rust-isolated-crates",

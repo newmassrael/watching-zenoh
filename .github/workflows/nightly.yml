@@ -2274,8 +2274,8 @@ jobs:
 
   # Layer FM -- every model of docs/formal judged by the judge of the SCE revision wz pins,
   # `sce-codegen formal models --manifest` for each manifest (docs/formal/README.md, section 6). The
-  # job builds that sce-codegen from vendor/sce (scripts/build-sce.sh, no cache of its own: the
-  # build set is codegen-verify's, whose cache class is its alone), and the lane has the judge
+  # job builds that sce-codegen from vendor/sce, or takes the build a run of main saved at the same
+  # source state (.github/actions/sce-codegen, class sce-codegen), and the lane has the judge
   # install TLC and Apalache, each with the Java it runs on, admitted by the digests of
   # vendor/sce/sce-build/src/formal/toolchain.json (WZ_FORMAL_INSTALL). WZ_SCE_ORACLE_REQUIRE=1: a
   # binary or a tool that cannot be had is a FAIL, never a SKIP.
@@ -2324,7 +2324,8 @@ jobs:
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
       - name: Build sce-codegen (vendor/sce)
-        run: bash scripts/build-sce.sh
+        uses: ./.github/actions/sce-codegen
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Prerequisites ready
         id: ready
