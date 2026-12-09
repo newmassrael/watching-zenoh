@@ -19,8 +19,9 @@
 // numbers is written and read in blocks by those rules in place of transmuting the slice, a
 // sequence whose length is more than the bytes left is read without reserving that length first,
 // a dropped `ZReadIter` stops at an element that fails at the end of the payload, a serializer is
-// held to the process's quota of serialized bytes (`ZSerializer::try_serialize` and
-// `ZSerializeError`, wz's own), and upstream's tests are replaced by `serialization/tests.rs`.
+// held to the process's quota of serialized bytes where `serialize-quota` is on
+// (`ZSerializer::try_serialize` and `ZSerializeError`, wz's own), and upstream's tests are
+// replaced by `serialization/tests.rs`.
 
 use std::{
     borrow::Cow,
@@ -33,6 +34,7 @@ use std::{
     mem::MaybeUninit,
 };
 
+#[cfg(feature = "serialize-quota")]
 pub use wz_session_core::serde_codec::ZSerializeError;
 use wz_session_core::serde_format::{
     bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Quota,
@@ -105,6 +107,7 @@ impl Source for Reader<'_, '_> {
 /// What upstream's serializer, whose signature refuses nothing, does with a value past the
 /// process's quota: it panics, naming the limit, its value and the form that answers the refusal
 /// instead, as `Vec::push` aborts where `Vec::try_reserve` answers.
+#[cfg(feature = "serialize-quota")]
 #[cold]
 #[track_caller]
 fn past_the_quota(quota: usize) -> ! {
@@ -301,20 +304,24 @@ impl ZSerializer {
     /// Serialization doesn't take the ownership of the data.
     ///
     /// # Panics
-    /// Where its encoding passes the process's quota of serialized bytes, which
-    /// [`Self::try_serialize`] answers as an error.
+    /// Where `serialize-quota` is on and its encoding passes the process's quota of serialized
+    /// bytes, which `try_serialize` answers as an error.
     pub fn serialize<T: Serialize>(&mut self, t: T) {
+        #[cfg(feature = "serialize-quota")]
         if let Err(refused) = self.try_serialize(t) {
             past_the_quota(refused.quota());
         }
+        // Without the quota there is nothing to refuse, and no door beside upstream's: the
+        // surface is upstream's alone.
+        #[cfg(not(feature = "serialize-quota"))]
+        t.serialize(self);
     }
 
     /// Serialize the given object, or refuse it whole, writing nothing of it, where its encoding
     /// passes the process's quota of serialized bytes: it is measured before it is written. wz's
-    /// own, beside upstream's [`Self::serialize`], as `Vec::try_reserve` is beside `Vec::push`. A
-    /// build whose serializers keep no quota (without `serialize-quota`) refuses no value.
+    /// own, beside upstream's [`Self::serialize`], as `Vec::try_reserve` is beside `Vec::push`.
+    #[cfg(feature = "serialize-quota")]
     pub fn try_serialize<T: Serialize>(&mut self, t: T) -> Result<(), ZSerializeError> {
-        #[cfg(feature = "serialize-quota")]
         if let (false, false, Some(quota), Some(room)) = (
             self.admitted,
             self.measuring.is_some(),

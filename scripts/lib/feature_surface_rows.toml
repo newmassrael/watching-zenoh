@@ -1395,8 +1395,9 @@
 "off_axis zenoh-codec shared-memory" = ""
 
 # The ecosystem crate of the family, with features of its own.
-"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence"
+"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence. `serialize-quota` is wz's own addition beyond upstream's surface, the door of a serializer held to the process's quota (`ZSerializer::try_serialize`, `ZSerializeError`), held to `WZ_EXTENSION` below: no upstream arm, and a leg of the non-default tests gate runs the crate's serializer tests with it on"
 "off_axis zenoh-ext internal" = ""
+"off_axis zenoh-ext serialize-quota" = ""
 "off_axis zenoh-ext unstable" = ""
 
 # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
