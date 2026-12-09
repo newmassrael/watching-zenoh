@@ -7644,6 +7644,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// an outcome, and there the answer is unanimous.
     #[cfg(feature = "codec-close")]
     fn close_scope_is_session(&self) -> bool {
+        // zenoh's transport writes every Close link-scoped, its user's close of an established
+        // session too (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+        // `async fn close(&self, reason: u8) -> ZResult<()> {`): its peer deletes the link, and
+        // with the last one the transport, telling the link's going.
+        if cfg!(feature = "close-scope-link") {
+            return false;
+        }
         // R2389 — PHASE first. A Close is sent on `Closing`'s entry, after the machine has left
         // `Established`, so the question is whether this transport reached a session at all
         // ([`EstablishPhase`]): the whole of establishment — and the re-dial window of a

@@ -194,6 +194,9 @@ os-host = [
     # Whether a face's transport was closed whole or lost with its link, which the link doors read:
     # upstream tells no link's going for a transport it closes whole.
     "wz-capi-coop/transport-closed-whole",
+    # Each Close the session writes names its link alone, as zenoh's transport writes each: a
+    # zenoh-c peer of a session that closes tells the link's going before its transport's.
+    "wz-capi-coop/close-scope-link",
     # The lean transport a document asks with `transport/unicast/lowlatency`, which upstream
     # compiles into every build and the tokio engine's runtime carries unconditionally: without
     # it a session that asks for it is refused at its open where zenoh-c's opens.
