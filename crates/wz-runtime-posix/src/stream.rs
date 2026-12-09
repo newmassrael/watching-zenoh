@@ -127,9 +127,6 @@ impl PosixTcpSocket {
 
     /// Read the connection's two ends from the kernel: the one way each connection here, dialled
     /// or accepted, learns them.
-    // Out of line: the accept, the dial and a connected stream each read the ends, one body here
-    // rather than a copy in each.
-    #[inline(never)]
     fn learn_ends(&mut self) -> Result<(), PosixNetError> {
         self.local = name_of(self.fd, libc::getsockname).map_err(PosixNetError::SockName)?;
         self.peer = name_of(self.fd, libc::getpeername).map_err(PosixNetError::PeerName)?;
