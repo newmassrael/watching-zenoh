@@ -1164,10 +1164,10 @@ impl HeldPlaces {
         self
     }
 
-    /// These places, with a place of `layout` for the sockets the dial walk of a session that
-    /// looks its node up asks by ([`crate::look_up::LookupPort::layout`]), opened in it as each
-    /// look begins and let go of as it ends, so a look takes no memory after the open. A `const
-    /// fn`, as [`Self::with_entity`].
+    /// These places, with a place of `layout` for what the dial walk of a session that looks its
+    /// node up holds ([`crate::look_up::LookupPort::layout`]): the sockets it asks by, opened in it
+    /// as each look begins and let go of as it ends, and the bytes each look reads into, so a look
+    /// takes no memory after the open. A `const fn`, as [`Self::with_entity`].
     #[cfg(feature = "lookup-walk")]
     pub const fn with_lookup(mut self, layout: Layout) -> Self {
         self.lookup = Some(layout);
