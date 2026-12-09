@@ -112,6 +112,42 @@ pub unsafe fn realloc(ptr: *mut c_void, size: usize) -> *mut c_void {
     crt_realloc(ptr, size)
 }
 
+// The C runtime's decimal reader, imported from the system's C runtime by DLL name as its heap is
+// (the API set it exports its conversions by): the reader zenoh-pico's build on this host calls for
+// a duration's number, so the library links no float reader of its own.
+#[cfg(feature = "advanced")]
+#[cfg_attr(
+    target_arch = "x86",
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim",
+        import_name_type = "undecorated"
+    )
+)]
+#[cfg_attr(
+    not(target_arch = "x86"),
+    link(
+        name = "api-ms-win-crt-convert-l1-1-0.dll",
+        kind = "raw-dylib",
+        modifiers = "+verbatim"
+    )
+)]
+extern "C" {
+    #[link_name = "strtod"]
+    fn crt_strtod(text: *const c_char, end: *mut *mut c_char) -> f64;
+}
+
+/// The C runtime's `strtod`: the number at the head of the NUL-terminated `text`, with where it
+/// stopped written through `end` when that is not null.
+///
+/// # Safety
+/// `text` is a NUL-terminated string, and `end` is null or a place the call may write.
+#[cfg(feature = "advanced")]
+pub unsafe fn strtod(text: *const c_char, end: *mut *mut c_char) -> f64 {
+    crt_strtod(text, end)
+}
+
 // ---------------------------------------------------------------------------
 // Monotonic clock
 // ---------------------------------------------------------------------------
