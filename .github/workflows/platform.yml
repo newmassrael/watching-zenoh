@@ -1883,8 +1883,9 @@ jobs:
   # tells a host that cannot carry it from a red of the library. One verdict line per scenario and
   # library, in the step summary.
   #
-  # The router is built in the observed step with `cargo install` on its own release's channel, as
-  # the interop job builds it, and no cache is saved for it; the router and the run are the action
+  # The router is the build an earlier main run saved (`.github/cache-classes.json`,
+  # `pico-upstream-router`), or on a miss is built in the observed step with `cargo install` on its
+  # own release's channel, as the interop job builds it; the router and the run are the action
   # `.github/actions/pico-upstream-programs`, which ci.yml's `pico-dll-windows` runs too. The step is an observation while it is
   # new (deploy/soft_jobs.json): it becomes a gate once two consecutive main runs read every verdict
   # line of both widths PASS. `scripts/pico-upstream-programs.sh` makes the same run of the same

@@ -72,6 +72,22 @@
       "note": "The pinned zenohd and zenoh-c builds and the generated opaque-size tables. Each is a pure function of a version plus a script hash and each is a source build: the unixpipe and vsock routers took 292 s each to rebuild in three of the last four interop runs because the entry had been evicted (6 MB each)."
     },
     {
+      "id": "pico-upstream-router",
+      "kind": "actions-cache",
+      "prefixes": ["pico-upstream-zenohd-"],
+      "owners": ["ci.yml:pico-dll-windows", "platform.yml:pico-upstream-windows", "platform.yml:pico-upstream-windows-single-thread"],
+      "budget_mb": 10,
+      "measured_mb": 7.9,
+      "measured_on": "2026-12-09",
+      "churn": "pinned",
+      "generation_suffix": null,
+      "keep": 1,
+      "protect": true,
+      "evict_priority": 100,
+      "allow_run_scoped": false,
+      "note": "The pinned zenohd the Windows runs of zenoh-pico's programs play against (.github/actions/pico-upstream-programs), keyed by its version, its channel and the runner, saved on main. Its build takes 297 s of the push job's 34-minute programs step; undeclared, the pruner removed it after every main run as an orphan (prune run 48199332921), so every push run built it again and its last scenarios found no time left (run 48191800490: 7 not measured)."
+    },
+    {
       "id": "mnemosyne-cli",
       "kind": "actions-cache",
       "prefixes": ["mnemosyne-cli-"],
