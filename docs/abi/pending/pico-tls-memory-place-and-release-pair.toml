@@ -1,0 +1,14 @@
+summary = '''
+zext_tls_memory_place and zext_tls_memory_release are a pair. A place while memory is placed is
+refused with Z_EINVAL and leaves the placed memory where it was, where it used to replace it and
+hand the earlier block back unannounced; a release with no memory placed, before or after the
+start, is refused with Z_EINVAL, where it used to answer Z_OK. Memory placed before a start the
+program made itself is left unused, and one release gives it back.
+'''
+change = "meaning"
+reason = '''
+A place that silently replaced placed memory, and a release that answered Z_OK with nothing to
+give back, told a program its memory had moved when it had not: both are calls the state cannot
+take, which zenoh-pico answers with Z_EINVAL (_Z_ERR_INVALID), so no new code is added.
+'''
+approved_by = "coordinator 2026-12-09 (owner: the TLS memory pair refuses a call its state cannot take)"
