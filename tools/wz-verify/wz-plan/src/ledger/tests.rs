@@ -582,6 +582,89 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
 }
 
 #[test]
+fn ledger_a_lane_whose_legs_no_record_holds_runs() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("B", "E", "b.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+        compared: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("b.txt", "0\n");
+    let base = repo.commit("base");
+
+    // Red when a lane whose legs no record holds is read as verified by its base or a pass, a
+    // label with an expansion or a row of another layer is taken for a record of it.
+    repo.put(
+        RUNCI,
+        "layer_b() {\n    _runci_leg one -- _runci_guarded_test 'B one' cargo test -p x\n    _runci_guarded_test \"B $part\" cargo test -p y\n    _b_more\n}\n_b_more() {\n    if true; then _runci_guarded_test B2 cargo test -p z; fi\n}\nrun_layer B layer_b || overall=1\n",
+    );
+    repo.put(&format!("{TEST_SETS}/B.txt"), "\"B2 :: z|lib|t\" = \"\"\n");
+    repo.put(
+        &format!("{TEST_SETS}/C1.txt"),
+        "\"B one :: x|lib|t\" = \"\"\n",
+    );
+    let bare = repo.commit("B's legs, one of them recorded");
+    let missing = unrecorded_at(&root, &bare).expect("the records");
+    assert_eq!(
+        missing.into_iter().collect::<Vec<_>>(),
+        [("B".to_string(), vec!["B one".to_string()])],
+        "a label with an expansion is left out, and another layer's row is not this one's"
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &bare, None).expect("a plan");
+    let row = plan.rows.iter().find(|r| r.id == "B").expect("B");
+    assert_eq!(
+        (state(&plan, "A"), row.state, row.unrecorded.clone()),
+        (Some("unchanged"), "run", vec!["B one".to_string()]),
+        "a lane with a leg no record holds runs, though its base admitted its inputs"
+    );
+    assert!(
+        describe(row).contains("no test record of its leg(s) B one"),
+        "the plan says which leg no record holds: {}",
+        describe(row)
+    );
+
+    // Red when a pass at the lane's digest stands for a record no run wrote.
+    repo.judge(&mut lanes, "changed", &bare, &[("B", J::Int(0))], None);
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &bare, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("run"),
+        "a pass is not a record of the legs"
+    );
+
+    // Red when a lane whose every label a record or a pending file holds is still run for it.
+    repo.put(
+        &format!("{TEST_SETS}/pending/B.0123456789ab.txt"),
+        "\"B one :: x|lib|t\" = \"\"\n",
+    );
+    let filed = repo.commit("B's other leg pended");
+    assert!(
+        unrecorded_at(&root, &filed)
+            .expect("the records")
+            .is_empty(),
+        "a pending file holds a label as the record does"
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &filed, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "B"),
+        Some("unchanged"),
+        "a lane whose legs are all recorded is planned by its digest"
+    );
+}
+
+#[test]
 fn ledger_store_names_and_clock() {
     assert_eq!(safe("C1/a b:é"), "C1_a_b__");
     let a = recorded_ns();

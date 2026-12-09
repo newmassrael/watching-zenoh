@@ -1726,6 +1726,11 @@ run_layer() {
         # cannot carry an unevidenced pass forward.
         _runci_read_lane "$name" || return 1
         _ckpt_mark "$name"
+        # The layer's verdict after the last reading that can refuse it: `Layer $name pass` above
+        # is printed before that reading, which reads the lane's output up to it. A reader of a
+        # log that takes the rows the layer ran as verified takes them beside this line only
+        # (scripts/lib/test_sets.py, PASSED).
+        echo "test-sets passed: $name"
         return 0
     else
         local rc=$?
@@ -7660,7 +7665,7 @@ layer_c1cap_capture_shard() {
     }
     _c1cap_tests() {
         _runci_guarded_test "C1cap wz-capture at Layer C1's features" \
-            cargo test --no-fail-fast -p wz-capture --features "$feats" --quiet
+            cargo test -p wz-capture --no-fail-fast --features "$feats" --quiet
     }
 
     # The one test behind wz-capture's `message-payload`, which Layer C1's selection does not
@@ -11309,8 +11314,8 @@ layer_c1z_cargo_test_storage_driver() {
 # projection wire-ups. The first omits pubsub-encoding, pubsub-source-info
 # AND the QoS-byte feature (R311y307: `pubsub-qos`, formerly the three
 # pubsub-priority/-congestion-control/-express features it merged) — it
-# builds the cfg-off populators (body_encoding = None,
-# body_source_info = None, qos = None) under deny-warnings and runs the
+# builds the cfg-off populators (body_encoding, body_source_info and qos
+# each left empty) under deny-warnings and runs the
 # cautious-fire dedup tests that hold with that metadata absent. The
 # second adds pubsub-encoding + pubsub-source-info + the QoS
 # features — it builds the encoding projection + extract_source_info +
@@ -11331,7 +11336,7 @@ layer_c1z_cargo_test_storage_driver() {
 #
 # R311y321 — the 5th arm is the REPLY plane's metadata-OFF subset, the twin of
 # arms 3/4 for `reply::reply_timestamp_decode_isolation_tests`. Arms 1-4 are all
-# pubsub-plane: NONE of them enables `codec-response`, so none compiles
+# pubsub-plane: NOT ONE of them enables `codec-response`, so not one compiles
 # `dispatch_response` at all, and a reply-plane isolation guard placed in `mod
 # tests` would never run anywhere. `query-reply` (= `codec-response`) with every
 # `pubsub-*` metadata feature OFF is the profile that compiles the reply decode
@@ -11395,7 +11400,7 @@ layer_c1d_cargo_test_pubsub() {
 #     (a decoded byte is recorded as the peer sent it; y307 deliberately
 #     does NOT per-field mask, which would make wz report a QoS never sent).
 #   arm 2 (gate OFF): the SAME test filter must select ONLY the ungated
-#     `returns_none_without_qos` — i.e. the qos-gated tests must VANISH.
+#     outer-extension tests — i.e. the qos-gated tests must VANISH.
 #     `--exact` on a gated-out test name would pass vacuously, so this arm
 #     asserts the surviving COUNT via the filter, which is what makes the
 #     OFF arm a real gate proof rather than a skip reporting green.
@@ -16478,7 +16483,7 @@ layer_c1cj_replay_c_abi() {
     }
     _c1cj_tests() {
         _runci_guarded_test "C1cj wz-capi-replay" \
-            cargo test --no-fail-fast -p wz-capi-replay --quiet || return 1
+            cargo test -p wz-capi-replay --no-fail-fast --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against.
@@ -16583,7 +16588,7 @@ layer_c1bo_dissect_c_abi() {
     }
     _c1bo_tests() {
         _runci_guarded_test "C1bo wz-capi-dissect" \
-            cargo test --no-fail-fast -p wz-capi-dissect --quiet || return 1
+            cargo test -p wz-capi-dissect --no-fail-fast --quiet || return 1
     }
     # The cdylib the C side links. `--release` on purpose: it is the artifact a
     # consumer ships against, and a debug-only link would not exercise the
@@ -17262,7 +17267,7 @@ layer_c1bn_passive_dissection_features() {
     }
     _runci_leg capture-clippy -- _c1bn_clippy -p wz-capture
     _runci_leg capture-tests -- _runci_guarded_test "C1bn wz-capture" \
-        cargo test --no-fail-fast -p wz-capture --quiet
+        cargo test -p wz-capture --no-fail-fast --quiet
 
     # R2107 (open-debt item 527) — the DECODE-COST instrument, both arms.
     #
@@ -17452,7 +17457,7 @@ layer_c1bn_passive_dissection_features() {
     # behind one more `#[cfg]` still leaves a green suite behind it.
     _c1bn_capture_list() {
         local listing name
-        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture -- --list 2>/dev/null)" \
+        listing="$(cd crates && cargo test -p wz-capture --no-fail-fast -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the wz-capture --list did not run"; return 1; }
         for name in \
             agg::tests::a_reassembled_record_declines_the_offset_it_never_had \
@@ -17481,10 +17486,10 @@ layer_c1bn_passive_dissection_features() {
     # what R311y636 showed to be a gate in its own right.
     _runci_leg dissect-clippy -- _c1bn_clippy -p wz-capture --features dissect
     _runci_leg dissect-fields-json -- _runci_guarded_test "C1bn dissect fields_json" \
-        cargo test --no-fail-fast -p wz-capture --features dissect fields_json --quiet
+        cargo test -p wz-capture --no-fail-fast --features dissect fields_json --quiet
     _c1bn_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test --no-fail-fast -p wz-capture --features dissect \
+        listing="$(cd crates && cargo test -p wz-capture --no-fail-fast --features dissect \
             -- --list \
             2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
@@ -17523,7 +17528,7 @@ layer_c1bn_passive_dissection_features() {
     _runci_leg dissect-list -- _c1bn_dissect_list
 
     _runci_leg session-core-dissect -- _runci_guarded_test "C1bn dissect" \
-        cargo test --no-fail-fast -p wz-session-core --features dissect-serde dissect:: --quiet
+        cargo test -p wz-session-core --no-fail-fast --features dissect-serde dissect:: --quiet
 
     # R311y898 — the two SWEEPS of the extension-body axes, pinned BY NAME
     # rather than left to the count above. Each one is the gate that decides a
@@ -17536,7 +17541,7 @@ layer_c1bn_passive_dissection_features() {
     # case arrived, in this same lane.
     _c1bn_session_core_dissect_list() {
         local listing name
-        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
+        listing="$(cd crates && cargo test -p wz-session-core --no-fail-fast \
             --features dissect-serde \
             dissect:: -- --list 2>/dev/null)" \
             || { echo "  C1bn FAIL: the dissect --list did not run"; return 1; }
@@ -17567,14 +17572,14 @@ layer_c1bn_passive_dissection_features() {
     # walker to that method's own body is wz-auth's (`tests/dissect_usrpwd.rs`) and runs below.
     _c1bn_auth_union() {
         local listing name
-        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
+        listing="$(cd crates && cargo test -p wz-session-core --no-fail-fast \
             --features dissect,session-extauth,transport-multilink dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         name=dissect::tests::the_auth_walker_agrees_with_this_trees_own_mux
         grep -qF "$name: test" <<<"$listing" || {
             echo "  C1bn FAIL: $name is absent from the auth-union dissect build"
             echo "$listing"; return 1; }
-        _runci_guarded_test "C1bn auth-union dissect" cargo test --no-fail-fast -p wz-session-core \
+        _runci_guarded_test "C1bn auth-union dissect" cargo test -p wz-session-core --no-fail-fast \
             --features dissect,session-extauth,transport-multilink dissect:: --quiet
     }
     _runci_leg auth-union -- _c1bn_auth_union
@@ -17595,7 +17600,7 @@ layer_c1bn_passive_dissection_features() {
     # test is pinned BY NAME rather than left to the count.
     _c1bn_multicast_union() {
         local listing gate_name
-        listing="$(cd crates && cargo test --no-fail-fast -p wz-session-core \
+        listing="$(cd crates && cargo test -p wz-session-core --no-fail-fast \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: -- --list 2>&1)" \
             || { echo "$listing"; return 1; }
         # ONE name, so no loop: shellcheck's SC2043 refuses a `for` over a single
@@ -17607,7 +17612,7 @@ layer_c1bn_passive_dissection_features() {
             echo "  C1bn FAIL: $gate_name is absent from the multicast-union dissect build"
             echo "$listing"; return 1; }
         _runci_guarded_test "C1bn multicast-union dissect" \
-            cargo test --no-fail-fast -p wz-session-core \
+            cargo test -p wz-session-core --no-fail-fast \
             --features dissect,session-multicast,codec-join,transport-qos dissect:: --quiet
     }
     _runci_leg multicast-union -- _c1bn_multicast_union
@@ -17618,11 +17623,11 @@ layer_c1bn_passive_dissection_features() {
     # multicast peer announcement as `Unknown { mid: 7 }` — a SUCCESSFUL parse,
     # which is why no coarse assertion anywhere noticed.
     _runci_leg join-tests -- _runci_guarded_test "C1bn join_tests" \
-        cargo test --no-fail-fast -p wz-session-core --features dissect,session-unicast \
+        cargo test -p wz-session-core --no-fail-fast --features dissect,session-unicast \
         inbound::join_tests:: --quiet
 
     _runci_leg raweth-link -- _runci_guarded_test "C1bn raweth_link" \
-        cargo test --no-fail-fast -p wz-session-core --features transport-link-raweth \
+        cargo test -p wz-session-core --no-fail-fast --features transport-link-raweth \
         raweth_link:: --quiet
 
     # Round 2002 — the crate MOVED (Round 1998, item 470) and this lane did not.
@@ -17632,7 +17637,7 @@ layer_c1bn_passive_dissection_features() {
     # exactly what it is for -- a filter that matches no test is a FAIL here,
     # so the miss surfaced as a red rather than as a green that meant nothing.
     _runci_leg raweth-socket -- _runci_guarded_test "C1bn raweth_socket" \
-        cargo test --no-fail-fast -p wz-packet-socket raweth_socket:: --quiet
+        cargo test -p wz-packet-socket --no-fail-fast raweth_socket:: --quiet
 
     # R2153 (unregistered open-debt item 542) — this leg MOVED into
     # `scripts/lib/nondefault-tests-gate.sh`, which pre-push gate 2h also calls.
@@ -19437,7 +19442,7 @@ layer_e_ap_demo_round_trip() {
         # libtest names each test it runs only when it is not quiet, so the sweep is not.
         local coop_legs out coop_ran
         coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
-        out="$( (cd crates && cargo test --no-fail-fast -p wz-integration-tests -- --ignored \
+        out="$( (cd crates && cargo test -p wz-integration-tests --no-fail-fast -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
@@ -27860,7 +27865,7 @@ layer_c1bv_dynamic_volume_loading() {
     # ABI needs a volume built against a different contract. It checks TWO layout
     # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
     # one passes a struct BY POINTER.
-    _runci_leg volume-abi-tests -- _c1bv_cargo test --no-fail-fast -p wz-volume-abi --quiet
+    _runci_leg volume-abi-tests -- _c1bv_cargo test -p wz-volume-abi --no-fail-fast --quiet
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
@@ -28270,17 +28275,29 @@ layer_e18_zenoh_family_conformance() {
         echo "  Layer E18 FAIL: the shared-memory transport tests did not build"
         return 1
     }
-    # The probe reads the host: what it answers is whether its one named test passed, which libtest
-    # prints as that test's own line. It is a leg only because hosted CI makes a host that hands no
-    # group put a failure; elsewhere it passes and names the group cells NOT-MEASURED, and the leg
-    # after it reads the label and the skips it chose.
+    # The probe reads the host: whether its one test passes, held to what it lists as every filtered
+    # run is, so a probe renamed or compiled out fails here rather than reading as a host that hands
+    # no group put. It is listed first because a guarded run that fails does not say why. It is a
+    # leg only because hosted CI makes a host that hands no group put a failure; elsewhere it passes
+    # and names the group cells NOT-MEASURED, and the leg after it reads the label and the skips it
+    # chose.
     _e18_group_probe() {
         probe_out="$( (cd crates && cargo test --locked \
             --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
-            -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
-        printf '%s\n' "$probe_out" >&2
-        if grep -qxF 'test the_host_hands_a_group_put_between_two_upstream_members ... ok' \
-            <<< "$probe_out"; then
+            -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members --list) 2>&1 )" || {
+            printf '%s\n' "$probe_out" >&2
+            echo "  Layer E18 FAIL: the shared-memory transport tests did not list the group probe"
+            return 1
+        }
+        if ! grep -qxF 'the_host_hands_a_group_put_between_two_upstream_members: test' <<< "$probe_out"; then
+            printf '%s\n' "$probe_out" >&2
+            echo "  Layer E18 FAIL: the shared-memory transport tests list no ignored test the_host_hands_a_group_put_between_two_upstream_members, the group probe"
+            return 1
+        fi
+        if _runci_guarded_test "Layer E18 (the host's group probe)" \
+            cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
+            --test zenoh_transport_shm -- --ignored --exact \
+            the_host_hands_a_group_put_between_two_upstream_members; then
             return 0
         fi
         if [[ "${WZ_E18_MULTICAST_REQUIRE:-0}" == "1" ]]; then

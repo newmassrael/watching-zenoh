@@ -73,6 +73,14 @@ static CONSUMED: LazyLock<[Re; 4]> = LazyLock::new(|| {
         Re::new(r";\s*return\s+\$\?", pyre::NONE),
     ]
 });
+/// A leg of a ledger (`_runci_leg <name> [--after <legs>] -- <command>`) and the first word of
+/// its command: the ledger reads that command's status and fails the lane on it.
+static LEG_COMMAND: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*_runci_leg\s+\S+(?:\s+--after\s+\S+)?\s+--\s+([A-Za-z0-9_]+)(?:\s|$)",
+        pyre::NONE,
+    )
+});
 static CLOSER: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(fi|done|esac)\b", pyre::NONE));
 static ELSE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(else|elif)\b", pyre::NONE));
 static BRACE_CLOSE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}\s*$", pyre::NONE));
@@ -306,6 +314,12 @@ fn unconsumed(lines: &[Line], helpers: &BTreeSet<String>) -> Vec<(usize, String)
                 continue;
             }
             if CONSUMED.iter().any(|c| c.is_match(&line.text)) {
+                continue;
+            }
+            if LEG_COMMAND
+                .match_(&line.text)
+                .is_some_and(|m| m.g(1) == helper.as_str())
+            {
                 continue;
             }
             out.push((i, helper.to_string()));
@@ -912,6 +926,48 @@ lane_bare_call() {
         false,
     ),
     (
+        "ledger.sh",
+        r#"_fix_unavailable() {
+    if [[ -n "${WZ_FIX_REQUIRE:-}" ]]; then
+        echo "  FAIL required" >&2
+        return 1
+    fi
+    echo "  Lane SKIP ($1)"
+    return 0
+}
+
+lane_ledger() {
+    _runci_legs_open X || return 1
+    if [[ ! -f "$oracle" ]]; then
+        _runci_leg oracle --after build -- _fix_unavailable "no oracle"
+    fi
+    _runci_legs_close
+}
+"#,
+        true,
+    ),
+    (
+        "ledger_wrapped.sh",
+        r#"_fix_unavailable() {
+    if [[ -n "${WZ_FIX_REQUIRE:-}" ]]; then
+        echo "  FAIL required" >&2
+        return 1
+    fi
+    echo "  Lane SKIP ($1)"
+    return 0
+}
+
+lane_ledger_wrapped() {
+    _runci_legs_open X || return 1
+    if [[ ! -f "$oracle" ]]; then
+        _runci_leg oracle -- note_then _fix_unavailable "no oracle"
+    fi
+    _runci_legs_close
+}
+"#,
+        false,
+    ),
+    (
         "pygate.py",
         r#"import os
 
@@ -1193,6 +1249,20 @@ mod tests {
     }
 
     #[test]
+    fn armed_skip_guard_reads_a_helper_that_is_the_command_of_a_leg() {
+        judged("ledger.sh");
+        judged("ledger_wrapped.sh");
+        let (_, report, _) = case("ledger_wrapped.sh");
+        assert!(
+            report
+                .stdout
+                .contains("ledger_wrapped.sh:13: `_fix_unavailable` returns non-zero"),
+            "{}",
+            report.stdout
+        );
+    }
+
+    #[test]
     fn armed_skip_guard_refuses_a_python_decline_outside_the_flag() {
         judged("pygate.py");
         let (_, report, _) = case("pygate.py");
@@ -1246,6 +1316,8 @@ mod tests {
                 "c1ce.sh",
                 "good.sh",
                 "helper.sh",
+                "ledger.sh",
+                "ledger_wrapped.sh",
                 "pygate.py",
                 "pygate_good.py",
                 "read-and-armed-is-fine",
