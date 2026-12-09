@@ -2269,10 +2269,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Ses
     #[cfg(all(test, feature = "std"))]
     pub(super) fn holds_left_by(&self, core: &EngineState<L, C, Abi>) -> bool {
         use core::sync::atomic::Ordering;
-        use wz_session_core::runtime_cell::WordCell as _;
-        let left = <LinkWord as wz_session_core::runtime_cell::WordCell>::new(0);
+        use wz_session_core::runtime_cell::WordCell;
+        let left = <LinkWord as WordCell>::new(0);
         wz_session_core::due_word::hold_own(&left, (self.due_of)(core));
-        left.load(Ordering::Relaxed) == self.word.0.load(Ordering::Acquire)
+        WordCell::load(&left, Ordering::Relaxed) == WordCell::load(&self.word.0, Ordering::Acquire)
     }
 
     /// When a wait is to end for the session's own due, in the links' milliseconds
