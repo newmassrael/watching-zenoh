@@ -1720,6 +1720,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api", "query"]
 help = "A get told how it ended (the ended member of zext_get's options, and zext_liveliness_get, wz-own doors)."
 
+# What became of each send of a get, link by link: the report member of zext_get's options, an
+# array the program owns that the engine fills with one entry per link or group it decided a send
+# for, by the link's slot and the node at its far end. Off by default: zenoh-pico reports no link
+# apart. Its entries hold the write doors' send outcomes and it is a member of the get's options,
+# so it implies both families. The cooperative engine notes each send as it decides it; the tokio
+# engine refuses a report by name.
+[[capability]]
+id = "link-report"
+kconfig = "WZ_CAP_LINK_REPORT"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["get-options", "publication-options"]
+help = "What became of each send of a get, link by link, in an array the program owns (the report member of zext_get's options, zext_link_report_t, wz-own)."
+
 # How many of the program's callbacks the library did not run (zext_callbacks_get_refused): none in
 # every build, as the mark of the threads inside callbacks has no room to fill; the door stays for
 # the programs that read it. Off in a build that names nothing, as in the zenoh-pico preset, which

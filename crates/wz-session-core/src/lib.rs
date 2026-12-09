@@ -599,6 +599,11 @@ pub mod link_restriction;
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
 
+// The caller's report of what became of each send of one get, link by link. no_std + no_alloc
+// clean; under `link-report`, which upstream has no counterpart of.
+#[cfg(feature = "link-report")]
+pub mod link_report;
+
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
 // clean; unconditional.

@@ -21,6 +21,7 @@
 #include "errors.h"
 #include "handles.h"
 #include "links.h"
+#include "publication.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -285,8 +286,16 @@ typedef void ZEXT_CALL zext_get_end_fn(zext_get_end_t end, void *context);
  * that joins no group answers ZEXT_ERR_UNSUPPORTED. Since revision
  * 48. ZEXT_GET_FALLBACK_NONE (0) asks nobody.
  *
+ * report (link-report): where what became of each send of the get is
+ * written, link by link (zext_link_report_t, zext/publication.h); NULL for
+ * none. A report the call cannot fill refuses the get with the code its
+ * reading answers, nothing asked; an engine that cannot say what became of
+ * each send apart (the tokio engine) answers ZEXT_ERR_UNSUPPORTED, nothing
+ * asked. Since revision @abi-revision: the base of the struct ends where
+ * report begins, so a program built before it states none.
+ *
  * Another fallback, a fallback without a destination or a reserved byte not
- * zero is ZEXT_ERR_UNSUPPORTED. */
+ * zero (reserved_report's included) is ZEXT_ERR_UNSUPPORTED. */
 typedef struct zext_get_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -297,6 +306,10 @@ typedef struct zext_get_options_t {
   const z_id_t *destination;
   uint8_t fallback;
   uint8_t reserved[7];
+  zext_link_report_t *report;
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_report; /* zero; report takes 8 bytes on every target */
+#endif
 } zext_get_options_t;
 
 /* A liveliness get's options beside upstream's.

@@ -74,6 +74,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-peer", &["core", "pico"]),
     ("get-to-peer", &["core", "pico"]),
     ("get-options", &["core", "pico"]),
+    ("link-report", &["core", "pico"]),
     ("callbacks-refused", &["core", "pico"]),
     ("locality-check", &["core", "pico"]),
     ("encoding-parts", &["core", "pico"]),
