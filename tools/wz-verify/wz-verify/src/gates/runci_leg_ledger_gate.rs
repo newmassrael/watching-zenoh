@@ -42,6 +42,16 @@
 //! lanes' `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and a leg's command
 //! (`_runci_leg <leg> ... -- <command>`) is read as that command.
 //!
+//! No ledger lane closes its ledger before its last line: a lane that closes it and returns
+//! when something it needs is missing leaves every leg after that return unrun, the ones that
+//! did not need it among them. What it checks is a leg of its own, the legs that need it lean on
+//! it (`--after`), and where it is not required it declines through `_runci_leg_absent`, which
+//! declines the legs that lean on it and no other.
+//!
+//! No lane off the ledger runs a loop of checks that stops at its first red: a loop whose passes
+//! run a check (a `cargo` command or a `_runci_guarded_test`) and that holds a `return 1` leaves
+//! every pass after a red one unrun. Each pass is a leg of the lane's ledger.
+//!
 //! No line of the script sets a `RETURN` trap. `run_layer` runs a lane with functrace on, so such
 //! a trap fires as every function the lane calls returns, each leg and each function inside a
 //! command substitution among them, and outlives the lane into the lanes after it; a trap that
@@ -112,6 +122,12 @@ static SCRIPT_GATE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^scripts/lib/([A-Za-z0-9_]+)\.py$", pyre::NONE));
 static GUARDED_OPEN: LazyLock<Re> = LazyLock::new(|| Re::new(r"\|\|\s*return\s+1\s*$", pyre::NONE));
 static CLOSING_BRACE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}\s*$", pyre::NONE));
+static CLOSE_LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*_runci_legs_close\b", pyre::NONE));
+/// A loop's first line, and a loop written whole on one line.
+static LOOP_OPEN: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*(for|while|until)\s", pyre::NONE));
+static LOOP_ONE_LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r";\s*done\b", pyre::NONE));
+static LOOP_CLOSE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*done\b", pyre::NONE));
+static RETURN_ONE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\breturn\s+1\b", pyre::NONE));
 /// A `trap` that names `RETURN` among its signals; `trap - ...` only resets and is not one.
 static RETURN_TRAP: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -131,6 +147,8 @@ static SKIP_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NON
 static COMMAND_SUBSTITUTION: LazyLock<Re> = LazyLock::new(|| Re::new(r"\$\([^()]*\)", pyre::NONE));
 /// What marks the leg running as one that declined.
 const DECLINES: &str = "_runci_leg_declines";
+/// What marks the leg running as one whose need is absent, which declines the legs leaning on it.
+const ABSENT: &str = "_runci_leg_absent";
 static SETTLE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"_runci_legs_settle\s+"\$name""#, pyre::NONE));
 
@@ -589,15 +607,60 @@ fn stop_checks(code: &[(usize, String)], wrappers: &BTreeSet<String>) -> BTreeSe
             checks.insert(m.g(1).to_string());
             continue;
         }
-        let runs_check = simple_commands(line).iter().any(|words| {
-            words.first().map(String::as_str) == Some("_runci_guarded_test")
-                || cargo_subcommand(&cargo_words(words, wrappers)).is_some()
-        });
-        if runs_check {
+        if runs_check(line, wrappers) {
             checks.insert(format!("line {n}"));
         }
     }
     checks
+}
+
+/// Whether a line runs a check: a `cargo` command, through a wrapper or not, or a guarded test.
+fn runs_check(line: &str, wrappers: &BTreeSet<String>) -> bool {
+    simple_commands(line).iter().any(|words| {
+        words.first().map(String::as_str) == Some("_runci_guarded_test")
+            || cargo_subcommand(&cargo_words(words, wrappers)).is_some()
+    })
+}
+
+/// The first line of each outermost loop of a lane whose passes run a check and that stops at
+/// the first red one (`return 1` inside it), so the passes after a red one go unrun.
+fn loop_stops(code: &[(usize, String)], wrappers: &BTreeSet<String>) -> Vec<usize> {
+    let mut out = Vec::new();
+    let (mut depth, mut start, mut stops, mut checks) = (0_usize, 0, false, false);
+    for (n, line) in code {
+        let opens = LOOP_OPEN.match_(line).is_some();
+        let stop = RETURN_ONE.is_match(line);
+        let check = runs_check(line, wrappers);
+        if opens && LOOP_ONE_LINE.is_match(line) {
+            if depth == 0 {
+                if stop && check {
+                    out.push(*n);
+                }
+            } else {
+                stops |= stop;
+                checks |= check;
+            }
+            continue;
+        }
+        if opens {
+            if depth == 0 {
+                (start, stops, checks) = (*n, false, false);
+            }
+            depth += 1;
+        }
+        if depth == 0 {
+            continue;
+        }
+        stops |= stop;
+        checks |= check;
+        if LOOP_CLOSE.match_(line).is_some() {
+            depth -= 1;
+            if depth == 0 && stops && checks {
+                out.push(start);
+            }
+        }
+    }
+    out
 }
 
 /// The findings for one ledger lane, and its leg count.
@@ -637,6 +700,17 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
              the close returns",
             first_chars(last, 60)
         ));
+    }
+    let last_at = code.last().map_or(0, |(n, _)| *n);
+    for (n, l) in code {
+        if *n != last_at && CLOSE_LINE.match_(l).is_some() {
+            out.push(format!(
+                "Layer {lane} (line {n}): closes its leg ledger before its last line, so the legs \
+                 after it do not run on the path that takes this close; make what that path \
+                 checks a leg the legs that need it lean on (`--after`), declined with \
+                 `_runci_leg_absent` where it is not required"
+            ));
+        }
     }
     let mut declared: Vec<String> = Vec::new();
     let mut deps_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -795,6 +869,7 @@ pub fn grade(text: &str) -> (Vec<String>, String) {
         "_runci_legs_settle",
         "_runci_skip",
         DECLINES,
+        ABSENT,
     ] {
         let defined = Re::new(&format!(r"^{}\(\)\s*\{{", pyre::escape(func)), pyre::M);
         if !defined.is_match(text) {
@@ -864,6 +939,13 @@ pub fn grade(text: &str) -> (Vec<String>, String) {
                      records its verdict"
                 ));
             }
+        }
+        for n in loop_stops(&code, &wrappers) {
+            findings.push(format!(
+                "Layer {lane} (line {n}): a loop of checks that stops at its first red (`return \
+                 1` inside it), so every pass after a red one goes unrun; make each pass a leg of \
+                 the lane's ledger"
+            ));
         }
         let checks: Vec<String> = stop_checks(&code, &wrappers).into_iter().collect();
         if checks.len() >= 2 {
@@ -936,6 +1018,7 @@ const RUNTIME: &str = concat!(
     "_runci_legs_settle() {\n    :\n}\n",
     "_runci_skip() {\n    :\n}\n",
     "_runci_leg_declines() {\n    :\n}\n",
+    "_runci_leg_absent() {\n    :\n}\n",
     "run_layer() {\n",
     "    if \"$@\"; then\n",
     "        _runci_legs_settle \"$name\" 0 || return 1\n",
@@ -1336,6 +1419,51 @@ fn arms() -> Vec<Arm> {
             None,
         ),
         arm(
+            "a ledger lane that closes early on a missing need",
+            clean.replacen(
+                "    _runci_leg two -- ",
+                "    if [[ ! -x tool ]]; then\n        _runci_legs_close\n        return\n    fi\n    \
+                 _runci_leg two -- ",
+                1,
+            ),
+            Some("closes its leg ledger before its last line"),
+        ),
+        arm(
+            "a need checked by a leg the legs after it lean on",
+            clean.replacen(
+                "    _runci_leg two -- ",
+                "    _runci_leg tool -- _a_tool\n    _runci_leg two --after tool -- ",
+                1,
+            ),
+            None,
+        ),
+        arm(
+            "a loop of cargo checks that stops at its first red",
+            in_b(
+                "for f in a b; do\n        if ! (cd crates && cargo build -p x --features \"$f\"); \
+                 then\n            return 1\n        fi\n    done",
+            ),
+            Some("a loop of checks that stops at its first red"),
+        ),
+        arm(
+            "a one-line loop of checks that stops at its first red",
+            in_b("for f in a b; do cargo build -p x --features \"$f\" || return 1; done"),
+            Some("a loop of checks that stops at its first red"),
+        ),
+        arm(
+            "a loop of checks that runs past a red",
+            in_b(
+                "for f in a b; do\n        (cd crates && cargo build -p x --features \"$f\") || \
+                 fail=1\n    done",
+            ),
+            None,
+        ),
+        arm(
+            "a loop that stops on a step that is no check",
+            in_b("for t in a b; do\n        command -v \"$t\" >/dev/null || return 1\n    done"),
+            None,
+        ),
+        arm(
             "a ledger with no leg",
             fixture(
                 "layer_a() {\n    _runci_legs_open A || return 1\n    _runci_legs_close\n}\n",
@@ -1466,7 +1594,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 57);
+        assert_eq!(all.len(), 63);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1475,7 +1603,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 57/57 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 63/63 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
