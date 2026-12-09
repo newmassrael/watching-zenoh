@@ -24903,7 +24903,7 @@ layer_e7b_router_connect_reconcile() {
         wz_router_hat_reconcile_dials_new_endpoint \
         wz_router_hat_reconcile_dedups_already_dialed \
         wz_router_hat_reconnect_redials_dropped_peer; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
         _runci_guarded_test "E7b reconcile $e7b_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
             --exact "${WZ_TEST_PREFIX}$e7b_test" || return 1
@@ -24911,8 +24911,7 @@ layer_e7b_router_connect_reconcile() {
     # NEGATIVE (feature OFF): --connect-after inert on the router-hat-router-only
     # binary (rebuilt here so it never shares the reconcile build).
     (cd crates && cargo build -p wz-ap-demo --features router-hat-router --quiet) || return 1
-    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature \
-        || return 1
+    wz_test_args wz-integration-tests wz_router_hat_connect_reconcile wz_router_hat_reconcile_requires_feature
     _runci_guarded_test "E7b requires feature" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --exact --quiet || return 1
@@ -24978,7 +24977,7 @@ layer_e7b2_router_connect_add_over_the_wire() {
         wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire \
         wz_router_hat_config_key_write_is_denied_without_the_write_permit \
         wz_router_hat_config_key_delete_restores_the_default_over_the_wire; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
         _runci_guarded_test "E7b2 $e7b2_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --test-threads=1 --quiet \

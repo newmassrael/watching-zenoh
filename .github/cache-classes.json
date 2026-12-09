@@ -140,7 +140,7 @@
       "protect": false,
       "evict_priority": 60,
       "allow_run_scoped": true,
-      "note": "Downloaded .debs per PACKAGE LIST (open-debt item 945). The key is `apt-debs-<os>-<arch>-<hash of .github/apt-packages/<workflow>/<job>.list>-<run id>`: jobs whose lists are equal share one series, and the list file also names the runner image, so its hash covers both. Keyed per job on the whole ci.yml until 2026-11-14, every ci.yml edit wrote 29 new entries of mostly the same .debs (1,434 MB). The run id stays because a cache entry is immutable and apt may fetch a newer .deb for an unchanged list; a series keeps its newest run's archive. A series whose list changed is never written again, so `idle_days` drops it once a week passes unread (the default-branch CI reads every live list several times a day; the release list is read only on a release and is rebuilt then). Saved only when apt actually downloaded something, so a warm run adds nothing. It and `fuzz-corpus` are the classes allowed to carry github.run_id."
+      "note": "Downloaded .debs per PACKAGE LIST (open-debt item 945). The key is `apt-debs-<os>-<arch>-<hash of .github/apt-packages/<workflow>/<job>.list>-<run id>`: jobs whose lists are equal share one series, and the list file also names the runner image, so its hash covers both. Keyed per job on the whole ci.yml until 2026-11-14, every ci.yml edit wrote 29 new entries of mostly the same .debs (1,434 MB). The run id stays because a cache entry is immutable and apt may fetch a newer .deb for an unchanged list; a series keeps its newest run's archive. A series whose list changed is never written again, so `idle_days` drops it once a week passes unread (the default-branch CI reads every live list several times a day; the release list is read only on a release and is rebuilt then). Saved only when apt actually downloaded something, so a warm run adds nothing. It, `fuzz-corpus` and `lane-verdicts` are the classes allowed to carry github.run_id."
     },
     {
       "id": "rust-ci",
@@ -341,6 +341,22 @@
       "evict_priority": 10,
       "allow_run_scoped": false,
       "note": "Its own environment hash on both hosts (it installs the router toolchain), so the host-workspace entry cannot serve it."
+    },
+    {
+      "id": "lane-verdicts",
+      "kind": "actions-cache",
+      "prefixes": ["lane-verdicts-"],
+      "owners": ["lane-verdicts.yml:record"],
+      "budget_mb": 5,
+      "measured_mb": 0.1,
+      "measured_on": "2026-12-09",
+      "churn": "run",
+      "generation_suffix": "-[0-9]+-[0-9]+$",
+      "keep": 1,
+      "protect": false,
+      "evict_priority": 40,
+      "allow_run_scoped": true,
+      "note": "The manifest of hosted lane passes (scripts/lib/lane_verdicts.py, docs/design/hosted-verdict-flow.md 2.7): a JSON map from a lane step's key to the run and commit that passed it. Saved by each run of lane-verdicts.yml under its own run id and attempt, because an entry is immutable and each run adds its passes; the pruner keeps the newest. Not yet measured on a hosted run: 240 lane steps of about 300 bytes each and 30 days of keys stay under 1 MB, so the budget of 5 MB is that bound with room. Losing it costs one run of every lane and nothing else: a pass is only reused when the manifest holds it."
     },
     {
       "id": "fuzz-corpus",
