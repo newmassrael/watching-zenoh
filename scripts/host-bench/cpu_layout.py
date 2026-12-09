@@ -4,9 +4,10 @@
 """The CPUs each role of a host measurement runs on, derived from the host's topology: the one rule the
 runners of scripts/host-bench and scripts/pico-compare.sh ask (docs/design/measurement-cpu-layout.md).
 
-    cpu_layout.py PLAN ROLE[:LABEL]=[CPUS] ...
+    cpu_layout.py PLAN ROLE[:LABEL]=[CPUS] ... [--fanout ROLE=SUBSCRIBERS]
         the layout of PLAN (PLANS: pair, routed) for the roles named, one a position of the plan, in its
-        order. A role whose CPUS are given is held to them once they pass the checks (a CPU list, online, one
+        order; with --fanout, ROLE holds that many subscribers of a fan-out and is given CPUs in proportion
+        (fanout_floor). A role whose CPUS are given is held to them once they pass the checks (a CPU list, online, one
         this process may run on, off the system's and the harness's core, sharing no CPU and no physical core
         with another role); a role whose CPUS are empty is derived. LABEL names the variable or flag the CPUS
         came from, for the refusal. Prints three lines: the CPU list of each role and then of the harness,
@@ -31,6 +32,11 @@ alone, lowest first, then the host as a whole, and the roles take consecutive co
 role of fewer than MIN_ROLE_CPUS CPUs (one core of one thread) taking the next core too.
 The same topology, affinity and plan give the same layout.
 
+A FLOOR is what one measurement asks of a role beyond its plan's tiers: the fewest CPUs the role is given,
+in whole cores, in every tier, with the reason. A fan-out's subscribers' side is given CPUs in proportion to
+its subscribers (fanout_floor); a host on which no tier holds the floor is refused for that measurement,
+and a role given by hand with fewer CPUs than its floor is refused too.
+
 THE RECORD (`Layout.record`) is what a reading carries; `comparable` says whether two records are one
 placement, and `recorded` reads the record of a reading made before there was one.
 """
@@ -38,13 +44,15 @@ placement, and `recorded` reads the record of a reading made before there was on
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import re
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fractions import Fraction
 
 SCHEMA = "wz-cpu-layout/1"
 #: The CPU whose physical core is left to the system: interrupts, timers and the kernel's housekeeping
@@ -62,6 +70,15 @@ PLANS: dict[str, tuple[tuple[int, ...], ...]] = {
 #: cores until it has this many, since a process held to a single CPU measured a 2 ms scheduler tick in both
 #: libraries.
 MIN_ROLE_CPUS = 2
+#: The share of a side's CPUs over a stream's window at which that side, not the one the stream's figure reads,
+#: bounded the stream (ap_matrix.harness_bound); a side the rule sizes for a load is sized to stay under it.
+SIDE_SATURATED = Fraction(9, 10)
+#: The CPU one subscriber of a fan-out takes at the least, every subscriber taking the whole stream: sixteen
+#: of them held the two CPUs of one two-thread core at 100% over the window, in both arms (the AP matrix's
+#: router/fanout/r1/16 on a four-core host, 2026-12-09), so each took 2/16 of a CPU or more. A lower bound,
+#: since a saturated side says only that it wanted more: a side sized by it can still saturate, which the
+#: runner's check catches and the side's recorded share then raises.
+SUBSCRIBER_CPU = Fraction(2, 16)
 #: The role names `show` and `idle` give each plan's positions.
 DEFAULT_ROLES = {"pair": ("client", "server"), "routed": ("client", "server", "router")}
 #: What a reading made before the record is read as (`recorded`).
@@ -76,6 +93,29 @@ PMU_RANK = {"cpu_core": 0, "cpu_atom": 2}
 
 class Refused(Exception):
     """A layout that cannot be given: the sentence says why."""
+
+
+@dataclass(frozen=True)
+class Floor:
+    """The fewest CPUs one measurement asks of a role beyond its plan's tiers, and why it asks them."""
+
+    cpus: int
+    why: str
+
+
+def fanout_cpus(subscribers: int) -> int:
+    """The fewest CPUs of a fan-out's subscribers' side not already known to saturate it: more than
+    `subscribers` times SUBSCRIBER_CPU over SIDE_SATURATED. ValueError for no subscriber."""
+    if subscribers < 1:
+        raise ValueError(f"a fan-out has one subscriber at the least, not {subscribers}")
+    return math.floor(subscribers * SUBSCRIBER_CPU / SIDE_SATURATED) + 1
+
+
+def fanout_floor(subscribers: int) -> Floor:
+    """The floor of the side that holds a fan-out's `subscribers` (fanout_cpus)."""
+    return Floor(fanout_cpus(subscribers),
+                 f"a fan-out to {subscribers} subscriber{'' if subscribers == 1 else 's'}, each taking "
+                 f"{SUBSCRIBER_CPU} of a CPU at the least, under {float(SIDE_SATURATED) * 100:.0f}% of the side")
 
 
 def cpu_list(spec: str) -> list[int]:
@@ -271,6 +311,7 @@ class Layout:
     tier: tuple[int, ...] | None
     how: str
     topology: Topology
+    floor: dict[str, Floor] = field(default_factory=dict)
 
     def cpus(self, role: str) -> list[int]:
         return sorted(cpu for group in self.groups[role] for cpu in group)
@@ -312,7 +353,9 @@ class Layout:
                 "whole_cores": {role: self.whole(role) for role in self.roles},
                 "origin": dict(self.origin), "harness": list(self.harness),
                 "tier": list(self.tier) if self.tier is not None else None, "how": self.how,
-                "topology": self.topology.summary()}
+                "topology": self.topology.summary(),
+                **({"floor": {role: {"cpus": f.cpus, "why": f.why} for role, f in sorted(self.floor.items())}}
+                   if self.floor else {})}
 
     def said(self) -> str:
         return describe(self.record())
@@ -359,14 +402,14 @@ def given_cpus(topology: Topology, said: str, spec: str, kept: set[Core]) -> lis
     return cpus
 
 
-def allot(pool: list[Core], need: list[int]) -> list[list[Core]] | None:
-    """Consecutive cores of `pool` for each role in turn: `need` cores, and more while the role has fewer than
-    MIN_ROLE_CPUS CPUs; None when the pool runs out first."""
+def allot(pool: list[Core], need: list[int], least: list[int] | None = None) -> list[list[Core]] | None:
+    """Consecutive cores of `pool` for each role in turn: `need` cores, and more while the role has fewer CPUs
+    than its `least` (MIN_ROLE_CPUS when not given); None when the pool runs out first."""
     out: list[list[Core]] = []
     at = 0
-    for count in need:
+    for count, fewest in zip(need, least or [MIN_ROLE_CPUS] * len(need)):
         chunk: list[Core] = []
-        while len(chunk) < count or sum(len(core.cpus) for core in chunk) < MIN_ROLE_CPUS:
+        while len(chunk) < count or sum(len(core.cpus) for core in chunk) < fewest:
             if at >= len(pool):
                 return None
             chunk.append(pool[at])
@@ -376,20 +419,22 @@ def allot(pool: list[Core], need: list[int]) -> list[list[Core]] | None:
 
 
 def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = None,
-           labels: dict[str, str] | None = None, avoid=frozenset()) -> Layout:
+           labels: dict[str, str] | None = None, avoid=frozenset(), floor: dict[str, Floor] | None = None) -> Layout:
     """The layout of `plan` for `roles` (one name a position of the plan) on `topology`: each role in
     `given` with a non-empty CPU list held to it once checked, every other derived by the rule (the module's
-    doc), past every core holding a CPU of `avoid`. Refused with the sentence that says why."""
+    doc), past every core holding a CPU of `avoid`, each role of `floor` given its floor's CPUs at the least.
+    Refused with the sentence that says why."""
     roles = tuple(roles)
     given = {role: spec for role, spec in (given or {}).items() if spec}
     labels = labels or {}
+    floor = dict(floor or {})
     tiers = PLANS.get(plan)
     if tiers is None:
         raise Refused(f"no plan {plan} (the plans: {', '.join(PLANS)})")
     if len(roles) != len(tiers[0]) or len(set(roles)) != len(roles):
         raise Refused(f"plan {plan} places {len(tiers[0])} distinct roles, and {len(roles)} were named "
                       f"({', '.join(roles)})")
-    unknown = sorted(set(given) - set(roles))
+    unknown = sorted((set(given) | set(floor)) - set(roles))
     if unknown:
         raise Refused(f"{', '.join(unknown)} is no role of this layout ({', '.join(roles)})")
     harness = harness_core(topology)
@@ -399,6 +444,9 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
         if role in given:
             said = f"{role} ({labels[role]}={given[role]})" if role in labels else f"{role}={given[role]}"
             fixed[role] = given_cpus(topology, said, given[role], kept)
+            if role in floor and len(fixed[role]) < floor[role].cpus:
+                raise Refused(f"{said} gives {len(fixed[role])} CPU{'' if len(fixed[role]) == 1 else 's'}, and the "
+                              f"{role} side needs {floor[role].cpus} at the least: {floor[role].why}")
     named = list(fixed)
     for i, first in enumerate(named):
         for second in named[i + 1:]:
@@ -422,8 +470,10 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
     if harness != topology.core_of(SYSTEM_CPU):
         apart += f" and the core of CPU {harness.first} to the harness"
     missing = [role for role in roles if role not in fixed]
+    asked = "".join(f", {role} {floor[role].cpus} CPUs at the least for {floor[role].why}"
+                    for role in roles if role in floor)
     if not missing:
-        return Layout(plan, roles, groups, origin, harness_cpus, None, f"given; {apart}", topology)
+        return Layout(plan, roles, groups, origin, harness_cpus, None, f"given{asked}; {apart}", topology, floor)
     touched = {topology.core_of(cpu) for cpus in fixed.values() for cpu in cpus}
     candidates = [core for core in topology.cores
                   if core not in kept and core not in touched and all(c in topology.allowed for c in core.cpus)
@@ -433,10 +483,11 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
     pools = [(f"node {node}", [core for core in ordered if core.node == node]) for node in nodes]
     if len(nodes) > 1:
         pools.append(("every node", ordered))
+    least = [max(MIN_ROLE_CPUS, floor[role].cpus if role in floor else 0) for role in missing]
     for index, tier in enumerate(tiers):
         need = [tier[roles.index(role)] for role in missing]
         for where, pool in pools:
-            taken = allot(pool, need)
+            taken = allot(pool, need, least)
             if taken is None:
                 continue
             for role, chunk in zip(missing, taken):
@@ -444,23 +495,24 @@ def derive(topology: Topology, plan: str, roles, given: dict[str, str] | None = 
             each = ", ".join(f"{role} {len(chunk)} core{'' if len(chunk) == 1 else 's'}"
                              for role, chunk in zip(missing, taken))
             how = (f"{' and '.join(missing)} derived by plan {plan}, tier {index + 1} of {len(tiers)} ({each}), "
-                   f"on {where}; {apart}")
+                   f"on {where}{asked}; {apart}")
             return Layout(plan, roles, {role: groups[role] for role in roles}, origin, harness_cpus,
-                          tuple(len(groups[role]) for role in roles), how, topology)
+                          tuple(len(groups[role]) for role in roles), how, topology, floor)
     fewest = sum(tiers[-1][roles.index(role)] for role in missing)
     beside = ", the given roles' cores" if touched else ""
     busy = " and the busy cores" if avoid else ""
+    cpus = sum(len(core.cpus) for core in candidates)
     raise Refused(f"this host has {len(candidates)} whole core{'' if len(candidates) == 1 else 's'} this process "
-                  f"may run on outside the core of CPU {SYSTEM_CPU}{beside}{busy}, and plan {plan} needs "
-                  f"{fewest} for {' and '.join(missing)} at the least, and {MIN_ROLE_CPUS} CPUs a role; name the "
-                  f"CPUs of each role to run here")
+                  f"may run on outside the core of CPU {SYSTEM_CPU}{beside}{busy} ({cpus} "
+                  f"CPU{'' if cpus == 1 else 's'}), and plan {plan} needs {fewest} for {' and '.join(missing)} at "
+                  f"the least, and {MIN_ROLE_CPUS} CPUs a role{asked}; name the CPUs of each role to run here")
 
 
 def resolve(plan: str, given: dict[str, str], labels: dict[str, str] | None = None,
-            topology: Topology | None = None) -> Layout:
+            topology: Topology | None = None, floor: dict[str, Floor] | None = None) -> Layout:
     """The layout of a runner: `given` maps each role, in the plan's order, to its flag's CPU list (empty to
-    derive it); this host's topology unless one is given."""
-    return derive(topology or read_topology(), plan, list(given), given, labels)
+    derive it); this host's topology unless one is given; `floor` what the measurement asks of a role."""
+    return derive(topology or read_topology(), plan, list(given), given, labels, floor=floor)
 
 
 # -- the record ----------------------------------------------------------------------------------------------
@@ -609,6 +661,17 @@ def cmd_idle(seconds: float, plan: str) -> int:
 def cmd_layout(plan: str, words: list[str]) -> int:
     given: dict[str, str] = {}
     labels: dict[str, str] = {}
+    floor: dict[str, Floor] = {}
+    if len(words) >= 2 and words[-2] == "--fanout":
+        role, eq, count = words[-1].partition("=")
+        try:
+            floor[role] = fanout_floor(int(count))
+        except ValueError:
+            eq = ""
+        if not eq or not role:
+            print(__doc__, file=sys.stderr)
+            return 64
+        words = words[:-2]
     for word in words:
         name, eq, spec = word.partition("=")
         role, _, label = name.partition(":")
@@ -619,7 +682,7 @@ def cmd_layout(plan: str, words: list[str]) -> int:
         if label:
             labels[role] = label
     try:
-        layout = derive(read_topology(), plan, list(given), given, labels)
+        layout = derive(read_topology(), plan, list(given), given, labels, floor=floor)
     except Refused as why:
         print(f"cpu-layout: {why}", file=sys.stderr)
         return 2
@@ -828,6 +891,45 @@ def cmd_selftest() -> int:
            refused(lambda: derive(eight, "triple", ("a",))).startswith("no plan triple")
            and refused(lambda: derive(eight, "pair", ("a",))).startswith("plan pair places 2")
            and refused(lambda: derive(eight, "pair", ("a", "b"), {"c": "1"})).startswith("c is no role"))
+
+    # A fan-out's shape: the subscribers' side in proportion to its subscribers.
+    roles3 = ("client", "server", "router")
+    expect("a fan-out's subscribers' side is given more than its least demand over the saturated share",
+           fanout_cpus(1) == 1 and fanout_cpus(16) == 3 and fanout_cpus(128) == 18
+           and fanout_cpus(36) == 6 and isinstance(refused_value(lambda: fanout_cpus(0)), ValueError))
+    sixteen = fanout_floor(16)
+    expect("the fan-out floor states its subscribers and the measured share",
+           sixteen.cpus == 3 and "a fan-out to 16 subscribers" in sixteen.why and "1/8 of a CPU" in sixteen.why
+           and "under 90% of the side" in sixteen.why and "1 subscriber," in fanout_floor(1).why)
+    small_fan = refused(lambda: derive(eight, "routed", roles3, floor={"server": sixteen}))
+    expect("an eight-thread host cannot hold sixteen subscribers' side beside the client and router, and says so",
+           small_fan.startswith("this host has 3 whole cores") and "(6 CPUs)" in small_fan
+           and "server 3 CPUs at the least for a fan-out to 16 subscribers" in small_fan)
+    one_fan = derive(eight, "routed", roles3, floor={"server": fanout_floor(1)})
+    expect("one subscriber asks no more than the plan gives, and the record states the floor",
+           one_fan.groups == routed.groups and one_fan.record()["floor"]["server"]["cpus"] == 1
+           and "floor" not in routed.record())
+    wide_fan = derive(thirty_two, "routed", roles3, floor={"server": sixteen})
+    expect("thirty-two threads give sixteen subscribers' side whole cores of three CPUs or more",
+           wide_fan.cpus("server") == [3, 4, 19, 20] and wide_fan.whole("server")
+           and wide_fan.tier == (2, 2, 8) and wide_fan.record()["floor"]["server"]["cpus"] == 3
+           and "server 3 CPUs at the least for a fan-out to 16 subscribers" in wide_fan.how)
+    wide_128 = derive(thirty_two, "routed", roles3, floor={"server": fanout_floor(128)})
+    expect("a floor larger than its tier's cores takes cores until it holds, in the first tier that fits",
+           len(wide_128.cpus("server")) == 18 and wide_128.tier == (2, 9, 4) and "tier 2 of 5" in wide_128.how
+           and wide_128.cpus("router") == [12, 13, 14, 15, 28, 29, 30, 31])
+    flat_fan = derive(flat8, "routed", roles3, floor={"server": sixteen})
+    expect("a host without SMT gives the side one core a CPU",
+           [flat_fan.cpus(r) for r in roles3] == [[1, 2], [3, 4, 5], [6, 7]] and flat_fan.tier == (2, 3, 2))
+    expect("a role given fewer CPUs than its floor is refused, and says so",
+           refused(lambda: derive(thirty_two, "routed", roles3, {"server": "3,19"}, {"server": "--server-cpus"},
+                                  floor={"server": sixteen}))
+           .startswith("server (--server-cpus=3,19) gives 2 CPUs, and the server side needs 3 at the least")
+           and derive(thirty_two, "routed", roles3, {"server": "3,4,19"}, floor={"server": sixteen})
+           .cpus("server") == [3, 4, 19])
+    expect("a floor of a role the layout does not place is refused",
+           refused(lambda: derive(eight, "pair", ("client", "server"), floor={"router": sixteen}))
+           .startswith("router is no role"))
 
     record = pair.record()
     expect("a record states the roles, their cores and classes, the harness and the topology",

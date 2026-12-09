@@ -5695,6 +5695,9 @@ layer_c0s_test_lane_discipline() {
 # readers, as C0 does, and builds the parity launcher with cc, so its job provisions kconfiglib.
 layer_c0hb_host_bench_gates() {
     _runci_legs_open C0hb || return 1
+    # The one rule of the CPUs a host measurement runs on (scripts/host-bench/cpu_layout.py,
+    # docs/design/measurement-cpu-layout.md), a fan-out's shape among them, over made-up /sys trees.
+    _runci_leg cpu_layout.selftest -- python3 scripts/host-bench/cpu_layout.py --selftest
     # The pico ABI performance matrix's gate: its reading and rules over synthetic runs, and the committed
     # tables of W over P (of Linux, of each Windows width).
     _runci_leg perf_matrix.selftest -- python3 scripts/host-bench/perf_matrix.py --selftest
