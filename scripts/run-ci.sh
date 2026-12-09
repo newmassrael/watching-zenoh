@@ -24596,33 +24596,35 @@ layer_e6e_adminspace_plugins() {
 # was written for, so it runs FIRST; the second build replaces that binary.
 # The wz leg needs no foreign binary, so it runs whether or not pico is here.
 layer_e6f_adminspace_metrics() {
-    (cd crates && cargo build -p wz-ap-demo --features routing-peer,adminspace-metrics --quiet) || return 1
+    _e6f_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E6f || return 1
+    _runci_leg demo -- _e6f_cargo build -p wz-ap-demo --features routing-peer,adminspace-metrics --quiet
     if [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
         wz_test_args wz-integration-tests wz_peer_adminspace_metrics_to_pico_zget
-        (cd crates && cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+        _runci_leg wz-peer-adminspace-metrics-to-pico-zget --after demo -- _e6f_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _pico_cli_unavailable "Layer E6f (pico adminspace metrics z_get)" || return 1
+        _runci_leg wz-peer-adminspace-metrics-to-pico-zget.no-pico-cli -- _pico_cli_unavailable "Layer E6f (pico adminspace metrics z_get)"
     fi
-    (cd crates \
-        && cargo build -p wz-ap-demo --features routing-peer,adminspace-metrics,wz/transport-stats --quiet \
-        && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _runci_leg demo-transport-stats -- _e6f_cargo build -p wz-ap-demo --features routing-peer,adminspace-metrics,wz/transport-stats --quiet
+    _runci_leg admin-probe -- _e6f_cargo build -p wz-e2e-admin-probe --quiet
     wz_test_args wz-integration-tests wz_peer_serves_its_node_stats_registry
-    _runci_guarded_test "Layer E6f (the peer's node registry)" \
+    _runci_leg wz-peer-serves-its-node-stats-registry --after demo-transport-stats,admin-probe -- _runci_guarded_test "Layer E6f (the peer's node registry)" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --quiet || return 1
+        -- --ignored --quiet
     # The peer's resource snapshot (the `resource-snapshot` capability), at `zext/@/<zid>/snapshot`
     # beside the router's: served to a session client, denied with the read permit. Its own demo
     # build, run straight after it is built, since cargo uplifts every feature variant of the one
     # `--bin` to a single path and a variant is only safe inside the step that built it. With
     # `adminspace-read`, so that the denial is the flag's value and not a constant.
-    (cd crates \
-        && cargo build -p wz-ap-demo --features routing-peer,adminspace-read,resource-snapshot --quiet \
-        && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _runci_leg demo-resource-snapshot -- _e6f_cargo build -p wz-ap-demo --features routing-peer,adminspace-read,resource-snapshot --quiet
     wz_test_args wz-integration-tests wz_peer_serves_its_resource_snapshot
-    _runci_guarded_test "Layer E6f (the peer's resource snapshot)" \
+    _runci_leg wz-peer-serves-its-resource-snapshot --after demo-resource-snapshot,admin-probe -- _runci_guarded_test "Layer E6f (the peer's resource snapshot)" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        -- --ignored --test-threads=1 --quiet || return 1
+        -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E6g — §5.23 adminspace-read GET-gate E2E (vs zenoh-pico) ─────────────
