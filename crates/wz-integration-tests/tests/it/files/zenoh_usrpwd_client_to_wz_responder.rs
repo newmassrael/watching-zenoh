@@ -69,9 +69,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::NamedTempFile;
 
-use wz_integration_tests::common::{
-    read_captured, zenoh_core_example_binary, ChildGuard, PortReservation,
-};
+use wz_host_test_support::free_port;
+use wz_integration_tests::common::{read_captured, zenoh_core_example_binary, ChildGuard};
 use zenoh::{Config, Session, Wait};
 
 const USER: &str = "alice";
@@ -168,14 +167,6 @@ fn spawn_usrpwd_zget(port: u16, password: &str) -> (ChildGuard, std::fs::File) {
             .expect("spawn z_get"),
     );
     (guard, capture)
-}
-
-/// A port no other process holds, released for the responder to bind.
-fn free_port() -> u16 {
-    let reservation = PortReservation::pick();
-    let port = reservation.port();
-    drop(reservation);
-    port
 }
 
 /// What a client run against a responder showed: what wz's queryable was asked, what the client

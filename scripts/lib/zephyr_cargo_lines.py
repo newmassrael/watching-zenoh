@@ -53,8 +53,8 @@ BUILD_ROOT = artifact("target/zephyr-cargo-lines")
 RUST_APP_CALL = "wz_zephyr_rust_app("
 
 
-def builds_rust(app: str, root: pathlib.Path = ROOT) -> bool:
-    cmake = root / "deploy" / app / "CMakeLists.txt"
+def builds_rust(app_dir: pathlib.Path) -> bool:
+    cmake = app_dir / "CMakeLists.txt"
     return cmake.is_file() and RUST_APP_CALL in cmake.read_text(encoding="utf-8")
 
 
@@ -62,13 +62,13 @@ STACK_CONF_RE = re.compile(r'-DEXTRA_CONF_FILE="?([^"\s\\]+)"?')
 STACK_DTC_RE = re.compile(r'-DEXTRA_DTC_OVERLAY_FILE="?([^"\s\\]+)"?')
 
 
-def documented_stacks(app: str, rows: list[dict], root: pathlib.Path = ROOT) -> list[dict]:
+def documented_stacks(app: str, rows: list[dict], deploy: pathlib.Path) -> list[dict]:
     """The stacks the overlays of `app` document in their headers, as rows (see the module doc).
 
     Raises `ValueError` for a stack whose overlays the table's rows put on more than one board,
     or on none: where it is built is then not a fact the table states.
     """
-    overlays = root / "deploy" / app / "overlays"
+    overlays = deploy / app / "overlays"
     if not overlays.is_dir():
         return []
     out = []
@@ -79,7 +79,7 @@ def documented_stacks(app: str, rows: list[dict], root: pathlib.Path = ROOT) -> 
         if not found:
             continue
         stack = found.group(1).split(";")
-        if not all((root / "deploy" / app / name).is_file() for name in stack):
+        if not all((deploy / app / name).is_file() for name in stack):
             continue
         dtc = STACK_DTC_RE.search(header)
         dtc_stack = dtc.group(1).split(";") if dtc else []
@@ -93,15 +93,16 @@ def documented_stacks(app: str, rows: list[dict], root: pathlib.Path = ROOT) -> 
     return out
 
 
-def population(table: dict, root: pathlib.Path = ROOT) -> list[dict]:
-    """The rows whose application builds its Rust through the shared function, and the stacks
-    their overlays document that no row builds."""
-    rows = [r for r in table["rows"] if builds_rust(r["app"], root)]
+def population(table: dict, deploy: pathlib.Path) -> list[dict]:
+    """The rows whose application (a directory of `deploy`) builds its Rust through the shared
+    function, and the stacks their overlays document that no row builds. The directory is given,
+    not joined here, so the selftest's fixtures are all it reads."""
+    rows = [r for r in table["rows"] if builds_rust(deploy / r["app"])]
     built = {(r["app"], r["board"], tuple(r.get("conf_overlay", [])), tuple(r.get("dtc_overlay", [])))
              for r in rows}
     stacks = []
     for app in sorted({r["app"] for r in rows}):
-        for stack in documented_stacks(app, rows, root):
+        for stack in documented_stacks(app, rows, deploy):
             key = (stack["app"], stack["board"], tuple(stack["conf_overlay"]), tuple(stack["dtc_overlay"]))
             if key not in built:
                 built.add(key)
@@ -113,12 +114,12 @@ def label_of(row: dict) -> str:
     return f"{row['app']} {row['board']} {row['link']}"
 
 
-def uncovered_overlays(rows: list[dict]) -> list[str]:
+def uncovered_overlays(rows: list[dict], deploy: pathlib.Path) -> list[str]:
     """The `.conf` overlays of each application in the population that no image builds."""
     named = {(r["app"], o) for r in rows for o in r.get("conf_overlay", [])}
     out = []
     for app in sorted({r["app"] for r in rows}):
-        overlays = ROOT / "deploy" / app / "overlays"
+        overlays = deploy / app / "overlays"
         if not overlays.is_dir():
             continue
         for conf in sorted(overlays.glob("*.conf")):
@@ -267,8 +268,6 @@ def cmd_selftest() -> int:
            compare({"r": line}, {"r": moved}) == [f"r: features was ['y', 'z'], now ['y']"])
     expect("a lost row is reported", compare({"r": line}, {}) == ["r: in the baseline, not built now"])
     expect("an equal capture reports nothing", compare({"r": line}, {"r": dict(line)}) == [])
-    expect("a row whose application builds no Rust is outside the population",
-           population({"rows": [{"app": "no-such-app", "board": "b", "link": "l"}]}) == [])
     with_path = good.replace("WZ_A=1", "WZ_A=/r/deploy/a/port")
     expect("a path under the checkout is written relative to it",
            "WZ_A=deploy/a/port" in parse_cargo_command(with_path, root)["env"])
@@ -285,14 +284,14 @@ def cmd_selftest() -> int:
         (app / "overlays" / "c.conf").write_text(
             '#   west build ... -- -DEXTRA_CONF_FILE="overlays/c.conf;mine.conf"\n', encoding="utf-8")
         row = {"app": "img", "board": "kit", "link": "l", "conf_overlay": ["overlays/a.conf"]}
-        stacks = documented_stacks("img", [row], fake)
+        stacks = documented_stacks("img", [row], fake / "deploy")
         expect("a documented stack is read, with its devicetree overlay, on its rows' board",
                stacks == [{"app": "img", "board": "kit", "link": "stack of b.conf",
                            "conf_overlay": ["overlays/a.conf", "overlays/b.conf"],
                            "dtc_overlay": ["overlays/a.overlay"]}])
         other = dict(row, board="other", link="m", conf_overlay=["overlays/b.conf"])
         try:
-            documented_stacks("img", [row, other], fake)
+            documented_stacks("img", [row, other], fake / "deploy")
             two_boards = False
         except ValueError:
             two_boards = True
@@ -301,7 +300,10 @@ def cmd_selftest() -> int:
                 "conf_overlay": ["overlays/a.conf", "overlays/b.conf"],
                 "dtc_overlay": ["overlays/a.overlay"]}
         expect("a stack a row already builds is not built twice",
-               len(population({"rows": [row, same]}, fake)) == 2)
+               len(population({"rows": [row, same]}, fake / "deploy")) == 2)
+        stray = {"app": "no-such-app", "board": "b", "link": "l"}
+        expect("a row whose application builds no Rust is outside the population",
+               population({"rows": [stray]}, fake / "deploy") == [])
     print(f"  zephyr-cargo-lines selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -315,15 +317,16 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if args.selftest:
         return cmd_selftest()
+    deploy = ROOT / "deploy"
     try:
-        rows = population(json.loads(TABLE.read_text(encoding="utf-8")))
+        rows = population(json.loads(TABLE.read_text(encoding="utf-8")), deploy)
     except ValueError as exc:
         print(f"  zephyr-cargo-lines FAIL: {exc}", file=sys.stderr)
         return 1
     if not rows:
         print("  zephyr-cargo-lines FAIL: no row of the board table builds Rust", file=sys.stderr)
         return 1
-    for overlay in uncovered_overlays(rows):
+    for overlay in uncovered_overlays(rows, deploy):
         print(f"  zephyr-cargo-lines: not covered, no row names {overlay}")
     try:
         lines = capture(rows)

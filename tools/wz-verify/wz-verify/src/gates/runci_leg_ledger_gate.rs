@@ -16,12 +16,21 @@
 //! legs it leans on, and ends on `_runci_legs_close`; `run_layer` settles the ledger on both of
 //! its paths. A leg that runs a gate leans, directly or through other legs, on that gate's
 //! `.selftest` leg when one is declared above it, since a gate that fails its own fixtures grades
-//! nothing. A ledger lane holds no stop-at-first gate (`... || return 1`), which would hide the
+//! nothing. A leg a loop declares is named by the loop's variable, and its name is the ledger's to
+//! judge when the leg runs (`_runci_leg` refuses a malformed or a repeated name), so a name with a
+//! `$` in it is not held to the alphabet or to being declared once here. A ledger lane holds no stop-at-first gate (`... || return 1`), which would hide the
 //! legs after it. A lane off the ledger whose stop-at-first lines run two or more independent gates
 //! is a finding unless `BASELINE` carries it with what it takes to move, and a `BASELINE` lane that
 //! no longer matches leaves the list. A gate is run either as `python3 scripts/lib/<module>.py` or
 //! as `bash scripts/wz-verify.sh <module>`, and both spellings of one module are one gate. An empty
 //! dispatch table, or no lane on the ledger, is a failure rather than a clean pass.
+//!
+//! No line of the script sets a `RETURN` trap. `run_layer` runs a lane with functrace on, so such
+//! a trap fires as every function the lane calls returns, each leg and each function inside a
+//! command substitution among them, and outlives the lane into the lanes after it; a trap that
+//! removes a lane's files leaves the legs after the first reading files already gone, and a leg
+//! that must refuse a missing file then passes. A lane's files go under the directory
+//! `run_layer` removes after it (`_runci_lane_mktemp`).
 //!
 //! # Differences from the script
 //!
@@ -80,6 +89,13 @@ static SCRIPT_GATE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^scripts/lib/([A-Za-z0-9_]+)\.py$", pyre::NONE));
 static GUARDED_OPEN: LazyLock<Re> = LazyLock::new(|| Re::new(r"\|\|\s*return\s+1\s*$", pyre::NONE));
 static CLOSING_BRACE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\}\s*$", pyre::NONE));
+/// A `trap` that names `RETURN` among its signals; `trap - ...` only resets and is not one.
+static RETURN_TRAP: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*trap\s+(?!-\s).*\sRETURN(\s+[A-Z0-9]+)*\s*$",
+        pyre::NONE,
+    )
+});
 static SETTLE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"_runci_legs_settle\s+"\$name""#, pyre::NONE));
 
@@ -318,11 +334,13 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
             declared.push(leg.name.clone());
             continue;
         }
-        if LEG_NAME.match_(name).is_none() {
-            out.push(format!("{at}: the name is not [a-z0-9][a-z0-9._-]*"));
-        }
-        if declared.iter().any(|d| d == name) {
-            out.push(format!("{at}: the name is declared twice"));
+        if !name.contains('$') {
+            if LEG_NAME.match_(name).is_none() {
+                out.push(format!("{at}: the name is not [a-z0-9][a-z0-9._-]*"));
+            }
+            if declared.iter().any(|d| d == name) {
+                out.push(format!("{at}: the name is declared twice"));
+            }
         }
         for dep in &leg.deps {
             if !declared.contains(dep) {
@@ -393,6 +411,21 @@ pub fn grade(text: &str, baseline: &BTreeMap<String, String>) -> (Vec<String>, S
              returned with its ledger open, or returned 0 over a red one, would pass"
                 .to_string(),
         );
+    }
+    let numbered: Numbered = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.to_string()))
+        .collect();
+    for (n, l) in logical(&numbered) {
+        if RETURN_TRAP.match_(&l).is_some() {
+            findings.push(format!(
+                "line {n}: a `RETURN` trap; `run_layer` runs a lane with functrace on, so it \
+                 fires as every function the lane calls returns, each leg among them, and \
+                 outlives the lane; make the files with `_runci_lane_mktemp`, which `run_layer` \
+                 removes after the lane"
+            ));
+        }
     }
     let (mut ledger_lanes, mut legs) = (0, 0);
     let mut positive: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -631,6 +664,23 @@ fn arms() -> Vec<Arm> {
             Some("the name is not"),
         ),
         arm(
+            "a leg a loop names by its variable",
+            clean.replacen(
+                "    _runci_legs_close\n",
+                "    for p in x y; do\n        _runci_leg \"$p\" -- _a_build \"$p\"\n    done\n    _runci_legs_close\n",
+                1,
+            ),
+            None,
+        ),
+        arm(
+            "a leg a loop names by its variable, before the open",
+            clean.replace(
+                "    _runci_legs_open A || return 1\n",
+                "    for p in x; do\n        _runci_leg \"$p\" -- true\n    done\n    _runci_legs_open A || return 1\n",
+            ),
+            Some("runs before the ledger is open"),
+        ),
+        arm(
             "a leg name declared twice",
             clean.replace("_runci_leg two --", "_runci_leg build --"),
             Some("declared twice"),
@@ -747,6 +797,30 @@ fn arms() -> Vec<Arm> {
                 Some("which the dispatch table does not"),
             )
         },
+        arm(
+            "a RETURN trap in a leg's function",
+            clean.replace(
+                "    _runci_legs_open A || return 1\n",
+                "    _a_build() {\n        trap \"rm -f '$f'\" RETURN\n    }\n    _runci_legs_open A || return 1\n",
+            ),
+            Some("a `RETURN` trap"),
+        ),
+        arm(
+            "a RETURN trap among other signals, continued onto a second line",
+            clean.replace(
+                "    return 0\n}\n",
+                "    trap 'rm -f x' \\\n        EXIT RETURN\n    return 0\n}\n",
+            ),
+            Some("a `RETURN` trap"),
+        ),
+        arm(
+            "a reset, an EXIT trap and a comment that names the trap pass",
+            clean.replace(
+                "    return 0\n}\n",
+                "    # not a trap \"x\" RETURN\n    trap - RETURN\n    ( trap 'echo $BASHPID' EXIT; true )\n    return 0\n}\n",
+            ),
+            None,
+        ),
         arm(
             "a ledger with no leg",
             fixture(
@@ -883,7 +957,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 30);
+        assert_eq!(all.len(), 35);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -892,7 +966,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 30/30 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 35/35 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));

@@ -713,9 +713,11 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str, *, log: dict | None = None,
-           today: datetime.date | None = None) -> int:
+           today: datetime.date | None = None, unjudged: dict[str, str] | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
-    unmeasured, which is no verdict. `log`, when the caller kept the run's log in the
+    unmeasured, which is no verdict, and so is a pass `unjudged` names (lane id -> why): its log
+    kept part of the tests it ran (`scripts/lib/test_sets.py --unjudged`), and a pass nothing
+    compared with its record would never run again to be compared. `log`, when the caller kept the run's log in the
     store, is its {"sha256", "ref"} (a path under the store), named by every receipt. A lane
     the judged tree's quarantine list holds at its digest is recorded as any other and blocks
     nothing: its failure, its flake and its unmeasured run are printed with the entry."""
@@ -745,6 +747,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             failed += 1
             continue
         verdict, exit_status, why = run_verdict(row)
+        if verdict == "pass" and unjudged and lane_id in unjudged:
+            verdict, why = "unmeasured", f"its tests were not judged: {unjudged[lane_id]}"
         name, part = split_id(lane_id)
         receipt = {
             "schema": SCHEMA,
@@ -1157,6 +1161,16 @@ def selftest() -> int:
         expect("a receipt names the log its run kept",
                (rec.get("log_sha256"), rec.get("log_ref")) == (log_sha, f"{LOGS_DIR}/{log_sha}.log"), str(rec))
 
+        # Red when a pass whose log kept part of the tests it ran stands as a pass: nothing compared
+        # those tests with the record, and a pass would not run again to be compared.
+        path.write_text(json.dumps({"name": "B", "exit": 0}) + "\n", encoding="utf-8")
+        rc = quiet(lambda: record(root, lanes, "changed", held, path, ["B"], None, now(), today=on,
+                                  unjudged={"B": "the block of C1x is cut"}))
+        rec = (receipts(root, "B", lanes.digest(held, "B")) or [{}])[-1]
+        expect("a pass whose tests were not judged is refused and written as no verdict",
+               rc == 1 and rec.get("verdict") == "unmeasured" and rec.get("exit") == 0
+               and "C1x" in str(rec.get("unmeasured_why")), str((rc, rec)))
+
         # Red when a plan's steps are not kept as said, a word of another shape is taken, or a
         # kept time whose bytes were changed is read back.
         steps = plan_steps(["tree=0.5", "ledger plan=12.25", "shapes=3"])
@@ -1234,6 +1248,8 @@ def main() -> int:
     p.add_argument("--reason")
     p.add_argument("--started", default="")
     p.add_argument("--log", type=Path, help="the run's log: kept in the store, named by every receipt")
+    p.add_argument("--unjudged", type=Path,
+                   help="lines '<lane id>\\t<why>': passes whose tests were not judged, written unmeasured")
     p = sub.add_parser("plan-time")
     p.add_argument("--head", required=True)
     p.add_argument("--mode", choices=MODES, required=True)
@@ -1286,8 +1302,12 @@ def main() -> int:
             kept = keep_log(REPO_ROOT, args.log) if args.log is not None else None
             if args.log is not None and kept is None:
                 print(f"gate-ledger: no log at {args.log}; the receipts name none", file=sys.stderr)
+            unjudged = None
+            if args.unjudged is not None:
+                unjudged = dict(line.split("\t", 1) for line in
+                                args.unjudged.read_text(encoding="utf-8").splitlines() if "\t" in line)
             return record(REPO_ROOT, provider, args.mode, args.head, Path(args.results), ids,
-                          args.reason, args.started or now(), log=kept)
+                          args.reason, args.started or now(), log=kept, unjudged=unjudged)
         lines = summary_lines(REPO_ROOT, provider, args.base, args.head)
         for line in lines:
             print(line)

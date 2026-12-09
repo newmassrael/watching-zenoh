@@ -616,7 +616,7 @@ fn the_default_headers_declare_the_always_exported_door_and_none_left_off() {
 /// other legs: the claim is about the build that names no feature.
 // wz-proves: none -- wz's own doors against wz's own headers, no foreign implementation
 #[test]
-#[ignore = "reads wz's default-form libwz_capi_pico.so; run by run-ci Layer E"]
+#[ignore = "reads wz's default-form libwz_capi_pico.so; run by run-ci Layer Epico"]
 fn the_default_library_exports_no_door_its_headers_leave_out() {
     let declared = doors_the_default_headers_declare();
     let exported: BTreeSet<String> =
