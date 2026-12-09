@@ -11301,21 +11301,23 @@ layer_c1bi_cargo_test_pubsub_qos() {
     # The outer extensions are built in each arm: with the QoS atom, with neither atom, and with
     # the express atom; each run is held to the names its listing gives.
     local outer=push_build::tests::build_push_outer_extensions
-    _runci_guarded_test "C1bi outer extensions qos" \
-        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib "$outer" --quiet \
-        || return 1
-    _runci_guarded_test "C1bi outer extensions" \
-        cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib "$outer" --quiet \
-        || return 1
-    _runci_guarded_test "C1bi outer extensions express" \
-        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib "$outer" --quiet \
-        || return 1
-    _runci_guarded_test "C1bi runtime qos" \
-        cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings)
+    _c1bi_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bi || return 1
+    _runci_leg outer-extensions-qos -- _runci_guarded_test "C1bi outer extensions qos" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-qos --lib "$outer" --quiet
+    _runci_leg outer-extensions -- _runci_guarded_test "C1bi outer extensions" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push --lib "$outer" --quiet
+    _runci_leg outer-extensions-express -- _runci_guarded_test "C1bi outer extensions express" \
+        cargo test -p wz-session-core --no-default-features --features alloc,codec-push,pubsub-express --lib "$outer" --quiet
+    _runci_leg runtime-qos -- _runci_guarded_test "C1bi runtime qos" \
+        cargo test -p wz-runtime-tokio --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --lib --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.transport-unicast.codec-push..pubsub-qos.local-subscriber -- \
+        _c1bi_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop,pubsub-qos,local-subscriber --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.transport-unicast.codec-push.pubsub-put.pubsub-allow-loop -- \
+        _c1bi_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features transport-unicast,codec-push,pubsub-put,pubsub-allow-loop --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1bk — Query pub-field gates (R311y317) ─────────────────────
