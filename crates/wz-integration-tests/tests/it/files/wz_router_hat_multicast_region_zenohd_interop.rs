@@ -67,9 +67,12 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, group_route_iface, read_captured,
     spawn_on_ephemeral_port, spawn_publishing_zpub, spawn_subscribed_zsub, wait_for_substring,
-    wait_for_tcp_accept_alive, wait_for_zenohd_handshake_ready, wz_ap_demo_binary,
+    wait_for_tcp_accept_alive, wait_for_zenohd_handshake_ready, wz_ap_demo_binary_with,
     zenoh_pico_cli_binary, zenohd_binary, ChildGuard, PortReservation, ZENOHD_TCP_ACCEPT_BUDGET,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 231);
 const KEY: &str = "demo/mc/region";
@@ -157,7 +160,7 @@ fn run_topology(router: Router, port: u16) -> Outcome {
                 (guard, None, format!("tcp/127.0.0.1:{tcp_port}"))
             }
             Router::Wz => {
-                let demo = wz_ap_demo_binary();
+                let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
                 assert_demo_binary_newer_than_sources(&demo);
                 let (mut guard, mut reader, tcp_port) = spawn_on_ephemeral_port(
                     &demo,
@@ -191,7 +194,7 @@ fn run_topology(router: Router, port: u16) -> Outcome {
         spawn_subscribed_zsub(&z_sub, KEY, &endpoint, "the router", tempfile);
 
     // ── P: a unicast PEER subscriber that is not on the group. ──
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let (mut p_guard, mut p_reader, _p_port) = spawn_on_ephemeral_port(
         &demo,
@@ -326,8 +329,6 @@ fn zenohd_router_keeps_a_multicast_put_out_of_its_peer_region_multicast() {
         &[
             wz_codegen_build::ZENOH_PICO_FIXTURE,
             wz_codegen_build::ZENOHD_FIXTURE,
-            "wz-ap-demo",
-            "wz-e2e-admin-probe",
         ],
     ) == NetworkRun::RanInChild
     {
@@ -348,8 +349,6 @@ fn wz_router_hat_keeps_a_multicast_put_out_of_its_peer_region_multicast() {
         &[
             wz_codegen_build::ZENOH_PICO_FIXTURE,
             wz_codegen_build::ZENOHD_FIXTURE,
-            "wz-ap-demo",
-            "wz-e2e-admin-probe",
         ],
     ) == NetworkRun::RanInChild
     {

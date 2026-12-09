@@ -44,9 +44,12 @@ use std::time::{Duration, Instant};
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, multicast_memberships, read_captured, wz_ap_demo_binary,
-    ChildGuard,
+    assert_demo_binary_newer_than_sources, multicast_memberships, read_captured,
+    wz_ap_demo_binary_with, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 /// A non-loopback interface that is up, can carry multicast (`IFF_MULTICAST`) and
 /// holds an IPv6 address, from the kernel's own tables (`/proc/net/if_inet6` and
@@ -97,7 +100,7 @@ fn memberships_while_running(
     want: &[IpAddr],
     device: &str,
 ) -> (Vec<IpAddr>, String) {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let capture = tempfile::tempfile().expect("tempfile for the router's output");
     let mut log = capture.try_clone().expect("dup the capture handle");
@@ -140,7 +143,7 @@ fn multicast_locator_flag_joins_its_own_and_extra_groups_on_the_named_interface(
         &libtest_name!(
             multicast_locator_flag_joins_its_own_and_extra_groups_on_the_named_interface
         ),
-        &["wz-ap-demo"],
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;

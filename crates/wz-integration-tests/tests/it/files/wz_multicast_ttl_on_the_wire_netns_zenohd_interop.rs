@@ -53,9 +53,12 @@ use std::time::Duration;
 
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, read_captured, read_multicast_ttl_v4, wz_ap_demo_binary,
-    zenohd_binary, ChildGuard, NetnsPair,
+    assert_demo_binary_newer_than_sources, read_captured, read_multicast_ttl_v4,
+    wz_ap_demo_binary_with, zenohd_binary, ChildGuard, NetnsPair,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 const READER_ENV: &str = "WZ_MULTICAST_TTL_READER";
 const READER_MARKER: &str = "<<<WZ-TTL-READER>>>";
@@ -205,7 +208,7 @@ fn multicast_ttl_reader_entry() {
             network namespace (sudo); Layer M runs via --ignored"]
 fn multicast_ttl_key_reaches_the_wire_as_zenohd_puts_it() {
     let zenohd = zenohd_binary();
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let netns = NetnsPair::up("ttl", HOST_CIDR, PEER_CIDR);
     let iface = netns.host_iface();

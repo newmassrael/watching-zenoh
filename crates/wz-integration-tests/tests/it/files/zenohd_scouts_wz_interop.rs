@@ -48,8 +48,11 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, configured_zid_value, face_zid_value,
     per_process_zid_hex, spawn_zenohd_multicast_scouting_with_args, wait_for_substring,
-    wz_ap_demo_binary, ChildGuard,
+    wz_ap_demo_binary_with, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["scouting-responder", "routing-peer"];
 
 const RESPONDER_NEEDLE: &str = "SCOUT RESPONDER listening on ";
 const ANSWERED_NEEDLE: &str = "SCOUT ANSWERED ";
@@ -72,12 +75,12 @@ fn a_stock_zenohd_discovers_wz_by_scouting_and_dials_what_its_hello_advertised()
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_stock_zenohd_discovers_wz_by_scouting_and_dials_what_its_hello_advertised),
-        &[wz_codegen_build::ZENOHD_FIXTURE, "wz-ap-demo"],
+        &[wz_codegen_build::ZENOHD_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     // A demo built before this round has no `--scout-listen` at all, so a stale
     // one does not merely weaken this proof — it reproduces the exact red the
     // test is written to detect ("a stock zenohd cannot find wz"), and the

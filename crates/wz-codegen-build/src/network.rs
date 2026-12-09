@@ -98,9 +98,11 @@ fn child_command(checkout: &Path, network: &str, exe: &Path, test: &str) -> Comm
 
 /// Run the calling test in `network`. `test` is the test's name as libtest knows it (spell it
 /// with [`crate::libtest_name!`]; a bare function name matches nothing in a merged executable).
-/// `fixtures` are the test fixtures the test reads ([`crate::ensure_fixture`]): they are made
-/// before the stack is, because a stack of its own has no route out, so a recipe that fetches
-/// could not run in it; inside, the test finds them made.
+/// `fixtures` are the test fixtures from a store the test reads ([`crate::ensure_fixture`]): they
+/// are made before the stack is, because a stack of its own has no route out, so a recipe that
+/// fetches could not run in it; inside, the test finds them made, and a store fixture missing
+/// there fails the test with this list named. A fixture cargo builds from this tree (store
+/// `cargo`) is not listed: inside, its build runs offline from the tree and the local registry.
 ///
 /// Inside the network this returns [`NetworkRun::Here`]. Outside it, it runs the test in a child
 /// in a fresh stack and returns [`NetworkRun::RanInChild`] when the child ran it and it passed,

@@ -59,8 +59,11 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     group_route_iface, read_captured, spawn_on_ephemeral_port, wait_for_substring,
-    wait_for_tcp_accept, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
+    wait_for_tcp_accept, wz_ap_demo_binary_with, zenoh_pico_cli_binary, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 225);
 // The wz `--router-hat` hard-codes this data-plane group port (run_router_hat), so
@@ -80,7 +83,7 @@ const PAYLOAD: &str = "wz-mesh-data";
 fn spawn_router_hat(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16) {
     let stderr = tempfile::tempfile().expect("tempfile for router stderr");
     spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         args,
         "router-hat: listening on 127.0.0.1:",
         label,
@@ -93,7 +96,7 @@ fn spawn_router_hat(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u
 fn spawn_peer(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16) {
     let stderr = tempfile::tempfile().expect("tempfile for peer stderr");
     spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         args,
         "peer: listening on 127.0.0.1:",
         label,
@@ -130,7 +133,7 @@ fn wz_router_hat_advertises_group_sub_reaches_pico_zsub() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(wz_router_hat_advertises_group_sub_reaches_pico_zsub),
-        &[wz_codegen_build::ZENOH_PICO_FIXTURE, "wz-ap-demo"],
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;

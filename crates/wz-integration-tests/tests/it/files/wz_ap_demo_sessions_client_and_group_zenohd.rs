@@ -42,9 +42,12 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::bounded::BoundedStatus as _;
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary,
+    assert_demo_binary_newer_than_sources, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary_with,
 };
 use zenoh::{Config, Session, Wait};
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 /// The group, on the port no other multicast leg in this tree binds.
 const GROUP: &str = "udp/224.0.0.224:7468";
@@ -135,11 +138,7 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo),
-        &[
-            wz_codegen_build::ZENOHD_FIXTURE,
-            "wz-ap-demo",
-            "wz-e2e-admin-probe",
-        ],
+        &[wz_codegen_build::ZENOHD_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;
@@ -147,7 +146,7 @@ fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
     let (mut zenohd, zenohd_port) = spawn_zenohd_on_ephemeral_tcp(|| {
         tempfile::tempfile().expect("tempfile for readiness probe stderr")
     });
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
 
     let dir = tempfile::tempdir().expect("a directory for the document");

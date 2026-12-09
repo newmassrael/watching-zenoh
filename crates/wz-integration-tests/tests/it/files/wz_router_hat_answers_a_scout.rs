@@ -80,9 +80,17 @@ use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, per_process_zid_hex, wait_for_capture_alive,
-    wz_ap_demo_binary, ChildGuard,
+    wz_ap_demo_binary_with, ChildGuard,
 };
 use wz_session_core::dissect::{dissect_scouting_message, Field, FieldValue};
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &[
+    "router-hat-router",
+    "routing-peer",
+    "scouting-responder",
+    "zenoh-config",
+];
 
 /// Roles, API form — the bitmask a Scout's `what` carries
 /// (`zenoh-codec` `scouting/scout.rs`).
@@ -492,12 +500,12 @@ fn a_wz_router_hat_answers_a_scout_with_a_hello_that_says_router() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_wz_router_hat_answers_a_scout_with_a_hello_that_says_router),
-        &["wz-ap-demo"],
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     // A demo built before this round has no `--scout-listen` on `--router-hat`
     // at all, so a stale binary does not weaken this proof — it reproduces the
     // exact red the test is written to detect, and sends the diagnosis hunting

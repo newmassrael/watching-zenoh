@@ -69,8 +69,16 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, configured_zid_value, face_zid_value,
     per_process_zid_hex, read_captured, spawn_zenohd_multicast_scouting_with_args,
-    wait_for_capture_alive, wz_ap_demo_binary, ChildGuard,
+    wait_for_capture_alive, wz_ap_demo_binary_with, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &[
+    "router-hat-router",
+    "routing-peer",
+    "scouting-responder",
+    "zenoh-config",
+];
 
 const RESPONDER_NEEDLE: &str = "SCOUT RESPONDER listening on ";
 const ADVERTISED_NEEDLE: &str = "ADVERTISED SELF LOCATOR ";
@@ -172,12 +180,12 @@ fn a_stock_zenohd_scouting_for_routers_dials_a_wz_router_selected_by_a_config_fi
         &libtest_name!(
             a_stock_zenohd_scouting_for_routers_dials_a_wz_router_selected_by_a_config_file
         ),
-        &[wz_codegen_build::ZENOHD_FIXTURE, "wz-ap-demo"],
+        &[wz_codegen_build::ZENOHD_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     // A demo built before the config path existed reproduces the exact red this
     // test detects and sends the diagnosis hunting in the responder for a defect
     // that is in the build.

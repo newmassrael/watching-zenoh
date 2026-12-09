@@ -38,9 +38,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use wz_integration_tests::common::{
-    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wz_ap_demo_binary,
-    ChildGuard, NetnsPair,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured,
+    wz_ap_demo_binary_with, ChildGuard, NetnsPair,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 /// An organization-local group no other lane, test or zenoh default binds.
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 73, 61);
@@ -144,7 +147,7 @@ impl Witness {
 #[test]
 #[ignore = "needs a network namespace and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored after probing for one"]
 fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_member() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grprejoin", HOST_CIDR, PEER_CIDR);
     let dir = tempfile::tempdir().expect("a directory for the documents");
@@ -228,7 +231,7 @@ fn in_a_netns_a_group_session_rejoins_a_reattached_interface_and_admits_a_new_me
 #[test]
 #[ignore = "needs a network namespace and wz-ap-demo with transport-multicast + locator-iface; Layer M runs via --ignored after probing for one"]
 fn in_a_netns_two_group_members_on_one_address_are_both_admitted() {
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);
     let ns = NetnsPair::up("grptwo", HOST_CIDR, PEER_CIDR);
     let dir = tempfile::tempdir().expect("a directory for the documents");

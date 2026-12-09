@@ -135,11 +135,7 @@ fn a_client_session_to_zenohd_and_a_multicast_peer_session_run_in_one_process() 
     if enter_network(
         "multicast-loopback",
         &libtest_name!(a_client_session_to_zenohd_and_a_multicast_peer_session_run_in_one_process),
-        &[
-            wz_codegen_build::ZENOHD_FIXTURE,
-            "wz-ap-demo",
-            "wz-e2e-admin-probe",
-        ],
+        &[wz_codegen_build::ZENOHD_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;

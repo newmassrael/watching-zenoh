@@ -107,9 +107,12 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     graceful_terminate, group_route_iface, read_captured, spawn_on_ephemeral_port,
-    wait_for_substring, wait_for_tcp_accept, wz_ap_demo_binary, zenoh_pico_cli_binary, ChildGuard,
-    Z_SUB_INIT_TIMEOUT,
+    wait_for_substring, wait_for_tcp_accept, wz_ap_demo_binary_with, zenoh_pico_cli_binary,
+    ChildGuard, Z_SUB_INIT_TIMEOUT,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &["router-multicast-faces", "locator-iface"];
 
 // The demo's default data-plane router multicast group + port, HARDCODED in
 // `run_router_hat` under `#[cfg(feature="router-multicast-faces")]`
@@ -153,12 +156,12 @@ fn wz_router_hat_multicast_egress_reaches_pico_zsub() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(wz_router_hat_multicast_egress_reaches_pico_zsub),
-        &[wz_codegen_build::ZENOH_PICO_FIXTURE, "wz-ap-demo"],
+        &[wz_codegen_build::ZENOH_PICO_FIXTURE],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    let demo = wz_ap_demo_binary();
+    let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     let z_sub = zenoh_pico_cli_binary("z_sub");
     let iface = group_route_iface(GROUP);
     let locator = format!("udp/{GROUP}:{PORT}#iface={iface}");

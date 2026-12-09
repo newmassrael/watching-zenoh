@@ -34,8 +34,17 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
-    wait_for_substring, wz_ap_demo_binary, wz_e2e_admin_probe_binary, ChildGuard,
+    wait_for_substring, wz_ap_demo_binary_with, wz_e2e_admin_probe_binary, ChildGuard,
 };
+
+/// The `wz-ap-demo` features this file's node needs, the form of its test fixture it asks for.
+const DEMO_FEATURES: &[&str] = &[
+    "router-multicast-faces",
+    "locator-iface",
+    "adminspace-router-linkstate",
+    "adminspace-read",
+    "resource-snapshot",
+];
 
 /// How long the probe's whole script may take; it bounds each step itself.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -59,7 +68,7 @@ const MARGIN: u64 = 8;
 fn spawn_router(label: &str) -> (ChildGuard, std::fs::File, u16, String) {
     let stderr = tempfile::tempfile().expect("tempfile for the router's stderr");
     let (router, mut log, port) = spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         &["--router-hat", "127.0.0.1:0", "--multicast-locator", GROUP],
         "router-hat: listening on 127.0.0.1:",
         label,
@@ -84,7 +93,7 @@ fn spawn_router(label: &str) -> (ChildGuard, std::fs::File, u16, String) {
 fn spawn_member(label: &str) -> ChildGuard {
     let stderr = tempfile::tempfile().expect("tempfile for the member's stderr");
     let (member, _log, _port) = spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &wz_ap_demo_binary_with(DEMO_FEATURES),
         &["--router-hat", "127.0.0.1:0", "--multicast-locator", GROUP],
         "router-hat: listening on 127.0.0.1:",
         label,
@@ -163,12 +172,12 @@ fn wz_router_hat_counts_its_multicast_group_in_its_snapshot() {
     if enter_network(
         "multicast-loopback",
         &libtest_name!(wz_router_hat_counts_its_multicast_group_in_its_snapshot),
-        &["wz-ap-demo", "wz-e2e-admin-probe"],
+        &[],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    assert_demo_binary_newer_than_sources(&wz_ap_demo_binary());
+    assert_demo_binary_newer_than_sources(&wz_ap_demo_binary_with(DEMO_FEATURES));
     let alone = messages_counted("a router alone in its group", false);
     let together = messages_counted("a router with a second member in its group", true);
     println!("messages counted: {alone} alone, {together} with a second member");
