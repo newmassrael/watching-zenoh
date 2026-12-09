@@ -1866,6 +1866,50 @@ fn a_publish_hands_each_face_a_leg_of_its_own() {
     });
 }
 
+/// A publish whose take came before its face's link was lost is handed no leg on the link dialled
+/// again, though a take after that link came up found the face up: the new link's replay tells its
+/// peer what the session holds, and a publish decided before the link was placed is not one of
+/// it. The CONTROL is the take after the link came up, whose walk hands the face its leg. Turned
+/// red by a walk that reads a face as up for any take at or before the last that found it up, a
+/// take made before its link was placed among them (`DirectFace::up_from_take`).
+#[cfg(wz_face_places)]
+#[test]
+fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_it() {
+    use wz_session_core::link_life::LinkPhase;
+    use wz_session_core::link_restriction::LinkRestriction;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(CoopConfig {
+            redial_ms: Some(50),
+            open_timeout_ms: 300,
+            ..sim.config()
+        });
+        let before = engine.take_faces_up_on(LinkRestriction::Any);
+        router.send(Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the face's link to be lost", || {
+            engine.dial_phase() != Some(LinkPhase::Up)
+        });
+        let _router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
+            engine.dial_phase() == Some(LinkPhase::Up)
+        });
+        let after = engine.take_faces_up_on(LinkRestriction::Any);
+        assert_eq!(
+            engine.legs_of_take(after),
+            1,
+            "CONTROL: the take after the link came up reached the face"
+        );
+        assert_eq!(
+            engine.legs_of_take(before),
+            0,
+            "the take before the link was lost reached a link the face no longer holds"
+        );
+    });
+}
+
 /// A callback of a record the read's step hands out finds the link's send place free: the step
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it

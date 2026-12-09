@@ -659,6 +659,31 @@ fn a_publish_on_a_set_goes_to_the_dial_roles_face_only_when_its_slot_is_named() 
     );
 }
 
+/// A publish is handed a leg on the faces its own take reached, whatever a take after it reached
+/// before its walk: a publish on a set of no face the session holds is handed none, though the
+/// next take, of a publish on every link, reached the dial role's face. The CONTROL is that next
+/// take's walk, which hands the dial role's face its leg. Turned red by a walk that reads which
+/// faces a take reached off a word of the face's row, which the later take wrote
+/// (`Session::faces_reached`, `DirectFace::reached_by`).
+#[cfg(all(feature = "link-sets", wz_face_places))]
+#[test]
+fn a_publish_is_handed_the_faces_its_own_take_reached_whatever_a_later_one_reached() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_on_sets(&router);
+    let away = engine.take_faces_up_on(slots([1]));
+    let every = engine.take_faces_up_on(LinkRestriction::Any);
+    assert_eq!(
+        engine.legs_of_take(every),
+        1,
+        "CONTROL: the take on every link reached the dial role's face"
+    );
+    assert_eq!(
+        engine.legs_of_take(away),
+        0,
+        "the take on slot 1 reached no face, and its walk hands out no leg"
+    );
+}
+
 /// A get on a set asks the dial role's face only when the set names slot 0: on a set of no face
 /// the session holds it asks nobody. The CONTROL is the get on slot 0, asked of the router. Turned
 /// red by a walk of the faces that reads no set (`FaceWires::next_face_on`).

@@ -13474,6 +13474,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (legs.get(), reached.get())
     }
 
+    /// The number of a take of a publish limited to `links`, which marks the faces it reaches
+    /// (`Self::mark_faces_up`): what a test hands [`Self::legs_of_take`].
+    #[cfg(all(test, feature = "std", wz_face_places))]
+    pub(crate) fn take_faces_up_on(
+        &self,
+        links: wz_session_core::link_restriction::LinkRestriction,
+    ) -> u64 {
+        let links = wz_session_core::link_restriction::RowLinks::keeping(links);
+        self.live().map_or(u64::MAX, |core| {
+            self.mark_faces_up(&core.0, Reach::new(links, None))
+        })
+    }
+
+    /// How many legs the walk of the faces of the take numbered `take` hands out now
+    /// (`Self::on_face_legs`).
+    #[cfg(all(test, feature = "std", wz_face_places))]
+    pub(crate) fn legs_of_take(&self, take: u64) -> usize {
+        let legs = core::cell::Cell::new(0);
+        let _ = self.on_face_legs(false, take, None, &mut |_: LinkTxOf<'_, C, L>| {
+            legs.set(legs.get() + 1);
+            Ok(0)
+        });
+        legs.get()
+    }
+
     /// Whether the one link's send place is free now: a try of it finds no holder.
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn send_place_is_free(&self) -> bool {
