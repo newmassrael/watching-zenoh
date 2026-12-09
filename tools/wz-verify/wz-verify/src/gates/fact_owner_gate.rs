@@ -573,7 +573,7 @@ fn rows_in(
 }
 
 /// Whether a fact its own layer owns is kept where `holder` is.
-fn owned(register: &Register, holder: &Holder) -> bool {
+fn kept_by_its_layer(register: &Register, holder: &Holder) -> bool {
     let key = holder.key();
     register
         .facts
@@ -763,7 +763,7 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
     let mut found_waiting = BTreeSet::new();
     for holder in &holders {
         let key = holder.key();
-        if owned(&register, holder) {
+        if kept_by_its_layer(&register, holder) {
             owned += 1;
             if waiting_keys.contains_key(&key) {
                 findings.push(format!(
@@ -797,7 +797,11 @@ pub fn grade(corpus: &Corpus, ceiling: usize) -> Result<Graded, String> {
         ));
     }
     for key in waiting_keys.keys() {
-        if !found_waiting.contains(key) && !holders.iter().any(|h| owned_by(h) && &h.key() == key) {
+        if !found_waiting.contains(key)
+            && !holders
+                .iter()
+                .any(|h| kept_by_its_layer(&register, h) && &h.key() == key)
+        {
             findings.push(format!(
                 "repay: {key} keeps no rows there now: move it to paid and lower the ceiling"
             ));
@@ -879,7 +883,7 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
     let owned = graded
         .holders
         .iter()
-        .filter(|holder| owned(&register, holder))
+        .filter(|holder| kept_by_its_layer(&register, holder))
         .map(Holder::key)
         .collect();
     let waiting = register
