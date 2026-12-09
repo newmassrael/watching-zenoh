@@ -465,6 +465,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `totality_debt_gate` | yes |  |  | MD |  | .rs text | wired |
 | `transport_stats_surface_gate` |  |  |  |  |  | .rs text | wired |
 | `tree_citation_gate` |  |  |  | MD | yes | .rs text, git | wired |
+| `tree_root` |  |  |  |  |  | git | not |
 | `unguarded_test_filter_lint` |  | yes |  |  |  | cargo | wired |
 | `unhonoured_kind_evidence_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `unsequenced_probe_lint` |  |  |  |  |  | .rs text | wired |

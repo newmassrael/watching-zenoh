@@ -99,10 +99,13 @@ messages) the version a checkout build of the same tree composes, `v<version>-<g
 expected version is asked of `git` in the checkout, outside the sandbox. The product is not
 searched for the string: a bundle that never reads `zenoh::GIT_VERSION` (ap-demo) links it away.
 
-The staging directory is `WZ_OFFLINE_BUILD_ROOT`, else the machine's cache directory
-(`$XDG_CACHE_HOME`, else `~/.cache`) under `watching-zenoh/offline-build/<key of the checkout>`. It
-persists, so a second run copies what changed and builds incrementally; a root inside the checkout is
-refused, because the sandbox covers the checkout.
+The staging directory is named by the tree it builds (`scripts/lib/tree_root.py`), under
+`WZ_OFFLINE_BUILD_BASE`, else the machine's cache directory (`$XDG_CACHE_HOME`, else `~/.cache`)
+under `watching-zenoh/offline-build`. Not by the checkout's path: a stage copies each file with its
+times, and cargo, which judges a path dependency fresh by times, would keep a build another tree
+made in a stage the two shared. A run of the same tree again builds incrementally; the two stages
+used last are kept and the rest retired. A base inside the checkout
+is refused, because the sandbox covers the checkout.
 
 Exit 0 on success, 1 on a finding or a failed build, 2 on a usage error or a host that cannot hold
 the sandbox.
@@ -123,6 +126,10 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import tree_root  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "deploy" / "offline-build.json"
@@ -861,21 +868,20 @@ def check(decl: dict) -> tuple[Graph, dict[tuple[str, str], Package]]:
 # The build, in a sandbox that holds only the entry
 
 
-def stage_root(env: dict[str, str] | None = None) -> Path:
+def stage_base(env: dict[str, str] | None = None) -> Path:
+    """The directory that holds the stages, each named by the tree it builds (`tree_root.held`)."""
     env = os.environ if env is None else env
-    given = env.get("WZ_OFFLINE_BUILD_ROOT", "")
+    given = env.get("WZ_OFFLINE_BUILD_BASE", "")
     if given:
-        root = Path(given)
-        if not root.is_absolute():
-            raise Unusable(f"WZ_OFFLINE_BUILD_ROOT must be an absolute path, got {given!r}")
+        base = Path(given)
+        if not base.is_absolute():
+            raise Unusable(f"WZ_OFFLINE_BUILD_BASE must be an absolute path, got {given!r}")
     else:
-        cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        key = hashlib.sha256(str(ROOT).encode()).hexdigest()[:12]
-        root = cache / "watching-zenoh" / "offline-build" / key
-    # Both spellings: a `target` of the checkout may be a link to a machine cache, and a root under it
+        base = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "watching-zenoh" / "offline-build"
+    # Both spellings: a `target` of the checkout may be a link to a machine cache, and a base under it
     # is still a path the checkout names.
-    resolved = Path(os.path.realpath(root))
-    for spelling in (Path(os.path.normpath(root)), resolved):
+    resolved = Path(os.path.realpath(base))
+    for spelling in (Path(os.path.normpath(base)), resolved):
         if spelling.is_relative_to(ROOT) or spelling.is_relative_to(ROOT.resolve()):
             raise Unusable(f"the staging directory {spelling} is inside the checkout, which the sandbox covers")
     return resolved
@@ -1133,63 +1139,63 @@ def build(decl: dict, ids: list[str]) -> None:
     commit = describe_checkout()
     expected = f"v{reader_version}-{commit}"
 
-    stage = stage_root()
-    src = stage / "src"
-    stage_source(decl, src)
-    crates_dir = vendor(decl, src, stage)
-    bindir = toolchain_bin(decl["toolchain"]["channel"])
-    path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
-    target = stage / "target"
-    calls = stage / "calls.log"
-    env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
-           "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
-           decl["commit_input"]["variable"]: commit}
-    for key in CARRIED:
-        if os.environ.get(key):
-            env[key] = os.environ[key]
-    (stage / "home").mkdir(exist_ok=True)
-    logs = stage / "logs"
-    logs.mkdir(exist_ok=True)
-    workspace = src / Path(decl["cargo"]["manifest"]).parent
-    failed: list[str] = []
-    for b in bundles:
-        calls.write_text("")
-        argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
-        log = logs / f"{b['id']}.log"
-        messages = logs / f"{b['id']}.messages.jsonl"
-        print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
-        with log.open("w") as err, messages.open("w") as out:
-            rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
-                                stdout=out, stderr=err, check=False).returncode
-        problems: list[str] = []
-        if rc != 0:
-            tail = log.read_text(errors="replace").splitlines()[-40:]
-            problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
-        made = [c for c in calls.read_text().splitlines() if c]
-        if made:
-            problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
-        if rc == 0:
-            products = target / decl["cargo"]["product_dir"]
-            for product in b["products"]:
-                if not (products / product).is_file():
-                    problems.append(f"declared product {product} is not in {products}")
-            holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
-                               for k in graph.packages[b["id"]])
-            if holds_reader:
-                staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
-                given = script_env(messages.read_text(errors="replace"), staged_reader,
-                                   decl["commit_input"]["rustc_env"])
-                if given != [expected]:
-                    problems.append(f"the build script of {staged_reader} handed rustc "
-                                    f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
-                                    f"of this tree composes [{expected!r}]")
-        if problems:
-            failed.append(b["id"])
-            print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
-        else:
-            print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
-    if failed:
-        raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
+    with tree_root.held(stage_base(), ROOT) as stage:
+        src = stage / "src"
+        stage_source(decl, src)
+        crates_dir = vendor(decl, src, stage)
+        bindir = toolchain_bin(decl["toolchain"]["channel"])
+        path = [tool_dir(decl, stage, bundles), stub_dir(stage), bindir]
+        target = stage / "target"
+        calls = stage / "calls.log"
+        env = {"HOME": str(stage / "home"), "CARGO_HOME": str(cargo_home(stage, crates_dir)),
+               "CARGO_TARGET_DIR": str(target), "TMPDIR": "/tmp", "OFFLINE_BUILD_CALLS": str(calls),
+               decl["commit_input"]["variable"]: commit}
+        for key in CARRIED:
+            if os.environ.get(key):
+                env[key] = os.environ[key]
+        (stage / "home").mkdir(exist_ok=True)
+        logs = stage / "logs"
+        logs.mkdir(exist_ok=True)
+        workspace = src / Path(decl["cargo"]["manifest"]).parent
+        failed: list[str] = []
+        for b in bundles:
+            calls.write_text("")
+            argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
+            log = logs / f"{b['id']}.log"
+            messages = logs / f"{b['id']}.messages.jsonl"
+            print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
+            with log.open("w") as err, messages.open("w") as out:
+                rc = subprocess.run(sandbox_argv(stage, bindir, path, env, workspace) + argv,
+                                    stdout=out, stderr=err, check=False).returncode
+            problems: list[str] = []
+            if rc != 0:
+                tail = log.read_text(errors="replace").splitlines()[-40:]
+                problems.append(f"cargo exited {rc}; the log ends:\n      " + "\n      ".join(tail))
+            made = [c for c in calls.read_text().splitlines() if c]
+            if made:
+                problems.append("called a program a build with no network and no history must not: " + "; ".join(made))
+            if rc == 0:
+                products = target / decl["cargo"]["product_dir"]
+                for product in b["products"]:
+                    if not (products / product).is_file():
+                        problems.append(f"declared product {product} is not in {products}")
+                holds_reader = any(meta.get(k) and meta[k].dir.resolve() == reader_dir.resolve()
+                                   for k in graph.packages[b["id"]])
+                if holds_reader:
+                    staged_reader = src / reader_dir.resolve().relative_to(ROOT.resolve())
+                    given = script_env(messages.read_text(errors="replace"), staged_reader,
+                                       decl["commit_input"]["rustc_env"])
+                    if given != [expected]:
+                        problems.append(f"the build script of {staged_reader} handed rustc "
+                                        f"{decl['commit_input']['rustc_env']}={given}, where a checkout build "
+                                        f"of this tree composes [{expected!r}]")
+            if problems:
+                failed.append(b["id"])
+                print(f"  offline-build FAIL {b['id']}:\n    " + "\n    ".join(problems), file=sys.stderr)
+            else:
+                print(f"  offline-build: {b['id']} built with no network, no .git and only the declared inputs")
+        if failed:
+            raise Finding(f"{len(failed)} of {len(bundles)} bundles failed the offline build: {', '.join(failed)}")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1356,7 +1362,7 @@ def selftest() -> int:
     try:
         # Any path under the checkout is refused; this one names no product
         # directory, so the artifact-root lint has nothing to read into it.
-        stage_root({"WZ_OFFLINE_BUILD_ROOT": str(ROOT / "staged-inside-the-checkout")})
+        stage_base({"WZ_OFFLINE_BUILD_BASE": str(ROOT / "staged-inside-the-checkout")})
         refused = False
     except Unusable:
         refused = True
@@ -1671,7 +1677,7 @@ def main(argv: list[str] | None = None) -> int:
     except Finding as e:
         print(f"offline_build FAIL: {e}", file=sys.stderr)
         return 1
-    except Unusable as e:
+    except (Unusable, tree_root.Unusable) as e:
         print(f"offline_build: cannot run: {e}", file=sys.stderr)
         return 2
 

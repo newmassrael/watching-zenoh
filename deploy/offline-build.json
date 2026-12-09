@@ -110,6 +110,7 @@
     "wz-capi-c": [],
     "wz-capi-dissect": [],
     "wz-capi-replay": [],
+    "wz-open-plan": [],
     "wz-rest": [],
     "wz-router-core": [],
     "wz-runtime-coop": [],
