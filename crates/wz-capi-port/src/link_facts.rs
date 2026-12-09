@@ -77,6 +77,11 @@ impl LinkFacts {
 /// link is reported by each of its members.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionLinkCounts {
+    /// The unicast links of the session that went since it opened, each departure of a link that
+    /// came up counted (a link that comes back and goes again counts again), saturating, whether
+    /// or not a watcher of the links was set; no link's life resets it. `None` where the engine
+    /// keeps no such count.
+    pub links_lost: Option<u64>,
     /// The messages the links of the groups the session joined lost in their joins' current
     /// lives, each group's link once however many members it has, saturating; `None` where the
     /// engine keeps no such count.

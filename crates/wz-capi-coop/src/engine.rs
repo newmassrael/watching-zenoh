@@ -6920,6 +6920,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// for a session whose config keeps one ([`SessionStats::registry`]).
     #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
     face_stats: Option<face_stats::FaceStats>,
+    /// The unicast links of the session that went since it opened, each departure of a link that
+    /// came up counted, saturating: what a program reads of the session as a whole
+    /// (`SessionLinkCounts::links_lost`), counted whether or not a watcher of the faces is set.
+    #[cfg(feature = "link-facts")]
+    links_lost: u64,
     /// The pace every join of a group waits with (its tasks, its clock, its stack's waits), made
     /// once at the open and lying here for the session's life: each join holds a handle on it
     /// (`group::PaceRef`), which counts nothing. Declared after `groups`, so every join, and the
@@ -12670,9 +12675,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         row.cause = cause;
+        // A joined link that ends its face is told, and counted, as the face's own
+        // (`lose_face_link`).
         if !ends_face {
             if watched {
                 watchers.went(&mut place.told.links, (row, texts));
+            }
+            #[cfg(feature = "link-facts")]
+            {
+                self.engine.links_lost = self.engine.links_lost.saturating_add(1);
             }
             return;
         }
@@ -12691,6 +12702,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     fn own_link_left(&mut self, at: usize, cause: wz_session_core::link::LinkCause) {
+        #[cfg(feature = "link-facts")]
+        {
+            self.engine.links_lost = self.engine.links_lost.saturating_add(1);
+        }
         if !self.faces_watched() {
             return;
         }
@@ -12726,6 +12741,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(not(feature = "transport-closed-whole"))]
         let _ = closed_whole;
+        // A link that came up and went; one that never came up was no link of the session's.
+        #[cfg(feature = "link-facts")]
+        if self
+            .faces
+            .face(at)
+            .is_some_and(|face| face.up.facts.is_some())
+        {
+            self.engine.links_lost = self.engine.links_lost.saturating_add(1);
+        }
         // The library's log tells the end of each link that came up, with why it ended, the link
         // named by its peer's locator where the build keeps the link's row. Every lost link's face
         // comes here, whether or not a read saw its session end first; the record is kept, not
@@ -13963,6 +13987,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .filter(|stats| stats.registry)
                     .map(|_| face_stats::FaceStats::new()),
             );
+            #[cfg(feature = "link-facts")]
+            addr_of_mut!((*at).engine.links_lost).write(0);
             addr_of_mut!((*at).engine.config).write(config);
             addr_of_mut!((*at).engine.policy).write(policy);
             #[cfg(feature = "key-set-closed")]
@@ -14085,6 +14111,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             retired_groups: _,
                         #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
                             face_stats: _,
+                        #[cfg(feature = "link-facts")]
+                            links_lost: _,
                         #[cfg(feature = "group")]
                             group_pace: _,
                         ledger: _,
