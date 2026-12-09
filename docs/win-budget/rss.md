@@ -712,8 +712,10 @@ read on Windows, not carried over from the Linux reading.
   `run-text` prints arm P's executed bytes and writes arm W's list. The cell's figures: the bytes each arm
   executes against its text, the windows W's span, and after the layout R0's `smaps_library_kib` and the
   present pages of `resident-text` against that span, its exit 0 (every role inside the laid-out run) or 1
-  (STALE, the list is made again). `readelf -SW` of the new library names `.text.run` and its size, the bytes
-  the list placed. The size case's text and the receive's Ir (`subprofile`) are read before and after, and
+  (STALE, the list is made again). `perf` checks the list against arm W's build before it measures
+  (`perf_matrix.py run-text-check`) and ends NOT-MEASURED, exit 2, on a stale list or a check that read
+  nothing, so no cell's rss is read off a layout the build no longer has. `readelf -SW` of the new library
+  names `.text.run` and its size, the bytes the list placed. The size case's text and the receive's Ir (`subprofile`) are read before and after, and
   the lane lands when `smaps_library_kib` falls with both equal (section 5.4).
 
 ## 7. What this lane landed

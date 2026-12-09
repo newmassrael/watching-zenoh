@@ -14710,6 +14710,31 @@
         "Layer E is run on main after this batch to judge diff 5 and E5.",
         "The hosted plan time of lane-verdicts is read from the first run."
       ]
+    },
+    "Round 4998": {
+      "decision_summary": "Five lane branches land as one batch on main.\n41 more lanes run every check as a leg and report every red.\nNight reds of 12-09 are repaid at their causes.\nThe capi-c doors of the cooperative engine are judged in their own build.\nA perf run refuses a stale run-text list before it measures.",
+      "changes_bullets": [
+        "legs-g2: 41 lanes become leg ledgers; RATCHET falls to 65 and 52.",
+        "nightred-1209: policy_document, reduced capi-c and the vsock lane repaid.",
+        "datasend-1209: one cfg alias names the ten data send codecs.",
+        "itcoop12-picoworld: capi-c transport, drive and step doors, coop only.",
+        "run-text-gate: a stale run-text list stops a perf run with exit 2."
+      ],
+      "verification_bullets": [
+        "legs-g2: runci_leg_ledger_gate passes with 8 tests at c199af2c30.",
+        "nightred-1209: policy_document tests ran 65 in three builds.",
+        "itcoop12-picoworld: capi-c 15, coop 5 and pico 14 tests pass.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The handshake buffer change lands next, with its census row.",
+        "26 lanes of group 2 and the lanes of groups 1 and 3 remain chained."
+      ]
     }
   },
   "inventory_entries": {

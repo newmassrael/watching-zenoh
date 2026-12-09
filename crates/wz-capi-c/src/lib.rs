@@ -117,6 +117,26 @@ compile_error!(
      provides, and this build names none: add `transport_tls` or `transport_quic`, or drop them"
 );
 
+// The program's transport, the application's drive and its step run on the cooperative engine
+// alone: the tokio engine's runtime holds its sockets and threads to itself, so a build of either
+// door set on it is refused here, by name, rather than by doors it would carry out otherwise than
+// they state (`deploy/wz-config.toml`, `coop_only_abis`).
+#[cfg(all(feature = "app-transport", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `app-transport` opens sessions over the program's transport on the cooperative \
+     engine (`os-host`) alone; the tokio engine (`engine-tokio`) does not carry it"
+);
+#[cfg(all(feature = "config-drive", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `config-drive` lets the application drive a session on the cooperative engine \
+     (`os-host`) alone; the tokio engine (`engine-tokio`) drives its sessions on its runtime"
+);
+#[cfg(all(feature = "session-step", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `session-step` steps a session on the cooperative engine (`os-host`) alone; the \
+     tokio engine (`engine-tokio`) runs its sessions on threads of its own, with no step to make"
+);
+
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.
 // Separate module because the two answer different questions and rot at
@@ -317,6 +337,22 @@ pub mod task;
 #[cfg(feature = "time-base")]
 pub mod time_base;
 pub mod timestamp;
+// A transport the program supplies in place of the system's sockets (`wz_capi_c_transport_*`,
+// `wz_capi_c_config_transport`), the pico ABI's `zext_transport_*` under this ABI's names. A
+// wz-own door set upstream has no counterpart of, off by default.
+#[cfg(feature = "app-transport")]
+pub mod app_transport;
+// How a session is driven, by its read task or by the application on the thread that opened it
+// (`wz_capi_c_config_drive`), the pico ABI's `zext_config_set_drive`. wz's own, off by default.
+#[cfg(feature = "config-drive")]
+pub mod drive_mode;
+// One step of a session on the program's thread (`wz_capi_c_session_step`), the pico ABI's
+// `zext_session_step`. wz's own, off by default.
+#[cfg(feature = "session-step")]
+pub mod session_step;
+// The program's own size of a struct it hands a door or has one fill.
+#[cfg(any(feature = "app-transport", feature = "session-step"))]
+mod sized;
 // R311y573 — zenoh-ext's DEPRECATED standalone families
 // (`ze_publication_cache` / `ze_querying_subscriber`). Upstream declares BOTH
 // behind `#if defined(Z_FEATURE_UNSTABLE_API)` (`zenoh_commons.h:6083,6101,

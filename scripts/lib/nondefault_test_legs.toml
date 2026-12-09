@@ -247,10 +247,30 @@
 "wz-capi-c:admin_space:d065ffef query" = ""
 "wz-capi-c:admin_space:d065ffef queryable" = ""
 
+# The program's transport through this ABI's doors (`app-transport`, on the cooperative engine of
+# `os-host` alone): the doors' refusals and codes, the numbers shared with the pico ABI, the
+# table's layout, the drop of the program's context once, and the open refused for what the
+# transport does not carry. The filter is the module, so a test added to it is claimed.
+"wz-capi-c:app_transport::tests:::46149011" = "wz-capi-c|hook|app_transport::tests::|"
+"wz-capi-c:app_transport::tests:::46149011 -default" = ""
+"wz-capi-c:app_transport::tests:::46149011 app-transport" = ""
+"wz-capi-c:app_transport::tests:::46149011 config-drive" = ""
+"wz-capi-c:app_transport::tests:::46149011 os-host" = ""
+"wz-capi-c:app_transport::tests:::46149011 session-step" = ""
+
 # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
 # session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
+
+# The application's drive (`config-drive`) and, with `session-step`, the step's refusals: a
+# close or a step off the drive thread, a step inside a step. The filter is the module.
+"wz-capi-c:drive_mode::tests:::46149011" = "wz-capi-c|hook|drive_mode::tests::|"
+"wz-capi-c:drive_mode::tests:::46149011 -default" = ""
+"wz-capi-c:drive_mode::tests:::46149011 app-transport" = ""
+"wz-capi-c:drive_mode::tests:::46149011 config-drive" = ""
+"wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
+"wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
 
 # The router on the cooperative engine: a router asked to aggregate its session's declarations
 # opens through the C ABI and keeps them, as a peer does.
@@ -561,6 +581,24 @@
 "wz-capi-c:session::coop_engine::tests::unixpipe:::aac8f767 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::unixpipe:::aac8f767 peer" = ""
 "wz-capi-c:session::coop_engine::tests::unixpipe:::aac8f767 transport_unixpipe" = ""
+
+# The step door (`session-step`): a null session or report, a report short of its struct, its
+# layout and each answer of the engine's code. The filter is the module.
+"wz-capi-c:session_step::tests:::46149011" = "wz-capi-c|hook|session_step::tests::|"
+"wz-capi-c:session_step::tests:::46149011 -default" = ""
+"wz-capi-c:session_step::tests:::46149011 app-transport" = ""
+"wz-capi-c:session_step::tests:::46149011 config-drive" = ""
+"wz-capi-c:session_step::tests:::46149011 os-host" = ""
+"wz-capi-c:session_step::tests:::46149011 session-step" = ""
+
+# The structs the doors of the program's transport and of the step read and write no further
+# than the program's size (`sized`). The filter is the module.
+"wz-capi-c:sized::tests:::46149011" = "wz-capi-c|hook|sized::tests::|"
+"wz-capi-c:sized::tests:::46149011 -default" = ""
+"wz-capi-c:sized::tests:::46149011 app-transport" = ""
+"wz-capi-c:sized::tests:::46149011 config-drive" = ""
+"wz-capi-c:sized::tests:::46149011 os-host" = ""
+"wz-capi-c:sized::tests:::46149011 session-step" = ""
 
 # A time base the program supplies, through this ABI's doors (`time-base`): the doors' unit
 # tests (`time_base::tests`) and the integration file (`time_base_open`), an open whose connect

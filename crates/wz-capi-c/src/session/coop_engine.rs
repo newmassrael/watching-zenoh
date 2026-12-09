@@ -403,13 +403,26 @@ type PipeLinks = wz_capi_coop::host_unixpipe::WithUnixpipe<FamLinks>;
 #[cfg(not(all(feature = "transport_unixpipe", unix)))]
 type PipeLinks = FamLinks;
 
-/// The links a session of this ABI reads, as the engine composes the host's: [`PipeLinks`], and
-/// `quic/` links over the host's UDP sockets beside them where the build has them
-/// (`transport_quic`), under the TLS the config's `transport/link/tls` material makes.
+/// The links a session of this ABI reads over the host, as the engine composes the host's:
+/// [`PipeLinks`], and `quic/` links over the host's UDP sockets beside them where the build has
+/// them (`transport_quic`), under the TLS the config's `transport/link/tls` material makes.
 #[cfg(feature = "transport_quic")]
-type Links = host::WithQuic<PipeLinks>;
+type HostLinks = host::WithQuic<PipeLinks>;
 #[cfg(not(feature = "transport_quic"))]
-type Links = PipeLinks;
+type HostLinks = PipeLinks;
+
+/// The program's transport as a session's links (`wz_capi_c_config_transport`), counted as the
+/// engine's sessions count a link's parts.
+#[cfg(feature = "app-transport")]
+type AppLinks = wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount>;
+
+/// The links a session of this ABI reads: the host's, or with `app-transport` whichever of the
+/// host's and the program's transport the config chose. One type either way, so the engine over
+/// them is built once and reached as its own type, with no table of its functions.
+#[cfg(feature = "app-transport")]
+type Links = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLinks>;
+#[cfg(not(feature = "app-transport"))]
+type Links = HostLinks;
 
 /// The engine a session's doors reach it through, as the port's `SessionApi`: the cooperative
 /// engine itself, each call to it resolved when the build is made, so no table of its functions is
@@ -441,11 +454,16 @@ pub(crate) struct SessionHandle {
     /// What the session finds and is found by for its life (`peer`): declared before the drive,
     /// so its threads, which hold the engine, end before the drive lets the session go.
     #[cfg(feature = "peer")]
-    _scouted: scouted::Scouted,
+    _scouted: Option<scouted::Scouted>,
     /// The session's keep-alives, sent beside its read; stopped before the drive, which is
     /// dropped after it, closes the session. `None` for a session whose read sends them.
     lease: Option<LeaseTask>,
     drive: CoopDrive<Links, SessionClock>,
+    /// The drive thread of a session the application drives (`wz_capi_c_config_drive`), `None`
+    /// for one its read task drives. After the drive, so the transport's binding is let go of once
+    /// the session is closed.
+    #[cfg(feature = "config-drive")]
+    drive_thread: Option<crate::drive_mode::DriveThread>,
     /// What the session applies itself above its links, as its open compiled it from the
     /// configuration: the QoS `qos/publication` gives each key.
     defaults: SessionDefaults,
@@ -480,6 +498,42 @@ impl SessionHandle {
     /// Whether [`Self::close`] has run.
     pub(crate) fn is_closed(&self) -> bool {
         self.drive.is_closed()
+    }
+
+    /// The refusal of a close made off the drive thread of a session the application drives,
+    /// where its links are called; `None` where the session may be closed from here.
+    #[cfg(feature = "config-drive")]
+    pub(crate) fn refuses_close(&self) -> Option<ZResult> {
+        self.drive_thread
+            .as_ref()
+            .and_then(crate::drive_mode::DriveThread::refuses_call)
+    }
+
+    /// One step of the session on the calling thread, waiting for input at most `timeout_ms`, and
+    /// what it did and left (`wz_capi_c_session_step`), or the code it was refused with.
+    #[cfg(feature = "session-step")]
+    pub(crate) fn step(&self, timeout_ms: u32) -> Result<crate::session_step::Stepped, ZResult> {
+        let step = || self.drive.engine_ref().step_reported(timeout_ms);
+        #[cfg(feature = "config-drive")]
+        let (stepped, sends_not_made) = match self.drive_thread.as_ref() {
+            Some(drive_thread) => {
+                if let Some(code) = drive_thread.refuses_step() {
+                    return Err(code);
+                }
+                (drive_thread.step(step), drive_thread.take_sends_not_made())
+            }
+            None => (step(), 0),
+        };
+        #[cfg(not(feature = "config-drive"))]
+        let (stepped, sends_not_made) = (step(), 0);
+        stepped
+            .map(|done| crate::session_step::Stepped {
+                next_due_ms: done.next_due_ms,
+                faces_up: done.faces_up,
+                writes_not_sent: done.writes_not_sent,
+                sends_not_made,
+            })
+            .map_err(|refused| crate::session_step::result_of(Err(refused)))
     }
 
     /// A count of the session's engine, which every declaration of an entity goes through and
@@ -754,6 +808,11 @@ enum NotOpened {
     /// The session refused the admin space's queryable.
     #[cfg(feature = "queryable")]
     AdminSpace,
+    /// The program's transport or the application's drive refused the open before anything was
+    /// bound or dialled, with this ABI's own code (`crate::app_transport::refused_open`,
+    /// `crate::drive_mode::DriveThread::bind`).
+    #[cfg(any(feature = "app-transport", feature = "config-drive"))]
+    Refused(ZResult),
 }
 
 impl NotOpened {
@@ -802,6 +861,8 @@ impl NotOpened {
             Self::AdminSpace => Z_ENETWORK,
             #[cfg(feature = "peer")]
             Self::Scouting => Z_ENETWORK,
+            #[cfg(any(feature = "app-transport", feature = "config-drive"))]
+            Self::Refused(code) => *code,
             #[cfg(all(
                 feature = "zenoh-c-shared-memory",
                 not(feature = "zenoh-c-no-unstable-api")
@@ -992,6 +1053,10 @@ fn open_keeping(
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     let keeps = ConfigKeeps::of(&cfg);
     drop(cfg);
+    #[cfg(any(feature = "app-transport", feature = "config-drive"))]
+    if let Some(code) = keeps.refuses(&plan) {
+        return Err(NotOpened::Refused(code));
+    }
     open_planned(plan, keeps, shm_clients, lease)
 }
 
@@ -1029,16 +1094,64 @@ mod scouted {
 struct ConfigKeeps {
     #[cfg(feature = "time-base")]
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
+    /// The program's transport the session opens its links over, in place of the host's.
+    #[cfg(feature = "app-transport")]
+    transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    /// Whether the read task or the application drives the session.
+    #[cfg(feature = "config-drive")]
+    drive: crate::drive_mode::Drive,
 }
 
 impl ConfigKeeps {
     fn of(cfg: &ConfigState) -> Self {
-        #[cfg(not(feature = "time-base"))]
+        #[cfg(not(any(
+            feature = "time-base",
+            feature = "app-transport",
+            feature = "config-drive"
+        )))]
         let _ = cfg;
         Self {
             #[cfg(feature = "time-base")]
             time_base: cfg.time_base.clone(),
+            #[cfg(feature = "app-transport")]
+            transport: cfg.transport.as_ref().map(|held| held.0.clone()),
+            #[cfg(feature = "config-drive")]
+            drive: cfg.drive,
         }
+    }
+
+    /// Whether the session the application drives (`config-drive`).
+    #[cfg(feature = "config-drive")]
+    fn app_driven(&self) -> bool {
+        self.drive == crate::drive_mode::Drive::Application
+    }
+
+    /// The refusal of an open of `plan` that what these keep cannot carry, before anything is
+    /// bound or dialled: over the program's transport, a locator it does not carry or a scout,
+    /// which would ask on the system's sockets the transport replaces; driven by the application,
+    /// a scout, whose search and start window run on threads and the wall clock of their own.
+    #[cfg(any(feature = "app-transport", feature = "config-drive"))]
+    fn refuses(&self, plan: &OpenPlan) -> Option<ZResult> {
+        let scouts = plan.scouting.is_some();
+        #[cfg(feature = "app-transport")]
+        if self.transport.is_some() {
+            let listened = plan
+                .listen
+                .iter()
+                .chain(plan.groups.iter().map(|group| &group.endpoint));
+            if let Some(code) = crate::app_transport::refused_open(
+                plan.connect.iter().map(String::as_str),
+                listened.map(String::as_str),
+                scouts,
+            ) {
+                return Some(code);
+            }
+        }
+        #[cfg(feature = "config-drive")]
+        if self.app_driven() && scouts {
+            return Some(crate::result::WZ_CAPI_C_E_UNSUPPORTED);
+        }
+        None
     }
 }
 
@@ -1062,10 +1175,47 @@ fn open_planned(
         let at_link = plan.session_policy.tls_material_at_link();
         (plan, tls, unread, at_link)
     };
+    // A session the application drives binds the program's transport to the opening thread, its
+    // drive thread, before anything is dialled; one the library drives is refused a transport an
+    // application-driven session holds bound, whose read task would call it from its own thread.
+    #[cfg(feature = "config-drive")]
+    let app_driven = keeps.app_driven();
+    #[cfg(all(feature = "config-drive", feature = "app-transport"))]
+    let drive_thread = if app_driven {
+        Some(
+            crate::drive_mode::DriveThread::bind(keeps.transport.as_ref())
+                .map_err(NotOpened::Refused)?,
+        )
+    } else {
+        if let Some(code) = keeps
+            .transport
+            .as_deref()
+            .and_then(crate::drive_mode::refuses_library_drive)
+        {
+            return Err(NotOpened::Refused(code));
+        }
+        None
+    };
+    #[cfg(all(feature = "config-drive", not(feature = "app-transport")))]
+    let drive_thread = if app_driven {
+        Some(crate::drive_mode::DriveThread::bind().map_err(NotOpened::Refused)?)
+    } else {
+        None
+    };
+    // Nothing beside the application's steps sends a session's keep-alives that it drives.
+    #[cfg(feature = "config-drive")]
+    let lease = lease.filter(|_| !app_driven);
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
         time_base,
+        #[cfg(feature = "app-transport")]
+        transport,
+        #[cfg(feature = "config-drive")]
+            drive: _,
     } = keeps;
+    // The limits the links over the program's transport hold their queues to.
+    #[cfg(feature = "app-transport")]
+    let app_limits = plan.session_limits;
     #[cfg(feature = "rx-callback-offload")]
     let limits = plan.session_limits;
     // The program's word that its time moved on, which ends a read's wait beside the session's
@@ -1085,6 +1235,11 @@ fn open_planned(
         // zenoh's own bounded queue and waits: the plan's snapshots, as the tokio engine's open
         // takes them.
         tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
+        // A step of a session the application drives waits for nothing beyond the bound it is
+        // given, the application waiting on its own host instead.
+        #[cfg(feature = "config-drive")]
+        idle_wait_ms: if app_driven { 0 } else { READ_WAIT_MS },
+        #[cfg(not(feature = "config-drive"))]
         idle_wait_ms: READ_WAIT_MS,
         // zenoh-c's peer ends what it sends a new peer with the initial interest's Final.
         initial_interest: true,
@@ -1253,7 +1408,7 @@ fn open_planned(
     // feeds one block to both: material that cannot make it refuses the open as a `tls/` link's
     // does, before anything is bound.
     #[cfg(feature = "transport_quic")]
-    let links: Links = host::with_quic(
+    let links: HostLinks = host::with_quic(
         links,
         match &material {
             Some(material) => wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials),
@@ -1262,9 +1417,31 @@ fn open_planned(
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
+    // The program's transport in place of the host's links where the config hands one: its opens
+    // wait on the session's clock, its time base's for a session on one.
+    #[cfg(feature = "app-transport")]
+    let links: Links = match transport {
+        Some(transport) => {
+            let app = wz_capi_coop::app_link::AppLinks::new(
+                wz_session_core::app_transport::SessionTransport::new(transport, &app_limits),
+            )
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .waited_by_owner();
+            #[cfg(feature = "time-base")]
+            let app = match wz_capi_coop::time_base::open_bound(time_base.as_ref())
+                .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?
+            {
+                Some(bound) => app.with_open_bound(bound),
+                None => app,
+            };
+            wz_capi_coop::either_links::EitherLinks::Right(app)
+        }
+        None => wz_capi_coop::either_links::EitherLinks::Left(links),
+    };
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
     // and resident only as the session writes it, so the tables a peer's bounds lay out for links
     // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    #[cfg(not(feature = "config-drive"))]
     let engine = Session::open_in(
         links,
         clock,
@@ -1275,6 +1452,36 @@ fn open_planned(
         &HostPages,
     )
     .map_err(NotOpened::Engine)?;
+    // The same open, taken only as far as its first dial is begun for a session the application
+    // drives: its steps complete the handshake (`wz_capi_coop::OpenUntil::DialBegun`).
+    #[cfg(feature = "config-drive")]
+    let engine = {
+        use wz_capi_coop::open_source::OpenSource;
+        let until = if app_driven {
+            wz_capi_coop::OpenUntil::DialBegun
+        } else {
+            wz_capi_coop::OpenUntil::LinkUp
+        };
+        (|| config)
+            .open_with(|input| {
+                Session::assemble(
+                    links,
+                    clock,
+                    host::entropy(),
+                    input,
+                    policy,
+                    key_ids,
+                    wz_capi_coop::arena::OpenStorage {
+                        memory: &HostPages,
+                        plan: wz_capi_coop::arena::PlanFrom::config(
+                            &wz_capi_coop::arena::HeldPlaces::NONE,
+                        ),
+                    },
+                )
+            })
+            .and_then(|engine| Session::open_assembled_until(engine, until))
+            .map_err(NotOpened::Engine)?
+    };
     let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, as
     // the tokio engine's session is handed them, before the program can declare anything.
@@ -1285,10 +1492,27 @@ fn open_planned(
         return Err(NotOpened::Aggregation);
     }
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
-    // is one that could not be established, and is closed as the drive drops.
-    drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+    // is one that could not be established, and is closed as the drive drops. A session the
+    // application drives has none: its steps are the program's.
+    #[cfg(feature = "config-drive")]
+    let reads = !app_driven;
+    #[cfg(not(feature = "config-drive"))]
+    let reads = true;
+    if reads {
+        drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
+    }
+    // A session the application drives was refused a scout, and holds no start window on the
+    // host's clock: what it finds is what its steps bring up.
     #[cfg(feature = "peer")]
-    let scouted = scouted::start(scouting, &scouting_policy, drive.engine_hold())?;
+    let scouted = if reads {
+        Some(scouted::start(
+            scouting,
+            &scouting_policy,
+            drive.engine_hold(),
+        )?)
+    } else {
+        None
+    };
     // The keep-alives start with the read, beside it, where the session sends them there.
     let lease = lease
         .map(|_| drive.start_lease_task().ok_or(NotOpened::LeaseTask))
@@ -1304,6 +1528,8 @@ fn open_planned(
         _scouted: scouted,
         lease,
         drive,
+        #[cfg(feature = "config-drive")]
+        drive_thread,
         defaults,
         #[cfg(any(feature = "switch-doors", feature = "rx-callback-offload"))]
         policy: opened_policy,
