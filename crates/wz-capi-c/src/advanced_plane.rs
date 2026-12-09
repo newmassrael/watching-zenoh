@@ -583,6 +583,7 @@ mod tests {
     use super::*;
 
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use wz_ext_pubsub::advanced_cache::CacheConfig;
