@@ -24870,11 +24870,15 @@ layer_e7_router_hat() {
     # push_future_token — compiled OUT, and a proof placed there passes vacuously.
     # Additive like the y273 adminspace superset above: it adds the token plane and
     # touches neither the data nor the query forwarding the mesh tests assert.
-    (cd crates && cargo build -p wz-ap-demo \
-        --features router-hat-router,adminspace-router-linkstate,routing-token-tables --quiet) || return 1
+    _e7_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7 || return 1
+    _runci_leg demo -- _e7_cargo build -p wz-ap-demo \
+        --features router-hat-router,adminspace-router-linkstate,routing-token-tables --quiet
     wz_test_args wz-integration-tests wz_router_hat_mesh
-    (cd crates && cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+    _runci_leg mesh --after demo -- _e7_cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     # R311y463 — liveliness-historical-samples, the RESPONDER half of liveliness
     # history: pico A declares a token, THEN pico B subscribes with `-h`, and wz
     # replays the token B never saw declared. The pair differs in that ONE pico flag,
@@ -24883,11 +24887,11 @@ layer_e7_router_hat() {
     # Guarded on BOTH foreign binaries; rides the token-tables build above.
     if [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_liveliness && -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_sub_liveliness ]]; then
         wz_test_args wz-integration-tests wz_router_hat_liveliness_history_pico_interop
-        (cd crates && cargo test -p wz-integration-tests \
+        _runci_leg liveliness-history-pico --after demo -- _e7_cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
-            -- --ignored --quiet --test-threads=1) || return 1
+            -- --ignored --quiet --test-threads=1
     else
-        _pico_cli_unavailable "Layer E7 (pico liveliness history z_liveliness/z_sub_liveliness)" || return 1
+        _runci_leg pico-cli-liveliness -- _pico_cli_unavailable "Layer E7 (pico liveliness history z_liveliness/z_sub_liveliness)"
     fi
     # R311y273 — the CROSS-IMPL half: a pico z_get reads the router's link-state DOT +
     # the computed route-successor table across a two-router federation. FULL (all three
@@ -24895,11 +24899,12 @@ layer_e7_router_hat() {
     # on the FOREIGN binary only (R311y265); WZ_PICO_REQUIRE escalates the skip.
     if [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
         wz_test_args wz-integration-tests wz_router_hat_adminspace_to_pico_zget
-        (cd crates && cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+        _runci_leg adminspace-to-pico-zget --after demo -- _e7_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _pico_cli_unavailable "Layer E7 (pico router adminspace z_get)" || return 1
+        _runci_leg pico-cli-zget -- _pico_cli_unavailable "Layer E7 (pico router adminspace z_get)"
     fi
+    _runci_legs_close
 }
 
 # ─── Layer E7b — router-connect-reconcile: runtime connect-list reconcile E2E ───
