@@ -12077,6 +12077,20 @@ layer_c1ch_capi_c_config_surface() {
     # profiles, in a target of its own so neither engine's artifact replaces the other's, with
     # the features the pin reads from the declaration.
     local coop_target="$WZ_ARTIFACTS/crates/target/capi-c-coop/target"
+    # Every build of the drop-in a program's header can select, on each engine: the arm and what a
+    # switch `carries` (deploy/wz-config.toml), read by `wz_config.py --drop-in-forms c`, the one
+    # rule `_runci_build_capi_c_for_oracle` applies to the header it finds. Held to clippy with
+    # warnings denied here, so no combination a header turns on first meets the compiler in the
+    # build of an installed zenoh-c, each form with the plane the oracle builds carry.
+    _c1ch_drop_in_clippy() {
+        # shellcheck disable=SC2068 # the cargo arguments are words on purpose
+        (cd crates && cargo clippy -p wz-capi-c $@ --features "$plane" --all-targets --quiet \
+            -- -D warnings)
+    }
+    _c1ch_no_drop_in_forms() {
+        echo "  C1ch FAIL: wz_config.py --drop-in-forms c named no build of the drop-in"
+        return 1
+    }
     _c1ch_coop_build() {
         local coop
         coop="$(python3 scripts/lib/capi_c_abi_pin.py --coop-features)" || return 1
@@ -12144,6 +12158,16 @@ layer_c1ch_capi_c_config_surface() {
         python3 scripts/lib/capi_c_abi_pin.py --coop \
         "$coop_target/debug/libwz_capi_c.so" \
         "$coop_target/release/libwz_capi_c.so"
+    local drop_in_forms form_name form_args
+    drop_in_forms="$(python3 scripts/lib/wz_config.py --drop-in-forms c)" || drop_in_forms=""
+    if [[ -z "$drop_in_forms" ]]; then
+        _runci_leg drop-in-forms -- _c1ch_no_drop_in_forms
+    fi
+    while IFS=$'\t' read -r form_name form_args; do
+        [[ -n "$form_name" ]] || continue
+        # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+        _runci_leg "drop-in.$form_name" -- _c1ch_drop_in_clippy $form_args
+    done <<<"$drop_in_forms"
     _runci_legs_close
 }
 
