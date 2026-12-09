@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A cache's samples as chains of fixed chunks of a table ([`ChunkTable`]), each cache a queue of
-//! its own: what a session's caches keep in the table its open lays, and what a cache over bytes
-//! a program lent keeps in a table of those bytes.
+//! A cache's samples as chains of fixed chunks of a pool
+//! ([`ChunkPool`](wz_session_core::chunks::ChunkPool)), each cache a queue of
+//! its own: what a session's caches keep in the pool its open lays, and what a cache over bytes
+//! a program lent keeps in a pool of those bytes.
 //!
 //! A cache's queue lies in one chunk, taken when the cache is declared: the first and the last of
 //! its samples, how many it keeps and how many puts it admitted that are not kept yet. A sample is
-//! a chain ([`ChunkTable::take_chain`]). Its first chunk holds, after the table's link, the link
+//! a chain ([`ChunkPool::take_chain`](wz_session_core::chunks::ChunkPool::take_chain)). Its first chunk holds, after the table's link, the link
 //! to the next sample of its queue and the sample's fixed header; its encoding schema, payload and
 //! attachment follow as one stream across the chain. The key is not kept: every sample of a cache
 //! is on its publisher's key, which the answer is handed.
@@ -25,9 +26,7 @@ use core::ptr::NonNull;
 use wz_session_core::byte_run::{ChainRun, RunRef};
 #[cfg(feature = "transport-shm")]
 use wz_session_core::cache_chunk::SAMPLE_SHARED as S_SHARED;
-pub(crate) use wz_session_core::cache_chunk::{
-    CacheTable, ALIGN, CHUNK_BYTES, CLASSES as CACHE_CLASSES, SAMPLE_HEAD_BYTES,
-};
+pub(crate) use wz_session_core::cache_chunk::{CacheTable, ALIGN, CHUNK_BYTES, SAMPLE_HEAD_BYTES};
 use wz_session_core::cache_chunk::{SAMPLE_HEAD as S_SAMPLE, SAMPLE_NEXT as S_NEXT};
 use wz_session_core::chunks::{ChunkId, ChunkSpan, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
@@ -48,6 +47,9 @@ const Q_COUNT: usize = 8;
 const Q_ADMITTED: usize = 12;
 /// The bytes of a queue.
 const QUEUE_BYTES: usize = 16;
+
+// A queue lies in a chunk of its pool, which holds a sample's header ([`holds_samples`]).
+const _: () = assert!(QUEUE_BYTES <= SAMPLE_HEAD_BYTES);
 
 /// What the bytes a program lends a cache of its own are laid on: a chunk's alignment.
 pub(crate) const SPAN_ALIGN: usize = ALIGN;
@@ -245,10 +247,6 @@ unsafe fn set_next(chunks: ChunkSpan<'_>, id: ChunkId, next: Option<ChunkId>) {
     set_u32(unsafe { chunks.bytes_mut(id) }, S_NEXT, link_of(next));
 }
 
-// Every table of cached or held samples is of one class, whose chunks lie one after another, so
-// where a chunk lies is its index times the chunk's bytes.
-const _: () = assert!(CACHE_CLASSES == 1);
-
 /// The bytes of a sample's stream, its header's included: what its chain holds after the links.
 fn stream_bytes(body: &SampleBody<'_>) -> Option<usize> {
     let schema = body
@@ -262,20 +260,16 @@ fn stream_bytes(body: &SampleBody<'_>) -> Option<usize> {
         .checked_add(attachment)
 }
 
-/// The class a sample of `stream` bytes lies in: the smallest whose one chunk holds it whole, or
-/// else the largest whose chunk holds a header, chained; `None` when no class holds a header.
-fn sample_class(table: &CacheTable, stream: usize) -> Option<usize> {
-    if let Some(whole) = table.class_for(stream.saturating_add(LINK_BYTES)) {
-        return Some(whole);
-    }
-    (0..CACHE_CLASSES)
-        .filter(|class| table.capacity(*class) != 0 && table.size(*class) >= SAMPLE_HEAD_BYTES)
-        .max_by_key(|class| table.size(*class))
+/// Whether the table's chunks hold a sample's header, each on its alignment: what a queue in it
+/// needs.
+fn holds_samples(table: &CacheTable) -> bool {
+    let size = table.size();
+    table.capacity() != 0 && size >= SAMPLE_HEAD_BYTES && size % ALIGN == 0
 }
 
-/// How many chunks of `size` bytes a chain of `stream` bytes takes.
-fn chunks_for(size: usize, stream: usize) -> usize {
-    match size.checked_sub(LINK_BYTES) {
+/// How many of the table's chunks a chain of `stream` bytes takes.
+fn chunks_for(table: &CacheTable, stream: usize) -> usize {
+    match table.size().checked_sub(LINK_BYTES) {
         Some(each) if each > 0 => stream.div_ceil(each).max(1),
         _ => usize::MAX,
     }
@@ -303,17 +297,11 @@ impl ChunkQueue {
     /// nothing, when the table has no chunk free, no class whose chunk holds a sample's header, or
     /// chunks not laid on a header's alignment.
     pub(crate) fn declare(table: &mut CacheTable, max_samples: usize) -> Option<Self> {
-        let laid = (0..CACHE_CLASSES)
-            .all(|class| table.capacity(class) == 0 || table.size(class) % ALIGN == 0);
-        if !laid || sample_class(table, SAMPLE_HEAD_BYTES - LINK_BYTES).is_none() {
+        if !holds_samples(table) {
             return None;
         }
-        let class = table.class_for(QUEUE_BYTES)?;
-        let queue = table.take_in(class)?;
-        if table
-            .place(queue)
-            .is_none_or(|at| (at.as_ptr() as usize) % ALIGN != 0)
-        {
+        let queue = table.take()?;
+        if (chunk(table, queue).as_ptr() as usize) % ALIGN != 0 {
             table.give(queue);
             return None;
         }
@@ -375,35 +363,29 @@ impl ChunkQueue {
         overflow: Overflow,
     ) -> Result<Reserved, PublishError> {
         let stream = stream_bytes(body).ok_or(PublishError::ExceedsCacheRoom)?;
-        let class = sample_class(table, stream).ok_or(PublishError::ExceedsCacheRoom)?;
-        let need = chunks_for(table.size(class), stream);
-        if need > table.capacity(class) {
+        let need = chunks_for(table, stream);
+        if need > table.capacity() {
             return Err(PublishError::ExceedsCacheRoom);
         }
         match overflow {
             Overflow::RefuseNew => {
                 let (kept, admitted) = (self.len(table), self.admitted(table));
-                if kept.saturating_add(admitted) >= self.max_samples as usize
-                    || table.free_in(class) < need
+                if kept.saturating_add(admitted) >= self.max_samples as usize || table.free() < need
                 {
                     return Err(PublishError::ExceedsCacheRoom);
                 }
             }
             Overflow::EvictOldest => {
-                if table.free_in(class) < need {
-                    if table
-                        .free_in(class)
-                        .saturating_add(self.held_in(table, class))
-                        < need
-                    {
+                if table.free() < need {
+                    if table.free().saturating_add(self.held(table)) < need {
                         return Err(PublishError::ExceedsCacheRoom);
                     }
-                    while table.free_in(class) < need && self.evict_oldest(table) {}
+                    while table.free() < need && self.evict_oldest(table) {}
                 }
             }
         }
         let head = table
-            .take_chain(class, stream)
+            .take_chain(stream)
             .ok_or(PublishError::ExceedsCacheRoom)?;
         let admitted = self.admitted(table).saturating_add(1);
         set_u32(chunk_mut(table, self.queue), Q_ADMITTED, word(admitted));
@@ -460,15 +442,13 @@ impl ChunkQueue {
         set_u32(chunk_mut(table, self.queue), Q_ADMITTED, word(admitted));
     }
 
-    /// How many chunks of `class` the queue's samples hold: what letting all of them go frees.
-    fn held_in(&self, table: &CacheTable, class: usize) -> usize {
+    /// How many chunks the queue's samples hold: what letting all of them go frees.
+    fn held(&self, table: &CacheTable) -> usize {
         let mut held = 0usize;
         self.each(table, &mut |kept| {
             let mut at = Some(kept.head);
             while let Some(id) = at {
-                if table.class_of(id) == Some(class) {
-                    held = held.saturating_add(1);
-                }
+                held = held.saturating_add(1);
                 at = after(table, id);
             }
         });

@@ -110,7 +110,7 @@ fn a_cache_filling_the_table_leaves_another_caches_samples_standing() {
         "the quiet cache keeps both"
     );
     assert_eq!(numbers(&busy, &table), [14, 15, 16, 17, 18, 19]);
-    assert_eq!(table.free_in(0), 0);
+    assert_eq!(table.free(), 0);
 }
 
 /// Declaring and retracting caches between two that stay, keeping and withdrawing in each, leaves
@@ -122,7 +122,7 @@ fn declaring_and_retracting_between_two_that_stay_gives_every_chunk_back() {
     let mut table = span.table(SIZE, 12);
     let first = ChunkQueue::declare(&mut table, 4).expect("a free chunk");
     keep(&first, &mut table, put(b"1"), 0, Overflow::EvictOldest).expect("room");
-    let free = table.free_in(0);
+    let free = table.free();
     for round in 0..50 {
         let passing = ChunkQueue::declare(&mut table, 3).expect("a free chunk");
         for sn in 0..3 {
@@ -140,7 +140,7 @@ fn declaring_and_retracting_between_two_that_stay_gives_every_chunk_back() {
             .expect("room");
         passing.withdraw(&mut table, reserved);
         passing.retract(&mut table);
-        assert_eq!(table.free_in(0), free, "round {round}");
+        assert_eq!(table.free(), free, "round {round}");
     }
     let last = ChunkQueue::declare(&mut table, 4).expect("a free chunk");
     keep(&last, &mut table, put(b"2"), 0, Overflow::EvictOldest).expect("room");
@@ -161,12 +161,12 @@ fn a_sample_takes_the_fewest_chunks_its_stream_needs() {
         (FIRST_HOLDS + NEXT_HOLDS, 2),
         (FIRST_HOLDS + NEXT_HOLDS + 1, 3),
     ] {
-        let free = table.free_in(0);
+        let free = table.free();
         let payload = vec![3; len];
         let reserved = queue
             .admit(&mut table, &put(&payload), Overflow::RefuseNew)
             .expect("room");
-        assert_eq!(free - table.free_in(0), chunks, "a payload of {len}");
+        assert_eq!(free - table.free(), chunks, "a payload of {len}");
         queue.withdraw(&mut table, reserved);
     }
     let longest = vec![0; FIRST_HOLDS + 7 * NEXT_HOLDS + 1];
@@ -189,7 +189,7 @@ fn the_room_an_admission_took_is_held_for_its_put() {
     let reserved = first
         .admit(&mut table, &put(&payload), Overflow::EvictOldest)
         .expect("three free chunks");
-    assert_eq!(table.free_in(0), 0);
+    assert_eq!(table.free(), 0);
     assert_eq!(
         second.admit(&mut table, &put(b"x"), Overflow::EvictOldest),
         Err(PublishError::ExceedsCacheRoom),
@@ -214,7 +214,7 @@ fn a_refused_put_lets_nothing_go() {
     for sn in 0..2 {
         keep(&queue, &mut table, put(b"k"), sn, Overflow::EvictOldest).expect("room");
     }
-    assert_eq!(table.free_in(0), 0);
+    assert_eq!(table.free(), 0);
     let long = vec![1; FIRST_HOLDS + 2 * NEXT_HOLDS];
     assert_eq!(
         queue.admit(&mut table, &put(&long), Overflow::EvictOldest),
@@ -282,11 +282,7 @@ fn past_its_depth_a_cache_lets_its_own_oldest_go() {
         kinds.push(kept.record().expect("a record").head.kind);
     });
     assert_eq!(kinds, [SampleKind::Put, SampleKind::Del]);
-    assert_eq!(
-        table.free_in(0),
-        8 - 1 - 2,
-        "the queue and one chunk a sample"
-    );
+    assert_eq!(table.free(), 8 - 1 - 2, "the queue and one chunk a sample");
 }
 
 /// A sample written across chunks is read back whole, each part where it starts and ends, with
@@ -363,7 +359,7 @@ fn a_declaration_needs_a_free_chunk_and_a_class_for_a_header() {
         None,
         "no class holds a header"
     );
-    assert_eq!(table.free_in(0), 4, "nothing taken");
+    assert_eq!(table.free(), 4, "nothing taken");
 
     let skewed = SIZE + LINK_BYTES;
     let mut span = Span::new(skewed, 4);
@@ -432,7 +428,7 @@ mod shared {
         assert_eq!(Arc::strong_count(&page), 2);
         queue.retract(&mut table);
         assert_eq!(Arc::strong_count(&page), 1, "let go at the retraction");
-        assert_eq!(table.free_in(0), 6);
+        assert_eq!(table.free(), 6);
     }
 }
 
@@ -459,7 +455,7 @@ fn one_chain_links_and_unlinks_records_anywhere_and_stays_whole() {
     let mut span = Span::new(SIZE, 6);
     let mut table = span.table(SIZE, 6);
     let ids: Vec<ChunkId> = (0..6)
-        .map(|_| table.take_chain(0, 1).expect("a free chunk"))
+        .map(|_| table.take_chain(1).expect("a free chunk"))
         .collect();
     let mut chain = Chain::default();
     assert_eq!((chain.first(), chain.pop(&mut table)), (None, None));

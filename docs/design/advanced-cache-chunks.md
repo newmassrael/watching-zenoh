@@ -83,11 +83,11 @@ pbuf pool.
   `advanced_subscriber/held.rs`). Where the host lends a span, the table is laid over that
   span. Otherwise the declaration reserves `HOLD_BACK_CHUNKS`
   (`ADVANCED_SUBSCRIBER_PENDING_BYTES` in whole chunks) of the session's table whole
-  (`ChunkTable::reserve`), and the undeclare releases them. A table with too few free is
+  (`ChunkPool::reserve`, section 10), and the undeclare releases them. A table with too few free is
   refused by name (`HostError::HoldBackSpent`). A build with no table and no heap refuses the
   declaration.
   - The reserved chunks leave the parent's free list for the new table's, and the parent counts
-    them held. Only the new table hands them out, and only `ChunkTable::release` takes them
+    them held. Only the new table hands them out, and only `ChunkPool::release` takes them
     back, so no cache and no other subscriber reaches them. A table is neither `Clone` nor
     `Copy`, and `reserve`'s answer is `must_use`.
   - The session's plan counts the shares: the table is `ADVANCED_CACHE_BYTES` and
@@ -101,6 +101,9 @@ nothing into the span when it is laid. The process pools take from one instance 
 memory (`a5b5e5987a`). The session's caches take from another in the session's arena, laid at
 the open where the cache ring lies today (`ArenaPart::CacheRing`). Nothing is taken after the
 open.
+
+The cache's calls below are now a pool's, with no class (section 10): `take()`,
+`take_chain(bytes)`, `free()`; the cache's class is the pool.
 
 | call | what the cache uses it for |
 |---|---|
@@ -261,9 +264,36 @@ Two forms were weighed:
   into memory as long as the longest reply, or its chunks pinned past the lock against the
   eviction of another put. Refused: it costs a buffer per answer, or a pin the cache's
   eviction must honour.
-- B. Chosen. The hold-back's chunks are a table of its own. `ChunkTable::reserve` moves
+- B. Chosen. The hold-back's chunks are a table of its own. `ChunkPool::reserve` moves
   `HOLD_BACK_CHUNKS` of the session's free chunks onto the free list of a one-class table over
   the same span. Only the hold-back takes from that table, with no lock, and
-  `ChunkTable::release` gives the chunks back. A span a host lends becomes such a table too
+  `ChunkPool::release` gives the chunks back. A span a host lends becomes such a table too
   (`lent_table`). So the sharing has no type of its own: the one chain runs over a table in
   both roles, the cache over the session's table under its lock and the hold-back over its own.
+
+## 10. One class of chunks, the unit every table is made of
+
+Coordinator decision of 2026-12-09. The caches and the hold-back read one class of chunks, but
+every step they took went through a table of `N` classes: find the class an index lies in, then
+where in it, and ask the class index on every take, count and give. A cache took its class from
+`class_for` and kept asking `free_in(class)`, `take_chain(class, ..)` and `class_of(id)` for a
+table that has one class.
+
+Three forms were weighed:
+
+- A. Lay a record in one run of chunks that lie together, so every part of it is one slice.
+  Refused: it brings back the outside fragmentation the chain removed (section 2). A put would
+  be refused, or a cache would let more of its own go, while enough chunks are free but no run of
+  them is long enough. That is a change of behaviour, and size comes after correctness.
+- B'. A pool of one class for the caches beside the table of `N` classes. Refused: the same
+  free-list steps would be written twice.
+- B. Chosen, the slab form. `ChunkPool` (`wz-session-core/src/chunks.rs`) is one class: where
+  its first chunk lies, the size and count of its chunks, its first free chunk, how many are
+  held. Its take and its give are the only bodies over a free list. A chain taken and given whole,
+  and a share reserved and released, are written once, on the pool. `ChunkTable<N>` is `N` pools
+  and the index of each pool's first chunk among the table's. It finds the pool an index or a
+  place is of and hands the step to it. The caches and the hold-back hold a pool
+  (`CacheTable = ChunkPool`) and name no class anywhere on their path. The process pools keep
+  `ChunkTable<N>` as they were.
+- A chain's links are its pool's own indices, so a chain belongs to a pool and never to a table.
+  A table hands out single chunks alone.

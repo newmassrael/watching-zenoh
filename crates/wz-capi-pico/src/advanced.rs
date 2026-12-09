@@ -3955,7 +3955,7 @@ mod tests {
             let mut free = 0;
             wz_capi_port::SessionApi::cache_chunks(&**engine)
                 .expect("the session keeps a table")
-                .with_cache_table(&mut |table| free = table.free_in(0));
+                .with_cache_table(&mut |table| free = table.free());
             free
         };
 

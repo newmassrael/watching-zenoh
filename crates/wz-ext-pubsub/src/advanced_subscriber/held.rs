@@ -6,7 +6,7 @@
 //! and read through the bodies the cache's chains are ([`crate::advanced_cache::chunks`]).
 //!
 //! The chunks are a table the subscriber holds alone: chunks of its session's table reserved for
-//! it ([`wz_session_core::chunks::ChunkTable::reserve`]), or every chunk of a span its host lent or it keeps. A record's
+//! it ([`wz_session_core::chunks::ChunkPool::reserve`]), or every chunk of a span its host lent or it keeps. A record's
 //! first chunk holds, after the table's link, the link to the next record of its source's chain, the
 //! sample's fixed header and its key's length; its key, encoding schema, payload and attachment
 //! follow as one stream across the chain. A record takes only chunks no other record holds and
@@ -91,7 +91,7 @@ pub(crate) fn most_records(span: usize) -> usize {
 pub(crate) unsafe fn span_table(span: NonNull<[u8]>) -> Option<CacheTable> {
     // SAFETY: the caller's.
     let table = unsafe { lent_table(span) }?;
-    (table.capacity(0) > 0).then_some(table)
+    (table.capacity() > 0).then_some(table)
 }
 
 /// The word at `at` of `bytes`; zero where it does not lie in them.
@@ -134,7 +134,7 @@ impl Held {
     pub(crate) unsafe fn over(table: NonNull<CacheTable>) -> Option<Self> {
         // SAFETY: the caller's.
         let held = unsafe { table.as_ref() };
-        if held.capacity(0) == 0 {
+        if held.capacity() == 0 {
             return None;
         }
         // SAFETY: the caller's: the chunks stand while the hold-back does.
@@ -168,7 +168,7 @@ impl Held {
     fn place(&mut self, sample: &WalkedSample<'_>) -> Option<ChunkId> {
         let stream = stream_bytes(sample)?;
         let timestamp = sample.timestamp_hint();
-        let head = self.table().take_chain(0, stream)?;
+        let head = self.table().take_chain(stream)?;
         let chunks = self.chunks;
         // SAFETY: the chain was taken for this record, its stream whole, and nothing else reaches
         // it until it is linked or its token handed out.
@@ -458,7 +458,7 @@ mod tests {
         /// How many chunks of the table no record holds.
         fn free(&self) -> usize {
             // SAFETY: no operation of the hold-back runs meanwhile.
-            unsafe { self.table.as_ref() }.free_in(0)
+            unsafe { self.table.as_ref() }.free()
         }
     }
 
@@ -517,7 +517,7 @@ mod tests {
         assert!(short.is_none(), "short of one chunk");
         // SAFETY: as above.
         let one = unsafe { span_table(NonNull::slice_from_raw_parts(base, CHUNK_BYTES)) };
-        assert_eq!(one.map(|table| table.free_in(0)), Some(1), "one chunk");
+        assert_eq!(one.map(|table| table.free()), Some(1), "one chunk");
         let mut none = CacheTable::none();
         // SAFETY: the table is the test's and holds no chunk.
         assert!(unsafe { Held::over(NonNull::from(&mut none)) }.is_none());

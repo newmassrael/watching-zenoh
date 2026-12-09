@@ -139,8 +139,8 @@ mod tests {
         // SAFETY: the table is this test's alone.
         unsafe {
             held.with_table(&mut |table| {
-                seen = (table.capacity(0), table.free_in(0));
-                let _ = table.take_in(0);
+                seen = (table.capacity(), table.free());
+                let _ = table.take();
             });
         }
         assert_eq!(seen, (2, 2), "two chunks, both free");
@@ -150,14 +150,14 @@ mod tests {
             == 0));
         let mut free = None;
         // SAFETY: as above.
-        unsafe { held.with_table(&mut |table| free = Some(table.free_in(0))) };
+        unsafe { held.with_table(&mut |table| free = Some(table.free())) };
         assert_eq!(free, Some(1), "what one use took the next sees taken");
         assert_eq!(held.bytes, base, "in the same chunks");
 
         let mut none = SessionCacheTable::counted(CHUNK_BYTES - 1);
         let mut chunks = None;
         // SAFETY: as above.
-        unsafe { none.with_table(&mut |table| chunks = Some(table.capacity(0))) };
+        unsafe { none.with_table(&mut |table| chunks = Some(table.capacity())) };
         assert_eq!(
             chunks,
             Some(0),

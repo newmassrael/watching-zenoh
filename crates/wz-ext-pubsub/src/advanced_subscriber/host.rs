@@ -2154,6 +2154,8 @@ unsafe fn keep_reentered<E: SubscriberHost>(shared: &Shared<E>, entry: Entry<'_>
 ///
 /// # Safety
 /// As [`keep_reentered`]'s.
+// Out of line: both arms of a walk that keep a lent sample keep it through this one body.
+#[inline(never)]
 unsafe fn keep_lent<E: SubscriberHost>(shared: &Shared<E>, sample: &WalkedSample<'_>, of: KeptAs) {
     match shared.held().and_then(|mut held| held.keep(sample)) {
         Some(kept) => {

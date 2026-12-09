@@ -11,14 +11,12 @@
 //! that buffer's handle; its encoding schema, payload and attachment follow as one stream across
 //! its chain. A cache's queue lies in a chunk of the same class.
 
-use crate::chunks::{ChunkClass, ChunkPlan, ChunkTable, LINK_BYTES};
+use crate::chunks::{ChunkClass, ChunkPlan, ChunkPool, LINK_BYTES};
 
-/// How many classes of chunks a table of cached samples has.
-pub const CLASSES: usize = 1;
-
-/// A table of cached samples: the session's, laid by its open, or one over bytes a program lent a
-/// cache of its own.
-pub type CacheTable = ChunkTable<CLASSES>;
+/// A table of cached samples, one pool of one class: the session's, laid by its open, or one over
+/// bytes a program lent a cache of its own. Every chunk lies one after another, so where a chunk
+/// lies is its index times the chunk's bytes.
+pub type CacheTable = ChunkPool;
 
 /// What every chunk of a cache, and the span of a table of them, is laid on.
 pub const ALIGN: usize = 8;
@@ -90,7 +88,7 @@ pub const fn class_of(bytes: usize) -> ChunkClass {
 }
 
 /// The plan of the table `bytes` holds ([`class_of`]); `None` for bytes that hold no chunk.
-pub const fn plan_of(bytes: usize) -> Option<ChunkPlan<CLASSES>> {
+pub const fn plan_of(bytes: usize) -> Option<ChunkPlan<1>> {
     let class = class_of(bytes);
     if class.count == 0 {
         return None;
