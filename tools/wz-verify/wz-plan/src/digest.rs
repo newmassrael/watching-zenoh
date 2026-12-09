@@ -11,8 +11,8 @@ use crate::error::Error;
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
 use crate::pyrefs::{
-    self, call_modes, escaped, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, Runs,
-    CARGO_ASKS, CARGO_READS,
+    self, call_modes, escaped, path_re, root_vars_re, said, sibling_re, Names, PyOptions, PyRefs,
+    Runs, CARGO_ASKS, CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
 use indexmap::IndexMap;
@@ -78,6 +78,74 @@ fn commit_of(tree: &Corpus) -> &str {
 }
 
 /// The object id of a path the tree lists (`tree.entries[path].oid`).
+/// `_reached_code`: "code:" and SHA-256 over what of a python text the runs and the importers'
+/// names reach ([`pyrefs::reached_lines`]); None, the blob, where that is the whole text.
+pub fn reached_code(
+    text: &str,
+    runs: &[BTreeSet<String>],
+    names: &[BTreeSet<String>],
+) -> Option<String> {
+    pyrefs::reached_lines(text, runs, names).map(|body| format!("code:{}", sha(body.as_bytes())))
+}
+
+/// A text, the runs and the importers' names `_reached_code` is asked of.
+type ReachedKey = (Rc<str>, Vec<BTreeSet<String>>, Vec<BTreeSet<String>>);
+
+/// `_narrow_scripts`: each python text of `r.scripts` read only in runs and for names that reach
+/// part of it, keyed by that part in place of its blob; every other text by its blob. `cache`
+/// keeps each answer by its text, runs and names.
+fn narrow_scripts(
+    tree: &Corpus,
+    r: &mut Reach,
+    cache: &mut HashMap<ReachedKey, Option<String>>,
+) -> Result<(), Error> {
+    let mut runs: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+    let mut names: BTreeMap<String, Vec<BTreeSet<String>>> = BTreeMap::new();
+    let mut whole: HashSet<String> = HashSet::new();
+    for ((path, _), mode) in &r.modes_read {
+        match mode {
+            Some(mode) if !mode.is_empty() => {
+                runs.entry(path.clone())
+                    .or_default()
+                    .extend(mode.iter().cloned());
+            }
+            _ => {
+                whole.insert(path.clone());
+            }
+        }
+    }
+    for ((path, _), used) in &r.names_read {
+        names.entry(path.clone()).or_default().push(used.clone());
+    }
+    let paths: Vec<String> = r.scripts.keys().cloned().collect();
+    for path in paths {
+        if whole.contains(&path) || !(runs.contains_key(&path) || names.contains_key(&path)) {
+            continue;
+        }
+        if tree.oid(&path)?.is_none() {
+            continue;
+        }
+        let text: Rc<str> = Rc::from(tree.text(&path)?.unwrap_or_default());
+        let key: ReachedKey = (
+            text,
+            runs.get(&path).cloned().unwrap_or_default(),
+            names.get(&path).cloned().unwrap_or_default(),
+        );
+        let view = match cache.get(&key) {
+            Some(view) => view.clone(),
+            None => {
+                let view = reached_code(&key.0, &key.1, &key.2);
+                cache.insert(key, view.clone());
+                view
+            }
+        };
+        if let Some(view) = view {
+            r.scripts.insert(path, view);
+        }
+    }
+    Ok(())
+}
+
 fn listed_oid(tree: &Corpus, path: &str) -> Result<String, Error> {
     tree.oid(path)?
         .ok_or_else(|| Error::Uncaught(format!("KeyError: {}", py::py_repr_str(path))))
@@ -1021,6 +1089,8 @@ pub struct Digester {
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
+    /// `_reached_code` of each text, runs and names asked: every lane reads the planner alike.
+    reached: HashMap<ReachedKey, Option<String>>,
     /// the commit each full object id names
     commits: HashMap<String, String>,
     /// the planner's units of each tree, by its commit and the tables it was planned under
@@ -1046,6 +1116,7 @@ impl Digester {
             machine: HashMap::new(),
             refs: HashMap::new(),
             options: HashMap::new(),
+            reached: HashMap::new(),
             commits: HashMap::new(),
             plans: Vec::new(),
             texts: HashMap::new(),
@@ -1219,8 +1290,9 @@ impl Digester {
         let mut named = Named::default();
         if kind == "shell" {
             let body = executed(text);
+            let said = said(&body);
             for m in path_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) {
+                if !escaped(&body, m.start(), true) && !said[m.start()] {
                     take(
                         b,
                         &mut named,
@@ -1231,7 +1303,7 @@ impl Digester {
                 }
             }
             for m in sibling_re().finditer(&body) {
-                if !escaped(&body, m.start(), true) {
+                if !escaped(&body, m.start(), true) && !said[m.start()] {
                     take(b, &mut named, base, m.g(1), true);
                 }
             }
@@ -1505,6 +1577,7 @@ impl Digester {
         }
         let since = Instant::now();
         self.walk(&b, queue, &mut r)?;
+        narrow_scripts(&b.tree, &mut r, &mut self.reached)?;
         self.spent.add("analyse: walk", since);
         let since = Instant::now();
         let Reach {
@@ -2051,6 +2124,7 @@ impl Digester {
                 String::new(),
             );
             self.walk(&b, vec![seed], &mut r)?;
+            narrow_scripts(tree, &mut r, &mut self.reached)?;
         }
         if !r.unresolved.is_empty() || !r.builds.is_empty() || r.runs_runci || !r.environ.is_empty()
         {

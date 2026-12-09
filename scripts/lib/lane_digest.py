@@ -179,9 +179,18 @@ modules it imports as their importers reach them, each for its code alone ("code
 an edit of a workflow that leaves a lane's hosted env as it was, or of a definition only another
 mode of the planner reaches, moves no lane. A lane that reads a workflow itself names it.
 
+A python text read in runs or for names that reach part of it, the planner and the modules it
+imports among them, is keyed by that part (`_reached_code`) in place of its blob: an edit of a
+definition none of them reaches, a docstring, or an import of a name nothing reached reads keeps
+every lane's key, while an edit of a reached line or of a reached definition's signature moves it.
+A module that postpones its annotations evaluates none, so a name only an annotation spells
+reaches nothing (`_lib_reached`).
+
 A name that follows a backslash inside a string is a pattern's and not a path (`_escaped`):
 `grep -E '^\\.github/workflows/'` reads no workflow, and every lane's code outside the functions
-holds that pattern.
+holds that pattern. Nor is a name an `echo` or a `printf` only prints (`_said`): a message that
+names a script runs it no more than it reads it, while a command that takes the name as an
+argument (`cat`, `grep`, `bash`) still reads or runs it.
 
 ## Comparing two trees
 
@@ -738,6 +747,113 @@ def _quoted(body: str) -> bytes:
             i = n if nl < 0 else nl
             continue
         i += 1
+    return bytes(mask)
+
+
+#: An `echo` or a `printf`, the builtins that only print their words.
+_SAYS = re.compile(r"(?<![\w./$-])(?:echo|printf)(?![\w./-])")
+#: What a line holds before a word that starts a command.
+_SAYS_AT = re.compile(r"(?:^|[;&|{]|(?<!\$)\(|\b(?:then|do|else))\s*$")
+
+
+def _substituted(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 inside a command substitution (`$(...)`,
+    a backquoted one), whose output the text may run. Each substitution and subshell quotes
+    anew, as bash reads them; a parenthesis that opens neither closes nothing it did not open."""
+    mask = bytearray(len(body))
+    # Each open level: its kind ("" the text, "S" a substitution, "P" a subshell or a group, "T"
+    # a backquoted substitution) and the quote open in it.
+    kinds = [""]
+    quotes = [""]
+    inside = 0
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        mask[i] = 1 if inside else 0
+        quote = quotes[-1]
+        if quote == "'":
+            if c == "'":
+                quotes[-1] = ""
+            i += 1
+            continue
+        if c == "\\":
+            if i + 1 < n:
+                mask[i + 1] = mask[i]
+            i += 2
+            continue
+        if c == "`" and kinds[-1] == "T":
+            kinds.pop()
+            quotes.pop()
+            inside -= 1
+        elif c == "$" and body[i + 1:i + 2] == "(":
+            kinds.append("S")
+            quotes.append("")
+            inside += 1
+            mask[i] = 1
+            if i + 1 < n:
+                mask[i + 1] = 1
+            i += 2
+            continue
+        elif c == "`":
+            kinds.append("T")
+            quotes.append("")
+            inside += 1
+            mask[i] = 1
+        elif quote == '"':
+            if c == '"':
+                quotes[-1] = ""
+        elif c in "'\"":
+            quotes[-1] = c
+        elif c == "#" and (i == 0 or body[i - 1] in " \t\n;|&("):
+            nl = body.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        elif c == "(":
+            kinds.append("P")
+            quotes.append("")
+        elif c == ")" and len(kinds) > 1 and kinds[-1] in ("S", "P"):
+            if kinds.pop() == "S":
+                inside -= 1
+            quotes.pop()
+        i += 1
+    return bytes(mask)
+
+
+def _said(body: str) -> bytes:
+    """One byte for each character of a shell text: 1 on the words of an `echo` or a `printf`
+    that only prints them. Such a word names a path to a reader and runs or reads nothing, as a
+    message does (`echo "needs scripts/lib/x.py"`). A builtin whose output a pipe takes, one
+    inside a command substitution, and `printf -v` (which sets a variable a later line may
+    run) print to something that may run what they print: their words stay names. Nor is a
+    redirection's target, or a substitution among the words, which runs."""
+    mask = bytearray(len(body))
+    quoted = _quoted(body)
+    inside = _substituted(body)
+    n = len(body)
+    for m in _SAYS.finditer(body):
+        at = m.start()
+        if quoted[at] or inside[at]:
+            continue
+        if not _SAYS_AT.search(body[body.rfind("\n", 0, at) + 1:at]):
+            continue
+        if m.group(0) == "printf" and re.match(r"\s+-v", body[m.end():]):
+            continue
+        i = m.end()
+        piped = False
+        while i < n:
+            c = body[i]
+            if not quoted[i] and not inside[i]:
+                if c in ";&\n)<>":
+                    break
+                if c == "|":
+                    piped = body[i + 1:i + 2] != "|"
+                    break
+            i += 1
+        if piped:
+            continue
+        for k in range(m.end(), i):
+            if not inside[k]:
+                mask[k] = 1
     return bytes(mask)
 
 
@@ -1401,10 +1517,18 @@ def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     return out
 
 
+def _postpones_annotations(module: ast.Module) -> bool:
+    """Whether the module imports `annotations` from `__future__`: its annotations stay strings,
+    so loading it evaluates none and names nothing they spell."""
+    return any(isinstance(s, ast.ImportFrom) and s.module == "__future__"
+               and any(a.name == "annotations" for a in s.names) for s in module.body)
+
+
 def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> list[ast.AST] | None:
     """The nodes importing the module runs when its importers use its top-level names `used`,
     parents before their children: its top-level statements but the body of its `__main__`
-    guard and the inert values no reached node names (`_inert_bindings`), what loading it
+    guard, the inert values no reached node names (`_inert_bindings`) and the annotations of a
+    module that postpones them (`_postpones_annotations`), what loading it
     evaluates of its definitions (decorators, defaults, base classes, a class's own statements),
     the body of every function a decorator other than a wrapper of `_WRAPPERS` decorates (the
     decorator may keep it), and the body of every top-level definition and inert value `used`
@@ -1421,6 +1545,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
     wrapper = _wrapper_test(module)
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
+    postponed = _postpones_annotations(module)
     roots: list[ast.AST] = []
     named: set[str] = set()
 
@@ -1449,8 +1574,10 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
         elif id(stmt) in deferred:
             # Loading the module evaluates an annotation (unless it postpones them) and the
             # inert value, which reads nothing; the value's strings wait for a reader.
-            if isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt, ast.AnnAssign) and not postponed:
                 roots.append(stmt.annotation)
+        elif isinstance(stmt, ast.AnnAssign) and postponed:
+            roots.extend(x for x in (stmt.target, stmt.value) if x is not None)
         else:
             roots.append(stmt)
     for name in sorted(used):
@@ -2649,7 +2776,8 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
     the unit and the hosted env the spec holds. `runs` narrows a "python" or "code" text to the
     code the runs its call sites make reach (`call_modes`), `used` to the code importing it
     reaches (`python_runs_refs`).
-    A name that follows a backslash in a string is no path (`_escaped`)."""
+    A name that follows a backslash in a string is no path (`_escaped`), nor one a shell `echo`
+    or `printf` only prints (`_said`)."""
     scripts: set[str] = set()
     files: set[str] = set()
     found_dirs: set[str] = set()
@@ -2676,11 +2804,12 @@ def _names_in(text: str, base: str, tree, dirs: frozenset[str] | set[str], kind:
 
     if kind == "shell":
         body = executed(text)
+        said = _said(body)
         for m in _PATH.finditer(body):
-            if not _escaped(body, m.start(), shell=True):
+            if not _escaped(body, m.start(), shell=True) and not said[m.start()]:
                 take(_ROOT_VARS.sub("", m.group(0)), True)
         for m in _SIBLING.finditer(body):
-            if not _escaped(body, m.start(1), shell=True):
+            if not _escaped(body, m.start(1), shell=True) and not said[m.start(1)]:
                 take(m.group(1), True)
         return Named(scripts, files, found_dirs, links, imported)
     refs = python_runs_refs(text, runs, used)
@@ -3782,6 +3911,128 @@ class _Reach:
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
 
 
+#: The fields of a node that hold a block of statements (or of handlers, or of cases).
+_BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+
+
+def _lines_of(node: ast.AST) -> tuple[int, int] | None:
+    """The first and last line a node spans; a `case` of a `match` from its pattern to its
+    body's end."""
+    if isinstance(node, ast.match_case):
+        return node.pattern.lineno, node.body[-1].end_lineno or node.body[-1].lineno
+    first, last = getattr(node, "lineno", None), getattr(node, "end_lineno", None)
+    return None if first is None or last is None else (first, last)
+
+
+@functools.lru_cache(maxsize=None)
+def _reached_code(text: str, runs: tuple[frozenset[str], ...], names: tuple[frozenset[str], ...]) -> str | None:
+    """What of a python text the runs `runs` and the importers' names `names` reach, as the key
+    holds it: "code:" and SHA-256 over its reached lines in order, without their numbers, so an
+    edit of a definition none of them reaches, or a line added above, keeps it. A line is reached
+    when a node the reach holds spans it outside its blocks (`_py_reached`, `_lib_reached`), and a top-level
+    definition's lines from its first decorator to its body when any of its body is: what names
+    it and what it takes. None, the blob, when the text does not parse, a run's options cannot be
+    read, or any of them reaches the whole text."""
+    parsed = _py_text(text)
+    if parsed is None or not (runs or names):
+        return None
+    module, lines = parsed.module, parsed.lines
+    nodes: list[ast.AST] = []
+    opts = py_options(text) if runs else None
+    if runs and opts is None:
+        return None
+    for given in runs:
+        got = _py_reached(module, opts, given)
+        if got is None:
+            return None
+        nodes.extend(got)
+    for used in names:
+        got = _lib_reached(module, used, lines)
+        if got is None:
+            return None
+        nodes.extend(got)
+    # What runs nothing is not held: a bare string (a docstring) unless a reached node reads
+    # `__doc__`, and a top-level import none of whose names a reached node reads; a module of the
+    # tree it imports is keyed as its own text, and `__future__` changes how the text compiles.
+    # Only nodes with a place: `Load` and the operators are one object each, shared by all.
+    seen = {id(n) for n in nodes if hasattr(n, "lineno")}
+    wrapper = _wrapper_test(module)
+    inert: set[int] = set()
+    for stmt in module.body:
+        # A decorator of `_WRAPPERS` keeps a definition nowhere: loading it does nothing while
+        # nothing reached calls what it decorates.
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and not any(
+                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+            for d in stmt.decorator_list:
+                if wrapper(d):
+                    inert.update(id(n) for n in ast.walk(d))
+    read = {n.id for n in nodes if isinstance(n, ast.Name) and id(n) not in inert}
+    # An import is held as the names a reached node reads of it, so an import of another name
+    # on its line keeps the key.
+    imports: dict[int, str] = {}
+    for stmt in module.body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)) and not (
+                isinstance(stmt, ast.ImportFrom) and stmt.module == "__future__"):
+            inert.update(id(n) for n in ast.walk(stmt))
+            kept = sorted(f"{a.name} as {a.asname}" if a.asname else a.name for a in stmt.names
+                          if a.name == "*" or (a.asname or a.name.split(".")[0]) in read)
+            if kept:
+                imports[stmt.lineno] = (f"from {'.' * stmt.level}{stmt.module or ''} import {', '.join(kept)}"
+                                        if isinstance(stmt, ast.ImportFrom) else f"import {', '.join(kept)}")
+    if "__doc__" not in read:
+        for node in nodes:
+            if isinstance(node, ast.Expr) and id(node.value) in parsed.bare:
+                inert.update(id(n) for n in ast.walk(node))
+    held: set[int] = set()
+    for node in nodes:
+        if id(node) in inert:
+            continue
+        span = _lines_of(node)
+        if span is None:
+            continue
+        own = set(range(span[0], span[1] + 1))
+        # A block's statements are held where they are reached: an `if` reached holds its test,
+        # not the branch no run takes.
+        for name in _BLOCKS:
+            block = getattr(node, name, None)
+            # A lambda's or a conditional expression's `body` is one expression, no block.
+            for child in block if isinstance(block, list) else ():
+                inner = _lines_of(child)
+                if inner is not None:
+                    own.difference_update(range(inner[0], inner[1] + 1))
+        held |= own
+    for stmt in module.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.body and any(
+                id(n) in seen for b in stmt.body for n in ast.walk(b)):
+            top = min([stmt.lineno] + [d.lineno for d in stmt.decorator_list])
+            held.update(range(top, stmt.body[0].lineno))
+    held -= set(imports)
+    body = "\n".join(imports[k] if k in imports else lines[k - 1]
+                     for k in sorted(held | set(imports)) if 0 < k <= len(lines))
+    return "code:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _narrow_scripts(tree, r: _Reach) -> None:
+    """Each python text of `r.scripts` read only in runs and for names that reach part of it,
+    keyed by that part (`_reached_code`) in place of its blob; every other text by its blob."""
+    runs: dict[str, list[frozenset[str]]] = {}
+    names: dict[str, list[frozenset[str]]] = {}
+    whole: set[str] = set()
+    for (path, _), mode in r.modes_read.items():
+        if mode is None or not mode:
+            whole.add(path)
+        else:
+            runs.setdefault(path, []).extend(sorted(mode, key=sorted))
+    for (path, _), used in r.names_read.items():
+        names.setdefault(path, []).append(used)
+    for path in sorted(r.scripts):
+        if path in whole or not (path in runs or path in names) or path not in tree.entries:
+            continue
+        view = _reached_code(tree.text(path) or "", tuple(runs.get(path, ())), tuple(names.get(path, ())))
+        if view is not None:
+            r.scripts[path] = view
+
+
 def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: bool = False) -> None:
     """Into `r`, what a run of `gate` that `reading` of a text makes (`_Reach.named_by`) reads as
     its port declares it (`gate_reads`, of the selftest alone where `selftest`): the port, the
@@ -3989,6 +4240,7 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
         r.modes_read[(path, kind == "code")] = mode
         queue.append((text, posixpath.dirname(path), kind, path, mode, None, ""))
     _walk(ctx, queue, r)
+    _narrow_scripts(tree, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
     unresolved, reads_graph = r.unresolved, r.reads_graph
     for d in named_dirs:
@@ -4703,6 +4955,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
         _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "")], r)
+        _narrow_scripts(tree, r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -5565,7 +5818,7 @@ def selftest() -> int:
         declared = globbed = step({"docs/notes/a.md": "b\n"})
         # Red if the `decl` globs leave the inputs.
         expect("a file a lane declares moves it", moved(declared, "G") and not moved(declared, "C"))
-        imported = step({"scripts/lib/helper.py": "X = 2\n"})
+        imported = step({"scripts/lib/helper.py": FIXTURE["scripts/lib/helper.py"] + "print(X)\n"})
         # Red if python imports leave the script closure.
         expect("a module a lane's script imports moves it", moved(imported, "G") and not moved(imported, "C"))
         inner = step({"crates/core/src/inner.rs": "pub fn i() { }\n"})
@@ -6235,11 +6488,38 @@ def selftest() -> int:
         # Red if the planner leaves the key: the code that runs every unit would move no lane.
         expect("the planner's code a unit runs moves every lane", hmovers(reached) == list(sorted(transparent)),
                hmovers(reached))
+        lib_now = plan_lib.replace("open(path).read()", "open(path).read(1)")
+        # Red if a module the planner reaches is keyed by its blob again: every edit of it, a
+        # definition no unit calls included, would move every lane.
+        aside = hstep({"scripts/lib/plan_lib.py": "def added():\n    return 2\n\n\n"
+                       + lib_now.replace("return plan_census.ROWS", "return plan_census.ROWS + 1"),
+                       PLANNER: planner.replace("return plan_cases.CASES", "return plan_cases.CASES + 1")})
+        expect("an edit of a definition no unit reaches, in a module or the planner it reaches, moves no lane",
+               hmovers(aside) == [], hmovers(aside))
+        lib_now = "def added():\n    return 2\n\n\n" + lib_now.replace("return plan_census.ROWS", "return plan_census.ROWS + 1")
+        # Red if a reached definition's signature leaves the key: what it takes is what it does.
+        signed = hstep({"scripts/lib/plan_lib.py": lib_now.replace("def hosted(path):", "def hosted(path, n=1):")})
+        expect("the signature of a definition a unit reaches moves every lane",
+               hmovers(signed) == list(sorted(transparent)), hmovers(signed))
     quoted = "grep -aE '^\\.github/workflows/' log"
     bare = "ls \\.github/workflows"
     expect("a name after a backslash names no file in a quoted pattern and names one unquoted",
            _escaped(quoted, quoted.index(".github"), shell=True)
            and not _escaped(bare, bare.index(".github"), shell=True), (quoted, bare))
+    # Red if a message that names a script is read as running it (every lane of a function
+    # that says which module it needs would read that module's inputs).
+    printed = ['echo "Layer X FAIL: python3 not on PATH (needed by scripts/lib/x.py)" >&2',
+               'if ! ok; then echo "see scripts/lib/x.py"; fi', "true && printf '%s\\n' scripts/lib/x.py",
+               '(cd crates && echo scripts/lib/x.py)']
+    expect("a path an echo or a printf only prints is no name",
+           all(_said(t)[t.index("scripts/")] for t in printed), [t for t in printed if not _said(t)[t.index("scripts/")]])
+    # Red if a command that takes the path as an argument, or prints it to what may run it, stops
+    # naming it: those read or run the file.
+    taken = ["cat scripts/lib/x.txt", 'grep -q y "scripts/lib/x.txt"', "echo scripts/lib/x.sh | bash",
+             'bash "$(echo scripts/lib/x.sh)"', "printf -v run %s scripts/lib/x.sh", "echo y > scripts/lib/x.txt",
+             'x="$(\n  echo scripts/lib/x.sh\n)"', "echo `echo scripts/lib/x.sh`", "python3 scripts/lib/x.py --echo"]
+    expect("a path a command reads, runs or prints to what may run it is a name",
+           not any(_said(t)[t.index("scripts/")] for t in taken), [t for t in taken if _said(t)[t.index("scripts/")]])
     pattern = python_refs('import re\n\nP = re.compile(r"^\\.github/workflows/")\nQ = ".github/workflows"\n')
     expect("a python pattern names no file and a plain string does",
            pattern is not None and [f for f, _ in pattern.found if f.startswith(".github")] == [".github/workflows"],
@@ -6699,7 +6979,7 @@ def selftest() -> int:
         target4 = fx4.commit({"crates/core/tests/t.rs": "#[test]\nfn t() {}\n"})
         notes4 = fx4.commit({"docs/notes/a.md": "b\n"})
         manifest4 = fx4.commit({"tool/Cargo.toml": FIXTURE["tool/Cargo.toml"] + "\n[features]\nx = []\n"})
-        code4 = fx4.commit({"scripts/lib/q.py": prog + "X = 1\n"})
+        code4 = fx4.commit({"scripts/lib/q.py": prog + "print(1)\n"})
         keys = [pd(rev) for rev in (source4, notes4, manifest4, code4)]
         expect("a source the program does not read leaves its key, whatever its graph discovers in it",
                key is not None and keys[0] == key, (key, keys))

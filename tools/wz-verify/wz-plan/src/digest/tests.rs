@@ -491,7 +491,11 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &globbed, "G") && !moved(&mut dg, &globbed, "C"),
         "a file a lane declares moves it"
     );
-    let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
+    let helper_read = format!("{}print(X)\n", lookup(&fixture, "scripts/lib/helper.py"));
+    let imported = h.step(
+        &[("scripts/lib/helper.py", Some(helper_read.as_str()))],
+        &[],
+    );
     // Red if python imports leave the script closure.
     assert!(
         moved(&mut dg, &imported, "G") && !moved(&mut dg, &imported, "C"),
@@ -1322,6 +1326,23 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
     );
     let read_one = plan_lib.replace("open(path).read()", "open(path).read(1)");
     let reached = fx.commit(&[("scripts/lib/plan_lib.py", Some(read_one.as_str()))], &[]);
+    let aside_lib = format!(
+        "def added():\n    return 2\n\n\n{}",
+        read_one.replace("return plan_census.ROWS", "return plan_census.ROWS + 1")
+    );
+    let aside_planner = planner.replace("return plan_cases.CASES", "return plan_cases.CASES + 1");
+    let aside = fx.commit(
+        &[
+            ("scripts/lib/plan_lib.py", Some(aside_lib.as_str())),
+            (PLANNER, Some(aside_planner.as_str())),
+        ],
+        &[],
+    );
+    let signed_lib = aside_lib.replace("def hosted(path):", "def hosted(path, n=1):");
+    let signed = fx.commit(
+        &[("scripts/lib/plan_lib.py", Some(signed_lib.as_str()))],
+        &[],
+    );
     let mut dg = Digester::new(fx.root());
     let transparent = ["A", "B", "C", "G", "K", "R", "W"];
     let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
@@ -1337,11 +1358,13 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
             })
             .collect()
     };
-    let (by_platform, by_ci, by_unreached, by_reached) = (
+    let (by_platform, by_ci, by_unreached, by_reached, by_aside, by_signed) = (
         movers(&first, &other_workflow),
         movers(&other_workflow, &same_env),
         movers(&same_env, &unreached),
         movers(&unreached, &reached),
+        movers(&reached, &aside),
+        movers(&aside, &signed),
     );
     assert_eq!(
         by_platform,
@@ -1362,6 +1385,18 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
     assert_eq!(
         by_reached, transparent,
         "the planner's code a unit runs moves every lane"
+    );
+    // Red if a module the planner reaches is keyed by its blob again: every edit of it, a
+    // definition no unit calls included, would move every lane.
+    assert_eq!(
+        by_aside,
+        Vec::<&str>::new(),
+        "an edit of a definition no unit reaches, in a module or the planner it reaches, moves no lane"
+    );
+    // Red if a reached definition's signature leaves the key: what it takes is what it does.
+    assert_eq!(
+        by_signed, transparent,
+        "the signature of a definition a unit reaches moves every lane"
     );
     let mut dg = Digester::new(fx.root());
     let held = dg
@@ -1389,6 +1424,44 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
                 .any(|p| p == "scripts/lib/plan_cases.py" || p == "scripts/lib/plan_census.py"),
         "a lane's key holds the planner's code its unit reaches and no other: {scripts:?}"
     );
+}
+
+/// Turned red by a reader that reads a message naming a script as running it (every lane of a
+/// function that says which module it needs would read that module's inputs), or by one that
+/// stops naming a path a command reads, runs or prints to what may run it.
+#[test]
+fn digest_a_path_an_echo_only_prints_is_no_name_and_one_a_command_takes_is() {
+    let printed = [
+        r#"echo "Layer X FAIL: python3 not on PATH (needed by scripts/lib/x.py)" >&2"#,
+        r#"if ! ok; then echo "see scripts/lib/x.py"; fi"#,
+        r"true && printf '%s\n' scripts/lib/x.py",
+        "(cd crates && echo scripts/lib/x.py)",
+    ];
+    for text in printed {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            crate::pyrefs::said(text)[at],
+            "a path an echo or a printf only prints is no name: {text}"
+        );
+    }
+    let taken = [
+        "cat scripts/lib/x.txt",
+        r#"grep -q y "scripts/lib/x.txt""#,
+        "echo scripts/lib/x.sh | bash",
+        r#"bash "$(echo scripts/lib/x.sh)""#,
+        "printf -v run %s scripts/lib/x.sh",
+        "echo y > scripts/lib/x.txt",
+        "x=\"$(\n  echo scripts/lib/x.sh\n)\"",
+        "echo `echo scripts/lib/x.sh`",
+        "python3 scripts/lib/x.py --echo",
+    ];
+    for text in taken {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            !crate::pyrefs::said(text)[at],
+            "a path a command reads, runs or prints to what may run it is a name: {text}"
+        );
+    }
 }
 
 #[test]
@@ -2116,7 +2189,7 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
         lookup(&files, "tool/Cargo.toml")
     );
     let manifest = fx.commit(&[("tool/Cargo.toml", Some(manifest_text.as_str()))], &[]);
-    let code_text = format!("{prog}X = 1\n");
+    let code_text = format!("{prog}print(1)\n");
     let code = fx.commit(&[("scripts/lib/q.py", Some(code_text.as_str()))], &[]);
     let keys: Vec<Option<String>> = [&source, &notes, &manifest, &code]
         .iter()
