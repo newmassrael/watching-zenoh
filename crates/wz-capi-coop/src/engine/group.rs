@@ -1930,6 +1930,26 @@ impl<
         u32::try_from(members).unwrap_or(u32::MAX)
     }
 
+    /// The Finals the group's members owe a query asked of it with `opts`: none where the query
+    /// asks no peer (`remote`) or the group asks no queries; for a get that falls back to the
+    /// groups holding the node `fallback` names, that node's one where the group holds it; else
+    /// one of each member the query's target counts.
+    #[cfg(feature = "query")]
+    pub(super) fn finals_of(
+        &self,
+        opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
+        remote: bool,
+        fallback: Option<wz_session_core::session_zid::SessionZid>,
+    ) -> u16 {
+        if !remote || !self.declarations().asks_queries() {
+            return 0;
+        }
+        match fallback {
+            Some(node) => u16::from(self.holds_member(&node)),
+            None => u16::try_from(opts.remote_finals(self.member_count())).unwrap_or(u16::MAX),
+        }
+    }
+
     /// Whether a member of the group now is the node `node` names, by the id its JOIN gave: a get
     /// addressed to that node that no link reaches is asked of such a group alone.
     #[cfg(feature = "query")]
