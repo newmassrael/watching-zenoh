@@ -5,7 +5,7 @@
 # R3353 (no register item) -- verify a change ONCE, in the build fleet, and keep each
 # lane's verdict in the clone's author receipt store under the digest of what it read.
 #
-#   bash scripts/verify-once.sh              on demand (tier presubmit): the compile
+#   bash scripts/verify-once.sh              (tier presubmit): the compile
 #                                            shapes of the lanes to run, then those lanes:
 #                                            the presubmit lanes whose digest the branch moved
 #                                            from its merge base with origin/main and that
@@ -33,8 +33,8 @@
 #
 # It is not a landing step (owner decision 2026-12-05): a landing is judged by the hooks'
 # publication, pin and SSOT gates alone, and hosted CI runs every lane on each push to main,
-# a red there paid as a round of its own. This runs a lane on demand: a red's repair before
-# it lands, or a verdict an author wants first. The tiers are
+# a red there a round with an owner, and no lane runs before scripts/land.sh. This runs
+# again a red lane that run named, on its repair (--only-red). The tiers are
 # docs/design/two-tier-verification.md's, and a lane's tier is its entry in
 # scripts/lib/lanes.toml.
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
