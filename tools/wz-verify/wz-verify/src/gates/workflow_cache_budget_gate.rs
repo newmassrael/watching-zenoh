@@ -973,11 +973,6 @@ pub fn check_registry(reg: &Y) -> Vec<String> {
                 "{REGISTRY}: class `{cid}` churns per run but does not allow a run-scoped key"
             ));
         }
-        if kind.as_str() == Some("actions-cache") && get(cls, "readers").truthy() {
-            fails.push(format!(
-                "{REGISTRY}: class `{cid}` is actions-cache; `readers` applies to rust-cache only"
-            ));
-        }
     }
     for (i, a) in classes.iter().enumerate() {
         for (j, b) in classes.iter().enumerate() {
@@ -1086,8 +1081,14 @@ pub fn check_uses(rows: &[Row], reg: &Y) -> Vec<String> {
                      a branch run writes an entry no other ref can read"
                 ));
             }
-        } else if r.kind == "rust-cache" {
+        } else {
             readers.entry(cid).or_default().insert(r.owner.clone());
+        }
+    }
+    // An actions-cache job that restores and saves a class owns it; one that only restores reads it.
+    for (cid, read) in readers.iter_mut() {
+        if let Some(saved) = savers.get(cid) {
+            read.retain(|owner| !saved.contains(owner));
         }
     }
     let empty = BTreeSet::new();
@@ -1110,7 +1111,7 @@ pub fn check_uses(rows: &[Row], reg: &Y) -> Vec<String> {
                 sorted_repr(&want.difference(have).cloned().collect())
             ));
         }
-        if get(cls, "kind").as_str() == Some("rust-cache") {
+        {
             let want_r: BTreeSet<String> = items(get(cls, "readers")).into_iter().map(s).collect();
             let have_r = readers.get(&cid).unwrap_or(&empty);
             if *have_r != want_r {
@@ -1554,7 +1555,7 @@ fn wf(d: &mut Docs) -> &mut Y {
 /// The selftest's cases over the fixture: a label, its mutation (none for the prune workflow's
 /// absence) and the phrase a failure must carry (none for clean).
 fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
-    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 24] = [
+    let cases: [(&'static str, Option<Mutation>, Option<&'static str>); 26] = [
         ("a coherent fixture is clean", Some(|_, _, _| {}), None),
         (
             "a cache key in no declared class",
@@ -1596,6 +1597,31 @@ fn cases() -> Vec<(&'static str, Option<Mutation>, Option<&'static str>)> {
                     ys("${{ github.ref == 'refs/heads/main' }}")
             }),
             Some("owners: declared"),
+        ),
+        (
+            "an actions-cache restore in a job that saves none of it, not declared a reader",
+            Some(|d, _, _| {
+                push(
+                    at(wf(d), &["jobs", "r", "steps"]),
+                    load("{id: e2, uses: actions/cache/restore@v4, name: re2, with: {path: p, key: 'eng-${{ x }}'}}"),
+                )
+            }),
+            Some("readers: declared"),
+        ),
+        (
+            "the same restore in a job the class declares a reader stays clean",
+            Some(|d, r, _| {
+                push(
+                    at(wf(d), &["jobs", "r", "steps"]),
+                    load("{id: e2, uses: actions/cache/restore@v4, name: re2, with: {path: p, key: 'eng-${{ x }}'}}"),
+                );
+                set(
+                    at(r, &["classes", "0"]),
+                    "readers",
+                    Y::List(vec![ys("a.yml:r")]),
+                );
+            }),
+            None,
         ),
         (
             "a declared reader that left",
@@ -1984,7 +2010,7 @@ mod tests {
         assert_eq!(bad, 0, "{}", lines.join("\n"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("  31/31 arm(s) behaved as claimed")
+            Some("  33/33 arm(s) behaved as claimed")
         );
     }
 
