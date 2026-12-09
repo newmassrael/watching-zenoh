@@ -9506,28 +9506,32 @@ layer_c1ba_cargo_clippy_transport_multilink() {
 # two self-sufficiency fixes that the slim build surfaced (the session/mod.rs
 # unused-ResponseSink import + the test-module dead-code re-gating).
 layer_c1am_cargo_test_adminspace() {
-    _runci_guarded_test "C1AM adminspace metrics" \
-        cargo test -p wz-admin --features adminspace-metrics --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM zid_hex" \
-        cargo test -p wz-session-core --lib zid_hex --quiet || return 1
+    _c1am_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1am || return 1
+    _runci_leg adminspace-metrics -- _runci_guarded_test "C1AM adminspace metrics" \
+        cargo test -p wz-admin --features adminspace-metrics --lib adminspace --quiet
+    _runci_leg zid-hex -- _runci_guarded_test "C1AM zid_hex" \
+        cargo test -p wz-session-core --lib zid_hex --quiet
     # The one `zid_to_zenoh_hex` test is the replication digest's, which is the wz-storage
     # crate's since the server-layer split (step 4).
-    _runci_guarded_test "C1AM zid_to_zenoh_hex" \
-        cargo test -p wz-storage --features storage-replication --lib zid_to_zenoh_hex --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace core" \
-        cargo test -p wz-runtime-tokio --features adminspace-core,query-get --lib declare_adminspace --quiet || return 1
+    _runci_leg zid-to-zenoh-hex -- _runci_guarded_test "C1AM zid_to_zenoh_hex" \
+        cargo test -p wz-storage --features storage-replication --lib zid_to_zenoh_hex --quiet
+    _runci_leg declare-adminspace-core -- _runci_guarded_test "C1AM declare_adminspace core" \
+        cargo test -p wz-runtime-tokio --features adminspace-core,query-get --lib declare_adminspace --quiet
     # R2827 — the `adminspace-core`-only `admin_write_permit` leg is GONE, not
     # renumbered. It pinned the compiled-out arm (the resolver returning `true`
     # with the feature off), and R2822 removed that arm: the resolver and its
     # test module now exist only under `adminspace-write`, so this build selects
     # no test, which is how hosted run 35951692857 redded here. The gated arm
     # is still pinned by the `adminspace-write,query-get` leg below.
-    _runci_guarded_test "C1AM declare_adminspace metrics" \
-        cargo test -p wz-runtime-tokio --features adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace read" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM admin_write_permit" \
-        cargo test -p wz-runtime-tokio --features adminspace-write,query-get --lib admin_write_permit --quiet || return 1
+    _runci_leg declare-adminspace-metrics -- _runci_guarded_test "C1AM declare_adminspace metrics" \
+        cargo test -p wz-runtime-tokio --features adminspace-metrics,query-get --lib declare_adminspace --quiet
+    _runci_leg declare-adminspace-read -- _runci_guarded_test "C1AM declare_adminspace read" \
+        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet
+    _runci_leg admin-write-permit -- _runci_guarded_test "C1AM admin_write_permit" \
+        cargo test -p wz-runtime-tokio --features adminspace-write,query-get --lib admin_write_permit --quiet
     # R2824 — the MCU's config-write surface for `connect/endpoints` and the
     # JSON5 lexer it reads with, built the way an MCU builds them: NO `alloc`,
     # `adminspace-write` alone. No other leg reaches either — every other
@@ -9538,47 +9542,47 @@ layer_c1am_cargo_test_adminspace() {
     # feature of that name composed, so the build is the same one. The lexer is the
     # core's and needs no feature at all: `--no-default-features` is the build with
     # no allocator.
-    _runci_guarded_test "C1AM admin_connect no-alloc" \
-        cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet || return 1
-    _runci_guarded_test "C1AM json5_lex no-alloc" \
-        cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet || return 1
+    _runci_leg admin-connect-no-alloc -- _runci_guarded_test "C1AM admin_connect no-alloc" \
+        cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet
+    _runci_leg json5-lex-no-alloc -- _runci_guarded_test "C1AM json5_lex no-alloc" \
+        cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet
     # The read-side resolver had NO guarded filter at all (only the write side did),
     # so `admin_read_permit_tests` was running in no lane — a population-0 hole on
     # the cfg site both admin GET hosts now resolve through. Pinned here.
-    _runci_guarded_test "C1AM admin_read_permit" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,query-get --lib admin_read_permit --quiet || return 1
+    _runci_leg admin-read-permit -- _runci_guarded_test "C1AM admin_read_permit" \
+        cargo test -p wz-runtime-tokio --features adminspace-read,query-get --lib admin_read_permit --quiet
     # The config half of the live gate: the WzConfig admin-permission slice is
     # readable per call and mutable at runtime, asserted through BOTH resolvers and
     # in BOTH directions (a one-way assertion would pass on a latch).
-    _runci_guarded_test "C1AM admin_permissions" \
-        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-write,query-get --lib admin_permissions --quiet || return 1
-    _runci_guarded_test "C1AM adminspace introspection" \
-        cargo test -p wz-admin --features adminspace-introspection-handlers --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM adminspace linkstate" \
-        cargo test -p wz-admin --features adminspace-router-linkstate --lib adminspace --quiet || return 1
+    _runci_leg admin-permissions -- _runci_guarded_test "C1AM admin_permissions" \
+        cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-write,query-get --lib admin_permissions --quiet
+    _runci_leg adminspace-introspection -- _runci_guarded_test "C1AM adminspace introspection" \
+        cargo test -p wz-admin --features adminspace-introspection-handlers --lib adminspace --quiet
+    _runci_leg adminspace-linkstate -- _runci_guarded_test "C1AM adminspace linkstate" \
+        cargo test -p wz-admin --features adminspace-router-linkstate --lib adminspace --quiet
     # The storage_manager status sub-tree runs here and not on the hotreload leg
     # below: `wz-admin`'s own `adminspace-config-hotreload` does not compose
     # `adminspace-plugins-handlers` (the runtime crate's does), so
     # `tests::plugins` is absent from that build.
-    _runci_guarded_test "C1AM adminspace plugins" \
-        cargo test -p wz-admin --features adminspace-plugins-handlers --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace plugins" \
-        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM compiled_plugins" \
-        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib compiled_plugins --quiet || return 1
-    _runci_guarded_test "C1AM compiled_plugins storage-backend" \
-        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet || return 1
-    _runci_guarded_test "C1AM adminspace config-hotreload" \
-        cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM storage_manager_service" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet || return 1
+    _runci_leg adminspace-plugins -- _runci_guarded_test "C1AM adminspace plugins" \
+        cargo test -p wz-admin --features adminspace-plugins-handlers --lib adminspace --quiet
+    _runci_leg declare-adminspace-plugins -- _runci_guarded_test "C1AM declare_adminspace plugins" \
+        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib declare_adminspace --quiet
+    _runci_leg compiled-plugins -- _runci_guarded_test "C1AM compiled_plugins" \
+        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib compiled_plugins --quiet
+    _runci_leg compiled-plugins-storage-backend -- _runci_guarded_test "C1AM compiled_plugins storage-backend" \
+        cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet
+    _runci_leg adminspace-config-hotreload -- _runci_guarded_test "C1AM adminspace config-hotreload" \
+        cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet
+    _runci_leg storage-manager-service -- _runci_guarded_test "C1AM storage_manager_service" \
+        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
-    _runci_guarded_test "C1AM plugins_config" \
-        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib plugins_config --quiet || return 1
-    _runci_guarded_test "C1AM config plugins_section" \
-        cargo test -p wz-runtime-tokio --features zenoh-config,adminspace-config-hotreload --lib plugins_section --quiet || return 1
+    _runci_leg plugins-config -- _runci_guarded_test "C1AM plugins_config" \
+        cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib plugins_config --quiet
+    _runci_leg config-plugins-section -- _runci_guarded_test "C1AM config plugins_section" \
+        cargo test -p wz-runtime-tokio --features zenoh-config,adminspace-config-hotreload --lib plugins_section --quiet
     # R2693 — the PEER's introspection tests had no running lane IN THIS LAYER. The
     # feature set `routing-peer,adminspace-introspection-handlers` occurs here only
     # inside the clippy block below, which COMPILES a test and never runs it, and
@@ -9594,23 +9598,35 @@ layer_c1am_cargo_test_adminspace() {
     # excuses an `admin_` test. Its scope is `lane`: pre-push does not run it,
     # Layer C1cn does on every hosted push. The true statement is the narrow one
     # — no LOCAL gate runs them — and that is what these two guards add.
-    _runci_guarded_test "C1AM router introspection admin_" \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,adminspace-introspection-handlers --lib admin_ --quiet || return 1
+    _runci_leg router-introspection-admin -- _runci_guarded_test "C1AM router introspection admin_" \
+        cargo test -p wz-runtime-tokio --features routing-router-hat,adminspace-introspection-handlers --lib admin_ --quiet
     # Server-layer split, step 7: the admin space is the wz-admin crate's, so its every leg is
     # linted there, with every admin feature on (the MCU write surface among them).
-    (cd crates \
-        && cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-write,session-unicast --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-core,query-get --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-metrics,query-get --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-read,adminspace-metrics,query-get --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-write,query-get --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-introspection-handlers --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-plugins-handlers,storage-backend --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-plugins-handlers --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features router-hat-router,adminspace-plugins-handlers,storage-backend --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-config-hotreload --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features zenoh-config,adminspace-config-hotreload --quiet -- -D warnings \
-        && cargo clippy -p wz-ap-demo --all-targets --features routing-peer,adminspace-write,adminspace-config-hotreload --quiet -- -D warnings)
+    _runci_leg clippy-admin-alltargets.adminspace-config-hotreload.adminspace-introspection-handlers..adminspace-write.session-unicast -- \
+        _c1am_cargo clippy -p wz-admin --all-targets --features adminspace-config-hotreload,adminspace-introspection-handlers,adminspace-metrics,adminspace-plugins-handlers,adminspace-router-linkstate,adminspace-write,session-unicast --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.adminspace-core.query-get -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-core,query-get --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.adminspace-metrics.query-get -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-metrics,query-get --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.adminspace-read.adminspace-metrics.query-get -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-read,adminspace-metrics,query-get --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.adminspace-write.query-get -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-write,query-get --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.adminspace-introspection-handlers -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-introspection-handlers --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.adminspace-plugins-handlers.storage-backend -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-plugins-handlers,storage-backend --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.adminspace-plugins-handlers -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,adminspace-plugins-handlers --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.router-hat-router.adminspace-plugins-handlers.storage-backend -- \
+        _c1am_cargo clippy -p wz-ap-demo --all-targets --features router-hat-router,adminspace-plugins-handlers,storage-backend --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.adminspace-config-hotreload -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features adminspace-config-hotreload --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.zenoh-config.adminspace-config-hotreload -- \
+        _c1am_cargo clippy -p wz-runtime-tokio --all-targets --features zenoh-config,adminspace-config-hotreload --quiet -- -D warnings
+    _runci_leg clippy-ap-demo-alltargets.routing-peer.adminspace-write.adminspace-config-hotreload -- \
+        _c1am_cargo clippy -p wz-ap-demo --all-targets --features routing-peer,adminspace-write,adminspace-config-hotreload --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1an — adminspace §5.23 SELF-SUFFICIENCY under --no-default-features ─
