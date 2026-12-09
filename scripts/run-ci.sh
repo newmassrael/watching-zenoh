@@ -11383,21 +11383,27 @@ layer_c1bk_cargo_test_query_pub_field_gates() {
 query_consolidation_pub_field_cannot_bypass_the_gate
 query_target_pub_field_cannot_bypass_the_query_target_gate
 query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
-    local got
-    got=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
-        --features "$feats" --lib pub_field -- --list 2>/dev/null \
-        | sed -n 's/^session::tests::\([^:]*\): test$/\1/p' | sort)
-    if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
-        echo "  C1bk FAIL: the pub-field NEG set drifted (cfg elided a guard, or one was renamed)"
-        echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
-        echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
-        return 1
-    fi
-    _runci_guarded_test "C1bk pub_field" \
-        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet \
-        || return 1
-    (cd crates && cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings) \
-        || return 1
+    _c1bk_neg_set() {
+        local got
+        got=$(cd crates && cargo test -p wz-runtime-tokio --no-default-features \
+            --features "$feats" --lib pub_field -- --list 2>/dev/null \
+            | sed -n 's/^session::tests::\([^:]*\): test$/\1/p' | sort)
+        if [ "$got" != "$(printf '%s' "$expected" | sort)" ]; then
+            echo "  C1bk FAIL: the pub-field NEG set drifted (cfg elided a guard, or one was renamed)"
+            echo "    expected:"; printf '%s\n' "$expected" | sort | sed 's/^/      /'
+            echo "    got:";      printf '%s\n' "$got" | sed 's/^/      /'
+            return 1
+        fi
+    }
+    _c1bk_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bk || return 1
+    _runci_leg pub-field-neg-set -- _c1bk_neg_set
+    _runci_leg pub-field -- _runci_guarded_test "C1bk pub_field" \
+        cargo test -p wz-runtime-tokio --no-default-features --features "$feats" --lib pub_field --quiet
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.feats -- \
+        _c1bk_cargo clippy -p wz-runtime-tokio --all-targets --no-default-features --features "$feats" --quiet -- -D warnings
     # R311y836 — the OFF arm of the consolidation RESOLUTION, which belongs in
     # this lane for the reason this lane's own header gives: the guard is
     # `not(feature = "query-consolidation")`-gated, `query-consolidation` is a
@@ -11411,10 +11417,11 @@ query_timeout_pub_field_cannot_bypass_the_query_timeout_gate"
     # pins that y836's LOCAL default cannot consolidate without its atom either.
     # The subset adds `pubsub-timestamp` + the loopback pieces because the claim
     # is about DELIVERY of two stamped replies, not about a frame.
-    _runci_guarded_test "C1bk consolidation-resolution OFF" \
+    _runci_leg consolidation-resolution-off -- _runci_guarded_test "C1bk consolidation-resolution OFF" \
         cargo test -p wz-runtime-tokio --no-default-features \
         --features transport-unicast,codec-push,codec-request,codec-response,codec-response-final,query-get,query-queryable,query-reply,pubsub-put,pubsub-allow-loop,pubsub-timestamp,local-queryable \
         --lib a_default_get_does_not_consolidate_without --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1bj — Push loopback metadata gates (R311y308) ──────────────
