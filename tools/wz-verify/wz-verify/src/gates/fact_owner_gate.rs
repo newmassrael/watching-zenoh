@@ -27,7 +27,14 @@
 //!   is a finding, listed or not.
 //!
 //! A holder is owned where some fact the register gives the crate's layer is kept in a module at
-//! or above the holder's module. What exists only in a test build is not read.
+//! or above the holder's module, in its type or in its field. What exists only in a test build is
+//! not read.
+//!
+//! A holder is a field or static whose own type names rows. A field whose type keeps rows in a
+//! field of its own (an engine state of session core tables) is not followed: the gate's second
+//! stage reads the type graph and holds such a field, through every type it reaches, to the same
+//! register, so a crate above L3 that keeps another layer's tables through a type of that layer
+//! is seen as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,7 +64,7 @@ pub const SELFTEST_READS: Reads = Reads {
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
 /// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 195;
+const REPAY_CEILING: usize = 189;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];

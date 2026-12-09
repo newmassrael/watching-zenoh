@@ -589,33 +589,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::admin_space",
-      "fact": "entities",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "Read.declarations",
-        "Read.limits"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::admin_space",
-      "fact": "face-reports",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "Read.multicast_peers",
-        "Read.sessions"
-      ]
-    },
-    {
-      "module": "wz-capi-coop::admin_space",
-      "fact": "routing",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "Read.linkstate",
-        "Read.successors"
-      ]
-    },
-    {
       "module": "wz-capi-coop::advertised",
       "fact": "endpoints",
       "to": "docs/c-abi-architecture.md section 5 step 6b",
@@ -1225,5 +1198,12 @@
       ]
     }
   ],
-  "paid": []
+  "paid": [
+    "wz-capi-coop::admin_space::Read.declarations",
+    "wz-capi-coop::admin_space::Read.limits",
+    "wz-capi-coop::admin_space::Read.linkstate",
+    "wz-capi-coop::admin_space::Read.multicast_peers",
+    "wz-capi-coop::admin_space::Read.sessions",
+    "wz-capi-coop::admin_space::Read.successors"
+  ]
 }
