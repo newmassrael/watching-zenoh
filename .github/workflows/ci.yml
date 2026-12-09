@@ -476,6 +476,10 @@ jobs:
         # `stable` made the key alternate between images (run 39344495779).
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Build the gates binary (tools/wz-verify)
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
+
       - name: Cache Cargo registry + build artifacts
         # THE workspace dependency cache for the Linux feature-set jobs (class
         # `rust-ci` in .github/cache-classes.json). This job is its only SAVER;
@@ -1981,6 +1985,10 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Build the gates binary (tools/wz-verify)
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.
@@ -5578,6 +5586,10 @@ jobs:
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Build the gates binary (tools/wz-verify)
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
 
       - name: Cache Cargo registry + build artifacts
         # A READER of the `ci` job's entry (class `rust-ci`); see there.

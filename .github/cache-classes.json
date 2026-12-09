@@ -120,6 +120,22 @@
       "note": "vendor/sce's sce-codegen, the oracle store's entry for the tree's source state (.github/actions/sce-codegen, scripts/build-sce.sh --entry), keyed by the runner's image and arch and the entry's name: the SCE revision, the submodule's own changes, the recipe and the toolchain. Its cold build took 793 to 969 s of each of the three formal-models shards on nightly runs 48024251886 and 48069693628. The size is the 66.6 MB entry of the pin with zstd on a workstation, 2026-12-09; the first hosted save is the reading to take. Its 25 MB come from rust-codegen-verify, whose saver no longer builds sce-codegen at release once the entry is restored."
     },
     {
+      "id": "wz-verify",
+      "kind": "actions-cache",
+      "prefixes": ["wz-verify-"],
+      "owners": ["ci.yml:ci", "ci.yml:gate-provenance", "ci.yml:feature-gates-peel-2"],
+      "budget_mb": 15,
+      "measured_mb": 9.3,
+      "measured_on": "2026-12-09",
+      "churn": "manifest",
+      "generation_suffix": "-[0-9a-f]{64}$",
+      "keep": 1,
+      "protect": true,
+      "evict_priority": 100,
+      "allow_run_scoped": false,
+      "note": "The release binary of tools/wz-verify, the store entry of scripts/wz-verify.sh (WZ_VERIFY_STORE, .github/actions/wz-verify), keyed by the runner's image and arch and the entry's name: the git ids of tools/wz-verify, rust-toolchain.toml and .cargo/config.toml and the cargo flags of the environment. Its cold build took 137 to 183 s at the first gate of each job on hosted runs 48246257841 and 48259349564. The size is the 30.2 MB binary with zstd on a workstation, 2026-12-09; the first hosted save is the reading to take. Its 15 MB come from fuzz-corpus, whose hosted entries held 25.7 MB of its 60 on 2026-12-09."
+    },
+    {
       "id": "apt-archives",
       "kind": "actions-cache",
       "prefixes": ["apt-debs-"],
@@ -400,7 +416,7 @@
       "kind": "actions-cache",
       "prefixes": ["fuzz-corpus-"],
       "owners": ["fuzz.yml:fuzz"],
-      "budget_mb": 60,
+      "budget_mb": 45,
       "measured_mb": 11.4,
       "measured_on": "2026-11-02",
       "churn": "run",
