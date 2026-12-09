@@ -363,6 +363,18 @@ impl Slot {
             faces: Vec::new(),
         }
     }
+
+    /// Hold `thread` as the owner's where the slot holds none; a slot holding one keeps it, and
+    /// `thread` is let go of.
+    fn run_on(&mut self, thread: os::JoinHandle) {
+        // Filled where seen empty just before, so nothing held is let go of: after the spawn the
+        // compiler cannot always see the slot is still empty, and an assignment kept the call
+        // that lets an old thread go.
+        let None = self.thread else {
+            return;
+        };
+        self.thread = Some(thread);
+    }
 }
 
 /// A session as the pool reaches it: the word it names itself by (`session`), what holds it for
@@ -1005,24 +1017,15 @@ impl OwnerPool {
                 let Some(reach) = reach() else {
                     return false;
                 };
-                let reg = Some(Registered {
-                    session,
-                    run,
-                    reach,
-                    faces: 0,
-                });
-                match register.iter().position(Option::is_none) {
-                    Some(place) => {
-                        if let Some(vacant) = register.get_mut(place) {
-                            *vacant = reg;
-                        }
-                        place
-                    }
-                    None => {
-                        register.push(reg);
-                        register.len().saturating_sub(1)
-                    }
-                }
+                seat(
+                    register,
+                    Registered {
+                        session,
+                        run,
+                        reach,
+                        faces: 0,
+                    },
+                )
             }
         };
         let key = place
@@ -1112,7 +1115,7 @@ impl OwnerPool {
         }
         let (thread, _) = os::spawn(move || self.run_owner(member))?;
         if let Some(slot) = state.slots.get_mut(member) {
-            slot.thread = Some(thread);
+            slot.run_on(thread);
         }
         if let Some(live) = self.live.get(member) {
             live.store(true, Ordering::Release);
@@ -1574,6 +1577,23 @@ fn holds_of(state: &State, member: usize, of: impl Fn(&Registered) -> bool) -> b
                 .is_some_and(&of)
         })
     })
+}
+
+/// Seat `reg` in the register's first vacant place, or after its last: the place it is in.
+fn seat(register: &mut Vec<Option<Registered>>, reg: Registered) -> usize {
+    // Written into the place just seen vacant with nothing between, so the compiler sees it is
+    // empty: an assignment through a place found by its index kept the call that drops a run held
+    // there through its session's vtable.
+    if let Some((place, vacant)) = register
+        .iter_mut()
+        .enumerate()
+        .find(|(_, held)| held.is_none())
+    {
+        *vacant = Some(reg);
+        return place;
+    }
+    register.push(Some(reg));
+    register.len().saturating_sub(1)
 }
 
 /// `left` faces of the run registered at `place` are owned no more: the run's count lowered, and
@@ -2560,5 +2580,69 @@ mod tests {
         let wrapped = RUN + (1 << 24);
         owners.give(7, 1, wrapped);
         assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
+    }
+
+    /// A run is seated in the first vacant place of the register, and a place that holds a run
+    /// keeps it, with its hold of its session; with none vacant the run goes after the last.
+    /// Turned red by a seat that writes over a place that holds a run.
+    #[test]
+    fn a_run_is_seated_in_a_vacant_place_and_the_held_ones_are_kept() {
+        use super::{seat, Registered};
+
+        let registered = |fake: &Arc<Fake>| Registered {
+            session: fake.at(),
+            run: RUN,
+            reach: fake.clone(),
+            faces: 1,
+        };
+        let (first, last, seated, after) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
+        let mut register = std::vec![Some(registered(&first)), None, Some(registered(&last))];
+        assert_eq!(
+            seat(&mut register, registered(&seated)),
+            1,
+            "the vacant place"
+        );
+        let sessions: Vec<Option<usize>> = register
+            .iter()
+            .map(|held| held.as_ref().map(|held| held.session))
+            .collect();
+        assert_eq!(
+            sessions,
+            [Some(first.at()), Some(seated.at()), Some(last.at())],
+            "the held runs are kept"
+        );
+        assert_eq!(
+            Arc::strong_count(&first),
+            2,
+            "the held run still holds its session"
+        );
+        assert_eq!(seat(&mut register, registered(&after)), 3, "after the last");
+        assert_eq!(register.len(), 4);
+    }
+
+    /// A slot runs on the thread it is handed where it holds none, and a slot holding its owner's
+    /// thread keeps it when handed another. Turned red by a slot that assigns over the thread it
+    /// holds.
+    #[test]
+    fn a_slot_holding_a_thread_keeps_it() {
+        use super::{os, Slot};
+
+        let released = Arc::new(AtomicBool::new(false));
+        let release = Arc::clone(&released);
+        let (held, _) = os::spawn(move || {
+            while !release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+        .expect("the host gives a thread");
+        let (other, _) = os::spawn(|| {}).expect("the host gives a thread");
+        until("the other thread ends", || other.is_finished());
+        let mut slot = Slot::new();
+        slot.run_on(held);
+        slot.run_on(other);
+        let kept = slot.thread.take().expect("a thread is held");
+        assert!(!kept.is_finished(), "the thread held first is kept");
+        released.store(true, Ordering::Release);
+        kept.join();
     }
 }
