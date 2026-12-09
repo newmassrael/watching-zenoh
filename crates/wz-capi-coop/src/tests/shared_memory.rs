@@ -76,16 +76,31 @@ fn dial_under(
     offers: CoopConfig,
     adjust: impl FnOnce(&mut SessionPolicy),
 ) -> HandedSession {
+    dial_as(sim, listener, endpoint, offers, adjust, 0xc1, 3)
+}
+
+/// [`dial_under`] of a client of zid `zid` on host `10.0.0.{host}`, handed to the world once the
+/// listener holds one face more than before it dialled: a second client of the same listener.
+fn dial_as(
+    sim: &Sim,
+    listener: &HandedSession,
+    endpoint: &str,
+    offers: CoopConfig,
+    adjust: impl FnOnce(&mut SessionPolicy),
+    zid: u8,
+    host: u8,
+) -> HandedSession {
+    let before = listener.faces_up();
     let config = CoopConfig {
         endpoints: vec![endpoint.to_owned()],
-        zid: super::config_zid(0xc1),
+        zid: super::config_zid(zid),
         ..offers
     };
     let mut policy = crate::engine::resolve_policy(&config);
     adjust(&mut policy);
     let client = sim.hand(
         sim.open_ip_keyed(
-            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, host)),
             config,
             policy,
             crate::OpenKeyIds::none(),
@@ -93,7 +108,7 @@ fn dial_under(
         .expect("the client opens"),
     );
     sim.turns_until("the listener to hold the client's face", || {
-        listener.faces_up() == 1
+        listener.faces_up() == before + 1
     });
     client
 }
@@ -502,6 +517,81 @@ fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() 
         });
         kept.lock().unwrap().clear();
     }
+}
+
+/// A buffer given up to a put that reaches one peer reading shared memory and one sent its bytes
+/// is held by the reader alone once its frame is written: the put counts only the faces its legs
+/// send the descriptor to, by the one rule a leg chooses the descriptor by, so the face sent the
+/// bytes leaves no reference of the plan behind until the put returns. The CONTROL is that both
+/// peers are handed the buffer, the reader as shared memory and the other as bytes. Turned red by
+/// a count of every face the put reaches (the header then counts a reference for the face sent
+/// the bytes while the reader may read the buffer).
+#[test]
+fn a_buffer_given_up_to_a_reader_and_a_peer_sent_its_bytes_is_held_by_the_reader_alone() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wz_shm_host::shm_buffer::{reference_state, ReferenceState};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (publisher, endpoint) = listener(&sim, offering());
+        let reader = dial_as(&sim, &publisher, &endpoint, offering(), |_| {}, 0xc1, 3);
+        let plain = dial_as(
+            &sim,
+            &publisher,
+            &endpoint,
+            client_config(),
+            |_| {},
+            0xc2,
+            4,
+        );
+        let at_reader: Kept = Arc::default();
+        Sends::Put.receive(&reader, &at_reader);
+        let at_plain: Kept = Arc::default();
+        Sends::Put.receive(&plain, &at_plain);
+        let mut issued = IssuedBuffer::alloc(IN_BUFFER.len()).expect("the host gives a buffer");
+        issued.write(IN_BUFFER);
+        let descriptor = issued.descriptor();
+        sim.turns_to_rest();
+        let seen: Rc<RefCell<Vec<Option<ReferenceState>>>> = Rc::default();
+        let record = Rc::clone(&seen);
+        sim.beside_stream_writes(move || {
+            record.borrow_mut().push(reference_state(&descriptor));
+        });
+        Sends::Put.send(&publisher, IssuedBuffer::into_send_handle(Arc::new(issued)));
+        sim.stop_beside_stream_writes();
+        assert_eq!(
+            seen.borrow().last(),
+            Some(&Some(ReferenceState::Held(1))),
+            "the header the put's last write left; every write: {:?}",
+            seen.borrow()
+        );
+        sim.turns_until("both peers to be handed the buffer", || {
+            !at_reader.lock().unwrap().is_empty() && !at_plain.lock().unwrap().is_empty()
+        });
+        let as_shm = |kept: &Kept| -> Vec<(Vec<u8>, bool)> {
+            kept.lock()
+                .unwrap()
+                .iter()
+                .map(|(bytes, shared)| {
+                    let shm = shared
+                        .as_ref()
+                        .is_some_and(|shared| shared.shm_chunk().is_some());
+                    (bytes.clone(), shm)
+                })
+                .collect()
+        };
+        assert_eq!(
+            (as_shm(&at_reader), as_shm(&at_plain)),
+            (
+                vec![(IN_BUFFER.to_vec(), true)],
+                vec![(IN_BUFFER.to_vec(), false)]
+            ),
+            "CONTROL: the reader handed shared memory, the other peer bytes"
+        );
+        at_reader.lock().unwrap().clear();
+        at_plain.lock().unwrap().clear();
+    });
 }
 
 /// A buffer of shared memory put over a link that did not negotiate it reaches the peer as its
