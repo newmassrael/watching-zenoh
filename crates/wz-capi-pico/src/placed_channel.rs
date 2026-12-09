@@ -1612,6 +1612,121 @@ mod tests {
         }
     }
 
+    /// What a lent sample's tap sees and where it hands the sample on: the channel's callback.
+    struct Tap {
+        context: *mut c_void,
+        call: crate::pubsub::z_closure_sample_callback_t,
+        lent: core::cell::Cell<*const u8>,
+    }
+
+    /// The address of a lent sample's payload bytes.
+    ///
+    /// # Safety
+    /// `sample` is a sample lent for the call.
+    unsafe fn payload_at(sample: *const crate::pubsub::z_loaned_sample_t) -> *const u8 {
+        // SAFETY: the caller's.
+        unsafe { crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(sample)) }
+            .map_or(ptr::null(), |bytes| bytes.as_slice().as_ptr())
+    }
+
+    /// Record where the lent sample's payload lies, then hand it to the channel's callback.
+    ///
+    /// # Safety
+    /// `context` is a live [`Tap`]; `sample` is lent for the call.
+    unsafe extern "C" fn tap(
+        sample: *const crate::pubsub::z_loaned_sample_t,
+        context: *mut c_void,
+    ) {
+        // SAFETY: the caller's.
+        unsafe {
+            let tap = &*context.cast::<Tap>();
+            tap.lent.set(payload_at(sample));
+            if let Some(call) = tap.call {
+                call(sample, tap.context);
+            }
+        }
+    }
+
+    /// Between the sample its callback is lent and the program's worker, a channel copies the
+    /// payload once, at the put, and a receive copies none: the held payload lies elsewhere than
+    /// the lent one, and the received one where the place held it. Turned red by a receive that
+    /// copies the payload again, or a put that keeps a view of the bytes it was lent.
+    #[test]
+    fn a_sample_channel_copies_the_payload_once_between_the_wire_and_the_worker() {
+        let held = wz_session_core::sink::SampleRef::new(
+            "demo/placed",
+            b"sample",
+            wz_session_core::sample::SampleKind::Put,
+            wz_session_core::reliability::Reliability::Reliable,
+        );
+        let mut storage = Storage::boxed();
+        let base = storage.at();
+        // SAFETY: every pointer is a live local or the boxed storage, which outlives the channel;
+        // the tap outlives the delivery it is handed to.
+        unsafe {
+            let mut callback: crate::pubsub::z_owned_closure_sample_t = core::mem::zeroed();
+            let mut handle = null_sample_handle();
+            assert_eq!(
+                zext_channel_sample_new_in(
+                    &mut callback,
+                    &mut handle,
+                    base,
+                    4096,
+                    &options(2, ZEXT_CHANNEL_FULL_REFUSE)
+                ),
+                Z_OK
+            );
+            let mut seen = Tap {
+                context: callback.context,
+                call: callback.call,
+                lent: core::cell::Cell::new(ptr::null()),
+            };
+            let mut deliver = crate::pubsub::make_subscriber_callback(std::sync::Arc::new(
+                crate::pubsub::CClosure::uncounted(
+                    ptr::from_mut(&mut seen).cast(),
+                    Some(tap),
+                    None,
+                ),
+            ));
+            deliver(&held);
+            let lent = seen.lent.get();
+            assert!(!lent.is_null(), "CONTROL: the tap saw the lent sample");
+            let placed = &*base.cast::<Placed>();
+            let size = Kind::Sample.size();
+            let in_place = {
+                let state = placed.state.lock();
+                assert_eq!(state.len, 1, "CONTROL: the sample is held");
+                payload_at(crate::pubsub::z_sample_loan(
+                    slot(base, state.head, size).cast(),
+                ))
+            };
+            let mut out: crate::pubsub::z_owned_sample_t = core::mem::zeroed();
+            assert_eq!(
+                zext_channel_sample_try_recv(zext_channel_sample_loan(&handle), &mut out),
+                Z_OK
+            );
+            let received = payload_at(crate::pubsub::z_sample_loan(&out));
+            let copies = usize::from(in_place != lent) + usize::from(received != in_place);
+            assert_eq!(
+                copies, 1,
+                "copies of the payload from the callback to the worker"
+            );
+            assert_ne!(in_place, lent, "the one copy is the put's");
+            let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(
+                crate::pubsub::z_sample_loan(&out),
+            ))
+            .expect("a payload")
+            .as_slice()
+            .to_vec();
+            assert_eq!(payload, b"sample");
+            crate::pubsub::z_sample_drop(crate::pubsub::z_sample_move(&mut out));
+            zext_channel_sample_drop(zext_channel_sample_move(&mut handle));
+            crate::pubsub::z_closure_sample_drop(crate::pubsub::z_closure_sample_move(
+                &mut callback,
+            ));
+        }
+    }
+
     /// Options a program sized before `max_bytes` are read with no bound in bytes, and counts
     /// written into a struct sized before the byte counts stop at them. Turned red by a base of
     /// either struct that takes in the byte members.
@@ -1721,7 +1836,17 @@ mod tests {
 
             /// What the session does with a reply: lend it to the callback.
             fn put(&self, payload: &[u8]) {
-                put_through(self.callback.context as usize, self.callback.call, payload);
+                self.put_as(ReplyKind::Put, payload);
+            }
+
+            /// Lend the callback a reply of `kind`.
+            fn put_as(&self, kind: ReplyKind, payload: &[u8]) {
+                put_through_as(
+                    self.callback.context as usize,
+                    self.callback.call,
+                    kind,
+                    payload,
+                );
             }
 
             fn counts(&self) -> zext_channel_counts_t {
@@ -1783,10 +1908,20 @@ mod tests {
             call: crate::get::z_closure_reply_callback_t,
             payload: &[u8],
         ) {
+            put_through_as(context, call, ReplyKind::Put, payload);
+        }
+
+        /// Lend a reply of `kind` to the callback of context and call.
+        fn put_through_as(
+            context: usize,
+            call: crate::get::z_closure_reply_callback_t,
+            kind: ReplyKind,
+            payload: &[u8],
+        ) {
             let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
             wz_session_core::callbacks::GetCallback::hand(
                 &reply_callback(closure, None),
-                &ReplyRef::new(1, "demo/placed", ReplyKind::Put, payload),
+                &ReplyRef::new(1, "demo/placed", kind, payload),
             );
         }
 
@@ -1921,6 +2056,25 @@ mod tests {
             );
             assert_eq!(counts.held_bytes, 2);
             assert_eq!(channel.try_recv(), (Z_OK, Some(b"12".to_vec())));
+        }
+
+        /// An error reply is held by the bytes of its error's payload, bounded and given back as
+        /// a data reply's are. Turned red by a reply read by its sample alone, which an error
+        /// reply has none of (`Kind::payload_bytes`, the error arm).
+        #[test]
+        fn an_error_reply_is_bounded_by_its_error_payload() {
+            let channel = Channel::bounded(4, ZEXT_CHANNEL_FULL_REFUSE, 5);
+            channel.put_as(ReplyKind::Err, b"err");
+            channel.put_as(ReplyKind::Err, b"oops");
+            let counts = channel.counts();
+            assert_eq!((counts.taken, counts.refused, counts.held), (1, 1, 1));
+            assert_eq!((counts.held_bytes, counts.most_held_bytes), (3, 3));
+            assert_eq!(
+                channel.try_recv(),
+                (Z_OK, None),
+                "an error reply has no sample"
+            );
+            assert_eq!(channel.counts().held_bytes, 0);
         }
 
         /// A channel with no bound in bytes, `max_bytes` 0, takes any payload a place holds and
