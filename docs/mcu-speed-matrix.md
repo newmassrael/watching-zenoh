@@ -260,6 +260,15 @@ before its stack saw it (it drops a frame it cannot read into a buffer and count
 failure before it reads its stack's counters, and the run stops the publisher on that line, so the
 stack's counters and the publisher's count cover the same samples. An unread layer is `?`.
 
+**Where a figure goes.** A run with `-- --trace exec` has QEMU log every block each cell ran
+(`<stem>.qemu-trace`), and `python3 scripts/host-bench/mcu_profile.py read` gives the window's
+instructions per operation by owner (zenoh-pico, the kernel, the network stack, each wz crate, ...) and by
+function; `compare` sets arm W's beside arm P's. A run with `-- --trace alloc` logs the registers at
+each entry of the kernel heap's doors, and `mcu_profile.py allocs` gives each allocation with the
+program's step it was made in, the place it was asked from and its bytes. Logging slows the guest
+against the host's real time, so the gate refuses a traced run: it is read, never held. The tool's
+header says what each figure is and is not.
+
 **The image's lines.** `MCU-SPEED BOOT` (arm, threading arm), `MCU-SPEED READY`, one `MCU-SPEED RESULT` line of
 cycles (the counter's rate is on it), one `MCU-SPEED STACK` line per thread, `MCU-SPEED MEMORY`, then
 `MCU-SPEED DONE`, or `MCU-SPEED FAIL why=<reason>`. Nothing is printed while a span is measured. The host turns
