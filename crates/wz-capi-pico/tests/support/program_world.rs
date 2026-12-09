@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
-use wz_capi_pico::session_step::zext_session_step;
+use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::time_base::{
     zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
     zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
@@ -137,6 +137,16 @@ impl World {
             assert_eq!(step, Z_OK, "a step of a session of the world");
         }
         self.advance_ms(TURN_MS);
+    }
+
+    /// How many links of `node`'s session are up, read off a step of its own, which waits for
+    /// nothing and moves no time.
+    pub(crate) fn faces_up(&self, node: &Node) -> u16 {
+        let mut report = zext_session_step_report_t::default();
+        // SAFETY: a session of the world's, on its drive thread, and a report of this frame.
+        let step = unsafe { zext_session_step(z_session_loan(&**node), 0, &mut report) };
+        assert_eq!(step, Z_OK, "a step of a session of the world");
+        report.faces_up
     }
 
     /// Move the program's time on by `ms` and tell the time base, stepping nothing.

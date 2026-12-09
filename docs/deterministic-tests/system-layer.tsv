@@ -151,7 +151,6 @@ crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/allocation_faults.rs	system	clock,thread,process	what one process allocates when memory runs out, each case in a child process of the test binary: the process allocator is its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
-crates/wz-capi-pico/tests/client_publisher_reaches_a_peer.rs	pending	clock,socket,thread	a client's declared publisher heard at the peer it dials, through the C doors over the host loopback; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
 crates/wz-capi-pico/tests/client_put_heap.rs	pending	clock	what a client's put through the C doors allocates once its session opened, over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/accept_timeout.rs	system	clock,socket	the accept timeout of a listening session against a raw host stream that never speaks: the host accept and its wall clock are its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/admin_space_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock

@@ -57,4 +57,5 @@ mod program_transports;
     feature = "session-step",
     feature = "config-drive"
 ))]
+#[path = "../support/program_world.rs"]
 mod world;

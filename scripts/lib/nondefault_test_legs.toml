@@ -2444,6 +2444,15 @@
 "wz-capi-pico:--test=batch_size_per_session:6775da02 config-document" = ""
 "wz-capi-pico:--test=batch_size_per_session:6775da02 object-pool" = ""
 
+# A client's and a dialling peer's declared publisher heard at the peer they dial, both sessions
+# driven by the program on its own time over streams of the program's transport
+# (`client_publisher_reaches_a_peer`): the transport, the time base and the drive doors.
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa" = "wz-capi-pico|hook|--test=client_publisher_reaches_a_peer|"
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa app-transport" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa config-drive" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa session-step" = ""
+"wz-capi-pico:--test=client_publisher_reaches_a_peer:3cde16fa time-base" = ""
+
 # The tests beside a door the two whole-crate legs above do not name: each is named here over
 # the default list with the multi-threaded arm and the advanced plane, with the door its file
 # or module requires. Each is a build of its own, so they are the lane's and not the hook's.
