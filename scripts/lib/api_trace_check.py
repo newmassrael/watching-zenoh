@@ -50,6 +50,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import formal_tools  # noqa: E402  (a sibling: the pinned TLA+ tools)
+import jobs as wz_jobs  # noqa: E402  (a sibling: the one count of every pool's workers)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -642,6 +643,7 @@ def selftest(args):
     # manifest says why no change of it is refused at its step.
     kinds, covered = set(), set(manifest.get("unaltered", {}))
     cases = passed = 0
+    again = []
     for t in manifest["traces"]:
         header, events = read_trace(os.path.join(TRACE_DIR, "traces", t["trace"]))
         runs = [(t["trace"], events, t["expect"], t.get("refused_at"))]
@@ -667,11 +669,29 @@ def selftest(args):
                 print("FAIL %s" % fails[-1], flush=True)
                 continue
             got = "accepted" if accepted else "refused"
+            if len(again) < 2 and runs[0][2] == "accepted" and len(runs) > 1:
+                again.append((name, header, evs, (accepted, refused_seq(reason))))
             ok = got == want and (accepted or at is None or refused_seq(reason) == at)
             passed += ok
             print("%s %s: %s %s" % ("pass" if ok else "FAIL", name, got, reason), flush=True)
             if not ok:
                 fails.append(name)
+    # Red if a verdict depends on TLC's workers: an accepted trace and its first alteration are
+    # judged again with another count of them.
+    other = argparse.Namespace(**{**vars(args), "workers": 1 if args.workers > 1 else 2})
+    for name, header, evs, verdict in again:
+        try:
+            accepted, reason = check_events(header, evs, other)
+        except Refusal as e:
+            accepted, reason = None, str(e)
+        same = (accepted, refused_seq(reason)) == verdict
+        if not same:
+            fails.append("%s: judged otherwise with %d worker(s) than with %d: %s"
+                         % (name, other.workers, args.workers, reason))
+        print("%s %s with %d worker(s)" % ("pass" if same else "FAIL", name, other.workers),
+              flush=True)
+    if len(again) < 2:
+        fails.append("no accepted trace with an alteration to judge with another count of workers")
     for ev in sorted(kinds - covered):
         fails.append("the accepted traces hold %s events and no alteration of one" % ev)
         print("FAIL %s" % fails[-1], flush=True)
@@ -685,7 +705,8 @@ def main():
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--java")
     parser.add_argument("--tla2tools")
-    parser.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1))
+    parser.add_argument("--workers", type=int, default=wz_jobs.jobs(),
+                        help="TLC's workers (default: scripts/lib/jobs.py)")
     parser.add_argument("--timeout", type=int, default=3600, help="seconds")
     parser.add_argument("--keep", action="store_true", help="keep the scratch directory")
     args = parser.parse_args()

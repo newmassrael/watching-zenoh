@@ -65,6 +65,11 @@ jobs:
       contents: write  # for softprops/action-gh-release@v2
 
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -303,6 +308,11 @@ jobs:
         form: [single]
         arm: [multi-thread, single-thread]
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
@@ -366,6 +376,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@v4
         with:

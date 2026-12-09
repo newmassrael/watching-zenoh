@@ -116,9 +116,7 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
         }
     };
     let scripts: Vec<Mutex<Option<Run>>> = pairs.iter().map(|_| Mutex::new(None)).collect();
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(pairs.len());
+    let workers = wz_corpus::jobs::jobs().min(pairs.len());
     let next = AtomicUsize::new(0);
     let root = cx.root();
     let gates: Vec<Run> = std::thread::scope(|scope| {

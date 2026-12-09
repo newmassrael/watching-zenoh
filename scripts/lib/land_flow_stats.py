@@ -99,9 +99,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jobs as wz_jobs  # noqa: E402  (the one count of every pool's workers)
 
 LOG_REF = "refs/remotes/bxland/log"
 #: The rows of the units red on main (`red_lanes.py`), whose history gives the red dwell.
@@ -646,8 +650,6 @@ def integrator_ids(items: dict[int, dict]) -> list[str]:
 
 def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict[int, Account]:
     """The account of each landed item's last attempt, where the integrator's machine answers."""
-    ids = integrator_ids(items)
-
     def read(report: str) -> str | None:
         try:
             r = subprocess.run(["bx-fleet", "land", "account", "read", "--repo", str(root),
@@ -656,6 +658,16 @@ def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict
         except (OSError, subprocess.TimeoutExpired):
             return None
         return r.stdout if r.returncode == 0 else None
+
+    return accounts_read(items, landed, read)
+
+
+def accounts_read(items: dict[int, dict], landed: list[int], read: Callable[[str], str | None],
+                  workers: int | None = None) -> dict[int, Account]:
+    """`read_accounts` by `read`, which gives a report's text or None where none answers: the
+    items are asked `workers` at a time (`wz_jobs.workers` unless given), which the accounts
+    read do not depend on."""
+    ids = integrator_ids(items)
 
     def one(seq: int) -> tuple[int, Account | None]:
         stem = f"{seq:010d}-{items[seq].get('id', '')}"
@@ -667,7 +679,8 @@ def read_accounts(root: Path, items: dict[int, dict], landed: list[int]) -> dict
                 return seq, parse_account(text)
         return seq, None
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    width = wz_jobs.workers(len(landed)) if workers is None else workers
+    with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
         got = dict(pool.map(one, landed))
     return {s: a for s, a in got.items() if a is not None}
 
@@ -1104,6 +1117,16 @@ def selftest() -> int:
            integrator_ids({1: {"return": {"report": "ma:1/attempt-1.log", "at": 5}},
                            2: {"return": {"report": "mb:2/attempt-2.log", "at": 9}},
                            3: {"return": {"report": "ma:3/attempt-1.log", "at": 2}}}), ["mb", "ma"])
+    asked = {7: {"id": "a7", "return": {"report": "mb:7/attempt-1.log", "at": 9}},
+             8: {"id": "a8", "return": {"report": "ma:8/attempt-1.log", "at": 2}}, 9: {"id": "a9"}}
+    reports = {"mb:0000000007-a7/attempt-1.log": "land: | Merge made",
+               "mb:0000000007-a7/attempt-2.log": account,
+               "ma:0000000008-a8/attempt-1.log": "land: | " + ACCOUNT_IDLE}
+    by_width = [accounts_read(asked, [7, 8, 9], reports.get, workers) for workers in (1, 2, 5)]
+    # Red if an item's account is not its last attempt's, is read from an integrator that holds
+    # none, or depends on how many items are asked at once.
+    expect("each item's last attempt is read, the same for any number of workers", by_width,
+           [{7: parse_account(account), 8: Account([], False, True)}] * 3)
 
     # By day: an item counts on the day it landed; a row's dwell runs from its tip to the pass that
     # removed it, a row still standing is listed and not counted; a head's first plan alone counts.

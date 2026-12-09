@@ -180,6 +180,7 @@ import pico_windows_package as pwp  # noqa: E402  the package's reader and compi
 from artifact_root import artifact  # noqa: E402  where the checkout's products are
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
 import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
+import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -2609,7 +2610,7 @@ def reference_library(host, features: list[str], target: str, scratch: pathlib.P
             found = [env["PKG_CONFIG_PATH"]] if env.get("PKG_CONFIG_PATH") else []
             env["PKG_CONFIG_PATH"] = os.pathsep.join([str(tls_prefix / "lib" / "pkgconfig")] + found)
         built = (subprocess.run(configure, env=env).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(os.cpu_count() or 1)])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
                  .returncode == 0)
     if not built:
         raise Refusal("zenoh-pico did not build as the reference")
@@ -2665,7 +2666,7 @@ def vendored_crypto(host, scratch: pathlib.Path) -> Crypto:
                                                     f'cmake --build "{build}"', f'cmake --install "{build}"'])
     else:
         built = (subprocess.run(configure).returncode == 0
-                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(os.cpu_count() or 1)])
+                 and subprocess.run(["cmake", "--build", str(build), "--parallel", str(wz_jobs.jobs())])
                  .returncode == 0
                  and subprocess.run(["cmake", "--install", str(build)]).returncode == 0)
     if not built:

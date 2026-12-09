@@ -192,6 +192,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from artifact_root import artifact  # noqa: E402
 import drop_in_header_gate as dig  # noqa: E402  the one list of the extension headers
+import jobs as wz_jobs  # noqa: E402  the one count of every pool's workers
 
 PICO_INCLUDE = ROOT / "vendor" / "zenoh-pico" / "include"
 EXT_INCLUDE = ROOT / "crates" / "wz-capi-core" / "include"
@@ -1294,12 +1295,18 @@ def linkage(arm_header: str, functions: list[str]) -> list[str]:
 def linkage_all(jobs: list[tuple[str, str, list[str]]]) -> dict[str, list[str]]:
     """The C++ linkage findings of every (arm, header, functions) in 'jobs', side by side as
     probe_all runs the probes."""
-    if not jobs:
+    return side_by_side(linkage, {arm: (header, functions) for arm, header, functions in jobs})
+
+
+def side_by_side(run: Callable, calls: dict, workers: int | None = None) -> dict:
+    """`run(*args)` of each key's `args` in `calls`, by key, in processes `workers` at a time
+    (`wz_jobs.workers` unless given); a call that raises raises here as it would alone."""
+    if not calls:
         return {}
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
-                                                or 1) as pool:
-        futures = {arm: pool.submit(linkage, header, functions) for arm, header, functions in jobs}
-        return {arm: future.result() for arm, future in futures.items()}
+    width = wz_jobs.workers(len(calls)) if workers is None else workers
+    with concurrent.futures.ProcessPoolExecutor(max_workers=width) as pool:
+        futures = {key: pool.submit(run, *args) for key, args in calls.items()}
+        return {key: future.result() for key, future in futures.items()}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1740,11 +1747,8 @@ def probe_all(jobs: list[tuple[str, dict, str]]) -> dict[tuple[str, str], dict]:
     directory and its own reading of their output, so they run side by side in processes (the
     reading is Python, which threads would serialise); a probe that fails raises here as it
     would alone."""
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), os.cpu_count() or 1)
-                                                or 1) as pool:
-        futures = {(arm, target): pool.submit(probe, spec["headers"][target], target)
-                   for arm, spec, target in jobs}
-        return {key: future.result() for key, future in futures.items()}
+    return side_by_side(probe, {(arm, target): (spec["headers"][target], target)
+                                for arm, spec, target in jobs})
 
 
 def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
@@ -2085,6 +2089,11 @@ def selftest_prover(header: str, included: dict[str, str] | None = None):
                 return preprocessed(work, TARGETS["x86_64-linux-gnu"]["flags"], [])
         return guard_proof({"probe_head.c": header, **(included or {})}, names, preprocess)
     return prove
+
+
+def selftest_linkage_of(header: str, _functions: list[str]) -> list[str]:
+    """`selftest_linkage` in the shape `linkage_all` calls `linkage` in."""
+    return selftest_linkage(header)
 
 
 def selftest_linkage(header: str) -> list[str]:
@@ -2579,6 +2588,11 @@ def cmd_selftest() -> int:
                                                       "int z_only_c(int *restrict p);\ntypedef"))
     expect("a header only C reads is a C++ compile finding",
            len(c_only) == 1 and c_only[0].startswith("the headers do not compile as C++"))
+    alone = {"linked": [], "unlinked": unlinked}
+    calls = {"linked": (SELFTEST_LINKED + inline, []), "unlinked": (SELFTEST_HEADER + inline, [])}
+    # Red if a probe's findings depend on how many probes run at once, or land under another key.
+    expect("the probes side by side find what each finds alone, for any number of workers",
+           [side_by_side(selftest_linkage_of, calls, n) for n in (1, 2)] == [alone] * 2)
     expect("a mangled symbol names its function",
            mangled_function("_Z6z_takePK9z_sized_t9z_plain_t") == "z_take"
            and mangled_function("_ZL8z_inlinev") == "z_inline"

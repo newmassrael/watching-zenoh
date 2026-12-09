@@ -134,6 +134,11 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -172,10 +177,7 @@ jobs:
         # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
         # syntax) leaves the outputs to their fallback above, and failing this job would skip every
         # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
-        # The runner is this job's alone, so the plan's workers take each of its CPUs (WZ_PLAN_JOBS,
-        # scripts/lib/lane_digest.py); unset, a plan starts one.
         run: |
-          export WZ_PLAN_JOBS="$(nproc)"
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow nightly.yml --out lane-verdicts-plan \
             --table lane-table/table.json \
@@ -291,6 +293,11 @@ jobs:
       WZ_MUTANTS_SHARDS: "4"
       WZ_MUTANTS_SHARD: ${{ matrix.shard }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         # `submodules: recursive` is load-bearing: the packages this lane
         # compiles resolve through vendor/sce path deps. No `fetch-depth: 0` —
@@ -505,6 +512,11 @@ jobs:
       # two together.
       WZ_C1CN_PART: census
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` job stamps: `timeout-minutes` measures from when
         # the job is CREATED, and the margin gate needs elapsed RUN time.
@@ -667,6 +679,11 @@ jobs:
       WZ_C1CN_PART: join
       WZ_CENSUS_JOIN_DIR: census-units
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -734,6 +751,11 @@ jobs:
     env:
       WZ_C1CN_PART: builds
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -849,6 +871,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -915,6 +942,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 150
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1007,6 +1039,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1097,6 +1134,11 @@ jobs:
       WZ_Z8_SHARD: ${{ matrix.shard }}
       WZ_Z8_SHARDS_LEAVE: examples
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -1201,6 +1243,11 @@ jobs:
     env:
       WZ_Z8_PART: examples
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -1303,6 +1350,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` and `nondefault` jobs stamp: `timeout-minutes`
         # measures from when the job is CREATED, and the margin gate needs
@@ -1449,6 +1501,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1496,6 +1553,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1543,6 +1605,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1579,6 +1646,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -1622,6 +1694,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -1784,6 +1861,11 @@ jobs:
       WZ_LEGS_SHARDS: "8"
       WZ_LEGS_SHARD: ${{ matrix.shard }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` and `nondefault` jobs stamp: `timeout-minutes`
         # measures from when the job is CREATED, and the margin gate needs
@@ -1949,6 +2031,11 @@ jobs:
       WZ_DOCS_SHARDS: "16"
       WZ_DOCS_SHARD: ${{ matrix.shard }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` job stamps: `timeout-minutes` measures from when
         # the job is CREATED, and the margin gate needs elapsed RUN time.
@@ -2074,6 +2161,11 @@ jobs:
     # The gate is read by its binary, which this job builds cold before it settles.
     timeout-minutes: 30
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (the gate and its ledger)
         uses: actions/checkout@v4
         with:
@@ -2104,6 +2196,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -2266,6 +2363,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -2340,6 +2442,11 @@ jobs:
       WZ_FM_SHARDS: "3"
       WZ_FM_SHARD: ${{ matrix.shard }}
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         run: date +%s > "$RUNNER_TEMP/wz_job_start"
 
@@ -2404,6 +2511,11 @@ jobs:
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'capi-c-arms') }}
     runs-on: ubuntu-22.04
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
@@ -2959,6 +3071,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` job stamps: `timeout-minutes` measures from when
         # the job starts, and the margin gate has to measure the same interval
@@ -3170,6 +3287,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 18
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Budget stamp — start this job's own clock
         # Same reason the `ci` job stamps: `timeout-minutes` measures from when
         # the job starts, and the margin gate has to measure the same interval
@@ -3280,6 +3402,11 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
@@ -3364,6 +3491,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest]
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.

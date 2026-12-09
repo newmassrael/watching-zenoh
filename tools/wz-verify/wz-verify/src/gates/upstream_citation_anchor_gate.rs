@@ -115,6 +115,7 @@ use wz_corpus::{py, SourceFile, Tracer};
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use wz_corpus::argparse::{Arg, Cli};
+use wz_corpus::jobs::par_map;
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
@@ -1049,30 +1050,6 @@ fn findings_repr(findings: &[Finding]) -> String {
 
 /// Each declared segment's directories at the pin, relative ("" for the root), sorted.
 pub type RootlessLoc = BTreeMap<String, Vec<String>>;
-
-/// `f(item)` of every item, in their order, over the machine's cores.
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(items.len());
-    if workers <= 1 {
-        return items.iter().map(&f).collect();
-    }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| match handle.join() {
-                Ok(part) => part,
-                Err(panic) => std::panic::resume_unwind(panic),
-            })
-            .collect()
-    })
-}
 
 /// `scan`: every occurrence of the zenoh-Rust forms, in exactly one bucket, and the findings.
 ///

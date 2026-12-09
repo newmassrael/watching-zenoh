@@ -50,6 +50,11 @@ jobs:
       actions: read
       contents: read
     steps:
+      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
+      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Checkout the recorder
         # main's own: the record reads the run's plan, made by the run's head, and keys a pass as
         # that plan says (its schema is checked).
