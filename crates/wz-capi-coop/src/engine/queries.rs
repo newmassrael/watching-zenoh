@@ -217,6 +217,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// came from, whose replies wait where this held them: one walk for the engine, which a
     /// link's face and a group's share. Each queryable is shown the node at the far end of that
     /// face's link, read with the query.
+    // Out of line: a lent query and an owned one's projection reach the queryables through this
+    // one body.
+    #[inline(never)]
     pub(super) fn hand_query(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
