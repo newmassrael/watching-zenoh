@@ -16384,14 +16384,16 @@ _c1bz_count_findings() {
     }
     # One `<label> <cargo argument>...` line per set.
     # Each finding is printed with its place on stderr, so a red names the links it counted.
-    local findings
+    local findings finding
     while read -r label args_line; do
         [[ -n "$label" ]] || continue
         read -r -a args <<<"$args_line"
         findings="$(_c1bz_doc_errors "$crate" "${args[@]}")"
         n="$(grep -c . <<<"$findings" || true)"
         if ((n > 0)); then
-            sed "s|^|  C1bz finding: $crate ($label): |" <<<"$findings" >&2
+            while IFS= read -r finding; do
+                printf '  C1bz finding: %s (%s): %s\n' "$crate" "$label" "$finding"
+            done <<<"$findings" >&2
         fi
         total=$((total + n))
     done <<<"$sets"
