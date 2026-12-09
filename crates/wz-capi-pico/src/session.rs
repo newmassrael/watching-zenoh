@@ -1235,8 +1235,8 @@ pub(crate) struct OpenReading<'cfg> {
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
-    /// What each link states apart from the session's, admitted for the session's width and the
-    /// build's engine (`crate::link_settings::admit_at_open`).
+    /// What each link states apart from the session's, admitted for the config's endpoints and
+    /// stacks (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
     /// The groups the session joins beyond the one its keys name, in the order of their slots
@@ -1281,8 +1281,8 @@ pub(crate) enum OpenRefused {
     NoOwnedAddress,
     /// Key ids or a key-wire form the build refuses (`crate::key_ids::admit_at_open`).
     KeyIds(ZResult),
-    /// What a link states apart from the session's, refused for the config, the session's width
-    /// or the build's engine (`crate::link_settings::admit_at_open`).
+    /// What a link states apart from the session's, refused for the config's endpoints or stacks
+    /// (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     LinkSettings(ZResult),
     /// No locator in a build that does not scout: pico's `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -1474,11 +1474,11 @@ pub(crate) fn read_open<'cfg>(
         crate::key_ids::admit_at_open(cfg, &policy, &stated.limits).map_err(OpenRefused::KeyIds)?;
     #[cfg(not(feature = "shared-key-ids"))]
     crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
-    // What each link states apart from the session's, judged against the config's endpoints, the
-    // session's width and what the build's engine opens (`crate::link_settings`).
+    // What each link states apart from the session's, judged against the config's endpoints and
+    // stacks (`crate::link_settings`); the engine judges each against its link's layer.
     #[cfg(feature = "link-settings")]
-    let link_settings = crate::link_settings::admit_at_open(cfg, &open, &policy)
-        .map_err(OpenRefused::LinkSettings)?;
+    let link_settings =
+        crate::link_settings::admit_at_open(cfg, &open).map_err(OpenRefused::LinkSettings)?;
     // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -4847,8 +4847,8 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // engine's open fails the same way.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
         OpenError::ClockRefused(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        // `z_open` judged the statements before this (`crate::link_settings::admit_at_open`), and
-        // the engine judges their origins again with the same rule.
+        // `z_open` judged the statements' endpoints before this
+        // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(

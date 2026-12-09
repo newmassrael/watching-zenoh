@@ -1469,16 +1469,25 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             self.engine.policy,
             limits,
         );
-        // The width the group's Join states and the origin its conduits start at, where its
-        // endpoint states them apart from the session's (`link-settings`).
+        // The width, batch, lease and beacon interval the group's Join states, the members the
+        // session holds on it and the origin its conduits start at, where its endpoint states them
+        // apart from the group's profile (`link-settings`). The open judged the batch and the
+        // member cap at most the profile's.
         #[cfg(feature = "link-settings")]
         let stated = plan.stated();
         #[cfg(feature = "link-settings")]
-        let params = MulticastParams {
-            seq_num_res: stated
-                .and_then(|stated| stated.sn_resolution)
-                .map_or(params.seq_num_res, |width| width as u8),
-            ..params
+        let params = match stated {
+            Some(stated) => MulticastParams {
+                seq_num_res: stated
+                    .sn_resolution
+                    .map_or(params.seq_num_res, |width| width as u8),
+                batch_size: stated.batch(params.batch_size),
+                lease_ms: stated.lease(params.lease_ms),
+                join_interval_ms: stated.join_interval_ms.unwrap_or(params.join_interval_ms),
+                max_sessions: stated.max_members.or(params.max_sessions),
+                ..params
+            },
+            None => params,
         };
         #[cfg(feature = "link-settings")]
         let initial_sn = stated.and_then(|stated| stated.initial_sn);

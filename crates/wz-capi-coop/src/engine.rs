@@ -1624,6 +1624,34 @@ pub(crate) fn group_policy_notice<E>(
 /// Whether a session may run the widths of sequence numbers `config` states, its own and each
 /// group's: each is held to the build's `sn-resolution` domain
 /// (`wz_session_core::sn::sn_resolution_admitted`), the first one refused is the open's refusal.
+/// The layer an endpoint's statement is judged against at the open: the group the config joins
+/// by `endpoint`, or else the session's links.
+#[cfg(feature = "link-settings")]
+fn outer_layer_of<E>(
+    config: &CoopConfig<E>,
+    endpoint: &str,
+) -> wz_session_core::link_settings::OuterLayer {
+    use wz_session_core::link_settings::OuterLayer;
+    match config
+        .groups
+        .iter()
+        .find(|group| group.endpoint == endpoint)
+    {
+        Some(group) => OuterLayer {
+            sn_resolution: group.profile.seq_num_res,
+            batch_size: group.profile.batch_size,
+            group: true,
+            max_members: group.profile.max_sessions,
+        },
+        None => OuterLayer {
+            sn_resolution: config.sn_resolution,
+            batch_size: config.batch_size,
+            group: false,
+            max_members: None,
+        },
+    }
+}
+
 fn admit_sn_widths<E>(config: &CoopConfig<E>) -> Result<(), OpenError> {
     sn_resolution_admitted(config.sn_resolution).map_err(OpenError::SnResolution)?;
     config.groups.iter().try_for_each(|group| {
@@ -13479,7 +13507,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let offer = session_offer(&config);
         #[cfg(feature = "link-settings")]
         link_settings
-            .admit_under(config.sn_resolution)
+            .admit_under(|endpoint| outer_layer_of(&config, endpoint))
             .map_err(|(_, refused)| OpenError::LinkSettings(refused))?;
         #[cfg(feature = "routing-namespace")]
         if config.namespace.is_some() && !config.groups.is_empty() {
