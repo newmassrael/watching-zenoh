@@ -4748,13 +4748,11 @@ unsafe impl Sync for ReadHalf {}
 
 /// A face as the engine's router reaches it (`router`): its row, and the actions of its link lent
 /// through its send place, as a publish's leg reaches them.
-#[cfg(feature = "router")]
+// A router's messages to a face, and a put's legs written after the take that decided them where
+// the faces share the session's send lock (`Session::legs_after_take`), reach the face's link
+// with its place waited for.
+#[cfg(any(feature = "router", wz_send_lock))]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
-    /// The face's row in the session's table of faces.
-    pub(super) fn row(&self) -> usize {
-        self.at()
-    }
-
     /// `f` on the actions of the face's link, the send place waited for, what the lend left owed
     /// on the link told to the place as it lets go; `None` while the place holds no link.
     pub(super) fn lend_actions<U: Send>(
@@ -4769,6 +4767,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             lent
         })
         .flatten()
+    }
+}
+
+#[cfg(feature = "router")]
+impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
+    /// The face's row in the session's table of faces.
+    pub(super) fn row(&self) -> usize {
+        self.at()
     }
 
     /// [`Self::lend_actions`] that waits for nothing: [`Lend::Held`] while another holder has the
