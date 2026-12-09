@@ -968,7 +968,7 @@ impl Corpus {
         T: Send,
         F: Fn(&'a SourceFile) -> T + Sync,
     {
-        crate::jobs::par_map(files, |file| crate::pyre::reading(&file.path, || f(*file)))
+        crate::jobs::par_map(files, |file| crate::pyre::reading(&file.path, || f(file)))
     }
 }
 
