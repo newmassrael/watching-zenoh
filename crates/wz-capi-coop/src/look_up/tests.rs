@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
+use std::ptr::NonNull;
 
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::scout_responder::{hello_datagram, ResponderIdentity};
@@ -35,7 +36,7 @@ std::thread_local! {
 struct Held;
 
 impl LookupSockets for Held {
-    fn open(_ask: &LookAsk) -> Option<Self> {
+    fn open(_ask: &ScoutAsk, _sockets: &AskSockets<'_>) -> Option<Self> {
         OPENS.with(Cell::get).then(|| {
             LIVE.with(|live| live.set(live.get() + 1));
             Self
@@ -59,6 +60,9 @@ impl LookupSockets for Held {
     fn gone(&self) -> bool {
         LOST.with(Cell::get)
     }
+
+    // A look is stepped by the session's read, which waits: the lookup never calls it.
+    fn wait(&mut self, _ms: u32) {}
 }
 
 impl Drop for Held {
@@ -134,8 +138,8 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
 fn lookup(place: &mut Place) -> Lookup {
     let at = NonNull::from(&mut place.0).cast::<u8>();
     // SAFETY: the place outlives the lookup in each test, which reaches it alone.
-    let at = unsafe { Lookup::placed(&PORT, at, place.0.len()) }.expect("the place holds them");
-    Lookup::over(&PORT, at)
+    let at = unsafe { PortPlace::new(&PORT, at, place.0.len()) }.expect("the place holds them");
+    Lookup::over(at)
 }
 
 /// The sixteen-byte zid of the node `zid` (four bytes of it).
@@ -158,7 +162,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
     assert_eq!(live(), 0, "no socket is open before a look");
     assert!(lookup.begin(&ask, None, 0));
     assert_eq!((live(), sent()), (1, 1), "one socket, one Scout");
-    assert_eq!(lookup.step(&ask, 1_000), LookStep::Waiting, "CONTROL");
+    assert_eq!(lookup.step(1_000), LookStep::Waiting, "CONTROL");
     assert_eq!(
         live(),
         1,
@@ -167,7 +171,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
 
     answer(0x11, "tcp/10.0.0.1:7447");
     answer(0x22, "tcp/10.0.0.2:7447");
-    assert_eq!(lookup.step(&ask, 2_000), LookStep::Found);
+    assert_eq!(lookup.step(2_000), LookStep::Found);
     assert_eq!(live(), 0, "the socket is let go of once a node answers");
     let mut rows = Vec::new();
     assert_eq!(
@@ -179,7 +183,7 @@ fn a_look_takes_the_first_node_that_answers_and_lets_its_socket_go() {
     );
     assert_eq!(rows, ["tcp/10.0.0.1:7447"]);
     assert_eq!(lookup.found(), Some(node(0x11)));
-    assert_eq!(lookup.step(&ask, 3_000), LookStep::Idle);
+    assert_eq!(lookup.step(3_000), LookStep::Idle);
 }
 
 /// A look of one window that nobody answers ends at its budget with no node and its socket let
@@ -193,8 +197,8 @@ fn a_look_nobody_answers_ends_at_its_budget() {
     let mut lookup = lookup(&mut place);
     assert!(lookup.begin(&ask, None, 0));
     assert_eq!(lookup.until_us(), Some(50_000));
-    assert_eq!(lookup.step(&ask, 49_000), LookStep::Waiting);
-    assert_eq!(lookup.step(&ask, 50_000), LookStep::NoneFound);
+    assert_eq!(lookup.step(49_000), LookStep::Waiting);
+    assert_eq!(lookup.step(50_000), LookStep::NoneFound);
     assert_eq!((live(), sent()), (0, 1), "one Scout, its socket let go of");
     assert_eq!(lookup.until_us(), None);
     assert_eq!(lookup.found(), None);
@@ -211,9 +215,9 @@ fn a_look_that_asks_again_scouts_each_window_until_its_budget() {
         let mut place = Place([0; PLACE_BYTES]);
         let mut lookup = lookup(&mut place);
         assert!(lookup.begin(&ask, None, 0));
-        assert_eq!(lookup.step(&ask, 1_000_000), LookStep::Waiting);
-        assert_eq!(lookup.step(&ask, 2_999_000), LookStep::Waiting);
-        assert_eq!(lookup.step(&ask, 3_000_000), LookStep::NoneFound);
+        assert_eq!(lookup.step(1_000_000), LookStep::Waiting);
+        assert_eq!(lookup.step(2_999_000), LookStep::Waiting);
+        assert_eq!(lookup.step(3_000_000), LookStep::NoneFound);
         assert_eq!(sent(), scouts, "asks again: {asks_again}");
         assert_eq!(live(), 0);
     }
@@ -229,12 +233,12 @@ fn a_look_with_no_socket_ends_with_no_node() {
     let mut lookup = lookup(&mut place);
     OPENS.with(|opens| opens.set(false));
     assert!(!lookup.begin(&ask, None, 0), "no socket opens");
-    assert_eq!(lookup.step(&ask, 1_000), LookStep::Idle);
+    assert_eq!(lookup.step(1_000), LookStep::Idle);
 
     OPENS.with(|opens| opens.set(true));
     assert!(lookup.begin(&ask, None, 0), "CONTROL: a socket opens");
     LOST.with(|lost| lost.set(true));
-    assert_eq!(lookup.step(&ask, 1_000), LookStep::NoneFound);
+    assert_eq!(lookup.step(1_000), LookStep::NoneFound);
     assert_eq!(live(), 0);
 }
 
@@ -250,7 +254,7 @@ fn a_look_given_up_or_dropped_lets_its_socket_go() {
     assert!(lookup.begin(&ask, None, 0));
     assert!(lookup.give_up());
     assert_eq!(live(), 0);
-    assert_eq!(lookup.step(&ask, 1_000), LookStep::Idle);
+    assert_eq!(lookup.step(1_000), LookStep::Idle);
     assert!(lookup.begin(&ask, None, 0));
     drop(lookup);
     assert_eq!(live(), 0, "the drop let the socket go");
@@ -274,7 +278,7 @@ fn a_found_locator_is_read_as_the_abis_endpoints_are() {
         }
         assert!(lookup.begin(&ask, None, 0));
         answer(0x11, "tcp/10.0.0.1:7447#iface=lo");
-        assert_eq!(lookup.step(&ask, 1_000), LookStep::Found);
+        assert_eq!(lookup.step(1_000), LookStep::Found);
         let mut rows = Vec::new();
         lookup.write_rows(|text| {
             rows.push(String::from(text));
@@ -313,9 +317,9 @@ fn a_place_short_of_the_sockets_is_refused() {
     let size = PORT.layout().size();
     // SAFETY: each place is of the bytes named, within `place`.
     unsafe {
-        assert!(Lookup::placed(&PORT, base, size - 1).is_none());
-        assert!(Lookup::placed(&PORT, base.add(1), size).is_none());
-        assert!(Lookup::placed(&PORT, base, size).is_some(), "CONTROL");
+        assert!(PortPlace::new(&PORT, base, size - 1).is_none());
+        assert!(PortPlace::new(&PORT, base.add(1), size).is_none());
+        assert!(PortPlace::new(&PORT, base, size).is_some(), "CONTROL");
     }
 }
 
