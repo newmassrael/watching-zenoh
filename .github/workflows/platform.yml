@@ -116,8 +116,6 @@ jobs:
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -209,8 +207,6 @@ jobs:
       # still takes a runner for the seconds it needs to skip its steps.
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -426,8 +422,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -669,8 +663,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1025,8 +1017,6 @@ jobs:
     env:
       WZ_HOST_SELECTED: ${{ (inputs.host == '' || inputs.host == 'both' || inputs.host == matrix.host) && 'true' || 'false' }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1360,8 +1350,6 @@ jobs:
       WZ_PICO_ENGINE: coop
       WZ_PICO_FORM: nostd
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1653,8 +1641,6 @@ jobs:
         arch: [x64, x86]
         form: [single, split]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1818,8 +1804,6 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1894,8 +1878,6 @@ jobs:
     timeout-minutes: 120
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1942,8 +1924,6 @@ jobs:
     timeout-minutes: 120
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-preset-udp') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -1997,15 +1977,13 @@ jobs:
     timeout-minutes: 120
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'package-windows-pinned-library') && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
-      # scripts/lib/windows_longpaths_gate.py holds every Windows job to this step.
+      # The windows_longpaths gate of tools/wz-verify holds every Windows job to this step.
       - name: Let git write paths longer than 260 characters
         if: runner.os == 'Windows'
         shell: bash
@@ -2080,8 +2058,6 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
@@ -2137,8 +2113,6 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
-      # The runner is this job's alone, so every pool of the tools takes each of its CPUs
-      # (WZ_JOBS, scripts/lib/jobs.py; unset, a pool starts one). macOS has no nproc.
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
