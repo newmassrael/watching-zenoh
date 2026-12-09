@@ -1712,7 +1712,7 @@ def _kept_text(path: Path | None, make, dump, load):
     there, else made and kept; a file that does not read back as one is made again."""
     if path is not None:
         try:
-            got = load(json.loads(path.read_text(encoding="utf-8"))["result"])
+            got = load(json.loads(plan_store.read_text(path))["result"])
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
@@ -1724,10 +1724,7 @@ def _kept_text(path: Path | None, make, dump, load):
     COUNTS["texts made"] += 1
     if path is not None:
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"result": dump(value)}, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, path)
+            plan_store.write_text(path, json.dumps({"result": dump(value)}, sort_keys=True))
         except OSError:
             # Kept to save work; a run that cannot keep it parses the text itself next time.
             COUNTS["unwritten"] += 1
@@ -3164,7 +3161,7 @@ def _kept(kind: str, texts: tuple[str | None, ...]) -> object:
     if path is None:
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -3177,10 +3174,7 @@ def _keep(kind: str, texts: tuple[str | None, ...], doc: object) -> None:
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc))
     except OSError:
         # The store saves work; a run that cannot write it reads the texts itself next time.
         COUNTS["unwritten"] += 1
@@ -3789,7 +3783,7 @@ def _kept_reader_version() -> str | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
         files, version = doc["files"], doc["version"]
         if not (isinstance(version, str) and isinstance(files, dict) and files):
             return None
@@ -3807,10 +3801,7 @@ def _keep_reader_version(files: dict[str, tuple[int, int]], version: str) -> Non
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"files": files, "version": version}, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"files": files, "version": version}, sort_keys=True))
     except OSError:
         # Kept to save work; a run that cannot keep it hashes the files itself next time.
         COUNTS["unwritten"] += 1
@@ -3839,7 +3830,7 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
     if path not in _STORED:
         out: list[tuple[str, Analysis]] = []
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(plan_store.read_text(path))
             if isinstance(doc, dict) and doc.get("lane") == lane and doc.get("part") == part:
                 for e in doc["entries"]:
                     a = e["analysis"]
@@ -3869,10 +3860,7 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
                                                   "why": e.why, "via": e.via}}
                        for c, e in kept]}
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps(doc, sort_keys=True))
     except OSError:
         # The store saves work; a run that cannot write it reads every lane itself next time.
         COUNTS["unwritten"] += 1
@@ -4711,10 +4699,7 @@ def keep_stores() -> None:
             continue
         new[0] = False
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(table, sort_keys=True), encoding="utf-8")
-            os.replace(tmp, path)
+            plan_store.write_text(path, json.dumps(table, sort_keys=True))
         except OSError:
             COUNTS["unwritten"] += 1
         else:
@@ -4887,7 +4872,7 @@ def _stored_parts(tree: GitTree, argv: list[str]) -> list[str] | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -4905,10 +4890,7 @@ def _store_parts(tree: GitTree, lane: str, argv: list[str], parts: list[str]) ->
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"lane": lane, "argv": argv, "tree": tree.tree, "parts": parts}))
     except OSError:
         # The store saves work; a run that cannot write it lists the parts itself next time.
         COUNTS["unwritten"] += 1
@@ -4975,7 +4957,7 @@ def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     kept: list = []
     if file is not None:
         try:
-            doc = json.loads(file.read_text(encoding="utf-8"))
+            doc = json.loads(plan_store.read_text(file))
         except FileNotFoundError:
             doc = None
         except (OSError, ValueError):
@@ -5007,10 +4989,7 @@ def program_digest(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
 def _keep_program_key(file: Path, kept: list, entry: dict) -> None:
     entries = [entry] + [e for e in kept if e["commit"] != entry["commit"]]
     try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(entries[:KEPT_PROGRAM_KEYS]), encoding="utf-8")
-        os.replace(tmp, file)
+        plan_store.write_text(file, json.dumps(entries[:KEPT_PROGRAM_KEYS]))
     except OSError:
         COUNTS["unwritten"] += 1
     else:
@@ -5124,7 +5103,7 @@ def stored_output(key: str) -> str | int | None:
     if path is None:
         return None
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = json.loads(plan_store.read_text(path))
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -5142,10 +5121,7 @@ def store_output(key: str, argv: list[str], got: str | int) -> None:
     if path is None:
         return
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"argv": argv, "out": got}), encoding="utf-8")
-        os.replace(tmp, path)
+        plan_store.write_text(path, json.dumps({"argv": argv, "out": got}))
     except OSError:
         # The store saves work; a run that cannot write it runs the program again next time.
         COUNTS["unwritten"] += 1
@@ -5207,7 +5183,7 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
         table: dict[str, str] = {}
         if path is not None:
             try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
+                doc = json.loads(plan_store.read_text(path))
                 if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
                     table = doc
             except FileNotFoundError:
@@ -5442,7 +5418,7 @@ class _Digests:
             path = self._file(key)
             if path is not None:
                 try:
-                    doc = json.loads(path.read_text(encoding="utf-8"))
+                    doc = json.loads(plan_store.read_text(path))
                     if isinstance(doc, dict) and all(isinstance(v, str) for v in doc.values()):
                         self.tables[key] = doc
                 except FileNotFoundError:
@@ -5466,10 +5442,7 @@ class _Digests:
             if path is None:
                 continue
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-                tmp.write_text(json.dumps(self.tables[key], sort_keys=True), encoding="utf-8")
-                os.replace(tmp, path)
+                plan_store.write_text(path, json.dumps(self.tables[key], sort_keys=True))
             except OSError:
                 COUNTS["unwritten"] += 1
             else:
@@ -6918,6 +6891,13 @@ def selftest() -> int:
                    runs[0]["made"] > 0 and runs[0]["written"] > 0 and runs[1]["made"] == 0
                    and runs[1]["stored"] > 0 and runs[0]["moved"] == runs[1]["moved"] == applied
                    and runs[0]["version"] == runs[1]["version"] == _reader_version(), runs)
+            # Red if a store its trim emptied gives a plan another answer than a full one, or the
+            # plan reads back what was let go: a record let go is made again, to the same value.
+            emptied = [plan_store.trim(kept, 0, spare=()) for kept in sorted(Path(store).glob("*/*")) if kept.is_dir()]
+            again = _plan_in_a_new_process(fx3.root, revs3[0], revs3[1], Path(store), tables, machine, "import", "3")
+            expect("a plan over a trimmed store makes its analyses again and selects the same",
+                   emptied and all(n == 0 for n in emptied) and again["made"] == runs[0]["made"]
+                   and again["stored"] == 0 and again["moved"] == runs[0]["moved"], (emptied, again, runs[0]))
     with tempfile.TemporaryDirectory(prefix="wz-lane-digest-reader-") as kept_dir:
         READER_STORE = Path(kept_dir)
         _reader_version.cache_clear()
