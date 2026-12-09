@@ -34,16 +34,29 @@ compiled before them states neither and keeps today's behaviour):
 
 - `on_failure`: `ZEXT_CLOSE_CONTINUE` (0, today's) or `ZEXT_CLOSE_KEEP_OPEN`. With
   `KEEP_OPEN`, the first undeclare that fails stops the close: the entities undone before it are
-  left null, the failed one and those after it stay declared, the session stays open and serves
-  them, and the answer is the failed step's code. Calling `zext_close` again with the same array
-  resumes where it stopped, because an entity already undone is null and is passed over. No state
-  is added to the session: the array the program holds records how far the close went.
+  left null, and so is the failed one, since an undeclare lets its entity go whatever it answers
+  (as zenoh-pico's does, and as wz's door does: `crates/wz-capi-pico/src/abi.rs` @
+  `core::ptr::write_bytes(obj, 0, usize::from(facts.size));`); the elements before it in the
+  array stay declared, the session stays open and serves them, and the answer is the failed
+  step's code. Calling `zext_close` again with the same array resumes where it stopped, because
+  an entity already undone is null and is passed over. No state is added to the session: the
+  array the program holds records how far the close went. An undeclare fails only for an entity
+  whose session is gone or that the session no longer holds, so what the stop protects is the
+  rest of the array and the session, not the failed entity.
 - `pending`: `ZEXT_CLOSE_PENDING_END` (0, today's and upstream's: the close ends what is pending)
   or `ZEXT_CLOSE_PENDING_REFUSE`. With `REFUSE`, a session that still has a get or a liveliness
   get waiting for its final, or a query the program holds and has not ended, is not touched: no
   entity is undeclared, nothing is closed, and the answer is a new code
-  `ZEXT_ERR_CLOSE_PENDING`. The check and the close are made under the session's lock the
-  close already takes, so a get started between the two cannot be lost.
+  `ZEXT_ERR_CLOSE_PENDING` (-23). It is read twice: before the first undeclare, so the common
+  refusal undoes nothing; and as the close begins, under the session's lock where every get
+  begins, the session marked closing in that same hold
+  (`crates/wz-capi-coop/src/engine.rs` @
+  `if !guard.0.engine.released && self.owes_the_program(&guard.0) {`), so a get asked
+  after it is refused as on a closed session and none is ended by the close. A get another thread
+  begins between the two readings finds the undeclarations made and the session open: the
+  array records them, and a later call closes. A query's row is read under its plane's hold
+  inside the session's; a Request that arrives from a peer after the reading is ended by the
+  close as every query is.
 
 **The product's part.** A product whose own close is a state machine (a closing state that
 refuses its data plane, a generation counter, a busy answer while its own executors run) maps
