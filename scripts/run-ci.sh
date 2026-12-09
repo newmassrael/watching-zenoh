@@ -3481,6 +3481,10 @@ layer_c0_test_discipline() {
     # counted.
     _runci_leg lane_digest.selftest --after lanes_gate.selftest -- python3 scripts/lib/lane_digest.py --selftest
     _runci_leg lane_digest --after lane_digest.selftest,lanes_gate -- python3 scripts/lib/lane_digest.py --check
+    # The plan by which a hosted run reuses a unit's pass at the key it was judged at
+    # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
+    # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
+    _runci_leg lane_verdicts.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_verdicts.py --selftest
     # The traced audit (RFC 0001 4.4): its reading of a trace and its judgment on fixtures. A traced
     # run is the audited lane's own (`lane_input_closure.py --lane <id> --run`), not this lane's.
     _runci_leg lane_input_closure.selftest --after lane_digest.selftest -- python3 scripts/lib/lane_input_closure.py --selftest

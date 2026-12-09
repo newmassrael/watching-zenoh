@@ -11,11 +11,12 @@
 # (gate 0p refuses any other push to main), and the ordinary push keeps only
 # the checks that refuse often; hosted CI judges the rest.
 #
-# Gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c (publication),
-# 0m (a merge keeps its parents' work), 0t (a landing repays the red units
-# it moves), 0s (a landing raises no job ceiling its size trailers do not
-# account for), 0w (a landing moves the router pin only to a release main
-# declared and saved the router of), 1 (schema and tool pin), 1b (no
+# Gates 0f (the bash the hooks are written to), 0q (the queue's refs),
+# 0p (one writer), 0/0b/0b2/0c (publication), 0m (a merge keeps its
+# parents' work), 0t (a landing repays the red units it moves), 0s (a
+# landing raises no job ceiling its size trailers do not account for), 0w
+# (a landing moves the router pin only to a release main declared and saved
+# the router of), 1 (schema and tool pin), 1b (no
 # pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
 # header waiting for its round on main), 1e (no caller left of a module the push removes),
 # 1f (the fleet's planner reads the plan the push lands) and 2 (SSOT):
@@ -29,11 +30,19 @@
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 # Bypass with `git push --no-verify` only for genuine hotfixes.
 set -euo pipefail
-# The hooks are installed together (`core.hooksPath`), so their floor is one:
-# bash 4.0, which `commit-msg` reads the message with (`mapfile`).
-# shellcheck source=scripts/lib/bash-floor.sh
-source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
+# ─── gate 0f — the shell reading the hook is bash at the hooks' floor ──
+# grades: not-a-file
+# The hooks are installed together (`core.hooksPath`), so their floor is one:
+# bash 4.0, which `commit-msg` reads the message with (`mapfile`). The verdict
+# reads the shell's version (scripts/lib/bash-floor.sh says on stderr why).
+# shellcheck source=scripts/lib/bash-floor.sh
+if ! source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0; then
+    echo "pre-push: [gate 0f] the shell reading this hook is below its floor (above)." >&2
+    exit 1
+fi
+
+# ─── the checkout the gates below read ─────────────────────────────
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 

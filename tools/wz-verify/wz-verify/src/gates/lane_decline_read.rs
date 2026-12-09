@@ -54,6 +54,12 @@ static FRAMING: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// The block `run_layer` prints after a lane returns and before its verdict: the rows of the tests
+/// the lane's legs ran and the line that closes them (`test_legs.py`, `RAN` and `CLOSED`). The
+/// runner prints it for every lane that passes, one that ran no test included, so it is no
+/// evidence of the lane's.
+static TEST_SETS_BLOCK: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^(?:test-sets ran|test-sets closed): ", pyre::NONE));
 /// The decline vocabulary: the one token `run-ci.sh` writes.
 static DECLINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
 /// libtest's summary, `--quiet` included.
@@ -82,11 +88,15 @@ fn verdict_of(lane: &str) -> String {
 const FINDINGS: [&str; 3] = ["ZEROTEST", "DECLINED", "SILENT"];
 const CLASSES: [&str; 4] = ["ZEROTEST", "DECLINED", "SILENT", "WORKED"];
 
-/// The lane's own lines: framing removed, blank lines dropped.
+/// The lane's own lines: the runner's framing and test-sets block removed, blank lines dropped.
 fn lane_lines(slice_text: &str) -> Vec<&str> {
     py::splitlines(slice_text)
         .into_iter()
-        .filter(|line| FRAMING.match_(line).is_none() && !py::strip(line).is_empty())
+        .filter(|line| {
+            FRAMING.match_(line).is_none()
+                && TEST_SETS_BLOCK.match_(line).is_none()
+                && !py::strip(line).is_empty()
+        })
         .collect()
 }
 
@@ -273,6 +283,18 @@ const CASES: &[(&str, &str, &str, &str)] = &[
         "[2026-09-02T08:18:17+0900] INFO  Layer X pass (0s)\n",
         "SILENT",
         "the runner's own lines are not the lane's evidence",
+    ),
+    (
+        "declined_with_test_sets",
+        "  Qz SKIP (Zephyr venv absent: /nope)\ntest-sets closed: Qz 0 e3b0c44298fc\n",
+        "DECLINED",
+        "the runner's block of a lane's test rows is not the lane's work",
+    ),
+    (
+        "test_sets_only",
+        "test-sets ran: X X a|p|src/lib.rs|m::t\ntest-sets closed: X 1 0123456789ab\n",
+        "SILENT",
+        "a lane with nothing but the runner's test-sets block printed nothing",
     ),
 ];
 

@@ -242,6 +242,13 @@ const CLASSIFIED: &[(Place, Class)] = &[
         ),
     ),
     (
+        ("crates/wz-session-core/src/session_actions.rs", "announce_patch"),
+        (
+            "outbound",
+            "replaces the patch entry on this side's own InitSyn chain before the handshake sends anything, by the id as `stage_id_in_canonical_order` replaces an entry, so either form of the id goes; no received extension is read",
+        ),
+    ),
+    (
         ("crates/wz-session-core/src/session_actions.rs", "staged_multilink_ext_count"),
         ("outbound", "counts the multilink entries this side staged for sending"),
     ),
