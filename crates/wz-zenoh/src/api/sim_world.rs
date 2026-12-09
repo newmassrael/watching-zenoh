@@ -469,7 +469,8 @@ impl World {
 
     /// Turn the world until `what` holds, its time moved on as [`Self::run_until`] moves it;
     /// past [`TURNS`] passes the run stalled. A run of the world found over fails the test here
-    /// too.
+    /// too. `done` is read before each pass: one that asks a session something gives it work for
+    /// its next turn, so the world rests only once it holds, and its time moves on only then.
     pub(crate) fn turns_until(&self, what: &str, done: impl Fn() -> bool) {
         let reached = self.run_until(done);
         assert!(
@@ -705,26 +706,28 @@ mod tests {
         world.turns_until("the world at rest", || world.rests());
         world.fall_silent();
         let still = world.now_ns();
-        let before = world.reading();
-        let mut seen = Vec::new();
-        for turn in 0..TURNS {
+        for _ in 0..TURNS {
             world.pass();
-            if turn < 4 || turn == TURNS - 1 {
-                seen.push(world.reading());
-            }
         }
-        world.pass();
-        assert!(world.rests(), "EXPERIMENT: {before}\n{}", seen.join("\n"));
         assert_eq!(
             (peers(), world.now_ns()),
             (1, still),
             "CONTROL: passes with the world's time standing still keep the peer"
         );
-        world.turns_until("the dialler to let go of its silent peer", || peers() == 0);
+        // Read off the world: a question to a session is work of its turn, which would keep it
+        // from resting and the world's time from moving on.
+        world.turns_until("the dialler to close its silent peer's stream", || {
+            world.streams().1 == 0
+        });
         assert!(
             world.now_ns() - still >= LEASE_MS * 1_000_000,
             "the peer was let go of before the world's time passed the lease ({})",
             world.reading()
+        );
+        assert_eq!(
+            peers(),
+            0,
+            "the dialler holds no peer once its stream is closed"
         );
     }
 }
