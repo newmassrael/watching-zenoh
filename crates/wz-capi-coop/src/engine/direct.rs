@@ -4551,7 +4551,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// Where the pump of this row's own link ended, not asked to, while links of other rows hold
     /// the face's kernel: the link leaves the kernel's links, its pump goes, and the face goes on
     /// over the joined links, as upstream's transport goes on while a link of it is left
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if guard.is_empty() {`). The
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `if is_last {`). The
     /// face's actions stay where they lie, for its sends. Under the session's lock and the row's
     /// read slot, as every reach of a link's values is. Whether the face went on so now.
     fn carry_over(&self, slot: &mut RowRead<L, C, Abi>) -> bool {

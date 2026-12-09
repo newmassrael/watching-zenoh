@@ -45,7 +45,7 @@ structure, read in `vendor/zenoh-pico`:
   `z_result_t _z_interest_push_declarations_to_peer(`), ended by the `DeclareFinal` of interest 0.
 - **One dispatch of a received message** (`vendor/zenoh-pico/src/session/rx.c` @
   `z_result_t _z_handle_network_message(`): the read
-  of the links and their frames is the transport's (`vendor/zenoh-pico/src/transport/unicast/read.c`), another job.
+  of the links and their frames is the transport's (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), another job.
 
 By unit, file and function (the unit's bytes are line bytes, as the job counts them; a function's
 are its whole body, inlined helpers in it):
@@ -282,7 +282,7 @@ zenoh-pico's one list of peers; the get's legs (`get_legs` 1,541, `hold_leg`, `h
 
 Budget 2,040 against 29,377. The read of the links (`pump`, `look`, `session_turn`, `link_wait`,
 `walk`, `group_look`, the rest of `direct.rs`) is what zenoh-pico's transport job holds
-(`vendor/zenoh-pico/src/transport/unicast/read.c`); its owner rule is the attribution lane's, and what is left of the
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`); its owner rule is the attribution lane's, and what is left of the
 session's is one dispatch of a record, as `_z_handle_network_message` is.
 
 ### Stage 6: the open and the session's values

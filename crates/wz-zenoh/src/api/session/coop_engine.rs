@@ -689,9 +689,10 @@ impl CoopSession {
     /// query answered under the read permission, the metadata and the document `config` holds at
     /// that query, which the space's own `config/**` writes change, as upstream's runtime reads
     /// them there (`zenoh/src/net/runtime/adminspace.rs` @
-    /// `if !query_handler.permissions.read`), and the plugins started on the node at that query,
-    /// each with what it answers of its own part of the space. The session is held weakly, as the
-    /// queryable lives in it. A session whose open did not enable the space declares nothing.
+    /// `if !conf.adminspace.permissions().read {`), and the plugins started on the node at that
+    /// query, each with what it answers of its own part of the space. The session is held weakly,
+    /// as the queryable lives in it. A session whose open did not enable the space declares
+    /// nothing.
     pub(super) fn host_admin_space(
         &self,
         config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,

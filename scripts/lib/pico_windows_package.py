@@ -2525,8 +2525,8 @@ def library_name_findings(image: bytes, implib: bytes, dll: str) -> list[str]:
 
 
 def version_string(image: bytes, key: str) -> str | None:
-    """The value of the string `key` of a DLL's version resource (`VS_VERSIONINFO`), read from its
-    bytes as the resource lays a string out: the key in UTF-16 with its NUL, the padding to the next
+    """The value of the string `key` of a DLL's version resource, read from its bytes as the
+    resource lays a string out: the key in UTF-16 with its NUL, the padding to the next
     32-bit boundary, then the value up to its NUL. None when the image holds the key other than once,
     or holds it with no value."""
     wide = (key + "\0").encode("utf-16-le")

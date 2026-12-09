@@ -198,7 +198,7 @@ impl QueryFan {
 /// R2906 — where, and as what, anything owed to a query's asker goes back: the
 /// querier's face, the rid IT minted, and the QoS its Request arrived with.
 /// Upstream's `Query { src_face, src_qid, src_qos }`
-/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub struct Query {`)
+/// (`zenoh/src/net/routing/dispatcher/queries.rs` @ `pub(crate) struct Query {`)
 /// read whole.
 ///
 /// It is ONE type because the table has four exits — a relayed `Response`
