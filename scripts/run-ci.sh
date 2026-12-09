@@ -8956,18 +8956,20 @@ layer_c1az_cargo_test_rest_sse() {
 #   5. clippy-gates BOTH bare cores standalone: --features transport-shm (the inert
 #      R3a primitive) and --features session-extshm (the negotiation + swap).
 layer_c1af_cargo_test_shm() {
+    _c1af_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1af || return 1
     # The substring `shm` also selects tests outside the SHM module: `establishment`
     # contains it, and so do test names that tell SHM from another extension.
-    _runci_guarded_test "C1af shm +codec-push" cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet \
-        || return 1
+    _runci_leg shm-codec-push -- _runci_guarded_test "C1af shm +codec-push" cargo test -p wz-session-core --features session-extshm,codec-push --lib shm --quiet
     # R311y894 — the establishment SHM surface WITH THE DISSECTOR ON, which no
     # lane had. `dissect` and `session-extshm` are disjoint feature sets: the
     # leg above compiles the producer without the walker, and Layer C1's
     # `--workspace` unification compiles the walker without the producer.
     # A test whose name holds `shm` behind `dissect` is compiled in this leg
     # alone: the leg above selects no `dissect`.
-    _runci_guarded_test "C1af shm +dissect" cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet \
-        || return 1
+    _runci_leg shm-dissect -- _runci_guarded_test "C1af shm +dissect" cargo test -p wz-session-core --features session-extshm,dissect --lib shm --quiet
     # Round 2037, open-debt item 330 — THE TRANSPORT-OAM BATCH WALK, which no
     # lane in this file was running.
     #
@@ -8997,24 +8999,19 @@ layer_c1af_cargo_test_shm() {
     # the leg above asks for in as many words (open-debt 400). The first draft
     # said `a_transport_oam` and 2, and that filter selects ONE: the sibling is
     # `an_oam_id_wider_than_u16_...`. `batch_walk` is what both names share.
-    _runci_guarded_test "C1af batch_walk" cargo test -p wz-session-core --features dissect --lib batch_walk --quiet \
-        || return 1
-    _runci_guarded_test "C1af shm_buffer" cargo test -p wz-shm-host --features session-extshm --lib shm_buffer --quiet \
-        || return 1
+    _runci_leg batch-walk -- _runci_guarded_test "C1af batch_walk" cargo test -p wz-session-core --features dissect --lib batch_walk --quiet
+    _runci_leg shm-buffer -- _runci_guarded_test "C1af shm_buffer" cargo test -p wz-shm-host --features session-extshm --lib shm_buffer --quiet
     # R3110 -- the auth segment's own tests (`shm_auth_segment`), which no lane counted: the
     # challenge, the protocol list and the receiver's handoff (16), and the node as a SENDER (6)
     # -- the counters it leases, what it counts, what it gives back and the chunk it keeps
     # valid until its peer acknowledges. TWENTY-TWO.
-    _runci_guarded_test "C1af shm_auth_segment" cargo test -p wz-shm-host --features session-extshm --lib shm_auth_segment --quiet \
-        || return 1
-    _runci_guarded_test "C1af shm_link_handoff_tests" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_link_handoff_tests --quiet \
-        || return 1
+    _runci_leg shm-auth-segment -- _runci_guarded_test "C1af shm_auth_segment" cargo test -p wz-shm-host --features session-extshm --lib shm_auth_segment --quiet
+    _runci_leg shm-link-handoff-tests -- _runci_guarded_test "C1af shm_link_handoff_tests" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_link_handoff_tests --quiet
     # R3122 -- the same module WITH MULTILINK, which the leg above does not carry and so does not
     # select three tests: a second link of a session leases counters of its own and leaves the
     # first link's alone, the links of one session declare by their own reliability, and a
     # shared-memory publish is counted on the link it leaves on, read through the real publish.
-    _runci_guarded_test "C1af shm_link_handoff_tests +transport-multilink+transport-qos+codec-push+codec-close" cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_link_handoff_tests --quiet \
-        || return 1
+    _runci_leg shm-link-handoff-tests-transport-multilink-transport-qos-codec-push-codec-close -- _runci_guarded_test "C1af shm_link_handoff_tests +transport-multilink+transport-qos+codec-push+codec-close" cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_link_handoff_tests --quiet
     # R3123 -- the region-hat forwarder with a link joined to its first face, which compiles
     # only with the router hat, the extension, multilink and the push codec together and so is
     # in no other leg: a Put on the joined link is routed as the first face's (item 751 step 7:
@@ -9022,37 +9019,41 @@ layer_c1af_cargo_test_shm() {
     # second link was dropped at the face table); a slice that arrives on the joined link is
     # acknowledged to the joined link's peer and not to the first link's; and a new
     # establishment on a link withdraws that link's handoff and leaves the other's alone.
-    _runci_guarded_test "C1af joined_link_tests" cargo test -p wz-runtime-tokio --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib joined_link_tests --quiet \
-        || return 1
+    _runci_leg joined-link-tests -- _runci_guarded_test "C1af joined_link_tests" cargo test -p wz-runtime-tokio --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib joined_link_tests --quiet
     # R3103 -- the relay a router holds a chunk with (`shm_relay`), which no lane ran: its tests
     # count the references of a REAL chunk through a routing pass, and a pass that never let go
     # or a reservation that took none is the defect they redden, so a test that stopped being
     # selected would stop reddening it. The tests of the value of a query and the payload of a
     # reply sit behind `codec-request` and `codec-response`, so this leg carries both.
-    _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response --lib shm_relay --quiet \
-        || return 1
+    _runci_leg shm-relay -- _runci_guarded_test "C1af shm_relay" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp,codec-request,codec-response --lib shm_relay --quiet
     wz_test_args wz-runtime-tokio shm_e2e
-    _runci_guarded_test "C1af shm_e2e" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg shm-e2e -- _runci_guarded_test "C1af shm_e2e" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # The shared-memory arm of the establishment-extension rejects, on the same build:
     # the Close reason an initiator sends for an OpenAck commitment it cannot honour,
     # and the control that the same OpenAck with no offer behind it is ignored.
     wz_test_args wz-runtime-tokio open_shm_reject
-    _runci_guarded_test "C1af open_shm_reject" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg open-shm-reject -- _runci_guarded_test "C1af open_shm_reject" cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3122 -- the last two clippy runs are builds the lines before them do not reach: the runtime
     # with multilink, where the three tests of the leg above compile, and the core with the
     # extension and a codec that carries no buffer, where R3111's wrapper once named a function
     # that was not there.
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features transport-shm --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features session-extshm --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features session-extshm,codec-declare --quiet -- -D warnings \
-        && cargo clippy -p wz-shm-host --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-shm-host --all-targets --features session-extshm,advanced-publisher --quiet -- -D warnings)
+    _runci_leg clippy-runtime-tokio-alltargets.session-extshm.transport-unicast.transport-link-tcp -- \
+        _c1af_cargo clippy -p wz-runtime-tokio --all-targets --features session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.transport-shm -- \
+        _c1af_cargo clippy -p wz-session-core --no-default-features --features transport-shm --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.session-extshm -- \
+        _c1af_cargo clippy -p wz-session-core --no-default-features --features session-extshm --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.session-extshm.transport-multilink..codec-push.codec-close -- \
+        _c1af_cargo clippy -p wz-runtime-tokio --all-targets --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.session-extshm..codec-push.codec-close -- \
+        _c1af_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.session-extshm.codec-declare -- \
+        _c1af_cargo clippy -p wz-session-core --no-default-features --features session-extshm,codec-declare --quiet -- -D warnings
+    _runci_leg clippy-shm-host-alltargets -- \
+        _c1af_cargo clippy -p wz-shm-host --all-targets --quiet -- -D warnings
+    _runci_leg clippy-shm-host-alltargets.session-extshm.advanced-publisher -- \
+        _c1af_cargo clippy -p wz-shm-host --all-targets --features session-extshm,advanced-publisher --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ag — transport-advanced COMPOSITION + R311xr review remediation ─
