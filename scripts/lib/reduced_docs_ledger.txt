@@ -2,9 +2,8 @@
 # What a line means, and why it is checked both ways, is `reduced_docs_gate.py`'s docstring.
 # One line per finding: crate<TAB>path<TAB>count<TAB>message. Lower or drop a line in the commit
 # that fixes what it counts; `reduced_docs_gate.py ledger --write <shard files>` writes what was
-# measured under these lines. A `refused:` line is a `compile_error!` guard, the crate's design and
-# not debt: it moves with a guard or a feature set, in the commit that moves either.
-wz	wz-runtime-coop/src/lib.rs	1	refused: wz-runtime-coop: `runtime` (and `session-unicast`, which implies it) needs a form of the task pool: `alloc` for the heap form, `session-slot` for the static one
+# measured under these lines. The planner gives up with a feature what a `compile_error!` guard
+# refuses without it (`doc_feature_sets.py`), so a `refused:` line is a guard it does not read.
 wz	wz-session-mcu/src/admin_node.rs	1	error[E0432]: unresolved import `crate::app_layer::dispatch_to`: no `dispatch_to` in `app_layer`
 wz-ap-demo	wz-ap-demo/src/args.rs	1	error: unresolved link to `bind_volume_configs`: no item named `bind_volume_configs` in scope
 wz-ap-demo	wz-ap-demo/src/args.rs	1	error: unresolved link to `config_keys_the_demo_drops`: no item named `config_keys_the_demo_drops` in scope
@@ -51,17 +50,9 @@ wz-capi-core	wz-capi-core/src/faces.rs	1	error: unresolved link to `CApiForwarde
 wz-capi-core	wz-capi-core/src/scouting_node.rs	1	error: unresolved link to `crate::scouting_responder`: no item named `scouting_responder` in module `wz_capi_core`
 wz-capi-pico	wz-capi-pico/src/cancellation.rs	1	error: unresolved link to `crate::sync`: no item named `sync` in module `wz_capi_pico`
 wz-capi-pico	wz-capi-pico/src/get.rs	1	error: unresolved link to `crate::query`: no item named `query` in module `wz_capi_pico`
-wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: `advanced` needs a host's lock and wall clock: `os-host`
-wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names none: add `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls), or drop `link-tls`
-wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: a build needs a system to run its sessions on: `os-host` for a POSIX or a Windows host, `os-zephyr` for a Zephyr image
-wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the doors of the additional features need a host's lock and threads: `os-host`
-wz-capi-pico	wz-capi-pico/src/lib.rs	1	refused: wz-capi-pico: the observation doors, `time-base`, `segment-sender` and `admin-space` need a host's lock and clock: `os-host`
 wz-capi-pico	wz-capi-pico/src/matching.rs	1	error: unresolved link to `wz_capi_core::faces::SharedSession::declare_matching_listener`: no item named `wz_capi_core` in scope
-wz-capi-pico	wz-capi-pico/src/os/mod.rs	1	refused: wz-capi-pico has no host layer for this build: a Unix or Windows host builds it with `os-host`, a Zephyr image with `os-zephyr`, and any other system needs src/os/<host>.rs providing the names listed in src/os/mod.rs, modelled on zenoh-pico's system/<host>/system.c
 wz-capi-pico	wz-capi-pico/src/query.rs	1	error: unresolved link to `crate::pubsub::z_sample_source_info`: no item named `z_sample_source_info` in module `pubsub`
 wz-capi-pico	wz-capi-pico/src/session.rs	1	error: unresolved link to `SessionState`: no item named `SessionState` in scope
-wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `clock-source`, `event-ring` and `time-base` take the host's lock: name `std`, or `host-sync` for a build without it
-wz-capi-pico	wz-node-time/src/lib.rs	1	refused: wz-node-time: `time-hlc` reads the wall clock and takes a lock: name `std`, or `host-sync` for a build without it
 wz-codecs	wz-codecs/src/lib.rs	1	error: unresolved link to `FLAG_D_N`: no item named `FLAG_D_N` in scope
 wz-codecs-test-support	wz-codecs-test-support/src/lib.rs	1	error: unresolved link to `with_empty_inline_put`: no item named `with_empty_inline_put` in scope
 wz-ext-pubsub	wz-ext-pubsub/src/advanced_subscriber/options.rs	1	error: unresolved link to `Self::get_locality`: the struct `AdvancedSubscriberOptions` has no field or associated item named `get_locality`
@@ -272,7 +263,6 @@ wz-runtime-tokio	wz-runtime-tokio/src/writer_queue.rs	1	error: unresolved link t
 wz-runtime-tokio	wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpReadDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/ws_pipeline.rs	1	error: unresolved link to `crate::udp_pipeline::UdpWriteDriver`: no item named `udp_pipeline` in module `wz_runtime_tokio`
 wz-runtime-tokio	wz-runtime-tokio/src/zero_copy.rs	1	error: unresolved link to `crate::uring`: no item named `uring` in module `wz_runtime_tokio`
-wz-runtime-tokio	wz-session-core/src/lib.rs	1	refused: wz-session-core: `session-close-ingress` (the session lifecycle verbs) needs `secure-channel`, a link that proves its peer's key inside a protected channel (decision D2 of docs/session-lifecycle-intent.md). On AP enable `transport-link-tls` or `transport-link-quic`; on the fixed-memory profile the channel is `wz-tls-mbedtls`, which states `secure-channel` itself.
 wz-runtime-tokio	wz-session-core/src/pubsub.rs	1	error: unused import: `ATTACHMENT_EXT_ID_PUSH`
 wz-runtime-zephyr	wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `GlobalAlloc`: no item named `GlobalAlloc` in scope
 wz-runtime-zephyr	wz-runtime-zephyr/src/lib.rs	1	error: unresolved link to `zephyr_image`: no item named `zephyr_image` in scope
@@ -335,7 +325,6 @@ wz-session-core	wz-session-core/src/lease.rs	1	error: unresolved link to `crate:
 wz-session-core	wz-session-core/src/lease.rs	1	error: unresolved link to `crate::session_actions::SessionLinkActions::send_keep_alive`: no item named `session_actions` in module `wz_session_core`
 wz-session-core	wz-session-core/src/lib.rs	1	error: unresolved link to `reassembly_slot`: no item named `reassembly_slot` in scope
 wz-session-core	wz-session-core/src/lib.rs	1	error: unresolved link to `session_fsm_unicast`: no item named `session_fsm_unicast` in scope
-wz-session-core	wz-session-core/src/lib.rs	1	refused: wz-session-core: `session-close-ingress` (the session lifecycle verbs) needs `secure-channel`, a link that proves its peer's key inside a protected channel (decision D2 of docs/session-lifecycle-intent.md). On AP enable `transport-link-tls` or `transport-link-quic`; on the fixed-memory profile the channel is `wz-tls-mbedtls`, which states `secure-channel` itself.
 wz-session-core	wz-session-core/src/lifecycle_wire.rs	1	error: unresolved link to `crate::peer_connection::PeerConnectionState::in_intent`: no item named `peer_connection` in module `wz_session_core`
 wz-session-core	wz-session-core/src/lifecycle_wire.rs	1	error: unresolved link to `crate::peer_table::StateWords`: no item named `peer_table` in module `wz_session_core`
 wz-session-core	wz-session-core/src/link.rs	1	error: unresolved link to `Self::ActionsHandle`: the trait `SessionRuntime` has no associated item named `ActionsHandle`
@@ -460,6 +449,5 @@ wz-session-core	wz-session-core/src/wire.rs	1	error: unresolved link to `PushOwn
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyEnqueue`: no item named `MulticastReplyEnqueue` in scope
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyQueue::pop`: no item named `MulticastReplyQueue` in scope
 wz-session-mcu	wz-session-mcu/src/group_drive.rs	1	error: unresolved link to `MulticastReplyQueue`: no item named `MulticastReplyQueue` in scope
-wz-tls-mbedtls	wz-runtime-coop/src/lib.rs	1	refused: wz-runtime-coop: `runtime` (and `session-unicast`, which implies it) needs a form of the task pool: `alloc` for the heap form, `session-slot` for the static one
 zenoh-protocol	wz-zenoh-buffers/src/bbuf.rs	1	error[E0425]: cannot find function `thread_rng` in crate `rand`: not found in `rand`
 zenoh-protocol	wz-zenoh-buffers/src/zslice.rs	1	error[E0425]: cannot find function `thread_rng` in crate `rand`: not found in `rand`
