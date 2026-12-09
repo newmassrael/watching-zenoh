@@ -268,13 +268,21 @@ bx --host pc2 -- bash scripts/pico-compare.sh perf 3 8,64,1024
 The two arguments are the repetitions (default 3) and the payload sizes (default `8,64,1024`). The
 mode builds everything it runs: the reference (cached by the cost gate's key under the artifact root),
 `wz-capi-pico` twice as the size gate builds its form, and the probe three times into `target/pico-compare/perf/bin`. With
-`PICO_CMP_NO_BUILD=1` it runs the programs already there.
+`PICO_CMP_NO_BUILD=1` it runs the programs already there, and only when they were built from this tree: a build
+writes the digest of the tree it was made from (its commit's tree, its uncommitted changes to tracked files and its
+submodules' commits) beside what it built, and a run with `PICO_CMP_NO_BUILD=1` whose tree reads as another digest,
+or that finds none (a build of an older script, or one that did not finish), is refused (exit 2) before it measures
+anything. The engine and the standard library the build records do not say whose code it is: a slot that built one
+branch and is then handed another would otherwise measure the first. The other modes that read an earlier build
+(`rtt`, `thr`, `nodrop`, `subprofile`, `opprofile`, `batch`, `fanin`) hold it to the same digest.
 
 | variable | default | what it sets |
 |---|---|---|
 | `PICO_CMP_PERF_TRANSPORTS` | `tcp,udp,multicast,program` | the transports |
 | `PICO_CMP_PERF_BATCHING` | `off,on` | batching off, on, or both |
 | `PICO_CMP_PERF_WORKLOADS` | `rtt,thr` | the workloads |
+| `PICO_CMP_PERF_CELLS` | unset | only these cells, `<transport>/<off\|on>/<workload>/<size>` comma separated (`run --cells`) |
+| `PICO_CMP_PERF_ONLY_DEBTS` | unset | only the cells an earlier run's `perf.json` (a path on the host that runs) did not win (`run --only-debts`) |
 | `PICO_CMP_CLIENT_CPUS` | from the topology | the CPUs ping and pub are pinned to |
 | `PICO_CMP_SERVER_CPUS` | from the topology | the CPUs pong and sub are pinned to |
 | `PICO_CMP_PINGS` | `20000` | the round trips counted per rtt cell |
@@ -326,7 +334,20 @@ the comparison stays fair, but the absolute figures belong to the cores named in
 A full run is every transport, both batching settings, both workloads and three sizes, for both arms,
 three times: 288 cells, of which the 72 of arm P on udp and the program transport are not applicable; arm X
 adds as many again, its program cells not applicable. Narrow it with the variables above when a question
-needs fewer; the gate then reports the rows the run did not measure (section 5). The selftest of the reader
+needs fewer; the gate then reports the rows the run did not measure (section 5).
+
+**Measuring cells again.** The four axes narrow a run only to a product of them, so the losing cells of a run
+are reached by naming them. `PICO_CMP_PERF_CELLS=tcp/on/thr/64,multicast/on/rtt/64` runs exactly those cells,
+each with both arms and the repetitions asked; a cell outside the axes the run is given (a size the second
+argument leaves out) is refused (exit 64), since a caller who names a cell asks for it.
+`PICO_CMP_PERF_ONLY_DEBTS=<run>/perf.json` runs the cells of that earlier run that are not WIN, the meaning of
+`verify-once --only-red` for the matrix: each cell one of whose held rows, of W over P and of W over X when that
+run measured arm X, read as TIE or LOSS or had no ratio (a repetition wz lost, too few repetitions, a reference
+that lost every one), as `debt_cells` of `perf_matrix.py` reads them with the gate's own reading. The axes narrow
+those debts (`PICO_CMP_PERF_TRANSPORTS=tcp` re-measures the tcp ones) and the run prints those they left out;
+a run that owes nothing measures nothing and exits 0. The two cannot be given together. Either run records what
+it was asked for (`selection` in its `perf.json`), and its gate counts the rows of the cells it left out in one
+line, not measured, so it exits 3 when every cell it measured held (section 5). The selftest of the reader
 and of the gate runs anywhere and builds nothing:
 
 ```sh
@@ -510,7 +531,7 @@ only by the rows the gate prints for a run, committed with the run's record.
 | 0 | every row of every pair asked was judged and held |
 | 1 | a row failed: worse than its ratchet, a locked cell not WIN, a missing or null row, a repetition wz lost, a reference that measures a cell its row says it lost, or arm X measured with no table of it |
 | 2 | an input was refused: the result or a table unreadable or malformed, or a table of W over X inside the repository |
-| 3 | nothing failed, but something asked was not measured: a row the run did not measure (a narrowed run), too few repetitions, or arm X |
+| 3 | nothing failed, but something asked was not measured: a row the run did not measure (a narrowed run, or one of a selection of cells, whose rows outside it are counted in one line), too few repetitions, or arm X |
 
 **W over P.** The table is committed: `deploy/pico_perf_ceiling.json`. Its rows are exactly the rows of
 the default matrix (every transport arm P has, both batchings, both workloads, sizes 8, 64 and 1024), which
