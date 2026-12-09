@@ -357,7 +357,10 @@ The questions this record left open, decided. Each keeps its number, so a refere
   `deploy/no_panic_reach.json`) from every door to the panic entries, counts a call it cannot
   resolve (a `dyn` method, a C callback) as reaching one, and holds the doors that reach a panic,
   the doors that reach one only through such a call and the sites where wz code hands control to
-  something that can panic to a ratchet. The switch to abort waits for every row at zero.
+  something that can panic to a ratchet. An allocation failure is counted apart, as an end and not
+  a panic: with `std` its handler aborts and without it the handler's panic cannot unwind, so it
+  ends the process under either profile and does not hold the switch. The switch to abort waits
+  for the panic counts at zero; the end counts are a ratchet of their own.
 - **Q6. Every link moves to the cooperative engine.** `unixpipe`, `quic`, `ws`, `serial`, `tls`
   and raw Ethernet become link drivers of the cooperative runtime. The pico preset's default
   enables zenoh-pico's own set of links; the others are opt-in. Reason: wz is a framework and
