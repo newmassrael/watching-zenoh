@@ -311,7 +311,8 @@ struct ArmOutcome {
 /// See that module's docs for what the control group is for and for the
 /// mutation that survives every assertion in this file.
 use wz_integration_tests::fragment_ext::{
-    drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP, EXT_ID_FIRST,
+    chain_started_after_empty_batch, drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP,
+    EXT_ID_FIRST,
 };
 
 /// Drive one arm: a genuine publisher, a real zenohd whose tx path is shallow,
@@ -435,14 +436,7 @@ fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         .filter(|(side, _)| *side == Side::FromListener)
         .filter(|(_, segment)| segment.len() <= 2)
         .count();
-    // The empty batch carries no marker, so the chain it abandoned is still
-    // open on the wire; the next `0x2 First` the router writes restarts over it.
-    let restarted_after_abandon = recording
-        .iter()
-        .position(|(side, segment)| *side == Side::FromListener && segment.len() <= 2)
-        .is_some_and(|empty| {
-            ext_marked_batches(&recording[empty + 1..], T_MID_FRAGMENT, EXT_ID_FIRST) > 0
-        });
+    let restarted_after_abandon = chain_started_after_empty_batch(&recording, T_MID_FRAGMENT);
     let sizes: Vec<usize> = recording
         .iter()
         .filter(|(side, _)| *side == Side::FromListener)

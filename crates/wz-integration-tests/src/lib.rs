@@ -11605,6 +11605,27 @@ pub mod fragment_ext {
         Some(fragment_ext_present(&relabelled, fragment_mid, EXT_ID_DROP))
     }
 
+    /// Whether the LISTENER wrote a chain start (`0x2 First`) after its first
+    /// zero-length batch.
+    ///
+    /// Upstream's abandon writes that empty batch and no marker, so the chain it
+    /// abandons stays open on the wire, and the next chain start restarts over
+    /// it: a receiver gives the open chain up there
+    /// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    /// `if ext_first.is_some() {`). `false` when the listener wrote no empty
+    /// batch, or none of its batches after it starts a chain.
+    pub fn chain_started_after_empty_batch(
+        recording: &[(Side, Vec<u8>)],
+        fragment_mid: u8,
+    ) -> bool {
+        recording
+            .iter()
+            .position(|(side, segment)| *side == Side::FromListener && segment.len() <= 2)
+            .is_some_and(|empty| {
+                ext_marked_batches(&recording[empty + 1..], fragment_mid, EXT_ID_FIRST) > 0
+            })
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -11750,6 +11771,47 @@ pub mod fragment_ext {
             let mut out = (batch.len() as u16).to_le_bytes().to_vec();
             out.extend_from_slice(batch);
             out
+        }
+
+        /// A listener's chain start after its empty batch is a restart over the
+        /// chain the batch abandoned; one before it, a dialler's after it, or a
+        /// listener's continuation after it is not. Red on a reading that looks
+        /// past the empty batch in the wrong direction, counts the dialler's
+        /// batches, or takes any fragment for a start.
+        #[test]
+        fn a_chain_start_after_the_listeners_empty_batch_is_read_as_a_restart() {
+            let first = framed(&[HEADER_Z, SN, 0x02]);
+            let continuation = framed(&[HEADER_NO_Z, SN, 0x41]);
+            let empty = framed(&[]);
+            let restarted = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty.clone()),
+                (Side::FromListener, first.clone()),
+            ];
+            assert!(chain_started_after_empty_batch(&restarted, FRAGMENT_MID));
+            let started_before_only = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty.clone()),
+                (Side::FromListener, continuation),
+            ];
+            assert!(!chain_started_after_empty_batch(
+                &started_before_only,
+                FRAGMENT_MID
+            ));
+            let dialler_after = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, empty),
+                (Side::FromDialer, first.clone()),
+            ];
+            assert!(!chain_started_after_empty_batch(
+                &dialler_after,
+                FRAGMENT_MID
+            ));
+            let no_empty = vec![
+                (Side::FromListener, first.clone()),
+                (Side::FromListener, first),
+            ];
+            assert!(!chain_started_after_empty_batch(&no_empty, FRAGMENT_MID));
         }
 
         /// The re-labelling probe finds a Drop where the router wrote a First,
