@@ -1,0 +1,9 @@
+summary = '''
+A byte bound on a placed channel (the placed-channels capability): `zext_channel_options_t`
+appends `max_bytes`, the payload bytes a channel holds at once (0, no bound), and
+`zext_channel_counts_t` appends `held_bytes` and `most_held_bytes`. An element whose payload
+would pass the bound is handled as a full channel's, the ring dropping its oldest until it fits;
+one larger than the bound alone is refused. A program sized before the members has the
+channels as before.
+'''
+change = "addition"
