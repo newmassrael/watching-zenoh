@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::calls::Call;
-use crate::lane_graph::fixture::{FILES, LINKS};
+use crate::lane_graph::fixture::{FEATURE_FILES, FILES, LINKS};
 use crate::pyrefs::tests::READER;
 use std::cell::RefCell;
 use wz_corpus::scratch::Fixture;
@@ -345,6 +345,8 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         whole: false,
         cwd: None,
         unresolved: String::new(),
+        features: None,
+        default: true,
     };
     let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
     let names: Vec<String> = pairs
@@ -2532,4 +2534,97 @@ fn digest_a_digester_shares_its_readings_without_changing_a_record() {
             assert_eq!(canon(&kept), canon(&alone), "lane {id} at {rev}");
         }
     }
+}
+
+/// A lane's cargo call is keyed by what its features build of the closure, and by no member's
+/// manifest outside it.
+#[test]
+fn digest_a_lane_reads_what_its_features_build_and_no_other_members_manifest() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let runci = RUNCI_FIXTURE.replace(
+        "exit \"$overall\"",
+        "layer_f_feat() {\n    (cd feat && cargo test -p top) || return 1\n}\nrun_layer F layer_f_feat || overall=1\nexit \"$overall\"",
+    );
+    let decl =
+        format!("{DECL_FIXTURE}\n[[lane]]\nid = \"F\"\nfn = \"layer_f_feat\"\nclass = \"D\"\n");
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        }
+    }
+    let sources = [
+        ("feat/never/src/lib.rs", "pub fn n() {}\n"),
+        ("feat/deep/src/lib.rs", "pub fn d() {}\n"),
+        ("feat/imp/src/lib.rs", "pub fn i() {}\n"),
+    ];
+    files.extend(
+        FEATURE_FILES
+            .iter()
+            .chain(sources.iter())
+            .map(|(p, t)| (p.to_string(), t.to_string())),
+    );
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first],
+    };
+    let mut moved = |h: &mut History, path: &str, text: &str| {
+        let (before, after) = h.step(&[(path, Some(text))], &[]);
+        dg.digest(&before, "F", Some(reader), None)
+            .expect("a digest")
+            != dg
+                .digest(&after, "F", Some(reader), None)
+                .expect("a digest")
+    };
+    let manifest = |path: &str| {
+        let text = FEATURE_FILES
+            .iter()
+            .find(|(p, _)| *p == path)
+            .expect("a fixture file")
+            .1;
+        format!("{text}# note\n")
+    };
+    // Red if the lane's inputs are the lock's closure (the asks not passed to lane_graph::inputs).
+    assert!(
+        !moved(&mut h, "feat/never/src/lib.rs", "pub fn n2() {}\n"),
+        "a source of an optional dependency the lane's features leave off does not move it"
+    );
+    assert!(
+        moved(&mut h, "feat/deep/src/lib.rs", "pub fn d2() {}\n"),
+        "one its features turn on does"
+    );
+    // Red if every member's manifest is an input of every lane (workspace_files).
+    assert!(
+        !moved(
+            &mut h,
+            "feat/imp/Cargo.toml",
+            &manifest("feat/imp/Cargo.toml")
+        ),
+        "the manifest of a member outside the closure does not move it"
+    );
+    assert!(
+        moved(&mut h, "feat/Cargo.toml", &manifest("feat/Cargo.toml")),
+        "the workspace's own manifest does"
+    );
 }
