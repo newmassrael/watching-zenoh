@@ -25116,15 +25116,19 @@ layer_e7c_router_adminspace_linkstate() {
 # DENIAL and not an emptiness. Guarded on the FOREIGN binary only (R311y265);
 # WZ_PICO_REQUIRE escalates the skip.
 layer_e7g_router_adminspace_read_deny() {
-    (cd crates && cargo build -p wz-ap-demo \
+    _e7g_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7g || return 1
+    _runci_leg demo -- _e7g_cargo build -p wz-ap-demo \
         --features router-hat-router,adminspace-router-linkstate,adminspace-read,resource-snapshot \
-        --quiet) || return 1
+        --quiet
     if [[ -x "$WZ_ARTIFACTS"/target/zenoh-pico-cli/z_get ]]; then
         wz_test_args wz-integration-tests wz_router_hat_adminspace_read_deny_to_pico_zget
-        (cd crates && cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet) || return 1
+        _runci_leg read-deny-to-pico-zget --after demo -- _e7g_cargo test -p wz-integration-tests \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
     else
-        _pico_cli_unavailable "Layer E7g (pico router adminspace read-deny z_get)" || return 1
+        _runci_leg pico-cli-zget -- _pico_cli_unavailable "Layer E7g (pico router adminspace read-deny z_get)"
     fi
     # The router's capacity report (R3523; docs/router-data-plane-scaling.md section 7.4), served
     # at `zext/@/<zid>/capacity` outside upstream's admin space and behind the same read permit:
@@ -25132,20 +25136,21 @@ layer_e7g_router_adminspace_read_deny() {
     # wz, so no foreign-binary guard. The probe is built in its own invocation, as Layer E6j does:
     # cargo unifies features across packages built in one command, and the probe pins its own
     # minimal subset.
-    (cd crates && cargo build -p wz-e2e-admin-probe --quiet) || return 1
+    _runci_leg admin-probe -- _e7g_cargo build -p wz-e2e-admin-probe --quiet
     wz_test_args wz-integration-tests wz_router_hat_serves_its_capacity_report
-    _runci_guarded_test "E7g capacity report" \
+    _runci_leg capacity-report --after demo,admin-probe -- _runci_guarded_test "E7g capacity report" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
     # The router's resource snapshot (the `resource-snapshot` capability), served at
     # `zext/@/<zid>/snapshot` beside the report above, under the same root and the same permit:
     # served and the node's own, its count surviving the link that carried it, absent from
     # upstream's answers, denied with the permit. The demo is the build above, which carries
     # `resource-snapshot` for this.
     wz_test_args wz-integration-tests wz_router_hat_serves_its_resource_snapshot
-    _runci_guarded_test "E7g resource snapshot" \
+    _runci_leg resource-snapshot --after demo,admin-probe -- _runci_guarded_test "E7g resource snapshot" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7u — router-hat (TRUE Router) forwarding OVER UNIXPIPE (R311y396) ──
