@@ -202,8 +202,14 @@ the tree, QEMU's and zenohd's versions, the parameters), `metrics` (each figure 
 it or the run saw (the image's FAIL line and its reason, no READY in 60 s, no DONE in 300 s, nothing
 delivered). `invalid`: QEMU's stderr says it could not hand the guest's card a frame ("Failed to send
 packet"), whatever the image printed; the cell measured the emulator and not the stacks, so it counts for
-neither arm, and `why` says how many frames and what the guest's stack took and dropped. There is no
-disturbed cell as on the host: no other work shares the emulated core.
+neither arm, and `why` says how many frames and what the guest's stack took and dropped. Such an attempt
+is thrown away and the repetition run again (its files under `-a2`, `-a3`, ...), while the cell, an
+arm, threading arm, workload and size over all its repetitions, has spare attempts left:
+`INVALID_RETRIES` of scripts/host-bench/mcu_speed.py, three, which the matrix's runs need (one attempt in
+132 was not carried) and which bounds a host that cannot carry the cell. Every repetition records its
+`attempts` and, in `invalid_attempts`, why each thrown-away one was not carried; a repetition still not
+carried when the spare attempts are spent stays `invalid`. A `lost` repetition is a result and is not
+run again. There is no disturbed cell as on the host: no other work shares the emulated core.
 
 **The layers.** Every cell, measured or not, carries `layers` in cells.jsonl, and the run prints them under
 the cell's line (`mcu-speed:   layers ...`): each layer of the samples' path with its own count, in the order
@@ -256,8 +262,8 @@ Every rule is the host matrix's (docs/pico-perf-matrix.md section 5), from the s
 - **Any lost repetition of wz fails its rows.** A reference that lost every repetition leaves its rows with
   no ratio, and a row that says so passes while it still does, but only beside three measured repetitions
   of wz: a wz the emulator did not carry leaves the row NOT-MEASURED, whatever the reference did. An invalid repetition is neither arm's: a
-  row left with fewer than three measured repetitions of either arm is NOT-MEASURED, and the reason names
-  the repetitions the emulator did not carry.
+  row left with fewer than three measured repetitions of either arm, which takes a cell whose spare attempts
+  ran out, is NOT-MEASURED, and the reason names the repetitions the emulator did not carry.
 - **The table**, deploy/pico_perf_ceiling_mcu.json: schema `wz-pico-perf-ceiling-mcu/1`, pair W/P, the
   `platform` its rows are read on, a tolerance, and one row per held figure of the default matrix, each
   `{"held": ..., "debt": ...}`: `held` is `{"locked": true}`, `{"ratio_at_most": R}`,
