@@ -2177,6 +2177,66 @@ mod stalled_link {
         });
     }
 
+    /// Where the faces share the session's send lock, a send made under the take while a change
+    /// kept for the same face still waits for its link's room is written behind that change: a
+    /// redeclaration made inside a declaration's wait, the link given its room just before it,
+    /// tells the peer the waiting declaration first and then everything it tells again. CONTROL:
+    /// the first subscriber was told before, and the redeclaration ran inside the wait. Turned red
+    /// by a send under the take written ahead of a change kept before it on the same face.
+    #[cfg(wz_send_lock)]
+    #[test]
+    fn a_send_under_the_take_is_written_behind_a_change_kept_for_its_face() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            let sender = opened_on_a_stalling_link(&sim, 0xc4);
+            subscribe(&sender, "demo/stall/first").expect("CONTROL: the subscriber");
+            sim.rest(&sender);
+            let before = peer.seen(|seen| seen.subscriber_changes.len());
+            assert_eq!(
+                before, 1,
+                "CONTROL: the first subscriber was told (seed {seed:#x})"
+            );
+            sim.withhold_room(STAND_IN_AT);
+            fill_until_a_send_waits(&sim, &sender, seed);
+            let redeclared = Rc::new(std::cell::Cell::new(None));
+            {
+                let redeclared = Rc::clone(&redeclared);
+                let sender = EngineHold::clone(&sender);
+                sim.beside_withheld_room(move || {
+                    super::super::sim::room_again(STAND_IN_AT);
+                    redeclared.set(Some(sender.redeclare().is_ok()));
+                });
+            }
+            let second = subscribe(&sender, "demo/stall/second");
+            assert!(
+                second.is_ok(),
+                "the second subscriber is declared: {second:?} (seed {seed:#x})"
+            );
+            assert_eq!(
+                redeclared.get(),
+                Some(true),
+                "CONTROL: the redeclaration ran inside the wait (seed {seed:#x})"
+            );
+            let open = rested_with_room(&sim, &sender);
+            let told = peer.seen(|seen| seen.subscriber_changes.clone());
+            let second_id = told[before..]
+                .iter()
+                .find(|(declared, id)| *declared && *id != told[0].1)
+                .map(|(_, id)| *id)
+                .unwrap_or_else(|| {
+                    panic!("the second subscriber is told: {told:?} (seed {seed:#x})")
+                });
+            assert_eq!(
+                told.get(before),
+                Some(&(true, second_id)),
+                "the declaration kept first is told before what the redeclaration tells: {told:?} \
+                 (seed {seed:#x})"
+            );
+            assert!(open, "the session is kept (seed {seed:#x})");
+        });
+    }
+
     /// Declare a subscriber on a key of nearly the longest length the session takes, numbered
     /// `depth`, the next declaration set beside its wait for room, until one is not declared: that
     /// one gives the link its room back. Each answer is put in `answers` once its declaration
