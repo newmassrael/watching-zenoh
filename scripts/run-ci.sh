@@ -22061,51 +22061,32 @@ PY
     # network namespace publishes to a group wz reaches only through `#join=` on
     # the `#iface=`-pinned veth end. The namespace is what makes the silent arms
     # mean anything: on one host, IP_MULTICAST_ALL delivers the peer's own
-    # membership to wz whether or not wz joined. It needs non-interactive sudo, so
-    # the leg PROBES with the script the test itself builds with. Exit 2 means
-    # this host cannot build one, which is a skip unless the lane is armed; exit 4
-    # means the tools are present and the build broke, which is never a skip.
-    local netns_rc=0
-    # shellcheck source=scripts/lib/netns-topology.sh
-    (source scripts/lib/netns-topology.sh && netns_topology_probe) || netns_rc=$?
-    # 3 = no sudo, but a namespace can be built inside the sandbox: the legs behind this probe
-    # run under it (absolute, because `_runci_guarded_test` runs its command from `crates`).
-    local -a netns_wrap=()
-    if (( netns_rc == 3 )); then
-        netns_wrap=(bash "$PWD/scripts/lib/netns-sandbox.sh")
-        netns_rc=0
-    fi
-    if (( netns_rc == 2 && ! m_required )); then
-        _runci_skip environment "Layer M SKIP pico->wz #join= across a namespace (this host cannot build" \
-             "a network namespace: no ip, or neither non-interactive sudo nor a bwrap sandbox)"
-    elif (( netns_rc != 0 )); then
-        _runci_leg netns.probe -- _m_absent \
-            "  Layer M FAIL: netns-topology probe rc=$netns_rc (4 = the build broke; 2 under WZ_M_REQUIRE = this job was meant to provision it)"
-    else
-        wz_test_args wz-integration-tests wz_multicast_extra_join_pico_netns_interop
-        _runci_leg pico-to-wz-join-across-a-namespace -- _runci_guarded_test "M pico->wz #join= across a namespace" \
-            "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored
-        # R2612 — the scouting fan-out's DELIVERY witness, on the same substrate
-        # and behind the same probe. The veth host end is a second
-        # multicast-capable interface in THIS namespace and is not the default
-        # multicast route, which is the only thing that can tell a Scout sent on
-        # every interface from one sent on the kernel's choice. Its control is
-        # the pre-R2611 product -- a single group socket -- and runs first.
-        wz_test_args wz-integration-tests wz_scout_fanout_netns
-        _runci_leg scout-fan-out-reaches-a-second-interface -- _runci_guarded_test "M scout fan-out reaches a second interface" \
-            "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored
-        # Open-debt item 902 -- a datagram link whose interface is removed is LOST
-        # at its next failed write, group link and dial link both. Behind the same
-        # probe, because removing the interface is the point and needs the same
-        # privilege. Each leg asserts that the read half stays silent after the
-        # removal, so a stack whose `recvfrom` does fail cannot pass it.
-        wz_test_args wz-integration-tests wz_datagram_carrier_loss_netns
-        _runci_leg datagram-link-lost-at-a-failed-write -- _runci_guarded_test "M datagram link lost at a failed write" \
-            "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    fi
+    # membership to wz whether or not wz joined. Each test of these legs enters a
+    # network fixture first (`enter_network`) and builds its namespace in that stack,
+    # with the stack's privilege, so the lane probes for nothing and wraps nothing: a
+    # host that can make no stack fails the test, by its reason.
+    wz_test_args wz-integration-tests wz_multicast_extra_join_pico_netns_interop
+    _runci_leg pico-to-wz-join-across-a-namespace -- _runci_guarded_test "M pico->wz #join= across a namespace" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
+    # R2612 — the scouting fan-out's DELIVERY witness, on the same substrate. The
+    # veth host end is a second multicast-capable interface in the test's stack and
+    # is not the default multicast route, which is the only thing that can tell a
+    # Scout sent on every interface from one sent on the kernel's choice. Its
+    # control is the pre-R2611 product -- a single group socket -- and runs first.
+    wz_test_args wz-integration-tests wz_scout_fanout_netns
+    _runci_leg scout-fan-out-reaches-a-second-interface -- _runci_guarded_test "M scout fan-out reaches a second interface" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored
+    # Open-debt item 902 -- a datagram link whose interface is removed is LOST
+    # at its next failed write, group link and dial link both. Removing the
+    # interface is the point, which the stack's privilege allows. Each leg asserts
+    # that the read half stays silent after the removal, so a stack whose
+    # `recvfrom` does fail cannot pass it.
+    wz_test_args wz-integration-tests wz_datagram_carrier_loss_netns
+    _runci_leg datagram-link-lost-at-a-failed-write -- _runci_guarded_test "M datagram link lost at a failed write" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # R311y193 — router-multicast-faces S4: a wz `--router-hat` egresses a routed,
     # re-literalized Put over the data-plane multicast group to a foreign pico
     # `z_sub -m peer` (the LAST slice, the atom's first cross-impl egress proof).
@@ -22209,16 +22190,14 @@ PY
     # routed hop is needed, because the key controls what the implementation
     # writes, not how far the kernel forwards it. Two tests: the reader's own
     # calibration (two TTLs it sets itself on `lo`) and the witness. Needs zenohd,
-    # the demo form its test states with `locator-iface`, and a namespace (the probe from
-    # the `#join=` leg).
+    # the demo form its test states with `locator-iface`, and a namespace, which each
+    # test builds in a network fixture of its own (the `#join=` leg's note).
     if [[ ! -x "$m_zenohd" ]]; then
         _runci_leg zenohd.ttl-witness -- _zenohd_fixture_lacks "zenohd ($m_zenohd)"
-    elif (( netns_rc != 0 )); then
-        _runci_skip environment "Layer M SKIP multicast ttl on the wire (no network namespace on this host)"
     else
         wz_test_args wz-integration-tests wz_multicast_ttl_on_the_wire_netns_zenohd_interop
         _runci_leg multicast-ttl-on-the-wire-vs-zenohd -- _runci_guarded_test "M multicast ttl on the wire vs zenohd" \
-            "${netns_wrap[@]}" cargo test -p wz-integration-tests \
+            cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --test-threads=1
     fi
@@ -22254,16 +22233,13 @@ PY
     # Open-debt item 902 — a group session of a demo PROCESS over a device that is removed and
     # re-attached: link lost, a re-join refused while the device is absent, rejoined once it is
     # back, a member admitted over the re-joined link. Needs the demo form its test states with
-    # `locator-iface` (its `#iface=` tail) and a namespace, behind the probe of the `#join=` leg.
-    # The same file holds the witness that two members on one address are both admitted.
-    if (( netns_rc != 0 )); then
-        _runci_skip environment "Layer M SKIP group session re-joins a re-attached device (no network namespace on this host)"
-    else
-        wz_test_args wz-integration-tests wz_ap_demo_group_rejoin_netns
-        _runci_leg group-session-re-joins-a-re-attached-device -- _runci_guarded_test "M group session re-joins a re-attached device" \
-            "${netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    fi
+    # `locator-iface` (its `#iface=` tail) and a namespace, which each test builds in a network
+    # fixture of its own (the `#join=` leg's note). The same file holds the witness that two
+    # members on one address are both admitted.
+    wz_test_args wz-integration-tests wz_ap_demo_group_rejoin_netns
+    _runci_leg group-session-re-joins-a-re-attached-device -- _runci_guarded_test "M group session re-joins a re-attached device" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
 
     # R2854 (`adminspace-metrics`, `transport-stats`) — a router PROCESS serves
     # its multicast group on its admin metrics leg: the group face records into
@@ -23774,29 +23750,14 @@ layer_z_zenohd_interop() {
         "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
     # Debt 873 side finding -- the two scouting legs above, re-run in a namespace with NO
-    # default route (wz found nothing there while the real pico found both routers). Behind
-    # the same namespace probe Layer M uses: 2 = this host cannot build one (a skip unless the
-    # lane is armed), 4 = the tools are here and the build broke (never a skip).
-    local z_netns_rc=0
-    # shellcheck source=scripts/lib/netns-topology.sh
-    (source scripts/lib/netns-topology.sh && netns_topology_probe) || z_netns_rc=$?
-    # 3 = no sudo, but a namespace can be built inside the sandbox: the leg runs under it.
-    local -a z_netns_wrap=()
-    if (( z_netns_rc == 3 )); then
-        z_netns_wrap=(bash "$PWD/scripts/lib/netns-sandbox.sh")
-        z_netns_rc=0
-    fi
-    if (( z_netns_rc == 2 )); then
-        _runci_leg netns.present -- _z_unavailable "no network namespace on this host (no ip, or neither non-interactive sudo nor a bwrap sandbox)"
-    elif (( z_netns_rc != 0 )); then
-        _runci_leg netns.probe -- _z_fail "  Layer Z FAIL: netns-topology probe rc=$z_netns_rc (4 = the build broke)"
-    else
-        wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd
-        _runci_leg pico-zscout-legs-hold-in-a-namespace-with-no-default-route-against-a-zenohd --after pico.coop-reference -- _runci_guarded_test "Z pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd" "${z_netns_wrap[@]}" env WZ_ZENOHD_BIN="$zenohd" \
-            cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" \
-            -- --ignored --quiet --test-threads=1
-    fi
+    # default route (wz found nothing there while the real pico found both routers). The test
+    # enters a network fixture first (`enter_network`) and builds the namespace in that stack,
+    # so the lane probes for nothing: a host that can make no stack fails the test, by its reason.
+    wz_test_args wz-integration-tests pico_c_examples_on_wz_capi_dropin pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd
+    _runci_leg pico-zscout-legs-hold-in-a-namespace-with-no-default-route-against-a-zenohd --after pico.coop-reference -- _runci_guarded_test "Z pico_zscout_legs_hold_in_a_namespace_with_no_default_route_against_a_zenohd" env WZ_ZENOHD_BIN="$zenohd" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" \
+        -- --ignored --quiet --test-threads=1
     # Open-debt item 914 -- zenoh-pico's own tests of its session-local delivery
     # (`tests/z_api_local_subscriber_test.c`, `tests/z_api_local_queryable_test.c`),
     # upstream's text against the local header arm, linked to wz's build of that arm
@@ -27450,31 +27411,16 @@ layer_c1cc_api_compat_c() {
         --exact "${WZ_TEST_PREFIX}a_real_node_that_scouts_finds_a_listening_node_identically_on_wz_and_libzenohc"
     # Debt 873 side finding -- the scouting legs (a node that scouts, a node that is found)
     # re-run in a namespace with NO default route, where wz's group join was refused and the
-    # node neither scouted nor answered. Behind the namespace probe (2 = this host cannot
-    # build one, a skip unless the lane is armed; 4 = the build broke, never a skip).
-    local c1cc_netns_rc=0
-    # shellcheck source=scripts/lib/netns-topology.sh
-    (source scripts/lib/netns-topology.sh && netns_topology_probe) || c1cc_netns_rc=$?
-    # 3 = no sudo, but a namespace can be built inside the sandbox: the leg runs under it.
-    local -a c1cc_netns_wrap=()
-    if (( c1cc_netns_rc == 3 )); then
-        c1cc_netns_wrap=(bash "$PWD/scripts/lib/netns-sandbox.sh")
-        c1cc_netns_rc=0
-    fi
-    if (( c1cc_netns_rc == 2 )) && [[ -z "${WZ_C1CC_REQUIRE:-}" ]]; then
-        _runci_skip environment "  Layer C1cc SKIP scouting without a default route (no network namespace here)"
-    elif (( c1cc_netns_rc != 0 )); then
-        _runci_leg netns.probe -- _c1cc_absent \
-            "  Layer C1cc FAIL: netns-topology probe rc=$c1cc_netns_rc (4 = the build broke; 2 under WZ_C1CC_REQUIRE = this job was meant to provision it)"
-    else
-        wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
-        _runci_leg the-scouting-legs-hold-in-a-namespace-with-no-default-route --after capi-c.oracle-coop -- _runci_guarded_test \
-            "C1cc the_scouting_legs_hold_in_a_namespace_with_no_default_route" \
-            "${c1cc_netns_wrap[@]}" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-            --test-threads=1 \
-            --exact "${WZ_TEST_PREFIX}the_scouting_legs_hold_in_a_namespace_with_no_default_route"
-    fi
+    # node neither scouted nor answered. The test enters a network fixture first
+    # (`enter_network`) and builds the namespace in that stack, so the lane probes for nothing:
+    # a host that can make no stack fails the test, by its reason.
+    wz_test_args wz-integration-tests zenoh_c_scouting_twice_and_diff
+    _runci_leg the-scouting-legs-hold-in-a-namespace-with-no-default-route --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc the_scouting_legs_hold_in_a_namespace_with_no_default_route" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}the_scouting_legs_hold_in_a_namespace_with_no_default_route"
     # R3073 -- a real peer that DIALS a node at an endpoint opens at once, whichever library the
     # node is. The row that isolates the initial interest's Final: nothing was scouted, so what
     # ends the open is what the other end sends on connecting.

@@ -1222,11 +1222,22 @@ fn holds_ipv4(addresses: &Option<std::collections::BTreeSet<String>>, name: &str
 /// host. The namespace is `NetnsPair`'s: `lo` and one veth end, and no route out.
 // wz-proves: api-compat-c zenoh-c->wz partial
 #[test]
-#[ignore = "reads a zenoh-c oracle and needs a network namespace; run by run-ci Layer C1cc after \
-            probing for a namespace"]
+#[ignore = "reads a zenoh-c oracle and builds a network namespace in a stack of its own; run by \
+            run-ci Layer C1cc"]
 fn the_scouting_legs_hold_in_a_namespace_with_no_default_route() {
-    // The oracle is made present here, outside the namespace, where the fixture store is reached.
+    // The oracle is made present here, before the network, where the fixture store is reached;
+    // in the network the same call finds it.
     zenoh_c_oracle();
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            the_scouting_legs_hold_in_a_namespace_with_no_default_route
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let netns = NetnsPair::up("zcnoroute", "10.251.13.1/30", "10.251.13.2/30");
     let routes = netns.default_routes();
     assert!(

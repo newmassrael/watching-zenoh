@@ -178,6 +178,14 @@ fn multicast_ttl_reader_entry() {
         std::io::stdout().flush().ok();
         std::process::exit(0);
     }
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(multicast_ttl_reader_entry),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
 
     // CALIBRATION: two different values the reader must tell apart, set by a
     // plain std socket and looped back on `lo`.
@@ -205,8 +213,16 @@ fn multicast_ttl_reader_entry() {
 // wz-proves: transport-link-udp zenohd->wz partial
 #[test]
 #[ignore = "binary-dep multicast e2e (zenohd + wz-ap-demo router-multicast-faces) inside a \
-            network namespace (sudo); Layer M runs via --ignored"]
+            network namespace of a stack of its own; Layer M runs via --ignored"]
 fn multicast_ttl_key_reaches_the_wire_as_zenohd_puts_it() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(multicast_ttl_key_reaches_the_wire_as_zenohd_puts_it),
+        &[wz_codegen_build::ZENOHD_FIXTURE],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let zenohd = zenohd_binary();
     let demo = wz_ap_demo_binary_with(DEMO_FEATURES);
     assert_demo_binary_newer_than_sources(&demo);

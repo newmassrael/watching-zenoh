@@ -7789,10 +7789,11 @@ pub mod common {
     ///
     /// Construction PANICS on both of the script's non-zero codes: 2 (no `ip`,
     /// or no non-interactive sudo) and 4 (the tools are present and the build
-    /// failed). A test that uses this is `#[ignore]`d and run by a lane, and the
-    /// lane decides whether an absence is a skip, by probing the same script
-    /// before it runs the test. Inside the test a skip would report green over a
-    /// witness that never ran.
+    /// failed). A test that uses this enters a network fixture first
+    /// (`wz_codegen_build::enter_network`), whose stack holds the privilege a pair is
+    /// built with (the sandbox's capabilities, or `sudo -n` where the stack is a
+    /// named namespace), and a host that can make no stack fails the test there with
+    /// its reason. A skip would report green over a witness that never ran.
     pub struct NetnsPair {
         tag: String,
         ns: String,

@@ -109,8 +109,18 @@ fn read_within_silent_for(socket: &UdpSocket) -> Option<usize> {
 }
 
 #[test]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
 fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let ns = NetnsPair::up("grplost", GROUP_HOST_CIDR, GROUP_PEER_CIDR);
     let mut watched = member();
     let mut other = member();
@@ -156,8 +166,18 @@ fn in_a_netns_a_group_link_whose_interface_is_removed_is_lost_at_its_next_write(
 }
 
 #[test]
-#[ignore = "needs a network namespace; Layer M runs via --ignored after probing for one"]
+#[ignore = "builds a network namespace in a stack of its own; Layer M runs via --ignored"]
 fn in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write() {
+    if wz_codegen_build::enter_network(
+        "multicast-loopback",
+        &wz_codegen_build::libtest_name!(
+            in_a_netns_a_dial_link_whose_route_is_removed_is_lost_at_its_next_write
+        ),
+        &[],
+    ) == wz_codegen_build::NetworkRun::RanInChild
+    {
+        return;
+    }
     let ns = NetnsPair::up("diallost", DIAL_HOST_CIDR, DIAL_PEER_CIDR);
     let peer = SocketAddr::from((DIAL_PEER_ADDR, 9));
     let socket = UdpSocket::bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
