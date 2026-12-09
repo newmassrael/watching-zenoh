@@ -18,7 +18,8 @@ deploy/pico_perf_ceiling_mcu.json.
         host probe (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
         publisher that offers a stated rate (scripts/host-bench/paced_pub.c, built the same way), --zenohd the
         router both images dial. --qemu-machine, when given, must be the board's own machine. --router-log
-        hands the router a log filter (its RUST_LOG), to read what it was sent and what it answered.
+        hands the router a log filter (its RUST_LOG), by default ROUTER_LOG_DEFAULT, which says when it
+        ended a session whose lease ran out; a wider one reads what it was sent and what it answered.
     mcu_speed.py --gate RESULT [--table TABLE]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). Exit 0 every row held, 1 a row failed, 2 an input
@@ -69,6 +70,9 @@ After its workload the image says the sum of every thread's stack high-water mar
 peak. A cell whose image or probe did not give its figures is LOST with the reason. A cell in which QEMU
 could not hand the guest's card a frame is INVALID: it measured the emulator, so it is no repetition of
 either arm, and a row left with too few repetitions is NOT-MEASURED with the reason, never wz's loss.
+Every cell also carries its LAYERS (layers_of): the count of each layer its samples crossed, from the
+publisher through the router, the host's sockets, the emulated wire (QEMU's dump of the guest's link) and
+the card to the guest's stack and the subscriber, so a cell that lost samples says where.
 The order of the arms
 alternates by repetition, so a drift of the host falls on both.
 
@@ -91,6 +95,7 @@ import re
 import signal
 import socket
 import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -142,6 +147,8 @@ DEFAULT_BOARD = "mps2/an385"
 #: Where QEMU's user network answers for the host, and the MAC it gives the guest.
 GUEST_HOST = "10.0.2.2"
 GUEST_MAC = "52:54:00:12:34:56"
+#: The id of the guest's user network, which the dump of its link is attached to.
+WIRE_NETDEV = "wire"
 
 #: Every figure a cell can carry, and which way it is better.
 METRICS = {
@@ -180,9 +187,18 @@ RESULT_KEYS = {
             "max_cycles", "mean_cycles", "busy_cycles", "hz"),
 }
 MEMORY_KEYS = ("stack_used", "heap_peak", "heap_size")
-NET_KEYS = ("bytes_received", "ipv4_recv", "ipv4_drop", "udp_recv", "udp_drop", "processing_error")
+NET_KEYS = ("bytes_received", "ipv4_recv", "ipv4_drop", "udp_recv", "udp_drop", "processing_error", "ipv4_sent",
+            "udp_sent")
 #: The line the emulator's user network writes for a frame the guest's network card would not take.
 NIC_REFUSED = "Failed to send packet"
+#: The router's log filter when the run names none: errors, and the debug lines of its unicast links,
+#: which say when it ends a session whose lease ran out
+#: (`io/zenoh-transport/src/unicast/universal/link.rs` @ `expired after {} milliseconds", lease_tracker.timeout()`).
+ROUTER_LOG_DEFAULT = "error,zenoh_transport::unicast::universal::link=debug"
+LEASE_EXPIRED = "expired after"
+#: The bytes of each frame the emulator's dump of the guest's link keeps: the Ethernet, IPv4 and UDP
+#: headers and the first byte of the zenoh batch, which is all the layer count reads.
+WIRE_SNAPLEN = 128
 
 #: Seconds: a probe's declarations before the image boots, an image's boot to its READY line, a cell's
 #: whole run, and the router's start.
@@ -193,7 +209,12 @@ ROUTER_S = 20.0
 
 
 class Lost(Exception):
-    """A cell that gave no figures: the reason is the message."""
+    """A cell that gave no figures: the reason is the message, and `layers` what each layer of the
+    path counted, when the cell got that far."""
+
+    def __init__(self, why: str, layers: dict | None = None):
+        super().__init__(why)
+        self.layers = layers
 
 
 class Invalid(Lost):
@@ -487,13 +508,20 @@ def cell_args(plan: Plan, workload: str, size: int) -> list[str]:
     return ["mcu-speed", plan.locator, kind, str(size)] + [str(v) for v in tail]
 
 
-def qemu_argv(plan: Plan, image: pathlib.Path, args: list[str]) -> list[str]:
+def qemu_argv(plan: Plan, image: pathlib.Path, args: list[str], capture: pathlib.Path | None = None) -> list[str]:
+    """QEMU for one cell. With `capture` the emulator dumps every frame of the guest's link, both ways,
+    to that file (its own pcap writer, a filter on the user network), cut to WIRE_SNAPLEN bytes: the
+    frames it took from the router and handed the card, refused or not, and the frames the card sent."""
     board = BOARDS[plan.board]
-    return [plan.qemu, "-machine", board.machine, "-cpu", board.cpu, "-nographic", "-monitor", "none",
+    argv = [plan.qemu, "-machine", board.machine, "-cpu", board.cpu, "-nographic", "-monitor", "none",
             "-serial", "stdio", "-icount", f"shift={plan.shift},align=off,sleep=on",
-            "-nic", f"user,model=lan9118,mac={GUEST_MAC}",
-            "-semihosting-config", "enable=on,target=native," + ",".join(f"arg={a}" for a in args),
-            "-kernel", str(image)]
+            "-nic", f"user,id={WIRE_NETDEV},model=lan9118,mac={GUEST_MAC}"]
+    if capture is not None:
+        # QEMU's option syntax writes a comma of a value twice.
+        argv += ["-object", f"filter-dump,id=wire-dump,netdev={WIRE_NETDEV},"
+                            f"file={str(capture).replace(',', ',,')},maxlen={WIRE_SNAPLEN}"]
+    return argv + ["-semihosting-config", "enable=on,target=native," + ",".join(f"arg={a}" for a in args),
+                   "-kernel", str(image)]
 
 
 #: The bytes a sample of the receiving workload takes on the guest's link beyond its payload: the
@@ -517,22 +545,63 @@ def probe_argv(plan: Plan, role: str, size: int, best_effort: bool = False) -> l
     if role == "sub":
         return base + ["-w", "0", "-t", "3600"]
     if role == "pub":
-        # The pacer reads its options from the first word, and waits for its publisher to match.
+        # The pacer reads its options from the first word, and waits for its publisher to match. The run
+        # stops it with a signal when the image's window is over, and -x has it say then what it sent.
         return [plan.pacer, "-m", "peer", "-e", plan.endpoint, "-k", "perf/thr", "-s", str(size),
-                "-r", str(offered_rate(plan, size)), "-t", "3600", "-w"] + (["-u"] if best_effort else [])
+                "-r", str(offered_rate(plan, size)), "-t", "3600", "-x", "-w"] + (["-u"] if best_effort else [])
     return base
 
 
-def run_cell(plan: Plan, image: pathlib.Path, workload: str, size: int, stem: pathlib.Path) -> dict:
-    """One cell: its figures, or Lost."""
-    qemu = qemu_argv(plan, image, cell_args(plan, workload, size))
+@dataclass(frozen=True)
+class RouterSide:
+    """The run's router as a cell reads it: its process, for the datagrams the kernel turned away at its
+    sockets, and its log, for the sessions it ended."""
+
+    pid: int
+    log: pathlib.Path
+
+    def drops(self) -> int | None:
+        return udp_drops(self.pid)
+
+    def log_size(self) -> int:
+        try:
+            return self.log.stat().st_size
+        except OSError:
+            return 0
+
+    def lease_expired_since(self, offset: int) -> int | None:
+        try:
+            with self.log.open("rb") as fh:
+                fh.seek(offset)
+                text = fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            return None
+        return text.count(LEASE_EXPIRED)
+
+
+def router_port(plan: Plan) -> int:
+    """The router's UDP port, the one the image's locator names."""
+    return int(plan.locator.rsplit(":", 1)[1])
+
+
+def run_cell(plan: Plan, image: pathlib.Path, workload: str, size: int, stem: pathlib.Path,
+             router: RouterSide | None = None) -> tuple[dict, dict]:
+    """One cell: its figures and what each layer of its path counted (layers_of), or Lost with the
+    layers it got to count."""
+    capture = stem.with_name(stem.name + ".pcap")
+    qemu = qemu_argv(plan, image, cell_args(plan, workload, size), capture)
+    kind = image_workload(workload)
     probe = None
     console = None
     console_text = ""
     probe_text = ""
+    problem = None
+    slirp_dropped = None
+    router_before = router.drops() if router is not None else None
+    log_from = router.log_size() if router is not None else 0
     try:
-        if workload in ("put", "rtt"):
-            probe = Probe(probe_argv(plan, "sub" if workload == "put" else "pong", size),
+        if kind in ("put", "rtt"):
+            probe = Probe(probe_argv(plan, "sub" if kind == "put" else "pong", size),
                           stem.with_name(stem.name + ".probe"))
             time.sleep(SETTLE_S)
             console = Console(qemu, stem.with_name(stem.name + ".console"),
@@ -542,34 +611,56 @@ def run_cell(plan: Plan, image: pathlib.Path, workload: str, size: int, stem: pa
                               stem.with_name(stem.name + ".qemu-stderr"))
             ready = console.wait_for(("READY", "FAIL"), READY_S)
             if ready is None:
-                raise Lost(f"the image said nothing ready in {READY_S:.0f} s")
-            if ready.startswith(f"{TAG} FAIL"):
-                raise Lost(f"the image failed: {words(ready).get('why', 'no reason given')}")
-            best_effort = FRAG_WORKLOADS.get(workload) == "best-effort"
-            probe = Probe(probe_argv(plan, "pub", size, best_effort), stem.with_name(stem.name + ".probe"))
-        if console.wait_for(("DONE", "FAIL"), CELL_S) is None:
-            raise Lost(f"the image did not finish in {CELL_S:.0f} s")
-        if workload == "put":
+                problem = f"the image said nothing ready in {READY_S:.0f} s"
+            elif not ready.startswith(f"{TAG} FAIL"):
+                best_effort = FRAG_WORKLOADS.get(workload) == "best-effort"
+                probe = Probe(probe_argv(plan, "pub", size, best_effort), stem.with_name(stem.name + ".probe"))
+                # The publisher stops once the image's window is over or it gave up, before the image
+                # reads its stack's counters (QUIET_MS of src/main.c), so both count the same samples.
+                if console.wait_for(("RESULT", "FAIL"), CELL_S) is None:
+                    problem = f"the image did not finish in {CELL_S:.0f} s"
+                else:
+                    probe_text = probe.stop()
+                    probe = None
+        # Every workload ends with the image's NET line, its FAIL or not; a workload that did not fail
+        # then reports its memory and says DONE.
+        if problem is None and console.wait_for(("NET",), CELL_S) is None:
+            problem = f"the image did not finish in {CELL_S:.0f} s"
+        if problem is None and not tagged(console.text(), "FAIL") and console.wait_for(("DONE",), CELL_S) is None:
+            problem = "the image reported its network and did not finish"
+        if problem is None and kind == "put":
             # The probe's subscriber is handed what the router still forwards after the loop.
             time.sleep(0.5)
     finally:
         if console is not None:
+            # Read before QEMU exits, while its user network's sockets are still open.
+            slirp_dropped = udp_drops(console.proc.pid)
             console_text = console.stop()
         if probe is not None:
             probe_text = probe.stop()
     errors = stem.with_name(stem.name + ".qemu-stderr")
     refused = errors.read_text(encoding="utf-8", errors="replace").count(NIC_REFUSED) if errors.exists() else 0
     net = net_of(console_text)
+    router_after = router.drops() if router is not None else None
+    try:
+        wire = wire_of(capture.read_bytes(), router_port(plan)) if capture.exists() else None
+    except OSError:
+        wire = None
+    layers = layers_of(workload, console_text, probe_text, wire, refused, slirp_dropped,
+                       None if router_before is None or router_after is None else router_after - router_before,
+                       router.lease_expired_since(log_from) if router is not None else None)
+    if problem is not None:
+        raise Lost(f"{problem}{network_note(refused, net)}", layers)
     if refused:
-        raise Invalid(f"the emulator measured itself{network_note(refused, net)}")
+        raise Invalid(f"the emulator measured itself{network_note(refused, net)}", layers)
     try:
         figures = cell_figures(workload, console_text, probe_text, plan.shift)
     except Lost as why:
-        raise Lost(f"{why}{network_note(refused, net)}") from None
+        raise Lost(f"{why}{network_note(refused, net)}", layers) from None
     figures["nic_refused"] = float(refused)
     if net is not None:
         figures["udp_drop"] = float(net["udp_drop"])
-    return figures
+    return figures, layers
 
 
 def network_note(refused: int, net: dict[str, int] | None) -> str:
@@ -582,6 +673,163 @@ def network_note(refused: int, net: dict[str, int] | None) -> str:
         note += (f"; the guest's stack took {net['udp_recv']} UDP datagram(s) and dropped "
                  f"{net['udp_drop']} ({net['ipv4_drop']} at IPv4)")
     return note
+
+
+# -- the layers a cell's traffic crossed ---------------------------------------------------------------------
+#
+# A sample the probe or the image never counted was lost at one layer of its path, and each layer has a
+# count of its own: the publisher's (the image's puts, the pacer's sent), the router's sessions it ended
+# and the datagrams the kernel turned away at its socket, the emulator's user network's socket, the frames
+# on the emulated wire (the emulator's dump of the guest's link), the frames the card refused, the guest
+# stack's IPv4 and UDP counters, and the subscriber's count. layers_of puts them side by side, so a loss is
+# read off as the first layer whose count falls short of the one before it.
+
+#: The order the layers are said in: the guest's sending path, then its receiving path.
+LAYER_ORDER = ("puts", "guest_udp_sent", "guest_ipv4_sent", "wire_out_datagrams", "router_dropped",
+               "probe_received", "pacer_sent", "router_lease_expired", "slirp_dropped", "wire_in_ipv4",
+               "wire_in_datagrams", "wire_in_split", "wire_in_frames", "wire_in_fragments",
+               "wire_in_fragments_last", "wire_in_keepalives", "wire_in_other", "card_refused",
+               "guest_ipv4_recv", "guest_ipv4_drop", "guest_udp_recv", "guest_udp_drop", "samples",
+               "round_trips")
+WIRE_KEYS = ("in_ipv4", "in_datagrams", "in_split", "in_frames", "in_fragments", "in_fragments_last",
+             "in_keepalives", "in_other", "out_datagrams")
+#: zenoh's transport message ids and flags, the first byte of a batch on a datagram link
+#: (`vendor/zenoh-pico/include/zenoh-pico/protocol/definitions/transport.h` @ `#define _Z_MID_T_FRAGMENT 0x06`).
+Z_MID_MASK, Z_MID_KEEP_ALIVE, Z_MID_FRAME, Z_MID_FRAGMENT, Z_FLAG_FRAGMENT_M = 0x1F, 0x04, 0x05, 0x06, 0x40
+
+
+def udp_drops_of(tables: str, inodes: set[str]) -> int:
+    """The datagrams the kernel turned away at the UDP sockets of `inodes`: the last column of a
+    socket's row of /proc/net/udp and udp6, which counts what its full receive buffer could not take."""
+    total = 0
+    for line in tables.splitlines():
+        fields = line.split()
+        if len(fields) >= 13 and fields[9] in inodes and fields[-1].isdigit():
+            total += int(fields[-1])
+    return total
+
+
+def udp_drops(pid: int) -> int | None:
+    """What the kernel turned away at the UDP sockets process `pid` holds, or None when its sockets or
+    its network namespace's tables cannot be read."""
+    inodes = set()
+    try:
+        names = os.listdir(f"/proc/{pid}/fd")
+        for name in names:
+            try:
+                target = os.readlink(f"/proc/{pid}/fd/{name}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target.endswith("]"):
+                inodes.add(target[len("socket:["):-1])
+        tables = "".join(pathlib.Path(f"/proc/{pid}/net/{table}").read_text(encoding="ascii", errors="replace")
+                         for table in ("udp", "udp6"))
+    except OSError:
+        return None
+    return udp_drops_of(tables, inodes)
+
+
+def wire_of(capture: bytes, port: int) -> dict[str, int] | None:
+    """What the dump of the guest's link holds (a pcap of Ethernet frames), or None when it is no such
+    file: the IPv4 frames to the guest; the UDP datagrams the router's `port` sent it, each counted
+    once at its first or only IPv4 fragment, how many of them came in fragments, and what each batch
+    begins with (a frame, a fragment and whether it was a chain's last, a keep-alive, anything else);
+    and the UDP datagrams the guest sent to that port."""
+    if len(capture) < 24:
+        return None
+    if capture[:4] in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1"):
+        endian = "<"
+    elif capture[:4] in (b"\xa1\xb2\xc3\xd4", b"\xa1\xb2\x3c\x4d"):
+        endian = ">"
+    else:
+        return None
+    if struct.unpack(endian + "I", capture[20:24])[0] != 1:
+        return None
+    guest = bytes.fromhex(GUEST_MAC.replace(":", ""))
+    counts = dict.fromkeys(WIRE_KEYS, 0)
+    at = 24
+    while at + 16 <= len(capture):
+        taken = struct.unpack(endian + "I", capture[at + 8:at + 12])[0]
+        frame = capture[at + 16:at + 16 + taken]
+        at += 16 + taken
+        if len(frame) < 34 or frame[12:14] != b"\x08\x00":
+            continue
+        to_guest, from_guest = frame[0:6] == guest, frame[6:12] == guest
+        ip = frame[14:]
+        head = (ip[0] & 0x0F) * 4
+        flags = int.from_bytes(ip[6:8], "big")
+        if to_guest:
+            counts["in_ipv4"] += 1
+        if ip[9] != 17 or flags & 0x1FFF or len(ip) < head + 8:
+            continue
+        source, destination = int.from_bytes(ip[head:head + 2], "big"), int.from_bytes(ip[head + 2:head + 4], "big")
+        if to_guest and source == port:
+            counts["in_datagrams"] += 1
+            if flags & 0x2000:
+                counts["in_split"] += 1
+            if len(ip) > head + 8:
+                first = ip[head + 8]
+                mid = first & Z_MID_MASK
+                if mid == Z_MID_FRAME:
+                    counts["in_frames"] += 1
+                elif mid == Z_MID_FRAGMENT:
+                    counts["in_fragments"] += 1
+                    if not first & Z_FLAG_FRAGMENT_M:
+                        counts["in_fragments_last"] += 1
+                elif mid == Z_MID_KEEP_ALIVE:
+                    counts["in_keepalives"] += 1
+                else:
+                    counts["in_other"] += 1
+        elif from_guest and destination == port:
+            counts["out_datagrams"] += 1
+    return counts
+
+
+def pacer_sent(text: str) -> int | None:
+    """What the pacer said it put, from its last line (paced_pub.c)."""
+    for raw in reversed(text.splitlines()):
+        if raw.startswith("paced_pub sent="):
+            value = words(raw).get("sent", "")
+            return int(value) if value.isdigit() else None
+    return None
+
+
+def samples_of(console: str) -> int | None:
+    """Every sample the image's subscriber was handed over the boot, from its sub result line."""
+    for line in reversed(tagged(console, "RESULT")):
+        found = words(line)
+        if found.get("workload") == "sub":
+            value = found.get("total", "")
+            return int(value) if value.isdigit() else None
+    return None
+
+
+def layers_of(workload: str, console: str, probe: str, wire: dict[str, int] | None, refused: int,
+              slirp_dropped: int | None, router_dropped: int | None, lease_expired: int | None) -> dict:
+    """Each layer's count for one cell, keyed as LAYER_ORDER says; None where a layer could not be read."""
+    kind = image_workload(workload)
+    result = result_of(console, kind)
+    net = net_of(console)
+    layers: dict = {}
+    if kind == "put":
+        layers["puts"] = result["sent"] if result else None
+        layers["probe_received"] = probe_total(probe)
+    elif kind == "sub":
+        layers["pacer_sent"] = pacer_sent(probe)
+        layers["samples"] = samples_of(console)
+    else:
+        layers["round_trips"] = result["round_trips"] if result else None
+    for key in ("udp_sent", "ipv4_sent", "ipv4_recv", "ipv4_drop", "udp_recv", "udp_drop"):
+        layers[f"guest_{key}"] = net[key] if net else None
+    for key in WIRE_KEYS:
+        layers[f"wire_{key}"] = wire[key] if wire else None
+    layers.update(card_refused=refused, slirp_dropped=slirp_dropped, router_dropped=router_dropped,
+                  router_lease_expired=lease_expired)
+    return layers
+
+
+def layers_line(layers: dict) -> str:
+    return " ".join(f"{key}={'?' if layers[key] is None else layers[key]}" for key in LAYER_ORDER if key in layers)
 
 
 def start_router(zenohd: str, udp: int, tcp: int, log: pathlib.Path, log_filter: str = "") -> subprocess.Popen:
@@ -722,6 +970,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     except Lost as why:
         print(f"mcu-speed: refused: {why}", file=sys.stderr)
         return 2
+    side = RouterSide(router.pid, run / "zenohd.log")
     cells: list[dict] = []
     try:
         with (run / "cells.jsonl").open("w", encoding="utf-8") as jsonl:
@@ -740,22 +989,28 @@ def cmd_run(args: argparse.Namespace) -> int:
                                 if image_workload(workload) == "sub":
                                     cell["offered_rate"] = offered_rate(plan, size)
                                 try:
-                                    cell["figures"] = run_cell(
+                                    cell["figures"], cell["layers"] = run_cell(
                                         plan, images / f"{arm}-{thread_arm}.elf", workload, size,
-                                        run / f"r{rep}-{arm}-{thread_arm}-{workload}-{size}")
+                                        run / f"r{rep}-{arm}-{thread_arm}-{workload}-{size}", side)
                                     cell["status"] = "measured"
                                 except Invalid as why:
                                     cell["status"] = "invalid"
                                     cell["why"] = str(why)
+                                    if why.layers is not None:
+                                        cell["layers"] = why.layers
                                 except Lost as why:
                                     cell["status"] = "lost"
                                     cell["why"] = str(why)
+                                    if why.layers is not None:
+                                        cell["layers"] = why.layers
                                 cells.append(cell)
                                 jsonl.write(json.dumps(cell, sort_keys=True) + "\n")
                                 jsonl.flush()
                                 said = f": {cell['why']}" if "why" in cell else ""
                                 print(f"mcu-speed: r{rep} {arm} {thread_arm} {workload} {size} B "
                                       f"{cell['status']}{said}", flush=True)
+                                if "layers" in cell:
+                                    print(f"mcu-speed:   layers {layers_line(cell['layers'])}", flush=True)
     finally:
         stop_process(router)
     record["end"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -1042,8 +1297,14 @@ def cmd_selftest() -> int:
     expect("the memory line is read", (memory_of(put) or {}).get("stack_used") == 9000)
     expect("a stack line is read", stacks_of(put) == [{"thread": "main", "used": 3000, "size": 16384}])
     expect("a failure says why", failure_of("MCU-SPEED FAIL why=open\n") == "open")
-    net = net_of("MCU-SPEED NET bytes_received=10 ipv4_recv=5 ipv4_drop=1 udp_recv=4 udp_drop=2 processing_error=0\r\n")
-    expect("the network line is read", net is not None and net["udp_recv"] == 4 and net["udp_drop"] == 2)
+    net_line = ("MCU-SPEED NET bytes_received=10 ipv4_recv=5 ipv4_drop=1 udp_recv=4 udp_drop=2 processing_error=0 "
+                "ipv4_sent=7 udp_sent=6\r\n")
+    net = net_of(net_line)
+    expect("the network line is read, what the stack sent with what it took",
+           net is not None and net["udp_recv"] == 4 and net["udp_drop"] == 2 and net["udp_sent"] == 6)
+    expect("a network line without the stack's sending counts is no network line",
+           net_of("MCU-SPEED NET bytes_received=10 ipv4_recv=5 ipv4_drop=1 udp_recv=4 udp_drop=2 "
+                  "processing_error=0\n") is None)
     expect("a lost cell says what the network refused and dropped",
            network_note(3, net) == "; the emulator's network could not hand the guest 3 frame(s); the guest's "
                                    "stack took 4 UDP datagram(s) and dropped 2 (1 at IPv4)")
@@ -1053,6 +1314,68 @@ def cmd_selftest() -> int:
     expect("the probe's total is read",
            probe_total("perf_probe sub received=1 bytes=2 window_ns=3\n"
                        "perf_probe sub total=900 last_growth_ns=1 peers=1\n") == 900)
+
+    # The layers: the kernel's drops at a process's sockets, the dump of the guest's link, the pacer's count.
+    udp_table = ("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout "
+                 "inode ref pointer drops\n"
+                 "  1: 0100007F:1D27 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 4242 2 "
+                 "0000000000000000 17\n"
+                 "  2: 00000000:9C40 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 9999 2 "
+                 "0000000000000000 5\n")
+    expect("the drops of a process's sockets are the last column of their rows",
+           udp_drops_of(udp_table, {"4242"}) == 17 and udp_drops_of(udp_table, {"4242", "9999"}) == 22)
+    expect("a socket the process does not hold is not counted", udp_drops_of(udp_table, {"1"}) == 0)
+    guest_mac = bytes.fromhex(GUEST_MAC.replace(":", ""))
+    host_mac = bytes.fromhex("525400123502")
+
+    def eth(dst: bytes, src: bytes, flags: int, sport: int, dport: int, first: int | None,
+            kind: bytes = b"\x08\x00") -> bytes:
+        body = sport.to_bytes(2, "big") + dport.to_bytes(2, "big") + b"\x00\x10\x00\x00"
+        body += b"" if first is None else bytes([first])
+        ip = (bytes([0x45, 0]) + (20 + len(body)).to_bytes(2, "big") + b"\x00\x01" + flags.to_bytes(2, "big")
+              + bytes([64, 17, 0, 0, 10, 0, 2, 2, 10, 0, 2, 15]))
+        return dst + src + kind + ip + body
+
+    frames = [eth(guest_mac, host_mac, 0, 7447, 40000, 0x25),  # a reliable frame
+              eth(guest_mac, host_mac, 0x2000, 7447, 40000, 0x66),  # a fragment, more to come, split by IPv4
+              eth(guest_mac, host_mac, 0x00B9, 0, 0, None),  # the datagram's second IPv4 fragment
+              eth(guest_mac, host_mac, 0, 7447, 40000, 0x26),  # a chain's last fragment
+              eth(guest_mac, host_mac, 0, 7447, 40000, 0x04),  # a keep-alive
+              eth(host_mac, guest_mac, 0, 40000, 7447, 0x25),  # the guest's own datagram to the router
+              eth(guest_mac, host_mac, 0, 53, 40000, 0x00),  # another sender's datagram
+              eth(guest_mac, host_mac, 0, 7447, 40000, 0x25, kind=b"\x08\x06")]  # no IPv4
+    capture = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, WIRE_SNAPLEN, 1)
+    for one in frames:
+        capture += struct.pack("<IIII", 0, 0, len(one), len(one)) + one
+    wire = wire_of(capture, 7447)
+    expect("the dump counts the IPv4 frames to the guest, fragments and other senders' included",
+           wire is not None and wire["in_ipv4"] == 6)
+    expect("a datagram of the router's is counted once, at its first fragment",
+           wire is not None and wire["in_datagrams"] == 4 and wire["in_split"] == 1)
+    expect("each batch is read by what it begins with",
+           wire is not None and (wire["in_frames"], wire["in_fragments"], wire["in_fragments_last"],
+                                 wire["in_keepalives"], wire["in_other"]) == (1, 2, 1, 1, 0))
+    expect("what the guest sent the router is counted apart", wire is not None and wire["out_datagrams"] == 1)
+    expect("a file that is no Ethernet pcap gives no count",
+           wire_of(b"\x00" * 40, 7447) is None
+           and wire_of(capture[:20] + struct.pack("<I", 101) + capture[24:], 7447) is None)
+    pacer_text = "paced_pub sent=2500 failed=0 elapsed_s=2.500 late_slots=0 stopped_by=signal\n"
+    expect("the pacer's count is its last line's", pacer_sent(pacer_text) == 2500 and pacer_sent("") is None)
+    sub_layers = _console("sub", "received=500 bytes=4000 window_cycles=50000000 busy_cycles=25000000 "
+                                 "hz=25000000 total=2400") + net_line
+    layers = layers_of("sub", sub_layers, pacer_text, wire, 3, 0, 5, 1)
+    expect("a receiving cell's layers run from the pacer to the image's samples",
+           (layers["pacer_sent"], layers["router_dropped"], layers["router_lease_expired"], layers["slirp_dropped"],
+            layers["wire_in_frames"], layers["card_refused"], layers["guest_udp_recv"], layers["samples"])
+           == (2500, 5, 1, 0, 1, 3, 4, 2400))
+    layers = layers_of("put", put, "perf_probe sub total=800 last_growth_ns=1 peers=1\n", None, 0, None, None, None)
+    expect("a put cell's layers run from the image's puts to the probe's count, unread layers unknown",
+           layers["puts"] == 1000 and layers["probe_received"] == 800 and layers["wire_out_datagrams"] is None
+           and layers["guest_udp_sent"] is None)
+    expect("the layers are said in the order of the path, an unread one as a question mark",
+           layers_line({"samples": 5, "pacer_sent": None, "puts": 2}) == "puts=2 pacer_sent=? samples=5")
+    expect("a lost cell carries the layers it counted", Invalid("x", {"puts": 1}).layers == {"puts": 1}
+           and Lost("x").layers is None)
 
     # The figures: 1,250,000 cycles of a 25 MHz counter are 50 ms, 50,000,000 instructions at shift 0.
     figs = cell_figures("put", put, "perf_probe sub total=800 last_growth_ns=1 peers=1\n", 0)
@@ -1101,6 +1424,14 @@ def cmd_selftest() -> int:
                 warmup_round_trips=50, timeout_ms=200)
     argv = qemu_argv(plan, pathlib.Path("/i.elf"), cell_args(plan, "rtt", 64))
     expect("QEMU runs the board's machine and core", argv[1:5] == ["-machine", "mps2-an385", "-cpu", "cortex-m3"])
+    expect("the guest's user network is named, and no dump is asked of a cell given no file",
+           argv[argv.index("-nic") + 1] == f"user,id={WIRE_NETDEV},model=lan9118,mac={GUEST_MAC}"
+           and "-object" not in argv)
+    dumped = qemu_argv(plan, pathlib.Path("/i.elf"), cell_args(plan, "rtt", 64), pathlib.Path("/r/a,b.pcap"))
+    expect("a cell's dump is a filter on the guest's user network, a comma of its file written twice",
+           dumped[dumped.index("-object") + 1]
+           == f"filter-dump,id=wire-dump,netdev={WIRE_NETDEV},file=/r/a,,b.pcap,maxlen={WIRE_SNAPLEN}")
+    expect("the router's port is the image's locator's", router_port(plan) == 1)
     expect("QEMU counts instructions and sleeps in real time",
            argv[argv.index("-icount") + 1] == "shift=0,align=off,sleep=on")
     expect("the cell is the image's command line", argv[argv.index("-semihosting-config") + 1] ==
@@ -1111,6 +1442,7 @@ def cmd_selftest() -> int:
            cell_args(plan, "frag-be", FRAG_SIZE)[2:] == ["sub", str(FRAG_SIZE), "2000", "500", "0"])
     expect("the best-effort cell's pacer publishes best effort, and every other publishes reliable",
            probe_argv(plan, "pub", FRAG_SIZE, True)[-1] == "-u" and "-u" not in probe_argv(plan, "pub", FRAG_SIZE))
+    expect("the pacer says what it sent when the run stops it", "-x" in probe_argv(plan, "pub", 8))
     expect("a fragmenting size is offered the bytes a second of the small sizes",
            offered_rate(plan, FRAG_SIZE) == 128000 // (FRAG_SIZE + WIRE_OVERHEAD) == 40)
     expect("the fragmenting size is past the batch and within the largest rejoined message",
@@ -1280,7 +1612,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--warmup-ms", type=int, default=500)
     parser.add_argument("--offer-rate", type=int, default=1000)
     parser.add_argument("--offer-bytes", type=int, default=128000)
-    parser.add_argument("--router-log", default="")
+    parser.add_argument("--router-log", default=ROUTER_LOG_DEFAULT)
     parser.add_argument("--round-trips", type=int, default=500)
     parser.add_argument("--warmup-round-trips", type=int, default=50)
     parser.add_argument("--timeout-ms", type=int, default=200)
