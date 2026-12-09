@@ -1027,12 +1027,14 @@ pub mod wire_const {
     /// `InitSyn` of every build that carries a unicast link, whether or not
     /// that build decodes the INIT body.
     pub const FLAG_T_INIT_A: u8 = 0x20;
-    /// Size parameters carrier (sn_res + batch_size present).
-    #[cfg(feature = "codec-init-body")]
+    /// Size parameters carrier (sn_res + batch_size present). UNGATED, with
+    /// `FLAG_T_INIT_A`: a stream link reads past an Init's fields to its
+    /// extension chain (`wz_session_core::handshake_sieve`) in every build that
+    /// carries one, whether or not that build decodes the INIT body.
     pub const FLAG_T_INIT_S: u8 = 0x40;
 
-    /// OpenAck discriminator (0 = OpenSyn, 1 = OpenAck).
-    #[cfg(feature = "codec-open-body")]
+    /// OpenAck discriminator (0 = OpenSyn, 1 = OpenAck). UNGATED for the
+    /// reason `FLAG_T_INIT_S` is: an OpenSyn's cookie is read past there.
     pub const FLAG_T_OPEN_A: u8 = 0x20;
     /// Lease in seconds (1) vs milliseconds (0).
     #[cfg(feature = "codec-open-body")]
@@ -1050,25 +1052,11 @@ pub mod wire_const {
     /// with the same value (`_z_scouting_message_decode_na`, message.c:756).
     /// The name is kept rather than split, because one bit with two names is
     /// how a reader ends up believing there are two bits.
-    #[cfg(any(
-        feature = "codec-init-body",
-        feature = "codec-open-body",
-        feature = "codec-close",
-        feature = "codec-keep-alive",
-        feature = "codec-frame",
-        // R311y605 — JOIN carries a Z-gated chain too (the QoS-SN
-        // advertisement), and its readers reach the bit through this name. The
-        // doc above says "shared across every `T_MID_T_*` header" while the
-        // predicate listed five of six; a `--features codec-join` subset build
-        // is what made the sixth visible.
-        feature = "codec-join",
-        // R311y607 — and the SCOUTING pair, the same way: `--features
-        // alloc,codec-scout` is the shape with no sibling to bring the bit in,
-        // and it is the third time this predicate has been short of the claim
-        // written above it.
-        feature = "codec-scout",
-        feature = "codec-hello"
-    ))]
+    ///
+    /// UNGATED: every header that carries a chain reads it through this name,
+    /// and a stream link clears it on a handshake message whose last extension
+    /// it passes over (`wz_session_core::handshake_sieve`) in every build that
+    /// carries one, whatever codecs that build decodes.
     pub const FLAG_T_Z: u8 = 0x80;
 
     /// REQUEST envelope MID (network.h:36). Gated on `codec-request`.

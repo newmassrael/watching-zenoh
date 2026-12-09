@@ -4548,6 +4548,33 @@ zenoh = "none"
 reason = "No key of upstream's configuration bounds the encodings a program holds, and zenoh-pico copies each schema onto the heap with no constant (`vendor/zenoh-pico/src/api/encoding.c` @ `encoding->schema = _z_string_copy_from_substr(schema, len);`); sixteen is half of the thirty-two payloads a host program holds at once, an encoding beside every other payload it builds."
 
 [[limit]]
+id = "HELD_WRITERS"
+kconfig = "WZ_LIMIT_HELD_WRITERS"
+kind = "bound"
+process_open_count = true
+driven = "local"
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The bytes writers and serializers (z_owned_bytes_writer_t,
+ze_owned_serializer_t) a program of the pico C ABI holds at once: the most
+slots of the pool of writers the library reserves at its first open, the
+count that open's config states (ZEXT_CONFIG_LIMITS_KEY) and this value
+where it states none. A writer takes one from z_bytes_writer_empty or
+ze_serializer_empty until it is finished into a payload or dropped; the
+bytes it writes lie in the payload blocks. One more is refused with
+_Z_ERR_SYSTEM_OUT_OF_MEMORY and left null.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the writers a program holds, and zenoh-pico keeps each in the program's own struct (`vendor/zenoh-pico/src/api/serialization.c` @ `serializer->_val._writer = _z_bytes_writer_empty();`), unbounded; sixteen is half of the thirty-two payloads a host program holds at once, as HELD_ENCODINGS's, a writer building any of them."
+
+[[limit]]
 id = "MAX_ENCODING_SCHEMA_BYTES"
 kconfig = "WZ_LIMIT_MAX_ENCODING_SCHEMA_BYTES"
 kind = "bound"

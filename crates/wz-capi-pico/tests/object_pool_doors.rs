@@ -92,12 +92,14 @@ unsafe fn config(key: u8, held: &zext_object_pool_counts_t) -> z_owned_config_t 
     );
     let stated = CString::new(format!(
         "HELD_SAMPLES={},HELD_REPLIES={},HELD_QUERIES={},HELD_ENCODINGS={},HELD_HELLOS={},\
-         HELD_SMALL_PAYLOAD_BLOCKS={},HELD_MEDIUM_PAYLOAD_BLOCKS={},HELD_LARGE_PAYLOAD_BLOCKS={}",
+         HELD_WRITERS={},HELD_SMALL_PAYLOAD_BLOCKS={},HELD_MEDIUM_PAYLOAD_BLOCKS={},\
+         HELD_LARGE_PAYLOAD_BLOCKS={}",
         held.samples,
         held.replies,
         held.queries,
         held.encodings,
         held.hellos,
+        held.writers,
         held.small_payload_blocks,
         held.medium_payload_blocks,
         held.large_payload_blocks

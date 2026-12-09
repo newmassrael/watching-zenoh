@@ -10566,7 +10566,7 @@ pico_coop_reference_features() {
 }
 
 # The pico C library of zenoh-pico's reference header, the build the drop-in legs of Layers E, E5,
-# E10, M and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
+# E10, M, S and Z link (`PicoLibraryForm::Reference` in wz-integration-tests), in its own directory
 # (`pico_library_dir reference`): its features with the host's secure channel
 # (`pico_coop_reference_features`), the policies zenoh-pico built from the header runs
 # (`--env pico`), and the C library's crate without `std` (`pico_nostd_args`). The lanes build
@@ -12705,6 +12705,36 @@ layer_z8_upstream_suite() {
     else
         echo "Layer Z8: the examples bridge has no row in the lane (docs/z8-examples-expected.tsv); WZ_Z8_ALL_ROWS=1 runs them all"
     fi
+    _runci_legs_close
+}
+
+# ─── Layer Zpu — zenoh-pico's own programs on the library, on Linux ─────────
+#
+# zenoh-pico's API tests, its other test programs, its examples and its test scripts on the POSIX
+# library without std of the release profile, each against zenoh-pico's own counterparts through a
+# stock zenohd, zenoh-pico in the library's place first as the control
+# (scripts/pico-upstream-programs.sh over scripts/lib/pico_upstream_programs.py; release-proof row
+# L23). It is where the scenarios a Windows host cannot carry are judged on the library: zenoh-pico
+# itself fails them there (HOST_CANNOT_CARRY: the perf pair, the multicast peer test, the examples
+# MSVC's cl cannot compile), so the Windows night reads the host and not the library, and this
+# host carries them. The run provides its router, its Mbed TLS and its kconfiglib itself, each by
+# the script that owns its pin, and ends its last play before the deadline
+# (`WZ_PICO_UPSTREAM_SECONDS` from the layer's start, 6600 when unset), so the limit never cuts a
+# play. Opt-in on a machine: it needs the network (the router's source is cloned) and over an hour.
+# The nightly lane names it (`--layer Zpu`); a person asks with `WZ_RUN_LAYER_ZPU=1`.
+layer_zpu_pico_upstream_linux() {
+    if [[ "$ONLY_LAYER" != "Zpu" && "${WZ_RUN_LAYER_ZPU:-0}" -ne 1 ]]; then
+        echo "Layer Zpu SKIP (opt-in: needs the network and over an hour; --layer Zpu or WZ_RUN_LAYER_ZPU=1)"
+        return 0
+    fi
+    local seconds="${WZ_PICO_UPSTREAM_SECONDS:-6600}"
+    if [[ ! "$seconds" =~ ^[1-9][0-9]*$ ]]; then
+        echo "  Zpu FAIL: WZ_PICO_UPSTREAM_SECONDS is a whole number of seconds, not '$seconds'" >&2
+        return 1
+    fi
+    local until=$(( $(date +%s) + seconds ))
+    _runci_legs_open Zpu || return 1
+    _runci_leg run -- bash scripts/pico-upstream-programs.sh host-peer-ext-admin -- --until "$until"
     _runci_legs_close
 }
 
@@ -20948,7 +20978,7 @@ layer_p_throughput_differential() {
 # takes one from the clock, so successive runs explore different mixes.
 layer_s_pico_stability() {
     # The build of the pico C library this lane's legs link, stated to them (`pico_library_dir`).
-    local -x WZ_PICO_LIBRARY_FORM=default
+    local -x WZ_PICO_LIBRARY_FORM=reference
     local s_required=0
     [[ "${WZ_S_REQUIRE:-0}" == "1" ]] && s_required=1
     if (( ! s_required )) && [[ "$ONLY_LAYER" != "S" && "${WZ_RUN_LAYER_S:-0}" -ne 1 ]]; then
@@ -21026,13 +21056,14 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # interface joined by a relay that loses, delays and reorders the publisher's frames; reliable
     # samples across a stream the relay cuts and the client dials again. The last two repeat
     # `WZ_LINK_QOS_REPEATS` times (3) and print the rate a departure reproduced; `WZ_LINK_QOS_SEED`
-    # replays the relay's faults. The drop-in is the default build (the reference header arm's) and
-    # is built here because the leg above left its own feature set's library in the target
-    # directory; the build script makes the real library and its headers. One test at a time, since
-    # the timing of a stall is what is measured and the group legs join groups of their own. The
-    # default build, in the directory the legs read.
-    _runci_leg pico-library -- pico_build_default
+    # replays the relay's faults. The drop-in is the reference header's build, the features the
+    # control's config.h states (the advanced plane and the transport events the probe names among
+    # them), where a build that names nothing is zenoh-pico's default and links neither. The build
+    # script makes the real library and the reference header first, and the drop-in is read off
+    # that header. One test at a time, since the timing of a stall is what is measured and the
+    # group legs join groups of their own.
     _runci_leg pico-cli -- bash scripts/build-zenoh-pico-cli.sh
+    _runci_leg pico-library --after pico-cli -- pico_build_coop_reference
     wz_test_args wz-integration-tests pico_link_qos_on_wz_capi
     _runci_leg link-qos --after pico-library,pico-cli -- _runci_guarded_test "S link qos against the real zenoh-pico" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
@@ -21043,8 +21074,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # both modes, so the harness that scripts/measure-link-policies.sh drives keeps working. It
     # holds the control only; the table is the script's.
     wz_test_args wz-integration-tests pico_link_policy_effects
-    _runci_leg link-policy --after pico-library -- _runci_guarded_test "S link policy measurement, the control and the default build" \
-        env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir default)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
+    _runci_leg link-policy --after pico-library -- _runci_guarded_test "S link policy measurement, the control and the reference build" \
+        env WZ_LINK_POLICY_CDYLIB="$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so" \
         WZ_LINK_POLICY_CONTROL=1 WZ_LINK_POLICY_ROW=R0 WZ_LINK_POLICY_REPEATS=1 \
         WZ_LINK_POLICY_SCENARIOS=S0 \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
@@ -29376,6 +29407,7 @@ run_layer C1cs layer_c1cs_capability_cost || overall=1
 run_layer C1tw layer_c1tw_twin_jobs || overall=1
 run_layer C1pl layer_c1pl_pinned_library || overall=1
 run_layer Z8 layer_z8_upstream_suite || overall=1
+run_layer Zpu layer_zpu_pico_upstream_linux || overall=1
 run_layer C1co layer_c1co_pico_client_dials_a_listener || overall=1
 run_layer C1p32 layer_c1p32_pico_i686 || overall=1
 run_layer C1nh layer_c1nh_no_heap_after_open || overall=1

@@ -429,11 +429,14 @@ enum Round {
     BehavedLinkRedial,
     Scout,
     BehavedScout,
+    SerializeQuota,
+    AcceptPast,
+    ListenAgain,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 91] = [
+    const ALL: [Round; 94] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -525,6 +528,9 @@ impl Round {
         Round::BehavedLinkRedial,
         Round::Scout,
         Round::BehavedScout,
+        Round::SerializeQuota,
+        Round::AcceptPast,
+        Round::ListenAgain,
     ];
 
     /// The stage whose pair the round calls through.
@@ -557,7 +563,8 @@ impl Round {
             | Round::TokenState
             | Round::CapabilityQuery
             | Round::CallbacksRefused
-            | Round::LocalityCheck => Stage::Doors,
+            | Round::LocalityCheck
+            | Round::SerializeQuota => Stage::Doors,
             Round::SwitchDoors
             | Round::PublishRetry
             | Round::PublicationOptions
@@ -587,6 +594,8 @@ impl Round {
             Round::BehavedLinkTls => Stage::BehavedTls,
             Round::LinkTlsHeld => Stage::TlsHeld,
             Round::LogRecord => Stage::LogSink,
+            Round::AcceptPast => Stage::AcceptPast,
+            Round::ListenAgain => Stage::ListenBehind,
             _ => Stage::Pipe,
         }
     }
@@ -644,6 +653,19 @@ impl Round {
             Round::CapabilityQuery => cfg!(feature = "capability-query"),
             Round::CallbacksRefused => cfg!(feature = "callbacks-refused"),
             Round::LocalityCheck => cfg!(feature = "locality-check"),
+            Round::SerializeQuota => cfg!(feature = "serialize-quota"),
+            Round::AcceptPast => cfg!(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            )),
+            Round::ListenAgain => cfg!(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            )),
             Round::SwitchDoors => cfg!(all(feature = "config-policy", feature = "switch-doors")),
             Round::PublishRetry => cfg!(all(feature = "config-policy", feature = "publish-retry")),
             Round::PublicationOptions => cfg!(all(
@@ -737,7 +759,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 99] = [
+const FAMILIES: [(&str, Round, Part); 102] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -921,6 +943,15 @@ const FAMILIES: [(&str, Round, Part); 99] = [
     // what the window reads judged, and the sockets closed.
     ("scout", Round::Scout, Part::All),
     ("behaviours-scout", Round::BehavedScout, Part::All),
+    // A run of bytes and a number written through a serializer held to the process's quota, the
+    // serializer finished into a payload, and one number serialized whole by the one-value door.
+    ("serialize-quota", Round::SerializeQuota, Part::All),
+    // A link the listener's program hands it while a handshake holds the one place of
+    // `MAX_ACCEPT_PENDING`, taken and closed at once under the `accept-pending-close` policy.
+    ("accept-pending-close", Round::AcceptPast, Part::All),
+    // The listen locator the program refused at the open, listened on again behind it under the
+    // `listen-in-background` policy once the program's time passes the wait, and refused again.
+    ("listen-in-background", Round::ListenAgain, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -3449,6 +3480,10 @@ impl Doors {
                     assert!(zext_locality_allows_remote(Z_LOCALITY_REMOTE));
                 }
             }
+            Round::SerializeQuota => {
+                #[cfg(feature = "serialize-quota")]
+                serialize_quota();
+            }
             other => unreachable!("{other:?} runs on its own stage's pair"),
         }
     }
@@ -4360,11 +4395,18 @@ enum Stage {
     BehavedLeaseExpiry,
     /// No pair: the scouts a program asks for with no session.
     Scout,
+    /// Two sessions over the program's pipe on a time base the program supplies, the listener
+    /// holding one handshake in the one place its `MAX_ACCEPT_PENDING` keeps, under the
+    /// `accept-pending-close` policy.
+    AcceptPast,
+    /// The listening session alone over the program's pipe on a time base the program supplies,
+    /// its listen refused, under the `listen-in-background` policy.
+    ListenBehind,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 24] = [
+    const ALL: [Stage; 26] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -4389,6 +4431,8 @@ impl Stage {
         Stage::LogSink,
         Stage::BehavedLeaseExpiry,
         Stage::Scout,
+        Stage::AcceptPast,
+        Stage::ListenBehind,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4650,6 +4694,46 @@ impl Stage {
                     None
                 }
             }
+            Stage::AcceptPast => {
+                #[cfg(all(
+                    feature = "accept-pending-close",
+                    feature = "config-policy",
+                    feature = "config-limits",
+                    feature = "time-base"
+                ))]
+                {
+                    Some(Open::AcceptPast(TimeBasePair::open_holding_a_handshake()))
+                }
+                #[cfg(not(all(
+                    feature = "accept-pending-close",
+                    feature = "config-policy",
+                    feature = "config-limits",
+                    feature = "time-base"
+                )))]
+                {
+                    None
+                }
+            }
+            Stage::ListenBehind => {
+                #[cfg(all(
+                    feature = "listen-in-background",
+                    feature = "config-policy",
+                    feature = "unstable-api",
+                    feature = "time-base"
+                ))]
+                {
+                    Some(Open::ListenBehind(TimeBasePair::open_listening_behind()))
+                }
+                #[cfg(not(all(
+                    feature = "listen-in-background",
+                    feature = "config-policy",
+                    feature = "unstable-api",
+                    feature = "time-base"
+                )))]
+                {
+                    None
+                }
+            }
             Stage::BehavedLeaseExpiry => {
                 #[cfg(all(
                     feature = "lease-expiry-close",
@@ -4746,6 +4830,20 @@ enum Open {
     /// listens on.
     #[cfg(feature = "scout")]
     Scout(ScoutGroup),
+    #[cfg(all(
+        feature = "accept-pending-close",
+        feature = "config-policy",
+        feature = "config-limits",
+        feature = "time-base"
+    ))]
+    AcceptPast(TimeBasePair),
+    #[cfg(all(
+        feature = "listen-in-background",
+        feature = "config-policy",
+        feature = "unstable-api",
+        feature = "time-base"
+    ))]
+    ListenBehind(TimeBasePair),
 }
 
 impl Open {
@@ -4821,6 +4919,20 @@ impl Open {
                 }
                 other => unreachable!("{other:?} runs on its own stage's pair"),
             },
+            #[cfg(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            ))]
+            Open::AcceptPast(pair) => pair.close_past_the_bound(),
+            #[cfg(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            ))]
+            Open::ListenBehind(pair) => pair.listen_again(),
         }
     }
 
@@ -4900,6 +5012,20 @@ impl Open {
             Open::LogSink(pair) => close_logging(pair),
             #[cfg(feature = "scout")]
             Open::Scout(group) => group.close(),
+            #[cfg(all(
+                feature = "accept-pending-close",
+                feature = "config-policy",
+                feature = "config-limits",
+                feature = "time-base"
+            ))]
+            Open::AcceptPast(pair) => pair.close(),
+            #[cfg(all(
+                feature = "listen-in-background",
+                feature = "config-policy",
+                feature = "unstable-api",
+                feature = "time-base"
+            ))]
+            Open::ListenBehind(pair) => pair.close(),
         }
     }
 }
@@ -5637,6 +5763,12 @@ impl TimeBasePair {
     /// As `open`, each session's config handed `shape`, which hands it the pair's time base
     /// (`on_the_pairs_time_base`).
     unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
+        Self::open_over(|| Pair::open_shaped(true, shape))
+    }
+
+    /// The time base, and the pair `open` opens on it: its configs are handed the time base
+    /// (`on_the_pairs_time_base`) while `open` runs.
+    unsafe fn open_over(open: impl FnOnce() -> Pair) -> Self {
         use wz_capi_pico::time_base::{
             zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
         };
@@ -5653,7 +5785,7 @@ impl TimeBasePair {
             "the program's time base is made"
         );
         PAIR_TIME_BASE.store(&mut *time_base, Ordering::SeqCst);
-        let pair = Pair::open_shaped(true, shape);
+        let pair = open();
         PAIR_TIME_BASE.store(std::ptr::null_mut(), Ordering::SeqCst);
         Self { pair, time_base }
     }
@@ -5684,6 +5816,178 @@ impl TimeBasePair {
         let closed = pair.close();
         zext_time_base_drop(zext_time_base_move(&mut *time_base));
         closed
+    }
+}
+
+/// One round of the `serialize-quota` family: a run of bytes written through a serializer made
+/// under the process's quota and finished into a payload, and a number serialized whole by the
+/// one-value door, which writes through a serializer of its own; both payloads let go.
+#[cfg(feature = "serialize-quota")]
+unsafe fn serialize_quota() {
+    use wz_capi_pico::{
+        z_bytes_drop, ze_owned_serializer_t, ze_serialize_uint32, ze_serializer_empty,
+        ze_serializer_finish, ze_serializer_loan_mut, ze_serializer_move,
+        ze_serializer_serialize_buf,
+    };
+    const RUN: [u8; 16] = *b"sixteen bytes ok";
+    let mut serializer: ze_owned_serializer_t = std::mem::zeroed();
+    assert_eq!(
+        ze_serializer_empty(&mut serializer),
+        Z_OK,
+        "a serializer is made"
+    );
+    assert_eq!(
+        ze_serializer_serialize_buf(
+            ze_serializer_loan_mut(&mut serializer),
+            RUN.as_ptr(),
+            RUN.len()
+        ),
+        Z_OK,
+        "the run fits the quota"
+    );
+    let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+    ze_serializer_finish(ze_serializer_move(&mut serializer), &mut bytes);
+    z_bytes_drop(z_bytes_move(&mut bytes));
+    let mut one: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        ze_serialize_uint32(&mut one, 0x0403_0201),
+        Z_OK,
+        "a number is serialized whole"
+    );
+    z_bytes_drop(z_bytes_move(&mut one));
+}
+
+/// What the sessions of `Stage::AcceptPast` are opened with: the pair's time base, one handshake
+/// of an inbound link at a time (`MAX_ACCEPT_PENDING`), and the `accept-pending-close` policy.
+#[cfg(all(
+    feature = "accept-pending-close",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "time-base"
+))]
+unsafe fn holding_one_handshake(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    assert_eq!(
+        wz_capi_pico::zp_config_insert(
+            wz_capi_pico::z_config_loan_mut(config),
+            wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+            c"MAX_ACCEPT_PENDING=1".as_ptr()
+        ),
+        Z_OK,
+        "the session states one handshake at a time"
+    );
+    state_policy(config, c"accept-pending-close", c"on");
+}
+
+/// What the session of `Stage::ListenBehind` is opened with: the pair's time base, a peer's
+/// role, a listen the open does not require and tries without end, and the
+/// `listen-in-background` policy, so a listen refused at the open is listened on again behind it.
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+unsafe fn listening_behind(config: &mut wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::config::{Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY};
+    on_the_pairs_time_base(config);
+    for (key, value) in [
+        (wz_capi_pico::Z_CONFIG_MODE_KEY, c"peer"),
+        (Z_CONFIG_LISTEN_TIMEOUT_KEY, c"-1"),
+        (Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, c"false"),
+    ] {
+        assert_eq!(
+            wz_capi_pico::zp_config_insert(
+                wz_capi_pico::z_config_loan_mut(config),
+                key,
+                value.as_ptr()
+            ),
+            Z_OK,
+            "the config takes {value:?} at {key:#x}"
+        );
+    }
+    state_policy(config, c"listen-in-background", c"on");
+}
+
+/// How far a round of the `listen-in-background` family moves the program's time: the longest
+/// wait between two listens of the pace zenoh-pico's backoff keeps (`RetryPace::MOST_MS`, a
+/// second), so each round passes the next listen's time whatever wait the pace has reached.
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+const LISTEN_AGAIN_NS: u64 = 1_000_000_000;
+
+#[cfg(all(
+    feature = "accept-pending-close",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "time-base"
+))]
+impl TimeBasePair {
+    /// The pair of `Stage::AcceptPast`, its listener holding a handshake in the one place
+    /// `MAX_ACCEPT_PENDING` keeps: a link accepted beside the pair whose peer never speaks, which
+    /// the program's time, standing still, never lets go. A second link, past the place, closed at
+    /// once, says the first holds it.
+    unsafe fn open_holding_a_handshake() -> Self {
+        let held = Self::open_with(holding_one_handshake);
+        assert!(
+            held.pair.pipe.accept_beside(),
+            "the listener takes the link that holds the place"
+        );
+        held.close_past_the_bound();
+        held
+    }
+
+    /// One round of the `accept-pending-close` family: the program hands the listener a link
+    /// while the one place of its handshakes is held, and the listener takes it and closes it at
+    /// once; the round ends when the program is told it closed.
+    unsafe fn close_past_the_bound(&self) {
+        let pipe = &self.pair.pipe;
+        let closed = pipe.beside_closed();
+        assert!(
+            pipe.accept_beside(),
+            "the listener takes the link past the place"
+        );
+        assert!(
+            wait_for(WAIT_BOUND, || pipe.beside_closed() > closed),
+            "the link past MAX_ACCEPT_PENDING was not closed within {WAIT_BOUND:?}"
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "listen-in-background",
+    feature = "config-policy",
+    feature = "unstable-api",
+    feature = "time-base"
+))]
+impl TimeBasePair {
+    /// The listening session of `Stage::ListenBehind` alone, on the pair's time base, over a
+    /// pipe that refuses its listen: its open tried the listen once and went on.
+    unsafe fn open_listening_behind() -> Self {
+        let held = Self::open_over(|| Pair::open_refusing_listens(listening_behind));
+        assert_eq!(
+            held.pair.pipe.listens_refused(),
+            1,
+            "the open tried the listen once and went on"
+        );
+        held
+    }
+
+    /// One round of the `listen-in-background` family: the program's time passes the next
+    /// listen's, the session listens on the locator again and the program refuses it again; the
+    /// round ends when the program has refused it.
+    unsafe fn listen_again(&self) {
+        let pipe = &self.pair.pipe;
+        let refused = pipe.listens_refused();
+        self.advance_by(LISTEN_AGAIN_NS);
+        assert!(
+            wait_for(WAIT_BOUND, || pipe.listens_refused() > refused),
+            "the session did not listen again within {WAIT_BOUND:?}"
+        );
     }
 }
 
@@ -5902,7 +6206,9 @@ static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_
         feature = "scout-rx-verdicts",
         feature = "scouting-ext-read-past",
         feature = "tx-fragment-credit",
-        feature = "tx-held-wait"
+        feature = "tx-held-wait",
+        feature = "accept-pending-close",
+        feature = "listen-in-background"
     )
 ))]
 unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {

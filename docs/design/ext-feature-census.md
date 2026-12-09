@@ -227,9 +227,9 @@ the register `docs/abi/capi-c/register.toml` has no `[[capability]]` row.
   `crates/wz-session-core/src/policy.rs:528`: `on` is in a policy's domain
   exactly where the build carries the capability.
 - **The wire of the default build against zenoh-pico** was not read capability
-  by capability. The drop-in legs of Layers E, E5, E10, M and Z link the
+  by capability. The drop-in legs of Layers E, E5, E10, M, S and Z link the
   reference form of the library, the features a reference `config.h` states,
-  and Layers Epico, S and C1cc link the default form
+  and Layers Epico and C1cc link the default form
   (`crates/wz-integration-tests/src/lib.rs:928`, `:931`); which of their tests
   compare the wire with zenoh-pico's is not part of this census. Section 7 is
   the design of the test that reads it.

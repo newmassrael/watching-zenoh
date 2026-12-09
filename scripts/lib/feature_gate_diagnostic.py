@@ -254,6 +254,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "fields only, which the census re-derives every run"
         )
         for f in (
+            # `event-ring` gates the process rows' `event_ring_slots` fields (`process_limits`)
+            # and the bodies that read and carve them; the event log itself is `wz-node-time`'s.
+            "event-ring",
             # Server-layer split, step 7: the three admin features that headed this list
             # left with the admin space; the wz-admin row says the same of them.
             # R2454 — `codec-fragment` LEFT this list, for the same reason
@@ -640,7 +643,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
         )
         for f in (
             "router-multicast-faces",
-            "routing-token-tables",
             "transport-fragmentation",
         )
     },
@@ -845,6 +847,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # router moved to `wz-router-core` (ea2f0de167). The three that gate the entry
                 # points b6d457a15e brought back are in this package's `NO_PUBLIC_PATH`, with
                 # `adminspace-router-linkstate`: see the note there.
+                # `routing-token-tables` gates one method of this package written `pub`,
+                # `RouterDeclarations::tokens`, the token leg of the router's declarations view,
+                # which reads the core's token tables; its entry points are `RouterForwarder`'s.
+                "routing-token-tables",
                 # `shared-key-ids` gates one method of this package, `Session::install_link_keys`,
                 # which hands a face session the dictionary and its link's key-wire form.
                 "shared-key-ids",

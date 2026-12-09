@@ -231,6 +231,35 @@ fn a_client_reaches_a_listener_whose_batch_is_shorter_than_the_handshake() {
     });
 }
 
+/// A listener and a client whose endpoints carry a `?metadata` key no reader here knows open to
+/// each other, the key passed over at both ends as upstream's endpoint passes it over. Turned red
+/// by a listen or a dial that refuses an endpoint for its span.
+#[cfg(all(feature = "listen", feature = "connectivity"))]
+#[test]
+fn a_listener_and_a_client_open_on_endpoints_that_carry_a_metadata_key_none_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip_on(
+            SESSION_HOST,
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: super::config_zid(0xa1),
+                listen: vec![format!("tcp/{SESSION_HOST}:0?meta=x")],
+                ..client_config()
+            },
+        );
+        let endpoint = engine.listening().pop().expect("one port is bound");
+        let listener = sim.hand(engine);
+        let _client = dialler(
+            &sim,
+            &listener,
+            &format!("{endpoint}?meta=x;other=1"),
+            client_config(),
+        );
+        assert_eq!(listener.faces_up(), 1);
+    });
+}
+
 /// Whether each face `engine` stands on runs the QoS transport, in the order it lists them.
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 fn qos_of_faces(engine: &HandedSession) -> Vec<bool> {

@@ -3,6 +3,11 @@
   "schema": "wz-no-heap-ratchet/1",
   "tolerance": 0.05,
   "families": {
+    "accept-pending-close": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "admin-space": {
       "allocs_per_round": 0,
       "locked": true,
@@ -273,6 +278,11 @@
       "locked": true,
       "debt": null
     },
+    "listen-in-background": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "liveliness-get": {
       "allocs_per_round": 0,
       "locked": true,
@@ -438,6 +448,11 @@
       "locked": true,
       "debt": null
     },
+    "serialize-quota": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "session-groups": {
       "allocs_per_round": 0,
       "locked": true,
@@ -523,6 +538,11 @@
     "accept-cookie": {
       "families": [
         "behaviours-link-redial"
+      ]
+    },
+    "accept-pending-close": {
+      "families": [
+        "accept-pending-close"
       ]
     },
     "admin-space": {
@@ -773,6 +793,11 @@
         "link-udp"
       ]
     },
+    "listen-in-background": {
+      "families": [
+        "listen-in-background"
+      ]
+    },
     "liveliness": {
       "families": [
         "liveliness-token",
@@ -949,6 +974,11 @@
     "segment-sender": {
       "families": [
         "segment-sender"
+      ]
+    },
+    "serialize-quota": {
+      "families": [
+        "serialize-quota"
       ]
     },
     "session-groups": {

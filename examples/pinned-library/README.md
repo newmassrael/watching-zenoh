@@ -30,6 +30,7 @@ The Windows package of the library is wz's packager with this crate named:
 ```sh
 python "$wz/scripts/lib/pico_windows_package.py" --build OUT --profile host-peer-ext-admin \
     --library pinned_pico --crate wz-example-pinned-library --manifest-path Cargo.toml --form single \
+    --product-version 0.1.0 \
     --license-file LICENSE --notice-name "Pinned Pico" --spdx-id LicenseRef-pinned-pico \
     --copyright "Copyright (c) 2026 the maker of Pinned Pico"
 ```
@@ -38,6 +39,12 @@ The licence is the maker's to give: the packager ships the files `--license-file
 more) and no licence of its own, writes the SPDX expression and the copyright line into the
 licence tags of every text it ships, and names the library in the notices as `--notice-name` says.
 It makes no package without them.
+
+`--product-version` names the DLL by the library's own version, here `pinned_pico-0_1.dll`
+(`<name>-<major>.dll` from 1.0 on, `<name>-0_<minor>.dll` before it), and the DLL's version resource
+states that version; without it the DLL is named by wz's ABI major (`pinned_pico-1.dll`). It is the
+version in `Cargo.toml`, which the package's name and its release tag carry, and another is refused.
+The manifest states the ABI major and revision the library is of apart from it.
 
 ## What it may not hold
 

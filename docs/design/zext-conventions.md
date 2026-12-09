@@ -202,7 +202,10 @@ pointer width last, `ZEXT_LAYOUT` (the bits of the switches the program
 compiled with), and the check written out in `zext_version_info`'s note. The
 build script of a pico library (`wz_cdylib_build::emit_pico_library`) links a
 compiled resource file into the DLL on an MSVC target: file and product
-version `major.revision`, `OriginalFilename` `<name>-<major>.dll`.
+version the version the DLL is named by (V5; `<major>.<revision>.0` where
+the package gives no product version), `OriginalFilename` the file name it
+ships under, `InternalName` that name without `.dll`, and the ABI major and
+revision in its `FileDescription`.
 
 **Rationale.** A compile-time macro tells what the program was built
 against; only a call can tell what it is running on. A program that checks
@@ -213,22 +216,39 @@ the first sized call.
 `SQLITE_VERSION_NUMBER`. `curl_version_info()`, whose struct grows by
 age. Vulkan's `vkEnumerateInstanceVersion`.
 
-### V5. The library file name carries the ABI major
+### V5. The library file name carries the version it may break at
 
-**Rule.** The shared library is named with its ABI major: `<name>-1.dll` on
-Windows, SONAME `lib<name>.so.1` elsewhere. A new major is a new file, and
-both can be installed side by side.
+**Rule.** The shared library is named with the version it is named by:
+`<name>-<major>.dll` on Windows, SONAME `lib<name>.so.<major>` elsewhere.
+That version is the product's where the package that ships the library gives
+one (`--product-version` of the Windows package, which names the Windows DLL
+alone), and then a version before
+1.0 names the file by its minor, `<name>-0_<minor>.dll`, since before 1.0
+each minor may break the one before (the owner's ruling of 2026-12-09); where
+the package gives none it is the ABI major. The name holds no `.` but its
+extension's: `LoadLibrary` reads what follows the last dot as the extension.
+A version that may break is a new file, and both can be installed side by
+side. The ABI major and revision stay the compatibility check a program
+makes (V4) and the manifest states (`core`), whatever names the file.
 
 **Rationale.** A loader that picks a file by name must not pick an
-incompatible one. Windows has no SONAME, so the name itself carries the major.
+incompatible one. Windows has no SONAME, so the name itself carries the
+version at which the library may break: the major, or before 1.0 the minor.
 
 **Precedent.** OpenSSL 3 (`libcrypto-3-x64.dll`, `libssl.so.3`); libcurl
 (`libcurl.so.4`, `libcurl-4.dll`). Both name the DLL with the major and
 keep the import library and the development link without it
 (`libcrypto.lib`, `libcurl.lib`, `libcurl.so`).
 
-**As built.** The import library keeps `<name>.lib`, which a program links
-whatever the major; it records `<name>-<major>.dll`, the file the program
+**As built.** One rule names the file, written twice: `dll_file` of
+`scripts/lib/pico_windows_package.py`, which names the file the package
+links and ships, and `wz_cdylib_build::dll_file_name`, which names the
+file the version resource states; the package holds the DLL's
+`OriginalFilename` to the name it ships under, and the core's build is given
+the package's product version (`WZ_CAPI_PICO_PRODUCT_VERSION`), so the two
+cannot name one DLL apart. Below, `<name>-<major>.dll` stands for the name
+of either version. The import library keeps `<name>.lib`, which a program links
+whatever the version; it records `<name>-<major>.dll`, the file the program
 loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
 package links the one library twice
 (`scripts/lib/pico_windows_package.py`, `named_link`): the second link

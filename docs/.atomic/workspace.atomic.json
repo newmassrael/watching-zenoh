@@ -14843,6 +14843,33 @@
         "The default build's narrowed exports are recorded once the gate reads the baseline's stamp.",
         "The Windows rows are read again by the next Platform run of this tree."
       ]
+    },
+    "Round 5003": {
+      "decision_summary": "Land seven lane branches from 2026-12-09 as one batch: night reds, Windows toolset pin, pico upstream lane, handshake sieve, DLL product name, owed mark, scouting address reader; lane reuse and the two CI leg ledger branches wait for a rebase.\nThe pico serializer and byte writer hold their state in a process pool kind of their own (WRITER=23); the payload pools move to 24-26 and ZEXT_OBJECT_POOL_KINDS to 27, recorded as an ABI break under the owner ruling that the ABI follows the ultimate structure.\nThe pico DLL takes its file name from the product version its package gives: 0.x names it by major and minor, from 1.0 by major alone; the manifest format moves to 10.\nThe face's owes mark is the one owner of whether its place owes an answer; OwedAnswers no longer carries a second copy.",
+      "changes_bullets": [
+        "Night reds and the pico writer pool kind: branch nightred-1209, 12 commit(s), tip 71b9896923.",
+        "Windows toolset pin: branch winpin-1209b, 1 commit(s), tip 115da016c5.",
+        "Nightly zenoh-pico program lane: branch pupl-1209, 2 commit(s), tip 49961908bf.",
+        "Handshake sieve for long handshakes: branch unkext2-1209, 12 commit(s), tip f587ed18d9.",
+        "DLL named by product version: branch dllname-1209, 2 commit(s), tip c0540ec7e8.",
+        "Face owes mark: branch zsize-1209, 1 commit(s), tip f0e60e40a2.",
+        "Scouting address reader: branch c1cs-night2-1209, 1 commit(s), tip 6926c04ffb."
+      ],
+      "verification_bullets": [
+        "Each lane ran its own named tests and one-crate clippy through bx; counts are in the lane commits.",
+        "The coordinator ran the static gate set, lanes_gate, runci_plan and lane_verdicts checks; lane_digest --check is red on main before this batch (a test-file line moves every unit) and its fix waits in lane-reuse-1209 on the merged tree.",
+        "merge_keeps_parents_gate passed on the merged range.",
+        "Size readings for the owed mark and the writer pool are queued; the ratchet is read by the integrator."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Size reading of f0e60e40a2 and the writer pool cell on pico-api-coop-nostd.",
+        "Twin build fails on the Refusal size assertion in wz-capi-port for the host multi-thread profile; a lane is on it.",
+        "gzip metrics in the zenoh preset only (owner 2026-12-09) is in the zcoop-world lane."
+      ]
     }
   },
   "inventory_entries": {

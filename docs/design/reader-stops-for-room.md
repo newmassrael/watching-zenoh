@@ -97,12 +97,16 @@ and the read goes on from the kept batch.
   holds the session's lock, which comes after the send place, so it leaves the Final on its own
   stack (`RecordsLent::refused`) and keeps it in the place once the Request's dispatch let the
   session go (`CoopEngine::keep_refused_final`), where the sends of what the reader owes already
-  hold the place. The Final goes with the place's parts as the link goes. What looks for the
-  faces that owe one without a lock (the read's own stop, the senders' walk of the places) reads
-  a mark beside the place (`owed::RefusedMark`), set and cleared under the place; a mark whose
-  Final went with its link's parts is cleared, and the Final counted stale, by the next holder
-  of the place, or by a sender that found the place with no parts. The store counts the marked
-  faces, so the senders look at the rows only while one is.
+  hold the place. The Final goes with the place's parts as the link goes.
+- Whether a face owes anything of the two is one fact with one owner: a mark beside the face's
+  place (`owed::OwesMark`), one bit for the Final its place keeps, set and cleared under the
+  place, and one for the replies the store holds for it, set and cleared under the store's lock.
+  What looks for the faces that owe without a lock (the read's own stop, the senders' walk of the
+  places, a reply or a Final that goes behind what is held) reads the mark, and the store keeps no
+  place of its own to find them by. A mark whose Final went with its link's parts is cleared, and
+  the Final counted stale, by the next holder of the place, or by a sender that found the place
+  with no parts. The store counts the marked faces, so the senders walk the marks only while one
+  is.
 
 ### A group's read is not stopped
 

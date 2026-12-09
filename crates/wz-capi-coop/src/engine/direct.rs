@@ -4496,10 +4496,12 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// (`Self::owed_since_us`): each send of what it owes is then made past its wait.
     #[cfg(wz_finals_kept)]
     owed_spent: AtomicBool,
-    /// Whether the face's send place keeps the Final of a Request its read refused for want of a
-    /// row (`RowSend::refused`), for the looks that find the faces owing one with no lock.
+    /// Whether the face owes its link answers the reader had no room for: the Final of a Request
+    /// its read refused for want of a row, which its send place keeps (`RowSend::refused`), or
+    /// replies the store holds for it (`owed::OwedAnswers`). The one owner of that fact, read with
+    /// no lock by the looks that find the faces owing.
     #[cfg(wz_finals_kept)]
-    refused_mark: owed::RefusedMark,
+    owes: owed::OwesMark,
     /// The read half of the face's row: when the face is next due, written by the holder of its
     /// read slot, and where the table holds rows past the dial role's the marks a walk of the
     /// rows reads, each read with no lock: a read of several faces waits for the earliest of them
@@ -5029,7 +5031,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owed_spent).write(AtomicBool::new(false));
             #[cfg(wz_finals_kept)]
-            addr_of_mut!((*at).refused_mark).write(owed::RefusedMark::new());
+            addr_of_mut!((*at).owes).write(owed::OwesMark::new());
             #[cfg(wz_plans)]
             super::plan::FaceLegs::init_at(addr_of_mut!((*at).legs));
             #[cfg(any(feature = "listen", feature = "group"))]
@@ -10800,13 +10802,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// room alone; the engine's other links are read on.
     #[cfg(wz_finals_kept)]
     pub(super) fn face_owes(&self, at: usize) -> bool {
-        self.answers_owed.owes_at(at)
-            || (self.answers_owed.refused_any()
-                && self
-                    .direct
-                    .get(at)
-                    .is_some_and(|face| face.refused_mark.is_set()))
+        self.direct.get(at).is_some_and(|face| face.owes.owes())
             || (self.plane.unsent_noted() && self.plane.with_holds(|holds| holds.owes_at(at)))
+    }
+
+    /// Whether the store holds a reply of the query `of` names: asked of the store only where the
+    /// mark of the query's face says it holds one for it.
+    #[cfg(wz_finals_kept)]
+    fn holds_replies_for(&self, of: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        self.direct
+            .get(of.place())
+            .is_some_and(|face| face.owes.holds_replies())
+            && self.answers_owed.holds_for(of)
     }
 
     /// Keep `to`, the Final of a Request refused for want of a row, in the send place of the face
@@ -10842,32 +10849,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         tx.refused = Some(to);
         // A mark set already names a Final the place's last link's parts took with them.
-        if self.answers_owed.mark_refused(&face.refused_mark) {
+        if self.answers_owed.mark_refused(&face.owes) {
             self.plane.note_stale();
         }
     }
 
-    /// The place past `after` the next answer the reader owes goes to, in the order of the
-    /// places: a reply it holds (`owed::OwedAnswers::next_place`) or a refused Request's Final a
-    /// face's row holds, the rows looked at only while one holds such a Final.
+    /// The place past `after` of the next face that owes its link what the reader held for it, a
+    /// reply the store holds or a refused Request's Final its row keeps, in the order of the
+    /// places: the faces' marks walked (`owed::OwesMark`), only while one is marked.
     #[cfg(wz_finals_kept)]
     fn next_owed_place(&self, after: Option<usize>) -> Option<usize> {
-        let replies = self.answers_owed.next_place(after);
-        if !self.answers_owed.refused_any() {
-            return replies;
+        if !self.answers_owed.owing_any() {
+            return None;
         }
         let from = after.map_or(0, |after| after.saturating_add(1));
-        let refused = self
-            .direct
+        self.direct
             .slots()
             .enumerate()
             .skip(from)
-            .find(|(_, face)| face.is_some_and(|face| face.refused_mark.is_set()))
-            .map(|(at, _)| at);
-        match (replies, refused) {
-            (Some(replies), Some(refused)) => Some(replies.min(refused)),
-            (replies, refused) => replies.or(refused),
-        }
+            .find(|(_, face)| face.is_some_and(|face| face.owes.owes()))
+            .map(|(at, _)| at)
     }
 
     /// Send what the session's reader owes its links (`face_owes`): at each place, the replies
@@ -10886,7 +10887,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.send_owed_at(at);
         }
         self.plane.send_unsent(|unsent| {
-            if self.answers_owed.holds_for(unsent) {
+            if self.holds_replies_for(unsent) {
                 return false;
             }
             self.send_unsent_final(unsent).unwrap_or_else(|| {
@@ -10912,7 +10913,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // Seen before the place is held: a place found with no parts let go of the Final this mark
         // names with them, and a mark set after it names one in another link's parts.
-        let before = face.refused_mark.seen();
+        let before = face.owes.seen();
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: each answer
         // reaches the send part only as the link's actions, a borrow of the hold that ends before
         // it.
@@ -10922,16 +10923,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // let go of before the answer is sent, under the store's own lock alone.
             let answers = self.live().is_some_and(|core| core.0.answers_unsent(&of));
             let tx = send.as_mut().and_then(|send| send.tx()).filter(|_| answers);
-            let sent = self
-                .answers_owed
-                .send_first_at(at, &of, spent, |written, bytes| {
-                    match tx.and_then(|tx| tx.wire()) {
-                        Some(wire) => send_owed(&wire.actions, written, bytes, ask),
-                        // A group's replies are never held: one held for a place that holds a
-                        // group now is another session's.
-                        None => owed::Sent::Gone,
-                    }
-                });
+            let sent =
+                self.answers_owed
+                    .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
+                        match tx.and_then(|tx| tx.wire()) {
+                            Some(wire) => send_owed(&wire.actions, written, bytes, ask),
+                            // A group's replies are never held: one held for a place that holds a
+                            // group now is another session's.
+                            None => owed::Sent::Gone,
+                        }
+                    });
             match sent {
                 Some(owed::Sent::NoRoom) => return,
                 Some(owed::Sent::Gone) => self.plane.note_stale(),
@@ -10939,16 +10940,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         let Some(tx) = send.as_mut().and_then(|send| send.tx()) else {
-            if self.answers_owed.unmark_refused(&face.refused_mark, before) {
+            if self.answers_owed.unmark_refused(&face.owes, before) {
                 self.plane.note_stale();
             }
             return;
         };
-        let seen = face.refused_mark.seen();
+        let seen = face.owes.seen();
         // A mark with no Final in the place names one the place's last link's parts took with
         // them, answered to no session.
         let Some(of) = tx.refused else {
-            if self.answers_owed.unmark_refused(&face.refused_mark, seen) {
+            if self.answers_owed.unmark_refused(&face.owes, seen) {
                 self.plane.note_stale();
             }
             return;
@@ -10974,7 +10975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owed::Sent::Took => {}
         }
         tx.refused = None;
-        self.answers_owed.unmark_refused(&face.refused_mark, seen);
+        self.answers_owed.unmark_refused(&face.owes, seen);
     }
 
     /// Send over `actions` what the reader holds for the link the query `to` names came by, before
@@ -10988,16 +10989,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: &wz_session_core::query_plane::UnsentFinal,
     ) {
         let (at, ask) = (to.place(), actions.room_ask());
+        let Some(face) = self.direct.get(at) else {
+            return;
+        };
         let spent = ask == RoomAsk::Spent;
         while let Some(of) = self.answers_owed.first_at(at) {
             if !of.same_link(to) {
                 return;
             }
-            let sent = self
-                .answers_owed
-                .send_first_at(at, &of, spent, |written, bytes| {
-                    send_owed(actions, written, bytes, ask)
-                });
+            let sent =
+                self.answers_owed
+                    .send_first_at(at, &face.owes, &of, spent, |written, bytes| {
+                        send_owed(actions, written, bytes, ask)
+                    });
             if sent == Some(owed::Sent::NoRoom) {
                 return;
             }
@@ -11018,13 +11022,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         parts: ReplyParts<'_>,
         reads: bool,
     ) -> bool {
-        let hold = || {
-            self.answers_owed
-                .hold(to, |out| actions.write_reply_parts(parts, out))
+        let owes = self.direct.get(to.place()).map(|face| &face.owes);
+        let hold = || match owes {
+            Some(owes) => self
+                .answers_owed
+                .hold(to, owes, |out| actions.write_reply_parts(parts, out)),
+            // A query whose place holds no face has no mark to hold a reply under.
+            None => {
+                self.answers_owed.count_unheld();
+                false
+            }
         };
-        if self.answers_owed.any() {
+        if owes.is_some_and(owed::OwesMark::holds_replies) {
             self.send_owed_before(actions, &to);
-            if self.answers_owed.holds_for(&to) {
+            if self.holds_replies_for(&to) {
                 if reads {
                     return hold();
                 }
@@ -11048,9 +11059,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         actions: &LinkActions<C, SinkOf<L>>,
         to: wz_session_core::query_plane::UnsentFinal,
     ) -> bool {
-        if self.answers_owed.any() {
+        let owes = self.direct.get(to.place()).map(|face| &face.owes);
+        if owes.is_some_and(owed::OwesMark::holds_replies) {
             self.send_owed_before(actions, &to);
-            if self.answers_owed.holds_for(&to) {
+            if self.holds_replies_for(&to) {
                 return false;
             }
         }
