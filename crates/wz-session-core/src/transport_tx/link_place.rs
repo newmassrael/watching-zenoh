@@ -21,10 +21,15 @@ use core::cell::Cell;
 use crate::link::{BoxedLinkDriver, LinkRoom, RoomAnswer, RoomWait, SessionRuntime};
 use crate::qos::Priority;
 use crate::reliability::Reliability;
+#[cfg(wz_whole_frames)]
+use sce_forge_runtime::codec::CodecError;
+
+#[cfg(wz_whole_frames)]
+use crate::send_place::WholeFrame;
 use crate::send_place::{BatchBytes, BatchFor, BatchLend, PlaceOffer, PlaceWire, Waited};
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::send_wire_error::SendWireError;
-#[cfg(feature = "transport-fragmentation")]
+#[cfg(any(feature = "transport-fragmentation", wz_whole_frames))]
 use crate::tx_deadline::PushDeadline;
 #[cfg(any(feature = "transport-fragmentation", feature = "tx-lend-only"))]
 use crate::tx_deadline::PushOutcome;
@@ -697,6 +702,25 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
         true
     }
 
+    /// The frame written in the slot the conduit's link lends with its room and handed over in
+    /// the same call ([`LinkWire::send_whole`]), counted as a slot's frame once it is written.
+    #[cfg(wz_whole_frames)]
+    fn send_whole(
+        &mut self,
+        wire: &LinkWire<'r, 'a, R>,
+        priority: Priority,
+        reliable: bool,
+        want: usize,
+        deadline: &mut PushDeadline,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> WholeFrame {
+        let sent = wire.send_whole(priority, reliable, want, deadline, frame);
+        if matches!(sent, WholeFrame::Handed { .. }) {
+            self.frames.slot_frames = self.frames.slot_frames.wrapping_add(1);
+        }
+        sent
+    }
+
     /// A lend-only build has no buffer of its own: a batch its link lends no slot for is refused,
     /// as the claim counted it.
     #[cfg(feature = "tx-lend-only")]
@@ -923,6 +947,70 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 Ok((false, Led::Moved))
             }
         })
+    }
+
+    /// A frame sent whole of `reliable`'s channel on `priority`'s conduit, written by `frame` into
+    /// the slot the conduit's link lends with its room, held to `want`, and handed over, under one
+    /// hold of that link's driver. Nothing of the slot is recorded or parked: the frame leaves
+    /// before the conduit's lock, which every other send of the conduit takes, is let go, and the
+    /// held driver keeps the link from being retired with the slot meanwhile. A link that lends
+    /// nothing with its room has the frame claimed, the room answered; a frame past the slot, or
+    /// refused, gives the slot back.
+    #[cfg(wz_whole_frames)]
+    fn send_whole(
+        &self,
+        priority: Priority,
+        reliable: bool,
+        want: usize,
+        deadline: &mut PushDeadline,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> WholeFrame {
+        let reliability = channel(reliable);
+        // A build that routes no conduit elsewhere sends each by the binding's own link.
+        let link = self.route.own;
+        let Some(driver) = link.hold() else {
+            let _ = self.route.writer_gone(reliability, priority);
+            return WholeFrame::NoRoom(LinkRoom::Gone);
+        };
+        let (answer, lent) =
+            BoxedLinkDriver::wait_for_room_lent(&*driver, reliability, priority, deadline.ask());
+        deadline.spend(answer.waited_us);
+        if answer.room != LinkRoom::Free {
+            if let Some(lent) = lent {
+                BoxedLinkDriver::tx_slot_abort(&*driver, lent.grant.slot);
+            }
+            drop(driver);
+            if answer.room == LinkRoom::Gone {
+                let _ = self.route.writer_gone(reliability, priority);
+            }
+            return WholeFrame::NoRoom(answer.room);
+        }
+        let Some(lent) = lent else {
+            return WholeFrame::Claim { room_asked: true };
+        };
+        // SAFETY: the held driver of `link` lent the slot with its room just now, and it was
+        // neither sent nor aborted since.
+        let mut lease = unsafe { crate::tx_lease::TxLease::lent(&*driver, lent) };
+        lease.hold_to(want);
+        // The lease's drop gives the slot back where the frame is not written.
+        let len = match frame(lease.rest_mut()) {
+            Ok(len) => len,
+            Err(CodecError::BufferOverflow) => return WholeFrame::Past,
+            Err(error) => return WholeFrame::Refused(error),
+        };
+        lease.advance(len);
+        let sent = self.route.tx.emit_on_link(
+            link,
+            &[],
+            Some(&mut lease),
+            reliability,
+            priority,
+            super::Handover::Queued,
+        );
+        WholeFrame::Handed {
+            sent: sent == Some(true),
+            len,
+        }
     }
 
     /// Give conduit `conduit`'s slot `open` back unsent, on the link that records it; a link

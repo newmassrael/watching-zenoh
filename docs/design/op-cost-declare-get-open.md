@@ -423,3 +423,51 @@ and the shipped library's text; one that does not lower the instructions is reve
 3. The ring's holds of a frame that leads, as few as its reservation and its hand-back need.
 
 The text is expected to fall with each (per-message reads removed); it is measured, not assumed.
+
+## 13. Step 7: a frame sent whole is one call of its link
+
+### 13.1 What a frame pays that its own call does not need
+
+Instructions a put spends on its frame's way through the place, inclusive of what each calls, per
+put (`put-W-12000` less `put-W-2000`, over 10,000, the line-table run of `58f2a3506b`; the
+functions the run-text script lays out show no file, so they are named by function):
+
+| step | inclusive | self |
+|---|---:|---:|
+| the room asked of the link, its slot parked in the wire (`frame_room`) | 210 | 39 |
+| the claim: the link resolved again, its driver held again, the parked slot taken, a lease made of it, held to the budget, put down as an `OpenSlot`, recorded on the link for the conduit (`claim`, `lend_slot`, `lease_with_room`) | 109 | 97 |
+| the send of the batch: the claim taken, the link that records the slot found by that record, the record cleared, the driver held a third time, the lease picked up again, the routing asked whether it moved, the frame handed over (`send_batch`, `offer_lent`, `emit_on_link`) | 630 | 160 |
+| of which the link's own hand-over (`hand_over`) | 465 | 78 |
+
+The record, the second and third resolution of the link and the lease put down and picked up
+serve a batch that outlives the call that opened it: a window's, which the next message joins, and
+one a link that cannot begin it yet leaves kept. A frame sent whole outside a window, in a build
+whose link places keep no batch (the lend-only build, the C library's), leaves in the call that
+wrote it, under its conduit's lock: every write of a conduit's record is made under that lock, and
+a link is not retired under a hold of its driver, so nothing reads the record between its write
+and its clearing in the same call. zenoh-pico's send is that call: under its transmit lock it
+writes the frame into its buffer and hands it to the link
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
+
+### 13.2 The structure
+
+A frame sent whole, outside a window and with no room its sender holds, is written by one call of
+the place's lender (`BatchLend::send_whole`): the link the conduit routes to is resolved once and its
+driver held once; the room and the slot are asked in one call of the driver
+(`wait_for_room_lent`); the frame is written where the slot lies; and the slot is handed over in one
+call (`emit_on_link`, which marks the line spoken, counts and disposes of the outcome as every
+send does). Nothing is recorded or parked. A link that lends no slot with its room, a frame past
+the slot, and every build that keeps a batch or aggregates links send as before. The place numbers
+the frame, counts it and answers as it answers a frame it sent through the claim.
+
+Expected, not measured: about 240 instructions less a frame (the record, two resolutions and holds,
+the lease's put-down and pick-up, the parked slot, the claim's and the offer's layers); one frame a
+put, a get's request and a declaration each.
+
+### 13.3 The ring's holds (step 12.4.3)
+
+The ring takes its hold four times a frame (`reserve_clear`, `lead_reserved`, `hand_back`, and
+`first_mark` where the link asks whether it owes), each a flag's exchange and a store
+(`take_hold` is 25 a put in all) and a walk of the book (`reserved` 38, `settle` 26, `first` 20).
+Knowing at the reservation that a frame leads would remove one hold and one walk, about 40 a frame:
+under the bar a step is taken for, so it is left until the steps above are measured.

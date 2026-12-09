@@ -230,6 +230,17 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_keeps");
     }
 
+    // Whether a link place writes a frame sent whole and hands it over in one call of its lender
+    // (`send_place::BatchLend::send_whole`), recording nothing of its slot: a build whose link
+    // places keep no batch (the lend-only build), so such a frame leaves in the call that wrote it,
+    // and that routes each conduit to the one link its binding holds, so the link the room is asked
+    // of is the link the frame leaves by. An aggregating build records the slot, which a conduit
+    // routed to another link meanwhile finds by it.
+    println!("cargo:rustc-check-cfg=cfg(wz_whole_frames)");
+    if lend_only && data_send && !(on("CARGO_FEATURE_TRANSPORT_MULTILINK") && session_unicast) {
+        println!("cargo:rustc-cfg=wz_whole_frames");
+    }
+
     // Whether a sender hands its link a frame to wait behind what the link holds
     // (`transport_tx::Handover::Queued`): a handshake message, and a batch of a build whose link
     // keeps none of a place's. A Close is the link's last write and a

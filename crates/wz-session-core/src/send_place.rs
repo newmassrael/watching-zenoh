@@ -220,6 +220,26 @@ pub trait BatchLend<W: PlaceWire + ?Sized>: BatchBytes {
         let _ = wire;
         self.unlent()
     }
+
+    /// Write a frame sent whole of `reliable`'s channel on `priority`'s conduit into bytes
+    /// `wire`'s link lends with its room, and hand it over in the same call, recording nothing of
+    /// them: `frame` writes it into the bytes it is handed, held to `want`, and answers how many
+    /// it wrote. The room is waited for within `deadline`, which the wait spends. A frame that
+    /// leaves in the call that wrote it needs no claim that outlives the call; a lender without
+    /// this call sends it through one.
+    #[cfg(wz_whole_frames)]
+    fn send_whole(
+        &mut self,
+        wire: &W,
+        priority: Priority,
+        reliable: bool,
+        want: usize,
+        deadline: &mut PushDeadline,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> WholeFrame {
+        let _ = (wire, priority, reliable, want, deadline, frame);
+        WholeFrame::Claim { room_asked: false }
+    }
 }
 
 /// What a batch is claimed for: the lane of the frame it opens with, and what that frame is,
@@ -232,6 +252,33 @@ pub struct BatchFor {
     pub reliable: bool,
     /// What the frame is.
     pub kind: BatchKind,
+}
+
+/// What became of a frame sent whole that a lender was asked to write and hand over in one call
+/// ([`BatchLend::send_whole`]).
+#[cfg(wz_whole_frames)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WholeFrame {
+    /// Sent through a claim instead: the lender has no such call (`room_asked` false), or its link
+    /// answered room and lent no bytes with it (`room_asked` true), the room the frame's.
+    Claim {
+        /// Whether the link was asked for the frame's room and answered that it has it.
+        room_asked: bool,
+    },
+    /// The link has no room for it, or its writer went: nothing written, nothing lent.
+    NoRoom(LinkRoom),
+    /// The frame does not fit the bytes lent, which went back: sent through a claim, as a chain
+    /// where it is past the batch.
+    Past,
+    /// Its codec refused it; the bytes went back.
+    Refused(CodecError),
+    /// Written in `len` bytes and handed over; `sent` where the link wrote it.
+    Handed {
+        /// Whether the link wrote it.
+        sent: bool,
+        /// The frame's bytes.
+        len: usize,
+    },
 }
 
 /// What the frame a batch opens with is.
@@ -708,6 +755,15 @@ trait PushIo: PlaceIo {
     fn reopened(&mut self, what: BatchFor);
     fn keeps_open(&self) -> bool;
     fn claim(&mut self, want: usize, what: BatchFor) -> bool;
+    #[cfg(wz_whole_frames)]
+    fn send_whole(
+        &mut self,
+        priority: Priority,
+        reliable: bool,
+        want: usize,
+        deadline: &mut PushDeadline,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> WholeFrame;
     fn holds_claim(&mut self) -> bool;
     fn unlent(&self) -> Result<PushOutcome, SendWireError>;
     fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
@@ -847,6 +903,19 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
 
     fn claim(&mut self, want: usize, what: BatchFor) -> bool {
         self.lend.claim(self.wire, want, what)
+    }
+
+    #[cfg(wz_whole_frames)]
+    fn send_whole(
+        &mut self,
+        priority: Priority,
+        reliable: bool,
+        want: usize,
+        deadline: &mut PushDeadline,
+        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+    ) -> WholeFrame {
+        self.lend
+            .send_whole(self.wire, priority, reliable, want, deadline, frame)
     }
 
     fn holds_claim(&mut self) -> bool {
@@ -1537,9 +1606,22 @@ impl PlaceState {
         if !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
+        // A frame sent whole, outside a window and with no room its sender holds, leaves in this
+        // call: written and handed over in one call of the lender where it has one.
+        #[cfg(wz_whole_frames)]
+        let room_asked = if ride.in_window || ride.reserved {
+            false
+        } else {
+            match self.push_whole(io, sns, lane, body, &mut deadline) {
+                core::ops::ControlFlow::Break(answer) => return answer,
+                core::ops::ControlFlow::Continue(room_asked) => room_asked,
+            }
+        };
+        #[cfg(not(wz_whole_frames))]
+        let room_asked = false;
         // The frame's link is asked for its room before the frame is numbered, unless the sender
-        // holds it; a link whose writer went takes nothing more.
-        if !ride.reserved {
+        // holds it or it was asked already; a link whose writer went takes nothing more.
+        if !ride.reserved && !room_asked {
             match frame_room(io, lane, &mut deadline) {
                 LinkRoom::Free => {}
                 LinkRoom::Congested => return Ok(PushOutcome::Congested),
@@ -1588,6 +1670,60 @@ impl PlaceState {
             Err(error) => {
                 self.release(io);
                 Ok(PushOutcome::Refused(error))
+            }
+        }
+    }
+
+    /// A frame sent whole of `body` on `lane`, written and handed over in one call of the lender
+    /// (`BatchLend::send_whole`), numbered with the lane's next number, which it takes once the
+    /// frame is handed over, and counted as a frame sent through a claim is. The answer of the push
+    /// where the lender settled it; where it sends the frame through a claim instead, whether the
+    /// link already answered that it has the frame's room.
+    #[cfg(wz_whole_frames)]
+    fn push_whole<I: Io + ?Sized, S: TxNumbers + ?Sized>(
+        &mut self,
+        io: &mut I,
+        sns: &mut S,
+        lane: Lane,
+        body: &dyn WireWrite,
+        deadline: &mut PushDeadline,
+    ) -> core::ops::ControlFlow<Result<PushOutcome, SendWireError>, bool> {
+        use core::ops::ControlFlow::{Break, Continue};
+        // A compressed batch is copied out of its bytes before it leaves (`Self::offer_batch`).
+        #[cfg(feature = "transport-compression")]
+        if self.limits.compresses {
+            return Continue(false);
+        }
+        let sn = sns.next(lane.priority, lane.reliable);
+        let flags = frame_flags(lane.reliable);
+        let ext_qos = ext_qos(lane.priority);
+        let want = self.batch(io);
+        let mut frame = |room: &mut [u8]| -> Result<usize, CodecError> {
+            let mut buf = crate::tx_buf::SliceTxBuf::new(room);
+            begin_frame(&mut buf, crate::sn::to_wire(sn), flags, ext_qos)?;
+            body.write_body(&mut TxSink::new(&mut buf))?;
+            Ok(crate::tx_buf::TxBuf::len(&buf))
+        };
+        match io.send_whole(lane.priority, lane.reliable, want, deadline, &mut frame) {
+            WholeFrame::Claim { room_asked } => Continue(room_asked),
+            WholeFrame::Past => Continue(false),
+            WholeFrame::NoRoom(LinkRoom::Gone) => Break(Err(writer_gone())),
+            WholeFrame::NoRoom(_) => Break(Ok(PushOutcome::Congested)),
+            WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
+            WholeFrame::Handed { sent, len } => {
+                let _ = sns.mint(lane.priority, lane.reliable);
+                #[cfg(feature = "link-loss-count")]
+                {
+                    self.loss.opened();
+                    let lost = self.loss.settled(sent);
+                    if lost != 0 {
+                        io.lost_messages(lost, lane.priority, lane.reliable);
+                    }
+                }
+                if !sent {
+                    io.gave_up(len);
+                }
+                Break(Ok(PushOutcome::Pushed))
             }
         }
     }
@@ -3752,6 +3888,251 @@ mod tests {
             drain(&ring),
             [frame(false, 0, &[b"a", b"b"]), frame(true, 0, &[b"c"])]
         );
+    }
+
+    /// The frames a place sends whole through one call of its lender
+    /// (`BatchLend::send_whole`), where the build has that call.
+    #[cfg(wz_whole_frames)]
+    mod sent_whole {
+        use super::*;
+        use crate::send_place::WholeFrame;
+
+        /// What the lender answers a frame sent whole.
+        #[derive(Clone, Copy)]
+        enum Answer {
+            /// Its link lends bytes with its room, and writes the frame handed over where
+            /// `written` says.
+            Lends { written: bool },
+            /// Its link has no room, or its writer went.
+            Room(LinkRoom),
+            /// It sends the frame through a claim, the room answered where `room_asked`.
+            Claim { room_asked: bool },
+            /// It lends fewer bytes than the frame.
+            Short,
+        }
+
+        /// A lender that writes and hands over a frame sent whole as `answer` says, keeping
+        /// each frame it handed over; every claim is its inner lender's.
+        struct WholeLender {
+            inner: Lender,
+            answer: Answer,
+            asks: usize,
+            handed: Vec<Vec<u8>>,
+        }
+
+        impl BatchBytes for WholeLender {
+            fn capacity(&self) -> usize {
+                self.inner.capacity()
+            }
+
+            fn bytes(&mut self) -> &mut [u8] {
+                self.inner.bytes()
+            }
+
+            fn written(&self, len: usize) -> &[u8] {
+                self.inner.written(len)
+            }
+        }
+
+        impl BatchLend<Socket> for WholeLender {
+            fn claim(&mut self, wire: &Socket, want: usize, what: BatchFor) -> bool {
+                self.inner.claim(wire, want, what)
+            }
+
+            fn offer(
+                &mut self,
+                wire: &Socket,
+                len: usize,
+                priority: Priority,
+                reliable: bool,
+            ) -> PlaceOffer {
+                self.inner.offer(wire, len, priority, reliable)
+            }
+
+            fn release(&mut self, wire: &Socket) {
+                self.inner.release(wire);
+            }
+
+            fn send_whole(
+                &mut self,
+                _wire: &Socket,
+                _priority: Priority,
+                _reliable: bool,
+                want: usize,
+                _deadline: &mut PushDeadline,
+                frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
+            ) -> WholeFrame {
+                self.asks += 1;
+                match self.answer {
+                    Answer::Room(room) => WholeFrame::NoRoom(room),
+                    Answer::Claim { room_asked } => WholeFrame::Claim { room_asked },
+                    Answer::Short => {
+                        let mut bytes = [0u8; 1];
+                        assert_eq!(frame(&mut bytes[..]), Err(CodecError::BufferOverflow));
+                        WholeFrame::Past
+                    }
+                    Answer::Lends { written } => {
+                        let mut bytes = vec![0; want];
+                        match frame(&mut bytes) {
+                            Ok(len) => {
+                                bytes.truncate(len);
+                                self.handed.push(bytes);
+                                WholeFrame::Handed { sent: written, len }
+                            }
+                            Err(CodecError::BufferOverflow) => WholeFrame::Past,
+                            Err(error) => WholeFrame::Refused(error),
+                        }
+                    }
+                }
+            }
+        }
+
+        /// A place of 24-byte batches over a lender that answers `answer`.
+        fn whole(answer: Answer) -> SendPlace<WholeLender> {
+            let lender = WholeLender {
+                inner: Lender::new(true),
+                answer,
+                asks: 0,
+                handed: Vec::new(),
+            };
+            SendPlace::new(lender, limits(24), false)
+        }
+
+        /// `bytes` pushed riding as `ride` says, within the wait its message's class has.
+        fn send(
+            place: &mut SendPlace<WholeLender>,
+            socket: &Socket,
+            message: PlaceMessage,
+            bytes: &'static [u8],
+            ride: PlaceRide,
+        ) -> Result<PushOutcome, SendWireError> {
+            let body = body(bytes);
+            let deadline = PushDeadline::new(message.droppable, &waits(0));
+            place.push_riding(socket, message, &body as &dyn WireWrite, ride, deadline)
+        }
+
+        /// A frame sent whole is written behind its numbered header and handed over in the one
+        /// call of its lender, with no claim and no room asked apart, and the next frame takes the
+        /// next number. Turned red by a push that claims (the call in `push_within` taken out) or
+        /// a number left untaken (the `mint` in `push_whole` taken out).
+        #[test]
+        fn a_frame_sent_whole_leaves_in_one_call_of_its_lender() {
+            let socket = Socket::with_room(8);
+            let mut place = whole(Answer::Lends { written: true });
+            for bytes in [&b"a"[..], &b"b"[..]] {
+                assert_eq!(
+                    send(&mut place, &socket, message(true, false), bytes, ALONE),
+                    Ok(PushOutcome::Pushed)
+                );
+            }
+            assert_eq!(
+                place.lend.handed,
+                [frame(true, 0, &[b"a"]), frame(true, 1, &[b"b"])]
+            );
+            assert_eq!((place.lend.asks, place.lend.inner.claims), (2, 0));
+            assert_eq!(socket.room_asks.get(), 0, "the room is the lender's to ask");
+            assert!(socket.seen().is_empty(), "nothing goes by the wire's offer");
+            assert_eq!(place.next_sn(Priority::DEFAULT, true), 2);
+        }
+
+        /// A frame sent whole the link has no room for takes no number, and one whose link's
+        /// writer went is refused as such. Turned red by a number taken before the frame is
+        /// handed over, or a refused frame sent through a claim.
+        #[test]
+        fn a_frame_sent_whole_with_no_room_takes_no_number() {
+            let socket = Socket::with_room(8);
+            let mut place = whole(Answer::Room(LinkRoom::Congested));
+            assert_eq!(
+                send(&mut place, &socket, message(true, false), b"a", ALONE),
+                Ok(PushOutcome::Congested)
+            );
+            place.lend.answer = Answer::Room(LinkRoom::Gone);
+            assert_eq!(
+                send(&mut place, &socket, message(true, false), b"a", ALONE),
+                Err(SendWireError::TransportUnavailable)
+            );
+            assert_eq!(place.next_sn(Priority::DEFAULT, true), 0);
+            assert_eq!(place.lend.inner.claims, 0);
+            assert!(socket.seen().is_empty());
+        }
+
+        /// A lender that sends the frame through a claim has it claimed and sent as before; where
+        /// its link answered the room already, the room is not asked again. Turned red by the
+        /// answered room asked a second time (`room_asked` dropped in `push_within`), or a frame
+        /// lost on the way to its claim.
+        #[test]
+        fn a_frame_sent_whole_through_a_claim_asks_its_room_once() {
+            for room_asked in [true, false] {
+                let socket = Socket::with_room(8);
+                let mut place = whole(Answer::Claim { room_asked });
+                assert_eq!(
+                    send(&mut place, &socket, message(true, false), b"a", ALONE),
+                    Ok(PushOutcome::Pushed)
+                );
+                assert_eq!(socket.room_asks.get(), usize::from(!room_asked));
+                assert_eq!(place.lend.inner.claims, 1);
+                assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+                assert_eq!(place.next_sn(Priority::DEFAULT, true), 1);
+            }
+        }
+
+        /// A frame past the bytes lent with the room is sent through a claim, its room asked again
+        /// and its number the same. Turned red by a number taken for the frame that did not fit,
+        /// or the frame answered as lost.
+        #[test]
+        fn a_frame_sent_whole_past_its_bytes_is_claimed_again() {
+            let socket = Socket::with_room(8);
+            let mut place = whole(Answer::Short);
+            assert_eq!(
+                send(&mut place, &socket, message(true, false), b"a", ALONE),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!((place.lend.asks, place.lend.inner.claims), (1, 1));
+            assert_eq!(socket.room_asks.get(), 1);
+            assert_eq!(socket.seen(), [frame(true, 0, &[b"a"])]);
+        }
+
+        /// A frame sent whole the link did not write is given up, numbered as one that left, and
+        /// its message counted lost where the build counts losses. Turned red by a frame the link
+        /// failed counted as sent, or one that takes no number.
+        #[test]
+        fn a_frame_sent_whole_the_link_did_not_write_is_given_up() {
+            let socket = Socket::with_room(8);
+            let mut place = whole(Answer::Lends { written: false });
+            assert_eq!(
+                send(&mut place, &socket, message(true, false), b"a", ALONE),
+                Ok(PushOutcome::Pushed)
+            );
+            assert_eq!(socket.given_up.get(), 1);
+            #[cfg(feature = "link-loss-count")]
+            assert_eq!(socket.lost.get(), 1);
+            assert_eq!(place.next_sn(Priority::DEFAULT, true), 1);
+        }
+
+        /// A frame a window holds open, and one whose sender holds the link's room, are claimed
+        /// and not sent whole. Turned red by either sent whole, which leaves a window's frame
+        /// with nothing to join, or asks room its sender holds.
+        #[test]
+        fn a_window_or_a_held_room_is_not_sent_whole() {
+            for ride_as in [
+                PlaceRide {
+                    in_window: true,
+                    ..ALONE
+                },
+                PlaceRide {
+                    reserved: true,
+                    ..ALONE
+                },
+            ] {
+                let socket = Socket::with_room(8);
+                let mut place = whole(Answer::Lends { written: true });
+                assert_eq!(
+                    send(&mut place, &socket, message(true, false), b"a", ride_as),
+                    Ok(PushOutcome::Pushed)
+                );
+                assert_eq!((place.lend.asks, place.lend.inner.claims), (0, 1));
+            }
+        }
     }
 
     /// A lender over a buffer of its own that lends it only while `lends` says so, and checks
