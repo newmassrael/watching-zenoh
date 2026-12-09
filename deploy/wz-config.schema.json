@@ -874,6 +874,42 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "declared-key-announce": {
+              "description": "When a key the program declares goes on the wire.",
+              "enum": [
+                "at-declare",
+                "at-first-entity"
+              ],
+              "default": "at-declare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "declared-key-retire": {
+              "description": "What a session sends when the last holder of a key it declared on the wire lets go of it.",
+              "enum": [
+                "at-undeclare",
+                "at-close"
+              ],
+              "default": "at-undeclare",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
+            "link-refusal": {
+              "description": "What a listening session tells a peer whose connection it has no room for: it holds as many links as max_faces admits, or no place or memory for another.",
+              "enum": [
+                "close-with-reason",
+                "fin"
+              ],
+              "default": "close-with-reason",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

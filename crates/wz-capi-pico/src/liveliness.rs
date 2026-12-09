@@ -538,6 +538,7 @@ pub unsafe extern "C" fn z_liveliness_get(
                 zs,
                 keyexpr,
                 options,
+                links: crate::door_links::DoorLinks::NONE,
             },
             core::ptr::null(),
             0,
@@ -548,7 +549,8 @@ pub unsafe extern "C" fn z_liveliness_get(
 }
 
 /// What a liveliness get on the session `zs` names asks under: the session's, as every get a
-/// session asks reads it (`crate::get::session_source`), with how long the snapshot stands.
+/// session asks reads it (`crate::get::session_source`), with how long the snapshot stands and
+/// the set of links `links` admitted, which a refused set answers before the session is read.
 ///
 /// # Safety
 /// `zs` and `keyexpr` are null or live loans; `options` is null or valid.
@@ -557,6 +559,7 @@ pub(crate) unsafe fn source_of<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_liveliness_get_options_t,
+    links: crate::door_links::DoorLinks,
     closure: crate::get::CReplyClosure,
 ) -> Result<crate::get::GetSource<'a>, ZResult> {
     // A NULL options pointer is pico's "defaults", not an error.
@@ -577,7 +580,7 @@ pub(crate) unsafe fn source_of<'a>(
         keyexpr,
         crate::get::Asks::Tokens { timeout_ms },
         Ok(None),
-        crate::door_links::DoorLinks::NONE,
+        links,
         closure,
     )
 }

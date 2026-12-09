@@ -634,6 +634,13 @@ config WZ_CAP_LIFECYCLE_DOORS
 	  A node's lifecycle verbs from a client: the key a verb is asked by and the answer read back (wz_capi_c_lifecycle_key, wz_capi_c_lifecycle_read, wz-own doors over lifecycle_wire).
 	  Exported by: c.
 
+config WZ_CAP_LAYOUT_DOORS
+	bool "layout-doors"
+	default n
+	help
+	  This build's footprint of each zenoh-c type it lays out, with the type's name, read out of the library by a tool in another language (wz_capi_c_layout, wz_capi_c_layout_name, wz-own doors).
+	  Exported by: c.
+
 config WZ_CAP_SEGMENT_SENDER
 	bool "segment-sender"
 	default n
@@ -759,7 +766,7 @@ config WZ_CAP_LINK_SETTINGS
 	default n
 	select WZ_CAP_UNSTABLE_API
 	help
-	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number and the stack that carries it, the program's transport or the system's sockets, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors).
+	  What one link is opened with apart from the session's: the width of the sequence numbers it offers, its first sequence number, the stack that carries it (the program's transport or the system's sockets), its batch, lease and keep-alive, and of a group its beacon interval and member cap, stated whole for its endpoint (zext_config_set_link_settings and zext_link_settings_default, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_RX_CALLBACK_OFFLOAD
@@ -1089,7 +1096,7 @@ config WZ_CAP_REASSEMBLY_ROUTER
 	default n
 	help
 	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_HANDSHAKE_REGIONS
 	bool "handshake-regions"

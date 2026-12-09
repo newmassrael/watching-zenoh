@@ -1235,8 +1235,8 @@ pub(crate) struct OpenReading<'cfg> {
     /// The key ids every node shares that the config states, admitted for the key-wire form.
     #[cfg(feature = "shared-key-ids")]
     key_ids: wz_session_core::shared_key_ids::KeyIdsAtOpen,
-    /// What each link states apart from the session's, admitted for the session's width and the
-    /// build's engine (`crate::link_settings::admit_at_open`).
+    /// What each link states apart from the session's, admitted for the config's endpoints and
+    /// stacks (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     link_settings: wz_session_core::link_settings::LinkStatements,
     /// The groups the session joins beyond the one its keys name, in the order of their slots
@@ -1281,8 +1281,8 @@ pub(crate) enum OpenRefused {
     NoOwnedAddress,
     /// Key ids or a key-wire form the build refuses (`crate::key_ids::admit_at_open`).
     KeyIds(ZResult),
-    /// What a link states apart from the session's, refused for the config, the session's width
-    /// or the build's engine (`crate::link_settings::admit_at_open`).
+    /// What a link states apart from the session's, refused for the config's endpoints or stacks
+    /// (`crate::link_settings::admit_at_open`).
     #[cfg(feature = "link-settings")]
     LinkSettings(ZResult),
     /// No locator in a build that does not scout: pico's `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -1474,11 +1474,11 @@ pub(crate) fn read_open<'cfg>(
         crate::key_ids::admit_at_open(cfg, &policy, &stated.limits).map_err(OpenRefused::KeyIds)?;
     #[cfg(not(feature = "shared-key-ids"))]
     crate::key_ids::admit_at_open(cfg, &policy).map_err(OpenRefused::KeyIds)?;
-    // What each link states apart from the session's, judged against the config's endpoints, the
-    // session's width and what the build's engine opens (`crate::link_settings`).
+    // What each link states apart from the session's, judged against the config's endpoints and
+    // stacks (`crate::link_settings`); the engine judges each against its link's layer.
     #[cfg(feature = "link-settings")]
-    let link_settings = crate::link_settings::admit_at_open(cfg, &open, &policy)
-        .map_err(OpenRefused::LinkSettings)?;
+    let link_settings =
+        crate::link_settings::admit_at_open(cfg, &open).map_err(OpenRefused::LinkSettings)?;
     // With neither locator pico scouts for a node (`vendor/zenoh-pico/src/net/session.c` @
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
@@ -4847,8 +4847,8 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         // engine's open fails the same way.
         #[cfg(any(feature = "advanced", feature = "clock-source"))]
         OpenError::ClockRefused(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
-        // `z_open` judged the statements before this (`crate::link_settings::admit_at_open`), and
-        // the engine judges their origins again with the same rule.
+        // `z_open` judged the statements' endpoints before this
+        // (`crate::link_settings::admit_at_open`); the engine judges each against its link's layer.
         #[cfg(feature = "link-settings")]
         OpenError::LinkSettings(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         OpenError::Arena(
@@ -5163,6 +5163,43 @@ mod coop_open_refusal_tests {
 /// thread. Does not free the owned struct — that is `z_session_drop`.
 #[no_mangle]
 pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c_void) -> ZResult {
+    // The engine's close lets go of every closure the session held and returns once a call of
+    // them still running on another thread finished and their drops ran (`SessionDrive::close`).
+    close_by(zs, |drive| {
+        drive.close();
+        true
+    })
+}
+
+/// [`z_close`] where the session owes its program nothing it asked for
+/// ([`wz_capi_coop::Session::close_if_settled`]): `ZEXT_ERR_CLOSE_PENDING`, the session left
+/// open, where it does.
+///
+/// # Safety
+/// As [`z_close`]'s.
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn close_settled(zs: *mut z_loaned_session_t) -> ZResult {
+    close_by(zs, |drive| drive.close_if_settled().is_ok())
+}
+
+/// Whether the session `zs` owes its program nothing it asked for
+/// ([`wz_capi_coop::Session::is_settled`]); `true` for a null or closed one, whose close answers
+/// for it.
+///
+/// # Safety
+/// As [`session_handle`].
+#[cfg(feature = "open-declared")]
+pub(crate) unsafe fn is_settled(zs: *const z_loaned_session_t) -> bool {
+    session_handle(zs).is_none_or(|handle| handle.drive.is_settled())
+}
+
+/// The one body of the doors that close a session: `close` closes its engine and answers whether
+/// it did, `ZEXT_ERR_CLOSE_PENDING` where it did not.
+///
+/// # Safety
+/// As [`z_close`]'s.
+#[inline(always)]
+unsafe fn close_by(zs: *mut z_loaned_session_t, close: impl FnOnce(&HeldDrive) -> bool) -> ZResult {
     guarded(|| {
         if zs.is_null() || (*zs)._val.is_null() {
             return Z_ERR_NULL;
@@ -5181,10 +5218,9 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         {
             return code;
         }
-        // The engine's close lets go of every closure the session held and returns once a call
-        // of them still running on another thread finished and their drops ran
-        // (`SessionDrive::close`).
-        handle.drive.close();
+        if !close(&handle.drive) {
+            return crate::result::ZEXT_ERR_CLOSE_PENDING;
+        }
         handle.ext.close_listeners();
         // What the close told the library's log, the ends of the session's links among it, is
         // handed on as it returns, on the caller's thread.

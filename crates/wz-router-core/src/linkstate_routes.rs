@@ -111,7 +111,8 @@ pub type DataForward<C> = (C, Arc<[Zid]>);
 ///
 /// Upstream keeps ONE resource tree per node, and every hat's route cache
 /// hangs off it, so a keyexpr declared in any region is a resource for every
-/// hat (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub hats: RegionMap<HatResourceContext>,`).
+/// hat (`zenoh/src/net/routing/dispatcher/resource.rs` @
+/// `pub(crate) hats: RegionMap<HatResourceContext>,`).
 /// R2908 asked each table alone, which a router measured wrong at once: a
 /// keyexpr only the peer mesh declared was recomputed on every query in the
 /// router mesh. So the test is the FORWARDER's, over all of its tables, and a
@@ -166,7 +167,7 @@ pub use crate::client_store::ClientSubStore;
 ///
 /// A route names each face as `F`: by its id, or by what the router holds of
 /// the face while it is up, as upstream's route holds each face's state
-/// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub dst_face: Arc<FaceState>,`).
+/// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) dst_face: Arc<FaceState>,`).
 pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 
 /// R2909 — the client leg of the data route for `keyexpr`: every held client
@@ -538,7 +539,7 @@ pub fn synthesize_drained_fan_finals(
 /// neighbour on the source's tree toward it, its graph distance from THIS node
 /// (`None` when unreachable by distance), and whether it is complete for the
 /// queried keyexpr. The wz form of upstream's `QueryTargetQabl`
-/// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub struct QueryTargetQabl {`),
+/// (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) struct QueryTargetQabl {`),
 /// narrowed to what a mesh leg needs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QueryCandidate {

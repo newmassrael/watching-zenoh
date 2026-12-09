@@ -22,11 +22,19 @@
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
 # the layer's record, which `run_layer` holds them to when the layer ends; outside
 # one the leg is judged alone. `_RUNCI_GUARDED_RAN` is the number of tests the last
-# leg ran as listed, for a lane that reports its evidence.
+# leg ran as listed, for a lane that reports its evidence, and `_RUNCI_GUARDED_LISTED` the
+# number its listing selected: a red leg ran none either way, and only the second tells a
+# filter that selected nothing from a test that failed.
 #
 # The run's output is STREAMED (`tee /dev/stderr`, so a lane killed by the job's
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
 # the captured copy.
+#
+# Both commands run with cargo's colour off, as `run-ci.sh` runs every lane: the
+# verdict reads cargo's `Running <target>` lines, which an ANSI escape hides, and
+# a hosted step that sources this file directly runs under the workflow's
+# CARGO_TERM_COLOR=always. Night run 48197397628's macOS leg read "lists no test"
+# beside 2337 passed tests for that reason.
 #
 # The interpreter that runs `test_legs.py` is the first of `python3` and `python` that runs
 # it: a runner's setup may give only one of the two names, and on Windows a name can resolve to a
@@ -46,6 +54,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/bash-floor.sh" 3 2 || return 1
 _wz_gt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _wz_gt_python=""
 _RUNCI_GUARDED_RAN=0
+_RUNCI_GUARDED_LISTED=0
 
 _runci_guarded_python() {
     [[ -z "$_wz_gt_python" ]] || return 0
@@ -61,6 +70,7 @@ _runci_guarded_python() {
 _runci_guarded_test() {
     local rc=0
     _RUNCI_GUARDED_RAN=0
+    _RUNCI_GUARDED_LISTED=0
     if ! _runci_guarded_python; then
         echo "  $1 FAIL: neither python3 nor python on PATH runs the leg's judge"
         return 1
@@ -95,17 +105,20 @@ _runci_guarded_leg() {
         rm -rf "$work"
         return 1
     fi
-    if ! (cd "$_wz_gt_root/crates" && "${list_argv[@]}") >"$work/list" 2>&1; then
+    if ! (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${list_argv[@]}") \
+        >"$work/list" 2>&1; then
         cat "$work/list" >&2
         echo "  ${label} FAIL: '$*' could not list its tests"
         rm -rf "$work"
         return 1
     fi
-    (cd "$_wz_gt_root/crates" && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
+    (cd "$_wz_gt_root/crates" && export CARGO_TERM_COLOR=never && "${run_argv[@]}") 2>&1 |
+        tee /dev/stderr >"$work/run" || rc=$?
     python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
         --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
-        --ran "$work/ran" -- "$@" || rc=1
+        --ran "$work/ran" --listed "$work/listed" -- "$@" || rc=1
     [[ -f "$work/ran" ]] && read -r _RUNCI_GUARDED_RAN <"$work/ran"
+    [[ -f "$work/listed" ]] && read -r _RUNCI_GUARDED_LISTED <"$work/listed"
     rm -rf "$work"
     return "$rc"
 }

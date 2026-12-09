@@ -38,10 +38,16 @@ query that fails.
 
 ## What is recorded
 
-Only a pass whose output states its T1 orphan total, under
-`<git common dir>/wz-validate-cache/<key>`: the exit status, that total, the
-output to replay and the facts the key was made of, which a read compares before it trusts the
-record. A failure is never recorded, so a failing state runs on every call.
+Only a pass whose output states its T1 orphan total, under `<host cache>/<key>`: the exit
+status, that total, the output to replay and the facts the key was made of, which a read
+compares before it trusts the record. A failure is never recorded, so a failing state runs on
+every call.
+
+The cache is the host's, not one clone's (`cache_dir`): no fact names where a checkout lies, so
+a state passed in an author's clone is the same state in the queue integrator's clone on that
+host, and its pass is replayed there. `WZ_VALIDATE_CACHE` (an absolute path) names it, else
+`$XDG_CACHE_HOME/wz-validate-cache`, else `~/.cache/wz-validate-cache`; with none of those
+known, the clone's git common directory.
 
 Exit status: the validator's, recorded or run.
 """
@@ -61,6 +67,7 @@ from pathlib import Path
 CLI = "mnemosyne-cli"
 FORMAT = "wz-validate-once 1"
 CACHE_DIR = "wz-validate-cache"
+CACHE_ENV = "WZ_VALIDATE_CACHE"
 CONFIG = "mnemosyne.toml"
 # mnemosyne's DEFAULT_SIDECAR_REL; the store's directory holds its sealed segments too.
 SIDECAR = "docs/.atomic/workspace.atomic.json"
@@ -125,6 +132,20 @@ def segments_stay_inside(main_text: bytes) -> bool:
         if name.startswith(("/", "\\")) or ".." in parts or re.match(r"^[A-Za-z]:", name):
             return False
     return True
+
+
+def cache_dir(env: dict[str, str], home: str | None, common: Path) -> Path:
+    """The directory passes are kept in: the host's (see the module docstring), or `common`'s
+    when the host names none. A relative path names no directory and is passed over."""
+    named = env.get(CACHE_ENV, "")
+    if named and Path(named).is_absolute():
+        return Path(named)
+    xdg = env.get("XDG_CACHE_HOME", "")
+    if xdg and Path(xdg).is_absolute():
+        return Path(xdg) / CACHE_DIR
+    if home and Path(home).is_absolute():
+        return Path(home) / ".cache" / CACHE_DIR
+    return common / CACHE_DIR
 
 
 def key_of(facts: dict[str, str]) -> str:
@@ -395,8 +416,9 @@ def main(argv: list[str]) -> int:
     cache = top
     try:
         top = Path(_git(top, "rev-parse", "--show-toplevel").decode().strip())
-        cache = Path(_git(top, "rev-parse", "--path-format=absolute",
-                          "--git-common-dir").decode().strip()) / CACHE_DIR
+        common = Path(_git(top, "rev-parse", "--path-format=absolute",
+                           "--git-common-dir").decode().strip())
+        cache = cache_dir(dict(os.environ), os.environ.get("HOME"), common)
         facts = gather(top, cli)
     except (Unaddressable, OSError) as error:
         facts = None
@@ -481,6 +503,30 @@ def selftest() -> int:
         calls.clear()
         serve(failed, cache, runner(0))
         check("a recorded failure is no pass", calls == [0])
+
+    common_a, common_b = Path("/r/a/.git"), Path("/r/b/.git")
+    check("two clones on a host share its cache",
+          cache_dir({}, "/h", common_a) == cache_dir({}, "/h", common_b)
+          == Path("/h/.cache") / CACHE_DIR)
+    check("the named cache comes first",
+          cache_dir({CACHE_ENV: "/c", "XDG_CACHE_HOME": "/x"}, "/h", common_a) == Path("/c"))
+    check("the XDG cache comes before the home",
+          cache_dir({"XDG_CACHE_HOME": "/x"}, "/h", common_a) == Path("/x") / CACHE_DIR)
+    check("a relative name is passed over",
+          cache_dir({CACHE_ENV: "c", "XDG_CACHE_HOME": "x"}, "/h", common_a)
+          == Path("/h/.cache") / CACHE_DIR)
+    check("a host with no cache keeps the clone's",
+          cache_dir({}, None, common_a) == common_a / CACHE_DIR)
+    with tempfile.TemporaryDirectory() as tmp:
+        shared = cache_dir({CACHE_ENV: tmp}, None, common_a)
+        ran: list[int] = []
+
+        def counted() -> tuple[int, bytes, bytes]:
+            ran.append(0)
+            return 0, PASS_OUT, b""
+        serve(dict(base), shared, counted)
+        serve(dict(base), cache_dir({CACHE_ENV: tmp}, None, common_b), counted)
+        check("a pass in one clone is a pass in another on the host", ran == [0])
 
     check("a dot directory is skipped", is_skipped("a/.git/x", False))
     check("target is skipped", is_skipped("crates/x/target/", True))

@@ -609,6 +609,7 @@ pub(crate) unsafe fn source_of<'a>(
         asked_for: crate::get::GetFor {
             owner: Some(handle.owner()),
             target_peer: None,
+            node_fallback: wz_session_core::peer_target::NodeFallback::Nothing,
             filter: Some(handle.filter.id()),
             #[cfg(feature = "switch-doors")]
             links: handle.links.get(),

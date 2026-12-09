@@ -132,6 +132,63 @@ fn is_dict(v: &J) -> bool {
     matches!(v, J::Dict(_))
 }
 
+/// `wz_config._string_array_lines`: the strings of the array whose `[` opens on line `opened`
+/// (1-based), `first` being what follows the `[` there, and the line of the `]` that closes it:
+/// strings parted by commas, as many to a line as the lines hold, the last comma there or not.
+fn string_array_lines(
+    lines: &[&str],
+    opened: usize,
+    first: &str,
+) -> Result<(Vec<String>, usize), String> {
+    static ITEM: OnceLock<Re> = OnceLock::new();
+    let item_re = ITEM.get_or_init(|| Re::new(r#"\s*("(?:[^"\\\n]|\\.)*")\s*(,?)"#, pyre::NONE));
+    let mut items = vec![];
+    let mut parted = true;
+    for number in opened..=lines.len() {
+        let text = py::strip(if number == opened {
+            first
+        } else {
+            lines[number - 1]
+        });
+        let mut at = 0;
+        while at < text.len() {
+            if text[at..].starts_with(']') {
+                let after = py::strip(&text[at + 1..]);
+                if !after.is_empty() {
+                    return Err(format!(
+                        "line {number}: something follows the `]` that closes an array: {}",
+                        py::py_repr_str(after)
+                    ));
+                }
+                return Ok((items, number));
+            }
+            let Some(m) = item_re.match_(&text[at..]) else {
+                return Err(format!(
+                    "line {number}: an element of an array that runs over lines is a string: {}",
+                    py::py_repr_str(&text[at..])
+                ));
+            };
+            if !parted {
+                return Err(format!(
+                    "line {number}: no comma parts this element from the one before it"
+                ));
+            }
+            let item: String = serde_json::from_str(m.g(1)).map_err(|_| {
+                format!("line {number}: an element of an array that runs over lines is a string")
+            })?;
+            items.push(item);
+            parted = m.g(2) == ",";
+            at += m.end();
+            while let Some(c) = text[at..].chars().next().filter(|c| c.is_whitespace()) {
+                at += c.len_utf8();
+            }
+        }
+    }
+    Err(format!(
+        "line {opened}: an array that runs over lines is never closed"
+    ))
+}
+
 /// `wz_config.read_decl_toml`: the shapes it reads, refused by line number otherwise.
 pub fn read_decl_toml(text: &str) -> Result<J, String> {
     static RES: OnceLock<[Re; 6]> = OnceLock::new();
@@ -153,6 +210,7 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
     });
     let [header_re, sub_re, key_re, pair_re, oneline_re, inline_re] = res;
     let kv_re = Re::new(r"\s*([A-Za-z0-9_-]+)\s*=\s*(-?[0-9]+)\s*", pyre::NONE);
+    let literal_re = Re::new(r"'[^'\n]*'", pyre::NONE);
     let mut root = J::Dict(vec![]);
     let mut table: Vec<Step> = vec![];
     let lines = py::splitlines(text);
@@ -264,6 +322,8 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
             return Err(format!(
                 "line {number}: a ''' string opens a line of its own"
             ));
+        } else if literal_re.fullmatch(rest).is_some() {
+            J::Str(rest[1..rest.len() - 1].to_string())
         } else if rest.starts_with('{') {
             let bad = || {
                 format!("line {number}: an inline table is bare keys to integers, each once, on one line")
@@ -289,9 +349,21 @@ pub fn read_decl_toml(text: &str) -> Result<J, String> {
             }
             inline
         } else {
-            let parsed: serde_json::Value = serde_json::from_str(rest).map_err(|_| {
-                format!("line {number}: value is not a one-line string, integer, boolean or string array")
-            })?;
+            let parsed: serde_json::Value = match serde_json::from_str(rest) {
+                Ok(parsed) => parsed,
+                Err(_) if rest.starts_with('[') => {
+                    let (items, closed) = string_array_lines(&lines, number, &rest[1..])?;
+                    number = closed;
+                    serde_json::Value::Array(
+                        items.into_iter().map(serde_json::Value::String).collect(),
+                    )
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "line {number}: value is not a one-line string, integer, boolean or array"
+                    ))
+                }
+            };
             let value = J::from_serde(&parsed);
             let ok = match &parsed {
                 serde_json::Value::Bool(_) | serde_json::Value::String(_) => true,
@@ -754,5 +826,28 @@ mod tests {
                 .and_then(|w| w.get("b"))
                 == Some(&J::Int(-2))
         );
+    }
+
+    /// The shapes bx.toml writes that the floor's reader reads: a one-line literal string (a
+    /// tool's `version_pattern`) and an array of strings that runs over lines. Turned red by a
+    /// reader that refuses either, which keys every lane by every tool table.
+    #[test]
+    fn lane_decl_toml_reader_reads_a_literal_string_and_an_array_over_lines() {
+        let doc = read_decl_toml(
+            "[tools.a]\nversion_pattern = '^A=\"([0-9.]+)\"'\npaths = [\n    \"x\", \"y\",\n    \"z\"\n]\nn = 1\n",
+        )
+        .unwrap();
+        let a = doc.get("tools").and_then(|t| t.get("a")).unwrap();
+        assert_eq!(a.get("version_pattern"), Some(&J::s("^A=\"([0-9.]+)\"")));
+        assert_eq!(a.get("paths"), Some(&J::strs(["x", "y", "z"])));
+        assert_eq!(
+            a.get("n"),
+            Some(&J::Int(1)),
+            "the line after the array is read"
+        );
+        assert!(read_decl_toml("p = [\"x\" \"y\"]\n").is_err());
+        assert!(read_decl_toml("p = [\n\"x\",\n").is_err());
+        assert!(read_decl_toml("p = [\n\"x\"\n] y\n").is_err());
+        assert!(read_decl_toml("p = 'it''s'\n").is_err());
     }
 }

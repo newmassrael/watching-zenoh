@@ -124,6 +124,17 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/router_pin_warm.py --landing"],
+        seconds: "not timed; two git shows of the builder script, and when the pin moves one of \
+                  the declaration, one of the release record and one cache list of main",
+        why: "the Windows runs of zenoh-pico's programs take the router at the pin from a cache \
+              a run of main's head saved, and a landing that moved the pin left every run after \
+              it to build the router inside its deadline until one saved it; this refuses a \
+              landing to main that moves the pin to a release main did not declare first, or \
+              whose router the cache of main does not hold",
+        judges: true,
+    },
+    Required {
         needles: &["wz_fmt_landed"],
         seconds: "0.39 (a landing of 8 commits and 2 .rs files, 2026-12-07; each blob read once)",
         why: "pre-commit formats what each commit carries, and the merge a landing's integrator \
@@ -992,7 +1003,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 9 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 10 check(s) run on every push through .githooks/pre-push, \
              10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(

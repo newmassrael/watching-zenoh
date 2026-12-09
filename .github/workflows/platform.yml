@@ -6,7 +6,7 @@
 #
 # The `platform-macos` and `platform-windows` inventory atoms claim that wz RUNS
 # on those hosts, and the only evidence for that is a hosted runner of the
-# host's own kind. `ci.yml` carries it in its `portability` job, behind every
+# host's own kind. `nightly.yml` carries it in its `portability` job, behind every
 # other job's queue: a run in flight is never cancelled there (owner decision,
 # 2026-10-01), so one question about a macOS test costs a full CI wait. This
 # lane asks only that question.
@@ -16,7 +16,7 @@
 # the pin serves there, built once under their union feature set and run one at
 # a time on their own deadline. It is the SAME gate as the `portability` job's
 # last step, not a second definition of the leg, so the two cannot disagree
-# about what a host owes. `ci.yml` stays the proof lane; this one is where a
+# about what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
@@ -111,9 +111,10 @@ jobs:
       contents: read
       statuses: write
     outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
-      reuse: ${{ steps.plan.outputs.reuse }}
-      matrices: ${{ steps.plan.outputs.matrices }}
+      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      jobs: ${{ steps.plan.outputs.jobs || '["capi","capi-coop","capi-examples","interop","leg","package-windows","package-windows-pinned-library","package-windows-preset","package-windows-preset-udp","package-windows-single-thread","pico-upstream-windows","pico-upstream-windows-single-thread"]' }}
+      reuse: ${{ steps.plan.outputs.reuse || '[]' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -128,15 +129,51 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
+      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
+      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
+      # tree or code is never read. On a miss the plan makes it; only main's runs keep it.
+      - name: Name the table of this commit's lanes
+        id: table
+        run: |
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the table of this commit's lanes
+        id: table-restore
+        if: ${{ steps.table.outputs.key != '' }}
+        uses: actions/cache/restore@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
+
       - name: Plan the run against the manifest
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        run: >-
-          python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan
-          --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-          --apply --audit
+        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
+        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
+        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        # The runner is this job's alone, so the plan's workers take each of its CPUs (WZ_PLAN_JOBS,
+        # scripts/lib/lane_digest.py); unset, a plan starts one.
+        run: |
+          export WZ_PLAN_JOBS="$(nproc)"
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan \
+            --table lane-table/table.json \
+            --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --apply --audit || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
+            echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the table of this commit's lanes
+        if: ${{ github.ref == 'refs/heads/main' && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        uses: actions/cache/save@v4
+        with:
+          path: lane-table
+          key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
         uses: actions/upload-artifact@v4
@@ -195,7 +232,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           # The SAVER of class `rust-host-workspace` in .github/cache-classes.json.
-          # `portability` (ci.yml) and `capi` (below) build the same workspace on
+          # `portability` (nightly.yml) and `capi` (below) build the same workspace on
           # the same hosts and only READ this key; the three used to keep three
           # copies of it.
           shared-key: host-workspace
@@ -1772,23 +1809,25 @@ jobs:
           arm: single-thread
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The single-threaded library against zenoh-pico built as the same build in that arm, held to
@@ -1841,13 +1880,14 @@ jobs:
           preset: zenoh-pico
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The preset with `udp-listen`: arm W's udp cells of the performance matrix on Windows run on it, since
@@ -1884,13 +1924,14 @@ jobs:
           with: udp-listen
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-with-udp-listen-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The release profile's package under another library's name, built from the pinning repository
@@ -1933,13 +1974,14 @@ jobs:
           library: pinned_pico,wz-example-pinned-library,examples/pinned-library/Cargo.toml
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-pinned-library-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # After the upload, as in `package-windows`, so a size red never keeps the package from it.
@@ -2016,6 +2058,7 @@ jobs:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
           minutes: "300"
+          save: ${{ !inputs.sha }}
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -2064,3 +2107,4 @@ jobs:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
           minutes: "120"
+          save: ${{ !inputs.sha }}

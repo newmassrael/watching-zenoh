@@ -139,6 +139,7 @@ use wz_capi_port::SessionApi as _;
 use wz_session_core::byte_run::RunRef;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
+use wz_session_core::peer_target::NodeFallback;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -1617,18 +1618,22 @@ pub(crate) enum GetFrom {
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
         addressed: Result<Option<SessionZid>, ZResult>,
+        /// How the node `addressed` names is asked where no link reaches it.
+        fallback: NodeFallback,
         links: DoorLinks,
     },
     Querier {
         querier: *const crate::querier::z_loaned_querier_t,
         options: *mut crate::querier::z_querier_get_options_t,
     },
-    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names.
+    /// A liveliness snapshot of the tokens alive under the key, on the session `zs` names, asked
+    /// on the links of `links` (`zext_liveliness_get`), every link for the upstream door.
     #[cfg(feature = "liveliness-get")]
     Liveliness {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut crate::liveliness::z_liveliness_get_options_t,
+        links: DoorLinks,
     },
 }
 
@@ -1669,6 +1674,7 @@ pub(crate) struct GetFor {
     /// the session.
     pub(crate) owner: Option<wz_capi_port::GetsOwner>,
     pub(crate) target_peer: Option<SessionZid>,
+    pub(crate) node_fallback: NodeFallback,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
 }
@@ -1678,6 +1684,7 @@ impl GetFor {
     pub(crate) const SESSION: Self = Self {
         owner: None,
         target_peer: None,
+        node_fallback: NodeFallback::Nothing,
         filter: None,
         links: LinkRestriction::Any,
     };
@@ -1738,13 +1745,17 @@ pub(crate) unsafe fn get_family(
             keyexpr,
             options,
             addressed,
+            fallback,
             links,
         } => {
             let asks = Asks::Query {
                 shape: GetShape::of(options.cast(), &GET_SHAPE),
                 fallback: None,
             };
-            session_source(zs, keyexpr, asks, addressed, links, closure)
+            session_source(zs, keyexpr, asks, addressed, links, closure).map(|mut source| {
+                source.asked_for.node_fallback = fallback;
+                source
+            })
         }
         GetFrom::Querier { querier, .. } => crate::querier::source_of(querier, closure),
         #[cfg(feature = "liveliness-get")]
@@ -1752,7 +1763,8 @@ pub(crate) unsafe fn get_family(
             zs,
             keyexpr,
             options,
-        } => crate::liveliness::source_of(zs, keyexpr, options, closure),
+            links,
+        } => crate::liveliness::source_of(zs, keyexpr, options, links, closure),
     };
     // A refusal drops the closure adopted above, or the callback made of it, so the get is
     // reported over with nothing sent.
@@ -1770,12 +1782,14 @@ pub(crate) unsafe fn get_family(
     let GetFor {
         owner,
         target_peer,
+        node_fallback,
         filter,
         links,
     } = asked_for;
     let token = moved.token.take().map(TokenRef::shared);
     let mut request;
-    let (kind, of) = match asks {
+    // The set a snapshot is asked on: a query carries its own in its options.
+    let (kind, of, snapshot_links) = match asks {
         Asks::Query { shape, fallback } => {
             // A get on a session the application drives while no link of it is up is refused and
             // counted, as a put is (`wz_capi_coop::Session::write_unlinked`).
@@ -1798,10 +1812,12 @@ pub(crate) unsafe fn get_family(
             const TARGETED: bool = crate::get_to_peer::TARGETED_IN_DOMAIN;
             if TARGETED {
                 request.target_peer = target_peer;
+                request.node_fallback = node_fallback;
             }
             (
                 crate::object_slot::Kind::Get,
                 wz_capi_port::GetOf::Query(&request),
+                LinkRestriction::Any,
             )
         }
         // A snapshot is asked as a declaration-plane Interest, not as a query: it carries none of
@@ -1816,6 +1832,7 @@ pub(crate) unsafe fn get_family(
                 // never hands an error reply: the deadline wz keeps ends it with the drop alone.
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
             },
+            links,
         ),
     };
     fan_get_told(
@@ -1837,6 +1854,10 @@ pub(crate) unsafe fn get_family(
             };
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, token, leg),
+                // Read as a constant first, so a build whose doors state no set keeps no branch.
+                None if cfg!(feature = "switch-doors") && snapshot_links.is_restricted() => {
+                    engine.get_on_link_set(ask, snapshot_links, token, leg)
+                }
                 None => engine.get(ask, token, leg),
             }
         },
@@ -2097,6 +2118,7 @@ pub unsafe extern "C" fn z_get(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,
@@ -2126,6 +2148,7 @@ pub unsafe extern "C" fn z_get_with_parameters_substr(
                 keyexpr,
                 options,
                 addressed: Ok(None),
+                fallback: NodeFallback::Nothing,
                 links: DoorLinks::NONE,
             },
             parameters,

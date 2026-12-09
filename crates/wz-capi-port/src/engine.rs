@@ -1012,6 +1012,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         })
     }
 
+    /// What the engine counts of its links as a whole, beside any one link's facts
+    /// ([`crate::SessionLinkCounts`]). The provided answer counts nothing, for an engine that
+    /// keeps none.
+    fn session_link_counts(&self) -> crate::SessionLinkCounts {
+        crate::SessionLinkCounts::default()
+    }
+
     /// Begin a history of the faces for a watcher being registered, and hand `register` the
     /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
     /// numbered below it were taken out to be told, and the faces as they left them are read with

@@ -118,7 +118,7 @@ fuzz_target!(|data: &[u8]| {
     // The memory placed for the TLS library is the program's again before it is freed.
     assert_eq!(
         zext_tls_memory_release(),
-        Z_OK,
+        if tls.is_some() { Z_OK } else { Z_EINVAL },
         "tls_memory_release at the end"
     );
     drop(tls);
@@ -698,7 +698,7 @@ fn tls_memory(placed: &mut Option<Vec<u128>>, a: &mut Reader) {
     if a.u8() & 1 == 1 {
         assert_eq!(
             zext_tls_memory_release(),
-            Z_OK,
+            if placed.is_some() { Z_OK } else { Z_EINVAL },
             "tls_memory_release before any link"
         );
         *placed = None;
@@ -710,11 +710,14 @@ fn tls_memory(placed: &mut Option<Vec<u128>>, a: &mut Reader) {
     let rc = unsafe { zext_tls_memory_place(memory.as_mut_ptr().cast(), len) };
     assert_eq!(
         rc,
-        if len == 0 { Z_EINVAL } else { Z_OK },
+        if len == 0 || placed.is_some() {
+            Z_EINVAL
+        } else {
+            Z_OK
+        },
         "tls_memory_place of {len} bytes before any link"
     );
     if rc == Z_OK {
-        // The earlier placing, if any, is the program's again: it is freed here.
         *placed = Some(memory);
     }
 }

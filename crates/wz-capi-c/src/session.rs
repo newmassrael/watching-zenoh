@@ -153,7 +153,10 @@ pub unsafe extern "C" fn z_open(
     _options: *const c_void,
 ) -> ZResult {
     // SAFETY: the caller's contract, delegated.
-    guarded(|| unsafe { engine::open(this_, config) })
+    let opened = guarded(|| unsafe { engine::open(this_, config) });
+    // What the open logged on the program's thread is handed on now, where it holds nothing.
+    wz_session_core::diag::flush();
+    opened
 }
 
 /// What a refusal of the open is, in zenoh-c's two codes.
@@ -388,6 +391,8 @@ pub unsafe extern "C" fn z_close(
                     return code;
                 }
                 handle.close();
+                // What the close logged is handed on, as the open's is.
+                wz_session_core::diag::flush();
                 Z_OK
             }
             None => Z_ENULL,

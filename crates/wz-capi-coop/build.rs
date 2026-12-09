@@ -97,6 +97,11 @@
 //! rows, lent by the session's plan (`src/engine/gossip/held.rs`); elsewhere its core over the
 //! graph of the heap.
 //!
+//! And of whether the read of a group names the member each of its records came from, as the cfg
+//! `wz_group_senders` reads it: where the build joins groups (`group`) and addresses gets
+//! (`get-to-peer`), a get addressed to one node that falls back to the groups holding it takes
+//! that member's replies and Final alone (`src/engine/group.rs`, `RowCells`).
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -150,6 +155,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
     println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
+    println!("cargo:rustc-check-cfg=cfg(wz_group_senders)");
+    // A get addressed to one node may fall back to the groups that hold it, and then takes that
+    // member's replies and Final alone: the read of a group names the member each record came from
+    // where the build joins groups (`group`) and addresses gets (`get-to-peer`).
+    if set("CARGO_FEATURE_GROUP") && set("CARGO_FEATURE_GET_TO_PEER") {
+        println!("cargo:rustc-cfg=wz_group_senders");
+    }
     // A peer's gossip holds its nodes in the rows the open reserved, where what the peers add is
     // held to the build's rows; a build that grows with its peers keeps the graph of the heap.
     if set("CARGO_FEATURE_GOSSIP") && !set("CARGO_FEATURE_GROW_WITH_PEERS") {

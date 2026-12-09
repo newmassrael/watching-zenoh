@@ -778,27 +778,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine::router_role",
-      "fact": "routing",
-      "to": "docs/c-abi-architecture.md section 5 step 6d",
-      "sites": [
-        "HostAs::Liveliness.heard",
-        "LocalFace.answering",
-        "LocalFace.hosted",
-        "LocalFace.owed",
-        "LocalFace.queries",
-        "LocalFace.told",
-        "RoutedLiveliness.alive",
-        "RoutedLiveliness.heard",
-        "RoutedMatches.answers",
-        "RoutedTokens.gets",
-        "RoutedTokens.remote",
-        "RoutedTokens.subscribers",
-        "RoutedTokensGet.told",
-        "RouterRole.advertised"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::state_places",
       "fact": "queries",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
@@ -1204,6 +1183,20 @@
     "wz-capi-coop::admin_space::Read.linkstate",
     "wz-capi-coop::admin_space::Read.multicast_peers",
     "wz-capi-coop::admin_space::Read.sessions",
-    "wz-capi-coop::admin_space::Read.successors"
+    "wz-capi-coop::admin_space::Read.successors",
+    "wz-capi-coop::engine::router_role::HostAs::Liveliness.heard",
+    "wz-capi-coop::engine::router_role::LocalFace.answering",
+    "wz-capi-coop::engine::router_role::LocalFace.hosted",
+    "wz-capi-coop::engine::router_role::LocalFace.owed",
+    "wz-capi-coop::engine::router_role::LocalFace.queries",
+    "wz-capi-coop::engine::router_role::LocalFace.told",
+    "wz-capi-coop::engine::router_role::RoutedLiveliness.alive",
+    "wz-capi-coop::engine::router_role::RoutedLiveliness.heard",
+    "wz-capi-coop::engine::router_role::RoutedMatches.answers",
+    "wz-capi-coop::engine::router_role::RoutedTokens.gets",
+    "wz-capi-coop::engine::router_role::RoutedTokens.remote",
+    "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
+    "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
+    "wz-capi-coop::engine::router_role::RouterRole.advertised"
   ]
 }

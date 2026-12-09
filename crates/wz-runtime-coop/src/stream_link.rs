@@ -2469,8 +2469,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 .saturating_add(sieve.unread())
                 .min(self.rx.len.saturating_sub(STREAM_BATCH_LENGTH_BYTES))
         };
-        let told = u16::try_from(told).ok()?.to_le_bytes();
-        bytes.get_mut(start..body)?.copy_from_slice(&told);
+        // The length's place is taken as an array of its two bytes: a copy into `start..body`
+        // keeps a panic for two lengths that differ, which `body`, saturating, leaves possible.
+        *bytes
+            .get_mut(start..)?
+            .first_chunk_mut::<STREAM_BATCH_LENGTH_BYTES>()? =
+            u16::try_from(told).ok()?.to_le_bytes();
         Some(body.saturating_add(stays))
     }
 
@@ -4441,6 +4445,49 @@ mod tests {
         queue(&link, &batch(&frame));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    }
+
+    /// The length of a unit read through is written over the two bytes at the unit's start, the
+    /// buffer's last two among them, and a start with fewer than two bytes behind it, however far
+    /// past the buffer, is refused with the buffer as it was. Turned red by the length written
+    /// anywhere but at the start, or by a refusal that is a panic.
+    #[test]
+    fn a_unit_read_through_has_its_length_written_at_its_start_or_is_refused() {
+        const UNIT: usize = 40;
+        let link = link();
+        let mut bytes = [0xee_u8; 8];
+        let end = bytes.len();
+        // Nothing of the unit is held yet: what stays is none, and the length told is the unit's,
+        // at most the buffer's room.
+        let told = UNIT.min(link.rx.len - STREAM_BATCH_LENGTH_BYTES);
+        let told = u16::try_from(told).expect("a length a batch counts");
+        assert_eq!(
+            link.sift(
+                HandshakeSieve::new(UNIT, told.into()),
+                &mut bytes,
+                end - 2,
+                end,
+                end
+            ),
+            Some(end)
+        );
+        assert_eq!(bytes[end - 2..], told.to_le_bytes());
+        assert_eq!(bytes[..end - 2], [0xee; 6]);
+        for start in [end - 1, end, usize::MAX - 1, usize::MAX] {
+            let mut bytes = [0xee_u8; 8];
+            assert_eq!(
+                link.sift(
+                    HandshakeSieve::new(UNIT, told.into()),
+                    &mut bytes,
+                    start,
+                    end,
+                    end
+                ),
+                None,
+                "start {start}"
+            );
+            assert_eq!(bytes, [0xee; 8], "start {start}");
+        }
     }
 
     /// A link that reads into a pool of receive buffers its session's links share.

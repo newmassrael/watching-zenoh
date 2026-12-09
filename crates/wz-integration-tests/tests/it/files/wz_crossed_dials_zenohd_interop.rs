@@ -46,9 +46,10 @@ use std::time::{Duration, Instant};
 
 use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
 use wz_integration_tests::common::{
-    line_with, parse_zenoh_admin_sessions, spawn_counting_relay, spawn_on_ephemeral_port,
-    spawn_zenohd_on_ephemeral_tcp_listeners, wait_for_substring, wz_ap_demo_binary, zenohd_binary,
-    ChildGuard, CountingRelay, PortReservation, RelayFault, ZenohSession,
+    assert_demo_binary_newer_than_sources, line_with, parse_zenoh_admin_sessions,
+    spawn_counting_relay, spawn_on_ephemeral_port, spawn_zenohd_on_ephemeral_tcp_listeners,
+    wait_for_substring, wz_ap_demo_binary, zenohd_binary, ChildGuard, CountingRelay,
+    PortReservation, RelayFault, ZenohSession,
 };
 use wz_integration_tests::wire_tap::Side;
 use wz_session_core::close_reason::CloseReason;
@@ -207,9 +208,11 @@ fn crossed_zenohd() -> Crossed {
 /// A wz peer listening on `port`, dialling `dial`, pinned to `zid` and hosting its own
 /// adminspace, and the root key of that adminspace.
 fn wz_peer(port: u16, dial: u16, zid: &str) -> (ChildGuard, String) {
+    let demo = wz_ap_demo_binary();
+    assert_demo_binary_newer_than_sources(&demo);
     let stderr = tempfile::tempfile().expect("tempfile for wz peer stderr");
     let (peer, mut reader, _port): (ChildGuard, File, u16) = spawn_on_ephemeral_port(
-        &wz_ap_demo_binary(),
+        &demo,
         &[
             "--peer",
             &format!("127.0.0.1:{port}"),

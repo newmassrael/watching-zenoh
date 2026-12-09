@@ -146,6 +146,10 @@ multicast-send-hold = ["wz-session-core/storage-profile"]
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
 # session core's window over the group's conduits. The pump flushes it ahead of each beacon.
 transport-batching = ["wz-session-core/transport-batching"]
+# The messages a group's link lost in the join's life (`GroupTxCounts::messages_lost_this_life`):
+# beside the messages dropped before a frame took them, every message of a datagram the send place
+# gave up or the stack failed, counted as the session core's send place tells them.
+link-loss-count = ["wz-session-core/link-loss-count"]
 # The group session counts what it sends and receives into the counters of its transmit state
 # (`GroupTxCore::stats`, `MulticastPump::stats`): the bytes and transport
 # messages of each datagram either way, and each network message a member sent, the session core's

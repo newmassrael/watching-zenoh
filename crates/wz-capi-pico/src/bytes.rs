@@ -1388,10 +1388,6 @@ unsafe fn store_slice(dst: *mut z_owned_slice_t, made: Result<ByteBuf, NoRoom>) 
     }
 }
 /// Build an empty payload (pico `z_bytes_empty`).
-///
-/// Distinct from a NULL one: a program that builds an empty payload and attaches
-/// it gets a present-but-zero-length attachment, which `z_sample_attachment`
-/// reports as non-NULL. See that accessor for why the two must not collapse.
 #[no_mangle]
 pub unsafe extern "C" fn z_bytes_empty(bytes: *mut z_owned_bytes_t) {
     if bytes.is_null() {

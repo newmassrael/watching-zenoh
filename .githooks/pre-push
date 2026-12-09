@@ -11,10 +11,12 @@
 # (gate 0p refuses any other push to main), and the ordinary push keeps only
 # the checks that refuse often; hosted CI judges the rest.
 #
-# Gates 0q (the queue's refs), 0p (one writer), 0/0b/0b2/0c (publication),
-# 0m (a merge keeps its parents' work), 0t (a landing repays the red units
-# it moves), 0s (a landing raises no job ceiling its size trailers do not
-# account for), 1 (schema and tool pin), 1b (no
+# Gates 0f (the bash the hooks are written to), 0q (the queue's refs),
+# 0p (one writer), 0/0b/0b2/0c (publication), 0m (a merge keeps its
+# parents' work), 0t (a landing repays the red units it moves), 0s (a
+# landing raises no job ceiling its size trailers do not account for), 0w
+# (a landing moves the router pin only to a release main declared and saved
+# the router of), 1 (schema and tool pin), 1b (no
 # pending ABI record on main), 1c (the landing's Rust sources are formatted), 1d (no gate
 # header waiting for its round on main), 1e (no caller left of a module the push removes),
 # 1f (the fleet's planner reads the plan the push lands) and 2 (SSOT):
@@ -28,11 +30,19 @@
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 # Bypass with `git push --no-verify` only for genuine hotfixes.
 set -euo pipefail
-# The hooks are installed together (`core.hooksPath`), so their floor is one:
-# bash 4.0, which `commit-msg` reads the message with (`mapfile`).
-# shellcheck source=scripts/lib/bash-floor.sh
-source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
+# ─── gate 0f — the shell reading the hook is bash at the hooks' floor ──
+# grades: not-a-file
+# The hooks are installed together (`core.hooksPath`), so their floor is one:
+# bash 4.0, which `commit-msg` reads the message with (`mapfile`). The verdict
+# reads the shell's version (scripts/lib/bash-floor.sh says on stderr why).
+# shellcheck source=scripts/lib/bash-floor.sh
+if ! source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0; then
+    echo "pre-push: [gate 0f] the shell reading this hook is below its floor (above)." >&2
+    exit 1
+fi
+
+# ─── the checkout the gates below read ─────────────────────────────
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
@@ -412,6 +422,28 @@ if [[ $pushes_main -eq 1 ]]; then
         echo "pre-push: [gate 0s] the landing raises a job ceiling of deploy/size_ledger.json that" >&2
         echo "          no size trailer accounts for (above): take the bytes back in the job, or" >&2
         echo "          name the job they moved from (\`Size-Move:\`, COMMIT_FORMAT.md 3a)." >&2
+        exit 1
+    fi
+fi
+
+# ─── gate 0w — a landing moves the router pin only to a router main saved ─
+# grades: pushed-range
+# A pin moves in two landings, declare then move (`scripts/lib/router_pin_warm.py`): the first
+# declares the release (`NEXT`), a run of main's head then saves its router under the key the
+# moved pin reads, and the second moves `ZENOHD_VERSION`. A landing that moves the pin before
+# that would leave every Windows run of zenoh-pico's programs to build the router inside its own
+# deadline. Read on the range main moves by, from git at both ends, and from the cache list of
+# main only when the pin moves; a list that cannot be read refuses.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 0w] main has no tip on origin to judge the landing on;" >&2
+        echo "          the router pin's move was NOT read." >&2
+    elif ! python3 -I -B scripts/lib/router_pin_warm.py --landing "${main_base}..${main_sha}"; then
+        echo "" >&2
+        echo "pre-push: [gate 0w] the landing moves the router pin to a release main did not" >&2
+        echo "          declare, or whose router the cache of main does not hold (above):" >&2
+        echo "          declare it first (NEXT in scripts/lib/router_pin_warm.py) and land" >&2
+        echo "          the move after a run of main's head saved it." >&2
         exit 1
     fi
 fi

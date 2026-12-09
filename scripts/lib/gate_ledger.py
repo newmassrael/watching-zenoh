@@ -48,7 +48,11 @@ already judged here, and nothing that admits a candidate to main reads them.
              were judged on. The default. The base is read with the tip's
              declaration for every lane the base does not declare itself
              (`lane_digest.py`, "Comparing two trees"), so a base older than a
-             lane's entry is compared by that lane's inputs.
+             lane's entry is compared by that lane's inputs. A lane with a guarded
+             leg whose label its layer's test record (`deploy/test-sets`) and its
+             pending files hold no row of runs whatever its digest says: a record
+             is written only from what a verification run printed, so that leg
+             has never been verified (`unrecorded_at`), and this run writes it.
   only-red   the lanes whose latest measured receipt at their current digest is a
              failure.
   all        every lane of G(tip); refused when this store already holds a verdict
@@ -136,6 +140,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import quarantine_gate  # noqa: E402
 import red_lanes  # noqa: E402
+import test_legs  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 STORE_DIR = "wz-receipts"
@@ -299,6 +304,75 @@ def lane_table(provider, rev: str, decls_from: str | None = None, judged: bool =
 def split_id(lane_id: str) -> tuple[str, str | None]:
     lane, _, part = lane_id.partition(":")
     return lane, (part or None)
+
+
+# ---------------------------------------------------------------------------
+# the test records a lane has not yet left
+# ---------------------------------------------------------------------------
+
+#: The dispatch script, whose layers' guarded legs are read for their labels.
+RUNCI = "scripts/run-ci.sh"
+#: The test records (`scripts/lib/test_sets.py`): `<layer>.txt` and the pending files a run wrote.
+TEST_SETS = "deploy/test-sets"
+#: A row of a record (`row_table.py`): `"<label> :: <name>" = ""`, its label `test_legs.escape`d.
+_RECORD_ROW = re.compile(r'^"([^"]*?) :: [^"]*" = "')
+#: A guarded leg where a command starts (a line, after `;`, `&`, `|`, `(` or `!`, after a
+#: keyword, or as a ledger leg's command after `--`), and its label as written.
+_LEG_LABEL = re.compile(
+    r"""(?:^[ \t]*|[;&|(!][ \t]*|(?:^|[ \t])(?:then|do|else|if|--)[ \t]+)"""
+    r"""_runci_guarded_test[ \t]+("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"'`]+)""", re.M)
+
+
+
+def leg_labels(text: str) -> dict[str, set[str]]:
+    """The labels of the guarded legs each layer of a dispatch script reaches through the
+    functions its own function names, as a record writes them. A label with an expansion is left
+    out: its name is known only when it runs, and `test_legs.py --verdict` holds it then."""
+    try:
+        import lane_digest  # noqa: PLC0415 -- read on use, as LaneDigest reads it
+        funcs = lane_digest.parse_shell(text).funcs
+    except ImportError as exc:
+        raise LedgerError(f"scripts/lib/lane_digest.py cannot be imported: {exc}") from exc
+    except lane_digest.ShellParseError as exc:
+        raise LedgerError(f"{RUNCI} cannot be read for its legs: {exc}") from exc
+    import runci_plan  # noqa: PLC0415 -- lane_digest imports it
+    out: dict[str, set[str]] = {}
+    for m in runci_plan.DISPATCH.finditer(text):
+        labels = out.setdefault(m.group(1), set())
+        for name in lane_digest.function_closure(funcs, {m.group(2)}):
+            for leg in _LEG_LABEL.finditer(funcs[name]):
+                label = leg.group(1)
+                if label[0] in "\"'":
+                    label = label[1:-1]
+                if label and not any(c in label for c in "$`\\"):
+                    labels.add(test_legs.escape(label))
+    return out
+
+
+def unrecorded_at(root: Path, rev: str) -> dict[str, list[str]]:
+    """The labels of each layer's guarded legs that no row of its record or of a pending file
+    holds at `rev`, by layer; a layer that has them all is left out. A record is written only from
+    what a verification run printed, so a leg with no row was never run there: its lane is not
+    verified, whatever receipt its digest holds."""
+    text = git(root, "show", f"{rev}:{RUNCI}", check=False)
+    if not text:
+        return {}
+    labels = leg_labels(text)
+    found = git(root, "grep", "--full-name", "-I", "-e", '^"', rev, "--",
+                f"{TEST_SETS}/*.txt", check=False)
+    # Compiled here and not at import: a module that imports this one for its store reads no
+    # test record, and no lane may read them (`lane_digest.py --check`).
+    sets = re.escape(TEST_SETS)
+    record_path = re.compile(rf"^{sets}/([A-Za-z0-9]+)\.txt$|^{sets}/pending/([A-Za-z0-9]+)\.[0-9a-f]+\.txt$")
+    recorded: dict[str, set[str]] = {}
+    for line in found.splitlines():
+        path, _, row = line.removeprefix(f"{rev}:").partition(":")
+        where = record_path.match(path)
+        got = _RECORD_ROW.match(row)
+        if where and got:
+            recorded.setdefault(where.group(1) or where.group(2), set()).add(got.group(1))
+    return {layer: sorted(want - recorded.get(layer, set()))
+            for layer, want in sorted(labels.items()) if want - recorded.get(layer, set())}
 
 
 # ---------------------------------------------------------------------------
@@ -484,7 +558,8 @@ def now() -> str:
 
 class Row:
     def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None,
-                 quarantine: dict | None = None, stands: str | None = None) -> None:
+                 quarantine: dict | None = None, stands: str | None = None,
+                 unrecorded: list[str] | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
         # run | inherited | unchanged | deferred | postsubmit | flaky | quarantined
@@ -495,6 +570,8 @@ class Row:
         self.quarantine = quarantine
         # what the receipts at the digest say together (`standing`)
         self.stands = stands
+        # the labels of the lane's legs its layer's test record holds no row of (`unrecorded_at`)
+        self.unrecorded = unrecorded or []
 
 
 class Plan:
@@ -574,6 +651,7 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
     base_sha = merge_base(root, base, head_sha) if mode == "changed" else ""
     base_lanes = lane_table(provider, base_sha, decls_from=head_sha, judged=False) if base_sha else {}
     entries = quarantine_at(root, head_sha)
+    unrecorded = unrecorded_at(root, head_sha) if mode == "changed" else {}
     today = today or today_utc()
     rows: list[Row] = []
     for lane_id in sorted(lanes):
@@ -583,11 +661,12 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
                 rows.append(Row(lane, "deferred"))
             continue
         held = held_by(lane, tier)
+        unrun = unrecorded.get(split_id(lane_id)[0], [])
         # A lane whose digest is told unmoved needs neither digest: it is unchanged, and a row
         # in that state reads no receipt.
         told = (provider.told(base_sha, head_sha, lane_id)
                 if mode == "changed" and lane_id in base_lanes and hasattr(provider, "told") else None)
-        if told is False:
+        if told is False and not unrun:
             rows.append(Row(lane, "unchanged"))
             continue
         digest = provider.digest(head_sha, lane_id)
@@ -600,13 +679,19 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             if stands not in ("fail", "flaky"):
                 continue
             state = "run" if stands == "fail" else "flaky"
-        elif told is None and lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
+        elif told is False or (told is None and lane_id in base_lanes
+                               and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest):
             state = "unchanged"
         elif stands == "flaky":
             state = "flaky"
         elif stands == "pass":
             state = "inherited"
         else:
+            state = "run"
+        # No verification run has printed these legs' tests, so neither the base's admission nor a
+        # pass here verified them: the lane runs, and its run writes the record.
+        unrun = unrun if state in ("unchanged", "inherited") else []
+        if unrun:
             state = "run"
         if not held and state in ("run", "flaky"):
             state = "postsubmit"
@@ -616,7 +701,7 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
         # again would observe the same inputs, so it is printed and not run.
         if entry is not None and (state == "flaky" or (mode == "changed" and stands == "fail")):
             state = "quarantined"
-        rows.append(Row(lane, state, digest, last, entry, stands))
+        rows.append(Row(lane, state, digest, last, entry, stands, unrun if state == "run" else None))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
@@ -643,7 +728,10 @@ def describe(row: Row) -> str:
         said = f", reason: {last['reason']}" if last.get("reason") else ""
         return (f"  inherited  {row.id}  pass on {str(last.get('commit'))[:12]} "
                 f"(digest {row.digest[:12]}, {last.get('ended')}{said})")
-    if last is None:
+    if row.unrecorded:
+        why = (f"no test record of its leg(s) {', '.join(row.unrecorded)} ({TEST_SETS}); "
+               f"this run writes it")
+    elif last is None:
         why = f"no verdict at digest {row.digest[:12]}"
     elif last.get("verdict") == "pass":
         why = f"pass on {str(last.get('commit'))[:12]} already; run again by --all --reason"
@@ -1191,6 +1279,34 @@ def selftest() -> int:
         kept_plan.chmod(0o644)
         kept_plan.write_bytes(kept_plan.read_bytes().replace(b"15.75", b"1.75"))
         expect("a kept plan time whose bytes changed is not read", [t["seconds"] for t in plan_times(root)] == [2.0])
+
+        # Red when a lane whose legs no record holds is read as verified by its base or a pass, a
+        # label with an expansion or a row of another layer is taken for a record of it, or a lane
+        # whose every label a record or a pending file holds is still run for it.
+        sh("checkout", "-q", "-b", "records", base)
+        put(RUNCI, "layer_b() {\n    _runci_leg one -- _runci_guarded_test 'B one' cargo test -p x\n"
+                   "    _runci_guarded_test \"B $part\" cargo test -p y\n    _b_more\n}\n"
+                   "_b_more() {\n    if true; then _runci_guarded_test B2 cargo test -p z; fi\n}\n"
+                   "run_layer B layer_b || overall=1\n")
+        put(f"{TEST_SETS}/B.txt", '"B2 :: z|lib|t" = ""\n')
+        put(f"{TEST_SETS}/C1.txt", '"B one :: x|lib|t" = ""\n')
+        bare = commit("B's legs, one of them recorded")
+        plan = make_plan(root, lanes, "changed", base, bare)
+        row = next(r for r in plan.rows if r.id == "B")
+        expect("a lane with a leg no record holds runs, its base and its pass notwithstanding",
+               unrecorded_at(root, bare) == {"B": ["B one"]} and row.state == "run"
+               and row.unrecorded == ["B one"] and "B one" in describe(row)
+               and states(plan)["A"] == "unchanged",
+               str((unrecorded_at(root, bare), states(plan), describe(row))))
+        expect("a pass at the lane's digest is not a record of its legs",
+               judge("changed", bare, [("B", 0)]) == 0
+               and states(make_plan(root, lanes, "changed", base, bare))["B"] == "run")
+        put(f"{TEST_SETS}/pending/B.0123456789ab.txt", '"B one :: x|lib|t" = ""\n')
+        filed = commit("B's other leg pended")
+        got = states(make_plan(root, lanes, "changed", base, filed))
+        expect("a lane whose every leg a record or a pending file holds is planned by its digest",
+               got["B"] == "unchanged" and unrecorded_at(root, filed) == {}, str(got))
+        sh("checkout", "-q", "held")
 
         # Red when the adapter lets the module's error through: the plan command would
         # die with a traceback instead of exit 2 and the module's sentence.

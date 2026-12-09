@@ -7,7 +7,7 @@
 //! `scripts/run-ci.sh` and `scripts/lib/nondefault-tests-gate.sh` run this gate as
 //! `scripts/wz-verify.sh census_shard_plan`, in place of its script. The script stays for the
 //! modules that import it (`capability_cost_gate`, `capacity_text_gate`, `inline_copies_gate`,
-//! `nondefault_legs`, `size_ledger_gate`), until they are ported.
+//! `no_panic_gate`, `nondefault_legs`, `size_ledger_gate`), until they are ported.
 //!
 //! The port of `scripts/lib/census_shard_plan.py`, whose docstring states why the split is by
 //! cost and what the weights may decide. It computes a plan from a table and the member list on

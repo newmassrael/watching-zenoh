@@ -202,6 +202,20 @@ pub fn declared(source: &str) -> Declared {
     out
 }
 
+/// The guarded run a line of run-ci.sh makes, from `_runci_guarded_test` on: the line itself, or
+/// the command of a leg of a ledger (`_runci_leg <name> [--after <legs>] -- <command>`), whose
+/// status the ledger reads.
+fn guarded_run(words: &str) -> Option<&str> {
+    if words.starts_with("_runci_guarded_test") {
+        return Some(words);
+    }
+    let (_, command) = words.strip_prefix("_runci_leg ")?.split_once(" -- ")?;
+    let command = py::strip(command);
+    command
+        .starts_with("_runci_guarded_test")
+        .then_some(command)
+}
+
 /// The line of the guarded run of the lane invocation that runs every test of `stem`.
 pub fn whole_file_guard(runci: &str, stem: &str) -> Result<usize, Fatal> {
     let lines: Vec<&str> = runci.split('\n').collect();
@@ -213,10 +227,10 @@ pub fn whole_file_guard(runci: &str, stem: &str) -> Result<usize, Fatal> {
         }
         for (j, raw) in lines.iter().enumerate().skip(i + 1).take(3) {
             let words = py::strip(py::strip(raw).trim_end_matches('\\'));
-            if !words.starts_with("_runci_guarded_test") {
+            let Some(guarded) = guarded_run(words) else {
                 continue;
-            }
-            shlex_split(words).map_err(|e| {
+            };
+            shlex_split(guarded).map_err(|e| {
                 format!("{RUNCI}:{}: the guard of {stem} does not read ({e})", j + 1)
             })?;
             found.push(j + 1);
@@ -344,13 +358,22 @@ pub fn read_suite(
             .collect();
         let tests = file_tests(stem, &recorded(&layers)?);
         if tests == 0 {
-            let named = if layers.is_empty() {
-                "no layer".to_string()
+            // A record is written only from what a verification run printed, and
+            // `gate_ledger.py` plans a lane whose legs no record holds, so the remedy is that run.
+            let (named, remedy) = if layers.is_empty() {
+                (
+                    "no layer".to_string(),
+                    "no layer runs the file's guard, so no run can record its tests".to_string(),
+                )
             } else {
-                layers.join(", ")
+                let named = layers.join(", ");
+                let remedy = format!(
+                    "`bash scripts/verify-once.sh` runs {named} until a run of it leaves the record"
+                );
+                (named, remedy)
             };
             return Err(format!(
-                "the test record of {named} holds no test of {stem} ({TEST_SETS}): `test_sets.py --bootstrap <layer>` lists them"
+                "the test record of {named} holds no test of {stem} ({TEST_SETS}): {remedy}"
             ));
         }
         if tests != decl.tests() {
@@ -2100,6 +2123,20 @@ mod tests {
         assert!(report.stdout.ends_with("completeness selftest: OK\n"));
         assert_eq!(report.stdout.matches(": ok\n").count(), 58);
         assert!(!report.stdout.contains("FAIL"));
+    }
+
+    #[test]
+    fn completeness_gate_reads_a_guard_that_is_a_leg_of_a_ledger() {
+        let leg = "wz_test_args wz-integration-tests s\n\
+                   _runci_leg s --after demo -- _runci_guarded_test S \"${w[@]}\" \\\n\
+                   cargo test -p wz-integration-tests\n";
+        assert_eq!(whole_file_guard(leg, "s"), Ok(2));
+        let unguarded = "wz_test_args wz-integration-tests s\n\
+                         _runci_leg s -- cargo test -p wz-integration-tests\n";
+        assert!(raises(whole_file_guard(unguarded, "s")).contains("0 whole-file"));
+        let named = "wz_test_args wz-integration-tests s\n\
+                     _runci_leg _runci_guarded_test -- cargo test -p wz-integration-tests\n";
+        assert!(raises(whole_file_guard(named, "s")).contains("0 whole-file"));
     }
 
     #[test]

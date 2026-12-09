@@ -19,7 +19,9 @@
 //! it is kept until the session's own entry hands it to that subscriber's row with neither the
 //! router's tables nor the session's lock held, as a session collects the callbacks a sample
 //! reaches under its lock and calls them after it. The session's own put reaches its subscribers
-//! as it does without the router, and the router sends it to the faces.
+//! as it does without the router, and the router sends it to the faces. The rows the router fills
+//! for the session are its own, in `wz-router-core`'s local face (`local_face::LocalFace`), and
+//! the role drives them.
 //!
 //! A queryable of the session that answers other nodes is a queryable the router hosts, in the
 //! same way: what the router hands it is a query it keeps (`FaceRouter::hold_current_query`),
@@ -54,14 +56,18 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 use wz_session_core::tx_deadline::TxExpiry;
 
-use std::collections::VecDeque;
-use wz_host_sync::{Mutex, MutexGuard};
+use wz_host_sync::Mutex;
 use wz_session_core::bounded::PinRoom;
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
 use super::pinned::Walk;
+#[cfg(feature = "queryable")]
+use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
+#[cfg(feature = "liveliness")]
+use wz_router_core::local_face::{HeardTokens, TokenSample};
+use wz_router_core::local_face::{LocalFace, MatchAnswer, MatchAnswers};
 use wz_router_core::router_forward::{LocalFaceEvent, MatchPlane};
 #[cfg(feature = "queryable")]
 use wz_session_core::query_sink::ReplyOut;
@@ -157,99 +163,15 @@ pub(super) struct RouterRole<L: CoopLinks + 'static, C: ClockSource + 'static, A
     gated: std::sync::atomic::AtomicUsize,
     /// The session as the router's local face: the subscribers it hosts for the session and what
     /// it handed them.
-    local: Arc<LocalFace>,
+    local: Arc<LocalFace<Hosted>>,
     /// What the router answered for the keys the session's write filters count, which the
     /// filters and their matching listeners read in its stead (`registry::Peers::declares`).
     matches: Arc<RoutedMatches>,
-    /// Where the session's ports are reached, as the router's link-state last named them
-    /// (`Session::advertise_ports`).
-    advertised: Mutex<Vec<String>>,
     /// The nodes the router names to dial, each of which rings the router's wake
     /// (`FaceRouter::enable_autoconnect_into`): `None` for a router that dials none it is told
     /// of.
     #[cfg(feature = "gossip")]
     dials: Option<Mutex<std::sync::mpsc::Receiver<HostDial>>>,
-}
-
-/// The session as the router's local face (`Session::host_in_router`): what the router's
-/// hosted subscribers and queryables were handed, kept for the session's own entry to hand out
-/// with nothing held (`Session::hand_routed`), since the router calls them under its tables'
-/// guard.
-#[derive(Default)]
-struct LocalFace {
-    /// Each sample the router handed a subscriber it hosts for the session, with that
-    /// subscriber's row, oldest first.
-    owed: Mutex<VecDeque<(DeclaredRow, Sample)>>,
-    /// The entities the router hosts for the session: each row's word (`DeclaredRow::to_bits`),
-    /// with what the router hosts it as.
-    hosted: Mutex<Vec<(u64, Hosted)>>,
-    /// Each query the router handed a queryable it hosts for the session, oldest first.
-    #[cfg(feature = "queryable")]
-    queries: Mutex<VecDeque<RoutedQuery>>,
-    /// The queries handed to a queryable's callback that a callback runs on or the program keeps.
-    #[cfg(feature = "queryable")]
-    answering: Mutex<Vec<RoutedAnswer>>,
-    /// The request id the next query the router hands is answered under.
-    #[cfg(feature = "queryable")]
-    next_rid: core::sync::atomic::AtomicU32,
-    /// What the router told the session of its gets (their replies and their ends) and of the
-    /// tokens of other nodes, oldest first.
-    #[cfg(any(feature = "query", feature = "liveliness"))]
-    told: Mutex<VecDeque<LocalFaceEvent>>,
-    /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
-    /// told it.
-    #[cfg(feature = "liveliness")]
-    tokens: Mutex<RoutedTokens>,
-    /// The id the next interest the session asks the router for tokens under takes: one numbering
-    /// for its liveliness subscribers and its liveliness gets, apart from the entities' ids.
-    #[cfg(feature = "liveliness")]
-    next_interest: core::sync::atomic::AtomicU64,
-    /// How a reply the router routed to the session is read, as a face's are.
-    #[cfg(feature = "query")]
-    replies: Mutex<wz_session_core::reply::ReplyReceive>,
-}
-
-impl LocalFace {
-    fn owed(&self) -> MutexGuard<'_, VecDeque<(DeclaredRow, Sample)>> {
-        self.owed.lock()
-    }
-
-    fn hosted(&self) -> MutexGuard<'_, Vec<(u64, Hosted)>> {
-        self.hosted.lock()
-    }
-
-    #[cfg(feature = "queryable")]
-    fn queries(&self) -> MutexGuard<'_, VecDeque<RoutedQuery>> {
-        self.queries.lock()
-    }
-
-    #[cfg(feature = "queryable")]
-    fn answering(&self) -> MutexGuard<'_, Vec<RoutedAnswer>> {
-        self.answering.lock()
-    }
-
-    #[cfg(any(feature = "query", feature = "liveliness"))]
-    fn told(&self) -> MutexGuard<'_, VecDeque<LocalFaceEvent>> {
-        self.told.lock()
-    }
-
-    #[cfg(feature = "liveliness")]
-    fn tokens(&self) -> MutexGuard<'_, RoutedTokens> {
-        self.tokens.lock()
-    }
-
-    /// The id of an interest the session asks the router for tokens under: never zero.
-    #[cfg(feature = "liveliness")]
-    fn interest(&self) -> u64 {
-        self.next_interest
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1)
-    }
-
-    #[cfg(feature = "query")]
-    fn replies(&self) -> MutexGuard<'_, wz_session_core::reply::ReplyReceive> {
-        self.replies.lock()
-    }
 }
 
 /// What the router hosts an entity of the session as, by the id it hosts it under.
@@ -283,7 +205,7 @@ pub(super) enum HostAs {
     #[cfg(feature = "liveliness")]
     Liveliness {
         history: bool,
-        heard: std::collections::HashMap<String, u64>,
+        heard: HeardTokens,
     },
 }
 
@@ -295,147 +217,14 @@ fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
     faces: &dyn registry::FaceSets,
     id: u64,
-) -> std::collections::HashMap<String, u64> {
-    let mut heard = std::collections::HashMap::new();
+) -> HeardTokens {
+    let mut heard = HeardTokens::default();
     let mut cursor = HistoryCursor::default();
     while let Some((next, _, token, key)) = registry::next_history_token(app, faces, id, cursor) {
-        heard.entry(key.to_owned()).or_insert(token);
+        heard.hear(key, token);
         cursor = next;
     }
     heard
-}
-
-/// What the session knows of the tokens of other nodes the router told it
-/// (`LocalFaceEvent::TokenUp` and `LocalFaceEvent::TokenDown`), for its liveliness subscribers and
-/// liveliness gets, as the tokio router node's local face counts them (`router_node::local_face`):
-/// a subscriber is told a key when the first token it counts on it comes alive and when the last
-/// goes, under the id it was told the key under, as a session's table of remote tokens tells it.
-#[cfg(feature = "liveliness")]
-#[derive(Default)]
-struct RoutedTokens {
-    /// The key of each token the router told, by the id it numbers it: the key a retraction by
-    /// id is about.
-    remote: std::collections::HashMap<u64, String>,
-    subscribers: Vec<RoutedLiveliness>,
-    /// The liveliness gets a router above this one has not ended, by the interest they asked under.
-    #[cfg(feature = "liveliness-get")]
-    gets: Vec<RoutedTokensGet>,
-}
-
-/// A liveliness subscriber of the session, as the router's tokens reach it.
-#[cfg(feature = "liveliness")]
-struct RoutedLiveliness {
-    /// The interest it asked the router under.
-    interest: u64,
-    row: DeclaredRow,
-    pattern: String,
-    history: bool,
-    /// Each key it counts alive: the id it was told the key under, and the tokens it counts on it.
-    alive: std::collections::HashMap<String, (u64, std::collections::HashSet<u64>)>,
-    /// Each key it was told alive before the router was made, by the id it was told it under: the
-    /// router's first token on such a key is counted and not told again.
-    heard: std::collections::HashMap<String, u64>,
-}
-
-/// A sample owed a liveliness subscriber's row: its kind, its key and the id it is told under.
-#[cfg(feature = "liveliness")]
-type TokenSample = (DeclaredRow, LivelinessSampleKind, String, u64);
-
-#[cfg(feature = "liveliness")]
-impl RoutedLiveliness {
-    /// `token` is alive on `key`, which the subscriber meets: counted, and told when it is the
-    /// first the subscriber counts on the key and `tell` is set.
-    fn learn(&mut self, token: u64, key: &str, tell: bool, owed: &mut Vec<TokenSample>) {
-        let heard = self.heard.remove(key);
-        let held = self
-            .alive
-            .entry(key.to_owned())
-            .or_insert_with(|| (heard.unwrap_or(token), std::collections::HashSet::new()));
-        let first = held.1.is_empty();
-        if held.1.insert(token) && first && tell && heard.is_none() {
-            owed.push((self.row, LivelinessSampleKind::Put, key.to_owned(), held.0));
-        }
-    }
-
-    /// `gone` are no longer alive on `key`: told the key is gone when it counts no token on it
-    /// any more, under the id it was told it under, and under `fallback` when it was never told
-    /// it, as upstream's retraction of a token a session was never told reaches it.
-    fn forget(&mut self, gone: &[u64], key: &str, fallback: u64, owed: &mut Vec<TokenSample>) {
-        let told = match self.alive.get_mut(key) {
-            Some(held) => {
-                for token in gone {
-                    held.1.remove(token);
-                }
-                if !held.1.is_empty() {
-                    return;
-                }
-                let told = held.0;
-                self.alive.remove(key);
-                told
-            }
-            None => self.heard.remove(key).unwrap_or(fallback),
-        };
-        owed.push((self.row, LivelinessSampleKind::Delete, key.to_owned(), told));
-    }
-}
-
-#[cfg(feature = "liveliness")]
-impl RoutedTokens {
-    /// The router told token `id` alive on `key`: pushed to every subscriber that meets the key,
-    /// or, as the answer to the interest `interest`, to that subscriber alone, told only if it
-    /// asked for history. The first announcement of an id wins.
-    fn up(&mut self, id: u64, key: String, interest: Option<u64>, owed: &mut Vec<TokenSample>) {
-        if *self.remote.entry(id).or_insert_with(|| key.clone()) != key {
-            return;
-        }
-        for sub in &mut self.subscribers {
-            if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
-                continue;
-            }
-            match interest {
-                None => sub.learn(id, &key, true, owed),
-                Some(asked) if asked == sub.interest => {
-                    let history = sub.history;
-                    sub.learn(id, &key, history, owed);
-                }
-                Some(_) => {}
-            }
-        }
-    }
-
-    /// The router told token `id` gone, or, naming `key` and no id it numbered, every token of
-    /// the other nodes on that key.
-    fn down(&mut self, id: u64, key: Option<String>, owed: &mut Vec<TokenSample>) {
-        let (gone, key) = match (self.remote.remove(&id), key) {
-            (Some(held), _) => (vec![id], held),
-            (None, Some(key)) => {
-                let gone: Vec<u64> = self
-                    .remote
-                    .iter()
-                    .filter(|(_, held)| **held == key)
-                    .map(|(id, _)| *id)
-                    .collect();
-                for id in &gone {
-                    self.remote.remove(id);
-                }
-                (gone, key)
-            }
-            (None, None) => return,
-        };
-        for sub in &mut self.subscribers {
-            if wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
-                sub.forget(&gone, &key, id, owed);
-            }
-        }
-    }
-}
-
-/// A liveliness get of the session the router asks a router above it for: the keys it was handed.
-#[cfg(feature = "liveliness-get")]
-struct RoutedTokensGet {
-    interest: u64,
-    get: wz_session_core::session_tables::PendingGetHandle,
-    told: Vec<String>,
 }
 
 /// The generation a query the router hands a hosted queryable is answered under: a value of the
@@ -443,105 +232,6 @@ struct RoutedTokensGet {
 /// every answer that names it, so none of a link's queries is taken for one of these.
 #[cfg(feature = "queryable")]
 pub(super) const ROUTED_QUERY: u64 = u64::MAX;
-
-/// The router's hold of a query it handed a hosted queryable, as what answers it: each call writes
-/// one reply into a responder built as the router's handler's was, and the last drop of it lets
-/// the router send the query's Final.
-#[cfg(feature = "queryable")]
-type RoutedReply = Arc<dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)) + Send + Sync>;
-
-/// A query the router handed a queryable it hosts for the session, copied out of the router's
-/// call for the session's own entry to hand to the queryable's row (`Session::hand_routed`).
-#[cfg(feature = "queryable")]
-struct RoutedQuery {
-    row: DeclaredRow,
-    rid: wz_session_core::wire_id::RequestId,
-    keyexpr: String,
-    parameters: Option<Vec<u8>>,
-    /// The value: the buffer the router lent where it went through shared memory, which the
-    /// queryable is handed as such (`QueryRef::payload_shared`), and a copy of the bytes the
-    /// query carried otherwise.
-    payload: Option<wz_session_core::link::RxBytes>,
-    /// Whether `payload` is the buffer the router lent.
-    payload_lent: bool,
-    encoding: Option<(u32, Option<Vec<u8>>)>,
-    attachment: Option<Vec<u8>>,
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    qos: wz_session_core::sample::QosLevel,
-    requester: Option<[u8; 16]>,
-    reply: RoutedReply,
-}
-
-#[cfg(feature = "queryable")]
-impl RoutedQuery {
-    /// `query`, as the router handed it to the queryable of `row`, answered under `rid` through
-    /// `reply`.
-    fn of(
-        row: DeclaredRow,
-        rid: wz_session_core::wire_id::RequestId,
-        query: &QueryRef<'_>,
-        reply: RoutedReply,
-    ) -> Self {
-        // Kept as the router lent it, a reference of its own, so the queryable reads the buffer
-        // and not a copy, as a link's query in shared memory is handed.
-        let (payload, payload_lent) = match query.payload_shared {
-            Some(lent) => (Some(lent.clone()), true),
-            None => (
-                query
-                    .payload
-                    .map(|bytes| wz_session_core::link::RxBytes::from(bytes.to_vec())),
-                false,
-            ),
-        };
-        Self {
-            row,
-            rid,
-            keyexpr: query.keyexpr.to_owned(),
-            parameters: query.parameters.map(<[u8]>::to_vec),
-            payload,
-            payload_lent,
-            encoding: query
-                .encoding
-                .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-            attachment: query.attachment.map(<[u8]>::to_vec),
-            source_info: query.source_info.cloned(),
-            qos: query.qos,
-            requester: query.requester,
-            reply,
-        }
-    }
-
-    /// The query as the queryable is shown it.
-    fn record(&self) -> QueryRef<'_> {
-        QueryRef {
-            parameters: self.parameters.as_deref(),
-            payload: self
-                .payload
-                .as_ref()
-                .map(wz_session_core::link::RxBytes::as_slice),
-            payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
-            encoding: self
-                .encoding
-                .as_ref()
-                .map(|(id, schema)| (*id, schema.as_deref())),
-            attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
-            requester: self.requester,
-            ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
-        }
-    }
-}
-
-/// A query the router handed that a queryable's callback runs on or the program keeps: how many
-/// of the two hold it, and how many of those are keeps. The last let go of drops the router's
-/// hold, which sends the query's Final.
-#[cfg(feature = "queryable")]
-struct RoutedAnswer {
-    rid: wz_session_core::wire_id::RequestId,
-    reply: RoutedReply,
-    holds: u32,
-    kept: u32,
-}
 
 /// What a ring of the router's wake leaves for the read, from whichever thread rang it: the turn
 /// owed, and the session's reader woken to take it. The reader's waker names the session's wait
@@ -562,7 +252,7 @@ pub(super) struct RoutedMatches {
     /// Each answer by the plane, the key and the one node a filter is addressed to (`None` for
     /// the other nodes together, `FaceRouter::matching`; a node's for that node alone,
     /// `FaceRouter::matching_to`).
-    answers: Mutex<Vec<RoutedAnswerOf>>,
+    answers: MatchAnswers,
     /// Whether the answers are owed again: the router wrote its tables since they were taken
     /// (`LocalFaceEvent::Changed`), or a filter asked a key they hold no answer for.
     owed: AtomicBool,
@@ -585,14 +275,7 @@ impl RoutedMatches {
     }
 
     fn answered(&self, plane: Plane, key: &str, node: Option<&[u8]>) -> bool {
-        let answered = self
-            .answers
-            .lock()
-            .iter()
-            .find(|(of, at, to, _)| {
-                *of == plane && at == key && to.as_ref().map(SessionZid::as_slice) == node
-            })
-            .map(|(_, _, _, declared)| *declared);
+        let answered = self.answers.answered(match_plane(plane), key, node);
         answered.unwrap_or_else(|| {
             self.owe();
             false
@@ -603,19 +286,7 @@ impl RoutedMatches {
         self.owed.store(true, Ordering::Release);
         self.rouse.rouse();
     }
-
-    /// Keep `answers` in place of the last: whether any answer moved.
-    fn answer(&self, answers: Vec<RoutedAnswerOf>) -> bool {
-        let mut held = self.answers.lock();
-        let moved = *held != answers;
-        *held = answers;
-        moved
-    }
 }
-
-/// One answer of the router's that [`RoutedMatches`] keeps: the plane, the key, the one node it
-/// was asked of (`None` for the other nodes together) and whether it declared a match.
-type RoutedAnswerOf = (Plane, String, Option<SessionZid>, bool);
 
 /// What the router counts for a write filter of `plane`.
 fn match_plane(plane: Plane) -> MatchPlane {
@@ -654,7 +325,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             u64::try_from(RouterInbound::tick_period(&*router).as_micros()).unwrap_or(u64::MAX);
         let local = Arc::new(LocalFace::default());
         let matches = Arc::new(RoutedMatches {
-            answers: Mutex::new(Vec::new()),
+            answers: MatchAnswers::default(),
             owed: AtomicBool::new(false),
             rouse: Arc::clone(&owed),
         });
@@ -670,14 +341,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             LocalFaceEvent::Reply(_)
             | LocalFaceEvent::ReplyRead { .. }
             | LocalFaceEvent::ReplyFinal { .. } => {
-                told.told().push_back(event);
+                told.tell(event);
                 changed.rouse.rouse();
             }
             #[cfg(feature = "liveliness")]
             LocalFaceEvent::TokenUp { .. }
             | LocalFaceEvent::TokenDown { .. }
             | LocalFaceEvent::InterestFinal { .. } => {
-                told.told().push_back(event);
+                told.tell(event);
                 changed.rouse.rouse();
             }
             #[cfg(not(feature = "query"))]
@@ -699,7 +370,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Rou
             gated: std::sync::atomic::AtomicUsize::new(0),
             local,
             matches,
-            advertised: Mutex::new(Vec::new()),
             #[cfg(feature = "gossip")]
             dials: None,
         }
@@ -731,11 +401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
         // keeps, holds the router: let go of here, they would hold it for good through the
         // handlers the router keeps of the local face.
         #[cfg(feature = "queryable")]
-        {
-            let queries = core::mem::take(&mut *self.local.queries());
-            let answering = core::mem::take(&mut *self.local.answering());
-            drop((queries, answering));
-        }
+        self.local.let_go_of_queries();
     }
 }
 
@@ -1233,7 +899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         // It asks the router as it was declared, as upstream's subscriber asks the
                         // session it is declared on (`zenoh/src/api/session.rs` @
                         // `let known_tokens = if history {`), and what its faces told it is
-                        // not told again (`RoutedLiveliness::heard`).
+                        // not told again (`local_face::HeardTokens`).
                         #[cfg(feature = "liveliness")]
                         ListenerKind::Tokens => {
                             let history = row.liveliness().is_some_and(|live| live.history());
@@ -1296,76 +962,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !origin.allows_remote() {
             return;
         }
-        let word = row.to_bits();
-        let mut hosted = role.local.hosted();
-        if hosted.iter().any(|(at, _)| *at == word) {
-            return;
-        }
-        let local = Arc::clone(&role.local);
-        let owed = Arc::clone(&role.owed);
-        let as_hosted = match kind {
-            HostAs::Subscriber => {
-                let handler = Box::new(move |sample: &SampleRef<'_>| {
-                    local.owed().push_back((row, Sample::from_record(sample)));
-                    owed.rouse();
-                });
-                role.router
-                    .host_subscriber_from(id, keyexpr, Locality::Remote, handler);
-                Hosted::Subscriber(id)
-            }
-            #[cfg(feature = "queryable")]
-            HostAs::Queryable { complete } => {
-                // Weak: the router keeps the handler, which would otherwise keep the router.
-                let router = Arc::downgrade(&role.router);
-                let handler = Box::new(
-                    move |query: &QueryRef<'_>, _: &mut dyn ReplyOut, _: EntityId| {
-                        let Some(held) = router
-                            .upgrade()
-                            .and_then(|router| router.hold_current_query())
-                        else {
-                            return;
-                        };
-                        let rid = local.next_rid.fetch_add(1, Ordering::Relaxed);
-                        let reply: RoutedReply =
-                            Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
-                                held.reply(answer);
-                            });
-                        local
-                            .queries()
-                            .push_back(RoutedQuery::of(row, rid, query, reply));
+        // Hosted under the hold of the rows the router hosts, so no other host of the row runs
+        // beside it.
+        role.local.host(row.to_bits(), || {
+            let local = Arc::clone(&role.local);
+            let owed = Arc::clone(&role.owed);
+            match kind {
+                HostAs::Subscriber => {
+                    let handler = Box::new(move |sample: &SampleRef<'_>| {
+                        local.owe(row, Sample::from_record(sample));
                         owed.rouse();
-                    },
-                );
-                role.router
-                    .host_queryable_from(id, keyexpr, complete, Locality::Remote, handler);
-                Hosted::Queryable(id)
+                    });
+                    role.router
+                        .host_subscriber_from(id, keyexpr, Locality::Remote, handler);
+                    Hosted::Subscriber(id)
+                }
+                #[cfg(feature = "queryable")]
+                HostAs::Queryable { complete } => {
+                    // Weak: the router keeps the handler, which would otherwise keep the router.
+                    let router = Arc::downgrade(&role.router);
+                    let handler = Box::new(
+                        move |query: &QueryRef<'_>, _: &mut dyn ReplyOut, _: EntityId| {
+                            let Some(held) = router
+                                .upgrade()
+                                .and_then(|router| router.hold_current_query())
+                            else {
+                                return;
+                            };
+                            let rid = local.next_rid();
+                            let reply: RoutedReply =
+                                Arc::new(move |answer: &mut dyn FnMut(&mut dyn ReplyOut)| {
+                                    held.reply(answer);
+                                });
+                            local.hand_query(RoutedQuery::of(row, rid, query, reply));
+                            owed.rouse();
+                        },
+                    );
+                    role.router.host_queryable_from(
+                        id,
+                        keyexpr,
+                        complete,
+                        Locality::Remote,
+                        handler,
+                    );
+                    Hosted::Queryable(id)
+                }
+                #[cfg(feature = "liveliness")]
+                HostAs::Token => {
+                    role.router.host_token(id, keyexpr);
+                    Hosted::Token(id)
+                }
+                // Counted before the router is asked, so no answer finds the subscriber missing. The
+                // router is asked for the tokens alive now whatever `history` says, so the subscriber
+                // knows which keys were alive when it asked: a token declared on one of them later is
+                // not a key that comes alive.
+                #[cfg(feature = "liveliness")]
+                HostAs::Liveliness { history, heard } => {
+                    let interest = role.local.interest();
+                    role.local
+                        .tokens()
+                        .subscribe(interest, row, keyexpr, history, heard);
+                    role.router
+                        .ask_local_tokens(interest, keyexpr, true, history);
+                    Hosted::Liveliness(interest)
+                }
             }
-            #[cfg(feature = "liveliness")]
-            HostAs::Token => {
-                role.router.host_token(id, keyexpr);
-                Hosted::Token(id)
-            }
-            // Counted before the router is asked, so no answer finds the subscriber missing. The
-            // router is asked for the tokens alive now whatever `history` says, so the subscriber
-            // knows which keys were alive when it asked: a token declared on one of them later is
-            // not a key that comes alive.
-            #[cfg(feature = "liveliness")]
-            HostAs::Liveliness { history, heard } => {
-                let interest = role.local.interest();
-                role.local.tokens().subscribers.push(RoutedLiveliness {
-                    interest,
-                    row,
-                    pattern: keyexpr.to_owned(),
-                    history,
-                    alive: std::collections::HashMap::new(),
-                    heard,
-                });
-                role.router
-                    .ask_local_tokens(interest, keyexpr, true, history);
-                Hosted::Liveliness(interest)
-            }
-        };
-        hosted.push((word, as_hosted));
+        });
     }
 
     /// Have the router let go of the session's subscriber `row` it hosts
@@ -1374,13 +1036,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
-        let word = row.to_bits();
-        let id = {
-            let mut hosted = role.local.hosted();
-            let Some(at) = hosted.iter().position(|(at, _)| *at == word) else {
-                return;
-            };
-            hosted.swap_remove(at).1
+        let Some(id) = role.local.unhost(row.to_bits()) else {
+            return;
         };
         match id {
             Hosted::Subscriber(id) => {
@@ -1399,10 +1056,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             Hosted::Liveliness(interest) => {
                 role.router.forget_local_tokens(interest);
-                role.local
-                    .tokens()
-                    .subscribers
-                    .retain(|sub| sub.interest != interest);
+                role.local.tokens().unsubscribe(interest);
             }
         }
     }
@@ -1460,27 +1114,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each to its subscriber's row alone (`Self::hand_routed_sample`). Called with nothing of
     /// the session held.
     fn hand_routed(&self, role: &RouterRole<L, C, Abi>) {
-        loop {
-            let next = role.local.owed().pop_front();
-            let Some((row, sample)) = next else {
-                break;
-            };
+        while let Some((row, sample)) = role.local.next_owed() {
             self.hand_routed_sample(row, &sample);
         }
         #[cfg(feature = "queryable")]
-        loop {
-            let next = role.local.queries().pop_front();
-            let Some(query) = next else {
-                break;
-            };
+        while let Some(query) = role.local.next_query() {
             self.hand_routed_query(role, query);
         }
         #[cfg(any(feature = "query", feature = "liveliness"))]
-        loop {
-            let next = role.local.told().pop_front();
-            let Some(event) = next else {
-                break;
-            };
+        while let Some(event) = role.local.next_told() {
             match event {
                 #[cfg(feature = "query")]
                 LocalFaceEvent::Reply(response) => self.hand_routed_reply(role, &response, None),
@@ -1544,10 +1186,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .router
                         .matching(match_plane(plane), &key, Locality::Remote),
                 };
-                (plane, key, node, declared)
+                MatchAnswer {
+                    plane: match_plane(plane),
+                    key,
+                    node,
+                    declared,
+                }
             })
             .collect();
-        if !role.matches.answer(answers) {
+        if !role.matches.answers.keep(answers) {
             return;
         }
         let Some(held) = self.live() else {
@@ -1693,20 +1340,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) {
         #[cfg(feature = "liveliness-get")]
         if let Some(asked) = interest {
-            let answered = {
-                let mut tokens = role.local.tokens();
-                tokens
-                    .gets
-                    .iter_mut()
-                    .find(|get| get.interest == asked)
-                    .map(|get| {
-                        let new = !get.told.contains(&keyexpr);
-                        if new {
-                            get.told.push(keyexpr.clone());
-                        }
-                        (get.get, new)
-                    })
-            };
+            let answered = role.local.tokens().answer_get(asked, &keyexpr);
             if let Some((get, new)) = answered {
                 if new {
                     self.hand_routed_token_reply(get, &keyexpr);
@@ -1775,19 +1409,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let interest = role.local.interest();
         let keys = role.router.local_tokens_alive(keyexpr);
         // Held before a router above is asked, so no answer finds the get missing.
-        role.local.tokens().gets.push(RoutedTokensGet {
-            interest,
-            get,
-            told: keys.clone(),
-        });
+        role.local.tokens().ask(interest, get, keys.clone());
         for key in &keys {
             self.hand_routed_token_reply(get, key);
         }
         if role.router.ask_routers_current_tokens(interest, keyexpr) == 0 {
-            role.local
-                .tokens()
-                .gets
-                .retain(|asked| asked.interest != interest);
+            role.local.tokens().end_get(interest);
             if let Some(mut held) = self.live() {
                 held.0.hand().end_routed_snapshot(get);
                 self.note_ended_gets(&held.0, ended);
@@ -1822,12 +1449,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of. An interest no get of the session's holds ends nothing.
     #[cfg(feature = "liveliness-get")]
     fn end_routed_tokens_get(&self, role: &RouterRole<L, C, Abi>, interest: u64) {
-        let get = {
-            let mut tokens = role.local.tokens();
-            let Some(at) = tokens.gets.iter().position(|get| get.interest == interest) else {
-                return;
-            };
-            tokens.gets.swap_remove(at).get
+        let Some(get) = role.local.tokens().end_get(interest) else {
+            return;
         };
         let Some(ended) = self.live_or_unreleased(|core| {
             core.hand().end_routed_snapshot(get);
@@ -1859,15 +1482,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// go of, and the router sends the query's Final.
     #[cfg(feature = "queryable")]
     fn hand_routed_query(&self, role: &RouterRole<L, C, Abi>, query: RoutedQuery) {
-        role.local.answering().push(RoutedAnswer {
-            rid: query.rid,
-            reply: Arc::clone(&query.reply),
-            holds: 1,
-            kept: 0,
-        });
+        role.local
+            .begin_answer(query.rid(), Arc::clone(query.reply()));
         let call = self.live().and_then(|held| {
             let handle =
-                wz_session_core::session_tables::SubscriberHandle::from_bits(query.row.row)?;
+                wz_session_core::session_tables::SubscriberHandle::from_bits(query.row().row)?;
             match tables(&held.0.app).subscriber(handle)?.callback() {
                 wz_session_core::row_callback::Listener::Queries(row) => {
                     super::query::QueryableCall::begin(row)
@@ -1880,7 +1499,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.run_queryable(&call, &query.record(), ROUTED_QUERY);
                 self.entity_call_ended(call.end());
             }
-            None => self.release_routed(query.rid, super::query::Release::Hold),
+            None => self.release_routed(query.rid(), super::query::Release::Hold),
         }
     }
 
@@ -1899,17 +1518,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get().filter(|_| answers) else {
             return Ok(None);
         };
-        let mut answering = role.local.answering();
-        let Some(answer) = answering.iter_mut().find(|answer| answer.rid == row.rid) else {
-            return Ok(None);
-        };
-        let (Some(holds), Some(kept)) = (answer.holds.checked_add(1), answer.kept.checked_add(1))
-        else {
-            return Err(wz_capi_port::Refusal::TableFull);
-        };
-        answer.holds = holds;
-        answer.kept = kept;
-        Ok(Some(row))
+        match role.local.keep_answer(row.rid) {
+            AnswerKeep::Kept => Ok(Some(row)),
+            AnswerKeep::NotAnswering => Ok(None),
+            AnswerKeep::CountFull => Err(wz_capi_port::Refusal::TableFull),
+        }
     }
 
     /// Write one reply to the query the router handed that `rid` names, by `write` into a
@@ -1922,13 +1535,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         rid: wz_session_core::wire_id::RequestId,
         write: impl FnOnce(&mut dyn ReplyOut) -> R,
     ) -> Result<R, Option<ReplyError>> {
-        let reply = self.router.get().and_then(|role| {
-            role.local
-                .answering()
-                .iter()
-                .find(|answer| answer.rid == rid)
-                .map(|answer| Arc::clone(&answer.reply))
-        });
+        let reply = self
+            .router
+            .get()
+            .and_then(|role| role.local.answer_reply(rid));
         let Some(reply) = reply else {
             return Err(Some(ReplyError::NoQuery));
         };
@@ -1955,25 +1565,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(role) = self.router.get() else {
             return;
         };
-        let gone = {
-            let mut answering = role.local.answering();
-            let Some(at) = answering.iter().position(|answer| answer.rid == rid) else {
-                return;
-            };
-            let Some(answer) = answering.get_mut(at) else {
-                return;
-            };
-            match release {
-                super::query::Release::Hold => {}
-                // A keep given back twice lets go of no hold of its callback's.
-                super::query::Release::Kept if answer.kept > 0 => {
-                    answer.kept = answer.kept.saturating_sub(1);
-                }
-                super::query::Release::Kept | super::query::Release::Turn => return,
-            }
-            answer.holds = answer.holds.saturating_sub(1);
-            (answer.holds == 0).then(|| answering.swap_remove(at))
+        let release = match release {
+            super::query::Release::Hold => AnswerRelease::Hold,
+            // A keep given back twice lets go of no hold of its callback's.
+            super::query::Release::Kept => AnswerRelease::Keep,
+            super::query::Release::Turn => return,
         };
+        let gone = role.local.release_answer(rid, release);
         drop(gone);
     }
 
@@ -2183,10 +1781,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn router_hosted_subscribers(&self) -> Option<usize> {
         self.router.get().map(|role| {
             role.local
-                .hosted()
-                .iter()
-                .filter(|(_, hosted)| matches!(hosted, Hosted::Subscriber(_)))
-                .count()
+                .hosted_where(|hosted| matches!(hosted, Hosted::Subscriber(_)))
         })
     }
 
@@ -2216,10 +1811,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn router_hosted_queryables(&self) -> Option<usize> {
         self.router.get().map(|role| {
             role.local
-                .hosted()
-                .iter()
-                .filter(|(_, hosted)| matches!(hosted, Hosted::Queryable(_)))
-                .count()
+                .hosted_where(|hosted| matches!(hosted, Hosted::Queryable(_)))
         })
     }
 
@@ -2336,21 +1928,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Have the router's link-state name this node where its ports are reached from another host,
     /// as bound now (the list a Hello names), before it holds another face: the list it tells a
     /// face then names the ports bound since the last, as upstream's network asks its runtime for
-    /// them at each list it builds. Called with nothing of the session held.
+    /// them at each list it builds. The list is the link-state's own to keep: a list the same as
+    /// the last leaves it as it was. Called with nothing of the session held.
     fn advertise_ports(&self, router: &CoopRouter<L, C, Abi>) {
-        let Some(role) = self.router.get() else {
-            return;
-        };
         let Some(listening) = self.live().map(|held| {
             crate::advertised::Advertised::of(held.0.engine.transport.links.listening()).remote
         }) else {
             return;
         };
-        let mut advertised = role.advertised.lock();
-        if *advertised != listening {
-            router.set_self_locators(listening.clone());
-            *advertised = listening;
-        }
+        router.set_self_locators(listening);
     }
 
     /// Dial each node the router named since the last turn (`RouterRole::autoconnect`), as the
@@ -2484,77 +2070,5 @@ impl<
                     .get(at)
                     .is_some_and(|face| face.gated().load(Ordering::Acquire))
             })
-    }
-}
-
-#[cfg(all(test, feature = "liveliness"))]
-mod routed_liveliness {
-    use super::*;
-    use wz_session_core::session_tables::DeclaredTable;
-
-    fn subscriber(history: bool, heard: &[(&str, u64)]) -> RoutedLiveliness {
-        RoutedLiveliness {
-            interest: 1,
-            row: DeclaredRow {
-                table: DeclaredTable::LivelinessSubscribers,
-                row: core::num::NonZeroU32::MIN,
-            },
-            pattern: "demo/**".to_owned(),
-            history,
-            alive: std::collections::HashMap::new(),
-            heard: heard
-                .iter()
-                .map(|(key, id)| ((*key).to_owned(), *id))
-                .collect(),
-        }
-    }
-
-    fn told(owed: &[TokenSample]) -> Vec<(bool, &str, u64)> {
-        owed.iter()
-            .map(|(_, kind, key, id)| (*kind == LivelinessSampleKind::Put, key.as_str(), *id))
-            .collect()
-    }
-
-    /// A key a subscriber was told before the router was made is not told again when the router
-    /// answers its history, and its retraction is told under the id it was told it under; a key
-    /// it was not told is. Turned red by a count that does not read `RoutedLiveliness::heard` (the
-    /// heard key told twice, its retraction under the router's id).
-    #[test]
-    fn a_key_heard_before_the_router_is_not_told_again() {
-        let mut sub = subscriber(true, &[("demo/a", 7)]);
-        let mut owed = Vec::new();
-        sub.learn(40, "demo/a", true, &mut owed);
-        sub.learn(41, "demo/b", true, &mut owed);
-        assert_eq!(
-            told(&owed),
-            [(true, "demo/b", 41)],
-            "the heard key is counted, not told"
-        );
-        owed.clear();
-        sub.forget(&[40], "demo/a", 40, &mut owed);
-        assert_eq!(
-            told(&owed),
-            [(false, "demo/a", 7)],
-            "gone under the id it was told"
-        );
-    }
-
-    /// The control: with nothing heard before, the router's history is told, and a key a
-    /// subscriber with no history counts is not told until a token on it comes alive after.
-    #[test]
-    fn a_key_heard_of_no_face_is_told_as_the_router_tells_it() {
-        let mut sub = subscriber(true, &[]);
-        let mut owed = Vec::new();
-        sub.learn(40, "demo/a", true, &mut owed);
-        assert_eq!(told(&owed), [(true, "demo/a", 40)]);
-        let mut quiet = subscriber(false, &[]);
-        owed.clear();
-        quiet.learn(40, "demo/a", false, &mut owed);
-        assert!(
-            owed.is_empty(),
-            "a history it did not ask for is counted alone"
-        );
-        quiet.forget(&[40], "demo/a", 40, &mut owed);
-        assert_eq!(told(&owed), [(false, "demo/a", 40)]);
     }
 }

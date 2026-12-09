@@ -86,7 +86,8 @@ on at once; the hourly net stays.
         (a run missing or in flight), 4 when the runs could not be read
     night_dispatch.py --check
         each workflow of a candidate takes the dispatch the table makes, names its night and a
-        candidate's run as they are read, checks the candidate's commit out in every job, and
+        candidate's run as they are read, checks the candidate's commit out in every job, saves
+        no cache from a candidate's run (in an action of this repository a job runs too), and
         starts on no schedule, and the dispatcher takes an ask and runs when any of them ends;
         exit 0, or 1 naming what does not
     night_dispatch.py --selftest
@@ -101,7 +102,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 
 class Night(NamedTuple):
@@ -428,30 +429,76 @@ def unpinned_checkouts(doc: dict) -> list[str]:
     return out
 
 
-def unguarded_saves(doc: dict) -> list[str]:
-    """The jobs of a workflow with a cache save that a candidate's run would make too: a run of
-    another commit dispatched on main, whose entries main's own runs would then restore."""
-    out = []
-    for name, job in (doc.get("jobs") or {}).items():
-        for step in (job or {}).get("steps") or []:
-            step = step or {}
-            uses = str(step.get("uses", ""))
-            if uses.startswith("actions/cache/save@"):
-                cond = str(step.get("if", ""))
-            elif uses.startswith("Swatinem/rust-cache@"):
-                cond = str((step.get("with") or {}).get("save-if", ""))
-                if cond.strip().lower() == "false":
-                    continue
-            else:
+#: An action of this repository a step runs (`uses: ./.github/actions/<name>`), by that path; None
+#: when it is not there to read. Its steps run in the job, so a cache it saves is the job's.
+Actions = Callable[[str], "dict | None"]
+
+#: How deep an action of this repository may run another before the reading stops.
+ACTION_DEPTH = 8
+
+
+def _guards(cond: str, inputs: frozenset[str] | None) -> bool:
+    """Whether a save's condition keeps a candidate's run from saving. In a workflow (`inputs` is
+    None) it holds `!inputs.sha`. In an action, whose `inputs` are its own and never the
+    dispatch's, it holds `!github.event.inputs.sha` (the dispatch's input, read from the event),
+    or reads one of `inputs`: the inputs its caller gave such a condition."""
+    if inputs is None:
+        return "!inputs.sha" in cond
+    return "!github.event.inputs.sha" in cond \
+        or any(re.search(rf"\binputs\.{re.escape(name)}\b", cond) for name in inputs)
+
+
+def _saves(steps: list | None, inputs: frozenset[str] | None, actions: Actions,
+           depth: int = 0) -> tuple[bool, list[str]]:
+    """Whether `steps` hold a cache save a candidate's run would make, reading into each action of
+    this repository they run, and the actions among them that could not be read."""
+    unguarded, unread = False, []
+    for step in steps or []:
+        step = step or {}
+        uses = str(step.get("uses", ""))
+        if uses.startswith("actions/cache/save@"):
+            cond = str(step.get("if", ""))
+        elif uses.startswith("Swatinem/rust-cache@"):
+            cond = str((step.get("with") or {}).get("save-if", ""))
+            if cond.strip().lower() == "false":
                 continue
-            if "!inputs.sha" not in cond:
-                out.append(str(name))
-    return sorted(set(out))
+        elif uses.startswith("./"):
+            action = actions(uses) if depth < ACTION_DEPTH else None
+            if action is None:
+                unread.append(uses)
+                continue
+            given = step.get("with") or {}
+            passed = frozenset(str(k) for k, v in given.items() if _guards(str(v), inputs))
+            inner, missing = _saves((action.get("runs") or {}).get("steps"), passed, actions, depth + 1)
+            unguarded = unguarded or inner
+            unread += missing
+            continue
+        else:
+            continue
+        if not _guards(cond, inputs):
+            unguarded = True
+    return unguarded, unread
 
 
-def findings(nights: tuple[Night, ...], docs: dict[str, dict | None]) -> list[str]:
+def unguarded_saves(doc: dict, actions: Actions = lambda _uses: None) -> tuple[list[str], list[str]]:
+    """The jobs of a workflow with a cache save that a candidate's run would make too: a run of
+    another commit dispatched on main, whose entries main's own runs would then restore. A save
+    inside an action of this repository counts as the job's. Second, `<job>: <action>` for each
+    such action that could not be read, whose saves are therefore not known."""
+    out, unread = [], []
+    for name, job in (doc.get("jobs") or {}).items():
+        unguarded, missing = _saves((job or {}).get("steps"), None, actions)
+        if unguarded:
+            out.append(str(name))
+        unread += [f"{name}: {uses}" for uses in missing]
+    return sorted(set(out)), sorted(set(unread))
+
+
+def findings(nights: tuple[Night, ...], docs: dict[str, dict | None],
+             actions: Actions = lambda _uses: None) -> list[str]:
     """What keeps a run of a candidate, or a night, from being dispatched and read as the table
-    says. `docs` are the workflows by file name, parsed, None for one that is missing."""
+    says. `docs` are the workflows by file name, parsed, None for one that is missing; `actions`
+    reads an action of this repository a step runs."""
     out: list[str] = []
     done: set[str] = set()
     for night in nights:
@@ -485,10 +532,13 @@ def findings(nights: tuple[Night, ...], docs: dict[str, dict | None]) -> list[st
         if unpinned:
             out.append(f"{night.workflow}: job(s) {', '.join(unpinned)} check out this repository without "
                        f"`ref: {CHECKOUT_REF}`, so a candidate's run would judge the branch's head")
-        unguarded = unguarded_saves(doc)
+        unguarded, unread = unguarded_saves(doc, actions)
         if unguarded:
             out.append(f"{night.workflow}: job(s) {', '.join(unguarded)} save a cache with no `!inputs.sha` in "
                        "the condition, so a candidate's run would write entries main's runs restore")
+        if unread:
+            out.append(f"{night.workflow}: {', '.join(unread)} cannot be read, so whether a candidate's run "
+                       "would save a cache there is not known")
         if "schedule" in on:
             out.append(f"{night.workflow}: a schedule starts it too; its night is the dispatcher's, and "
                        "a scheduled run is either a second night no rule asked for or a run no reader names")
@@ -529,9 +579,16 @@ def check(root: Path) -> int:
         path = root / WORKFLOWS / name
         return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else None
 
+    def action(uses: str) -> dict | None:
+        for name in ("action.yml", "action.yaml"):
+            path = root / uses / name
+            if path.is_file():
+                return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return None
+
     docs: dict[str, dict | None] = {night.workflow: read(night.workflow) for night in CANDIDATE}
     names = sorted({str(doc.get("name")) for doc in docs.values() if doc and doc.get("name")})
-    found = findings(CANDIDATE, docs) + dispatcher_findings(read(DISPATCHER), names)
+    found = findings(CANDIDATE, docs, action) + dispatcher_findings(read(DISPATCHER), names)
     for line in found:
         print(f"night-dispatch: FAIL -- {line}")
     if found:
@@ -869,6 +926,36 @@ def selftest() -> int:
     ]
     for name, docs, want in drifted:
         got = findings(pair, docs)
+        check(f"refused: {name}", len(got) == 1 and want in got[0], got)
+    # Red if a save inside an action of this repository escapes the reading, or one its caller
+    # guards is refused.
+    saves_when_asked = {"runs": {"steps": [
+        {"uses": "actions/cache/restore@v4", "id": "c"},
+        {"uses": "actions/cache/save@v4", "if": "inputs.save == 'true' && steps.c.outputs.cache-hit != 'true'"}]}}
+    library = {"./a": saves_when_asked,
+               "./outer": {"runs": {"steps": [{"uses": "./a", "with": {"save": "${{ inputs.keep }}"}}]}},
+               "./b": {"runs": {"steps": [{"uses": "actions/cache/save@v4", "if": "github.ref == 'refs/heads/main'"}]}},
+               "./c": {"runs": {"steps": [{"uses": "actions/cache/save@v4",
+                                           "if": "github.ref == 'refs/heads/main' && !github.event.inputs.sha"}]}}}
+
+    def calls(uses: str, given: dict) -> dict:
+        return with_ci({"jobs": {"k": {"steps": [{"uses": uses, "with": given}]}}})
+
+    guarded = "${{ github.ref == 'refs/heads/main' && !inputs.sha }}"
+    got = findings(pair, calls("./a", {"save": guarded}), library.get)
+    check("an action whose save reads an input its caller guards passes", got == [], got)
+    got = findings(pair, calls("./outer", {"keep": guarded}), library.get)
+    check("so does one that hands that input to the action that saves", got == [], got)
+    got = findings(pair, calls("./c", {}), library.get)
+    check("so does an action whose save reads the dispatch's `sha` from the event", got == [], got)
+    for name, docs, want in [
+        ("an action whose save its caller does not guard",
+         calls("./a", {"save": "${{ github.ref == 'refs/heads/main' }}"}), "job(s) k save a cache"),
+        ("an action that saves on main whatever its caller says", calls("./b", {"save": guarded}),
+         "job(s) k save a cache"),
+        ("an action that is not there to read", calls("./gone", {"save": guarded}), "k: ./gone cannot be read"),
+    ]:
+        got = findings(pair, docs, library.get)
         check(f"refused: {name}", len(got) == 1 and want in got[0], got)
     for name, text, want in [
         ("a table naming a workflow's night twice",
