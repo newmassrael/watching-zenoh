@@ -1907,16 +1907,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Each face's link generation, which a change kept under a take is owed by.
-#[cfg(wz_send_lock)]
-impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> super::kept::LinksOf
-    for DirectRows<L, C, Abi>
-{
-    fn link_of(&self, at: usize) -> Option<u16> {
-        self.get(at).map(|face| face.gate.link())
-    }
-}
-
 /// The faces' legs of the plans are a column of the face table, a row's own.
 #[cfg(wz_plans)]
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> plan::LegsOf
@@ -2260,11 +2250,10 @@ pub(super) struct FaceGate(RowGate<LinkWord>);
 // thread (no `threads`), whose every reader and writer of it is that thread.
 unsafe impl Sync for FaceGate {}
 
-#[cfg(any(wz_plans, wz_send_lock))]
+#[cfg(any(wz_plans, wz_finals_kept))]
 impl FaceGate {
     /// The generation of the face's link, the low bits a plan's leg keeps (`plan::Leg::is_on`)
-    /// and a kept change's face is owed it by (`kept::KeptChanges::on_link`):
-    /// the face's one count of its links, which moves as the read retires a link and as the next
+    /// and a Request kept while its link owed answers is held by: the face's one count of its links, which moves as the read retires a link and as the next
     /// is placed.
     fn link(&self) -> u16 {
         self.0.generation() as u16
@@ -12102,24 +12091,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), made once the
     /// look let go of the session's lock, through the hold every operation takes. `None` once the
     /// session is closed.
-    #[cfg(not(any(wz_plans, wz_send_lock)))]
+    #[cfg(not(wz_plans))]
     fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
         self.live_on_link(|core, tx| self.turn_replay(core, at, now_us, &mut Legs::now(tx, None)))
-    }
-
-    /// [`Self::replay_face`] where the faces share the session's send lock: the turn's sends to
-    /// the face made behind the changes kept for it (`Legs::behind_kept`).
-    #[cfg(wz_send_lock)]
-    fn replay_face(&self, at: usize, now_us: u64) -> Option<TurnEnd> {
-        self.live_on_link_kept(|core, tx, keep, links| {
-            let ahead = super::kept::Ahead::new(keep, links);
-            self.turn_replay(
-                core,
-                at,
-                now_us,
-                &mut Legs::now(tx, None).behind_kept(ahead),
-            )
-        })
     }
 
     /// The turn of the replay the look owed the face at `at` (`Self::turn_replay`), decided into a
@@ -13439,35 +13413,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     groups: self,
                 },
             },
-        ))
-    }
-
-    /// [`Self::live_on_link`] where the faces share the session's send lock (`wz_send_lock`): `f`
-    /// handed besides the changes kept under that lock, which the hold takes first, and each
-    /// face's link generation, so an operation keeps what it tells a face to write after the take
-    /// (`Session::planned`). `None` once the session is closed.
-    #[cfg(wz_send_lock)]
-    #[inline(always)]
-    pub(super) fn live_on_link_kept<U>(
-        &self,
-        f: impl FnOnce(
-            &mut EngineState<L, C, Abi>,
-            LinkTxOf<'_, C, L>,
-            &mut super::kept::KeptChanges,
-            &dyn super::kept::LinksOf,
-        ) -> U,
-    ) -> Option<U> {
-        let mut guard = self.live_to_send()?;
-        let (core, keep) = guard.with_kept()?;
-        Some(f(
-            core,
-            FaceTx {
-                every: PhantomData,
-                #[cfg(feature = "group")]
-                groups: self,
-            },
-            keep,
-            &self.direct,
         ))
     }
 

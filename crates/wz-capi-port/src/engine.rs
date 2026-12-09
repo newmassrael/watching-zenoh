@@ -60,9 +60,6 @@ pub enum RedeclareRefusal {
     /// The entity was undeclared, or the row names no entity of the session
     /// ([`SessionApi::redeclare_entity`]).
     Undeclared,
-    /// The session had no room to hold the declaration for its write while its links are busy:
-    /// nothing was told, and the entity stands as it did; the caller may ask again.
-    NoRoom,
 }
 
 /// What an undeclaration found of the entity it was asked to retract

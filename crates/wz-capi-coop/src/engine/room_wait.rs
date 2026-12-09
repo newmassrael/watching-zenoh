@@ -45,9 +45,6 @@ enum PassesEnded {
 /// went furthest names the extension.
 pub(super) struct SendWait {
     droppable: bool,
-    /// Whether the send stands in the line of each face it waits on (`LinkRooms::waiting_on`).
-    #[cfg(wz_behind_waiters)]
-    lined: bool,
     /// The most fragments that left of a chain a face's link keeps for the send.
     sent: core::cell::Cell<usize>,
     /// Whether something of the message left on a face since the wait last read it.
@@ -59,22 +56,6 @@ impl SendWait {
     pub(super) const fn of(droppable: bool) -> Self {
         Self {
             droppable,
-            #[cfg(wz_behind_waiters)]
-            lined: true,
-            sent: core::cell::Cell::new(0),
-            left: core::cell::Cell::new(false),
-        }
-    }
-
-    /// The wait of a message that may not be dropped and stands in no line of the faces it waits
-    /// on: a write of the changes kept under a take (`Session::write_kept`), whose operation stood
-    /// behind the sends waiting before its take, and which is passed over for none of them after
-    /// it (`Session::passes_over_kept`).
-    #[cfg(wz_send_lock)]
-    pub(super) const fn outside_lines() -> Self {
-        Self {
-            droppable: false,
-            lined: false,
             sent: core::cell::Cell::new(0),
             left: core::cell::Cell::new(false),
         }
@@ -212,8 +193,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the send's own stands on (`Self::passes_over`), as one with no room: the room a waiting
     /// send is owed is not taken by one that came after it. A send passed over on every face it
     /// waits on waits a tick for the line to move, as the generation ahead of it leaves by its own
-    /// sends or expiries; a send whose wait stands in no line (`SendWait::outside_lines`) waits in
-    /// none and is passed over for none. Once its wait is spent the send is counted out of every line at once
+    /// sends or expiries. Once its wait is spent the send is counted out of every line at once
     /// (`WaitingOnSet::leave_every_line`) and its last pass asks each face as a send in no line:
     /// its expiry is settled at its deadline whether or not the line ahead of it moved.
     pub(super) fn until_room<O>(
@@ -287,7 +267,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _counted = Some(SlotWaiting::begin(&self.takes));
             }
             #[cfg(wz_behind_waiters)]
-            let behind = if again.is_some() || !wait.lined {
+            let behind = if again.is_some() {
                 behind
             } else {
                 again
@@ -420,27 +400,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_behind_waiters))]
         {
             let _ = (at, again, keeps_chain);
-            false
-        }
-    }
-
-    /// Whether a write of the changes an operation kept under its take (`Self::write_kept_on`)
-    /// passes over the face at place `at`, as one with no room: only for what the session's reader
-    /// owes the face's link (`Self::owed_first`), which no send that waits for room goes before. It
-    /// stands in no line: its operation stood behind the sends that waited before its take
-    /// (`Self::behind_waiting_sends`), and the changes kept are written in the order they were
-    /// kept by whichever operation writes them, so a line of writers would hold one behind the
-    /// changes another writes for it. Nor is it passed over for a chain its own name keeps
-    /// (`keeps_chain`), as [`Self::passes_over`] is not.
-    #[cfg(wz_send_lock)]
-    pub(super) fn passes_over_kept(&self, at: usize, keeps_chain: impl FnOnce() -> bool) -> bool {
-        #[cfg(wz_behind_waiters)]
-        {
-            self.owed_first(at) && !self.reads_here() && !keeps_chain()
-        }
-        #[cfg(not(wz_behind_waiters))]
-        {
-            let _ = (at, keeps_chain);
             false
         }
     }
