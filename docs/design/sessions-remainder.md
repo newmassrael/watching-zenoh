@@ -413,6 +413,14 @@ P2's to take. What P2 took is the decision's per-put checks (-298 to -369) and t
 on the other two) and the answer before the take in `put_on_links` (+184 to +215). The client's +6
 is that sum with a few small moves (-34 B). Every symbol: `size-receipts/diff/59c7307fbb10-d8f8b200a3f2-{nostd,api,pdef}.txt`.
 
+The client's +6 was repaid by `9b68e3fec0`, the walk's words written by one store a place
+(`publish_rows`: one pass over the places, the row's word or `0`, where it was three loops each
+with a store of its own), read by `--base 0802996c60 --head 9b68e3fec0`: client -182 (the walk,
+inlined in the let-go, -198; a shared `core::panicking::panic` now linked, +16), api -63, `pdef`
+-100 (`publish_verdicts` alone). Its estimate held on the client (-150 to -250); on the api and
+`pdef` it was -150 to -500, counting the plain ways' walk (`FilterWays::publish`) a second copy,
+which neither image moved.
+
 P1's bytes, read the same way (`--base 1254e6cc66^ --head 1254e6cc66`):
 
 | image | parent | P1 | delta | what moved |
