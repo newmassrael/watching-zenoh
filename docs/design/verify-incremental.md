@@ -1,8 +1,8 @@
-# Incremental verification: every action keyed by what it reads, a red batch split by digest
+# Incremental verification: every action keyed by what it reads, one lane landed as one item
 
 Status: design, 2026-12-10, branch `verifyinc-1209`. Owner ruling: "ignore cost, the most
 long-term correct, textbook, ultimate structure" for the slow landing of a batch. Section 9 is the
-order of the work; section 8 is what bx would need, asked of the bx session and not of this tree.
+order of the work; section 8 is the boundary with bx and where these keys move when bx keeps them.
 
 ## 1. The defect, measured
 
@@ -112,10 +112,16 @@ by link(2) under the SHA-256 of their bytes, as a lane's are (`gate_ledger.publi
 holds the shape's name, its digest, the call it keys (directory, manifest, packages, features), its
 verdict, the exit, the host bx ran it on, the commit it was judged at and the time.
 
-- **pass**: exit 0. **fail**: another exit. **unmeasured**: no result, or exit 3, the machine has no
-  standard library for the shape's target (`NO_TARGET`); it is no verdict and is run again.
-- The standing rules are the lanes' (`gate_ledger.standing`): a digest that holds a pass and a fail
-  is flaky, never inherited, and a run at it cannot clear it.
+- **pass**: exit 0, and every file and variable the build read is in its key (section 13).
+  **fail**: another exit. **unmeasured**: no result; exit 3, the machine has no standard library for
+  the shape's target (`NO_TARGET`); exit 5, the build passed and what it read could not be read
+  (`UNAUDITED`); exit 4, the build passed and read what its key leaves out (`UNSOUND`, a red of
+  the run, section 13). None of these is a verdict, and each is compiled again.
+- **A failure is a mark, not a verdict** (bx RFC 0020, principle 2: only passes are stored). A fail
+  receipt is kept so that a re-run knows what to compile again and `--only-red` knows what was red;
+  it never spares a run. A key that holds a pass and a fail is flaky: it is compiled again, and its
+  pass is not inherited, so a lucky run is never what a later run reuses. The shapes a run holds out
+  (`--held-out`) are those this run saw fail, never those an earlier run recorded.
 - The store is advisory, as for lanes: it spares a run, and nothing that admits a candidate to main
   reads it.
 
@@ -132,8 +138,8 @@ verdict, the exit, the host bx ran it on, the commit it was judged at and the ti
   red until a run at its new digest passes, so the false pass of section 2 is gone, and a lane the
   line passed and a later commit moved is judged again at its new inputs. A lane this line never
   judged is left to the default mode; a receipt of a branch the head does not contain says nothing.
-- **`--keep-going`** (verify-once): when a shape fails, the lanes none of whose shapes stands failed or
-  flaky at its key run (`preflight-shapes.sh --held-out`, `gate_ledger.py without`), and the run
+- **`--keep-going`** (verify-once): when a shape fails, the lanes none of whose shapes this run saw
+  fail run (`preflight-shapes.sh --held-out`, `gate_ledger.py without`), and the run
   still ends 1. Without the flag the rule stays the owner's of 2026-12-05: no lane runs while a shape
   fails.
 
@@ -165,25 +171,33 @@ The culprit computation by key (a member moves a red unit's key) stays true, and
 makes it with what a run read instead of a declared key: "the items that reach a failed unit are the
 items that changed a line of its record". It belongs to the queue, which holds the items.
 
-## 8. What bx would need (for the bx session)
+## 8. The boundary with bx, and where these keys move
 
-None of sections 4 to 7 needs bx: the receipts are this tree's, and the candidate is an ordinary
-item. Splitting the queue's own batches would need:
+The bx session answered (2026-12-10) what of sections 4 to 7 is bx's:
 
-1. **Batch items and their bisection in `bx --land`.** RFC 0024 4.7b judges prefixes, and a red
-   prefix returns its front unit only when every prefix holding it failed. A queue that takes several
-   items in one candidate needs, on red: the failing units of the results file, the reach of each item
-   (RFC 0083, 4.2) to name the suspects, the candidate of the items that reach no failing unit judged
-   and landed first, and the suspects halved in queue order. The culprit report of RFC 0001 6.3 items
-   1 and 2 is the same computation.
-2. **The judgement reads the repository's receipts by key.** The integrator would ask the repository's
-   planner (`gate_ledger.py plan`) which units have no pass at their keys on the candidate, so a
-   candidate whose units were judged in the batch runs nothing again. RFC 0083 4.2 runs the planner
-   with `BX_LAND_BASE` and `BX_LAND_TIP`; RFC 0066 4.4 does not pass them to a confined plan
-   (`parallel-landing.bx-request.md`, item 1, withdrawn with its steps). This would need it again.
-3. **Shapes in the queue.** `[checks.preflight]` units would carry their S(s, t) as the unit's key
-   (bx RFC 0020: a unit with a key and `cache = true`), which needs the shorthand declaration's
-   `arch` (`parallel-landing.bx-request.md`, item 2).
+- **B, splitting a red batch, is bx's and exists.** bx RFC 0024 4.7 and 4.7b: prefix speculation in a
+  window of 20, the longest green prefix lands, a gate reset behind a returned item. Nothing is asked
+  of bx; this tree stops making batches (section 12) and removes its own split (section 7).
+- **C, a verdict kept by the key of what a unit reads, is bx's design.** bx RFC 0020 (the result cache;
+  only passes are stored), RFC 0084 (a check unit's verdict keyed by its run's recorded reads), RFC
+  0091 (a `bx --` run as actions answered by a kept pass) and RFC 0045 (one rustc call, one remote
+  action). This tree's receipts are the same idea held by a repository that bx does not yet answer
+  for, and they move into bx in stages.
+
+The shapes run as `bx --checks preflight` units, so they are RFC 0084's, not 0091's (0091 is a
+`bx --` run, the agent's single cargo commands). The map:
+
+| bx stage | what this tree does then |
+|---|---|
+| now | S(s, t) and the shape receipts (sections 4 to 6); every pass checked against the build's dep-info (section 13) |
+| 0084 stages 1 and 2 (record in shadow, whole-tree copy) | declare `[checks.preflight]` with `cache = true`, `wrap = false`; compare bx's `shadow` field of each unit with this tree's standing at S(s, t), and file each disagreement |
+| 0084 stage 3 (lookup by record) | drop `preflight_shapes.py select`, `receipts` and the shape store; bx answers a unit from its kept pass, and `--inputs` and the dep-info audit go with them, the record being the reads themselves |
+| 0084 stage 4 (artifact actions) | the generators a unit runs first (`wz_config.py --write`) become artifact actions, so their outputs are keyed by their inputs |
+| the same stages for `[checks.ci]` | D(L, t) and the lane receipts go the same way |
+| 0091 stages 1 to 3 | the coder's `bx -- cargo check` is answered by a kept pass; the hook's rule C4b, which refuses a command that passed on identical content, is then bx's and is removed |
+
+Until a stage lands, this tree's key is the one the run is judged by, and its soundness is this
+tree's to prove (section 13), which bx's recorded reads will then make unnecessary.
 
 ## 9. Steps (each a commit; each selftest case written red first)
 
@@ -206,16 +220,35 @@ item. Splitting the queue's own batches would need:
    script itself).
 8. (Withdrawn, section 7.) `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect` were built
    and then removed: the landing queue splits by item.
+9. D(L, t) follows what a closure names outside its packages (`named_reach` in `lane_digest.py` and
+   in the Rust port `wz-plan`). Red first: a change to such a file moves the lane that builds it.
+10. `--only-red` by lineage in the Rust ledger (`wz-plan/src/ledger.rs`), and a sibling part's
+    receipt read without a warning in both. Red first: a lane red at its old digest and moved by the
+    repair is in the plan.
+11. A failure is a mark (section 5). Red first: a flaky shape is selected, and a shape an earlier run
+    failed is not held out of this run's lanes.
+12. The key checked against what the build read (section 13). Red first: a source that includes a
+    file through `env!` keeps its key when the file changes, and the check names that file.
+13. `land.sh --verify` (section 12). Red first: `gate_ledger.land_verify_problems` refuses a
+    submission before the verification, a verification before the merge, and a red that nothing
+    refuses on, and is held against `land.sh` itself.
+14. The rule of `CLAUDE.md` and `docs/agent-reference.md`: a lane lands as one item, and the cost of
+    verification is shared by the input-keyed receipts (owner, 2026-12-10). Committed last, with
+    the flow it describes.
 
 ## 10. Measurement (run by the coordinator, through bx)
 
-On a batch branch with one shape made to fail and then repaired in one crate:
+On a lane branch with one shape made to fail and then repaired in one crate:
 
     bash scripts/preflight-shapes.sh --plan                 # before: every shape; after: the counts
     bash scripts/verify-once.sh                              # red at the shape step; receipts kept
+    bash scripts/verify-once.sh                              # same head: nothing compiled again
     # repair in one crate, commit
     bash scripts/preflight-shapes.sh --plan                  # shapes to compile, shapes inherited
-    bash scripts/verify-once.sh                              # the shape step's seconds (lap "shapes")
+    bash scripts/verify-once.sh --only-red                   # the shape step's seconds (lap "shapes")
+    bash scripts/land.sh --verify                            # one item: merge, verify, submit
+
+A shape printed `UNSOUND` is a key to repair before any figure is read (section 13).
 
 The before figure is the 6797 s of batch 33's fourth run for 304 shapes. The after figure is the
 shape step's seconds of the run after the repair, and its count of compiled shapes; the plan prints
@@ -223,11 +256,58 @@ both.
 
 ## 11. Not done here, and why
 
-- **The lane key has the gap of 4.3 too.** `lane_graph.inputs` does not follow what a closure names
-  outside itself, so D(L, t) of a lane that builds `wz-codecs` does not list `out/wz-codecs/` unless
-  the lane names it. Giving D(L, t) `named_reach` moves every lane's key once and needs the Rust
-  port's digest (`tools/wz-verify/wz-plan`, `wz-plan parity`) moved in the same change; it is filed
-  as its own item.
-- **The Rust port of the ledger** (`tools/wz-verify/wz-plan/src/ledger.rs`) is not on the path of
-  `verify-once.sh` and keeps the old `--only-red`; it is not parity-checked (`parity.rs` compares
-  `lane_digest.py` only).
+- **A lane's key is not checked against what it read.** Section 13 checks a shape's key with cargo's
+  dep-info; a lane runs scripts and tests whose reads no single file lists. bx RFC 0084 records them
+  (strace), and that is the check a lane's key gets, at 0084 stage 1 (section 8).
+- **A lane's flaky digest is still judged by the rule of 2026-12-05**: it is not run, and a pass at it
+  is kept as a fail. The shapes now follow bx RFC 0020 (compiled again, the pass not inherited);
+  whether lanes follow is the owner's, because it makes a flaky lane cost a run each time.
+- **A variable a build read while it had no value is not checked.** A build script's
+  `rerun-if-env-changed=CC` of an unset `CC` is no read of a value here, and a machine where it is set
+  builds otherwise under the same key. Holding every such name would make most keys machine-local;
+  bx RFC 0084 records the environment the run saw, which is the check this needs.
+- **The Rust port's parity** (`wz-plan parity`) now has `named_reach` on both sides; it runs as its
+  own lane, not here.
+
+## 12. One lane, one item
+
+The batch of section 1 was made by hand: thirteen lanes merged on `int-*` and landed as one item.
+The queue (section 7) can return only what it is given, so one red returned thirteen lanes. The rule
+is now the owner's of 2026-12-10: a lane lands as an item of its own, and the cost a batch was made to
+share (owner, 2026-10-09: one verification for many items) is shared by the input-keyed receipts
+instead: a lane or a shape whose key holds a pass is run by nobody again, whichever item reaches it.
+
+This is the rule change `docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md`
+section 3.5 left to the owner at its stage M4; that stage's unit bounds (`land_unit.toml`) and
+`land.sh --split` are not made here.
+
+`bash scripts/land.sh --verify` is the flow when a lane is judged before it lands (the coordinator's
+run of verify-once just before a landing, owner 2026-12-04). It merges origin/main into the lane branch (a merge,
+never a rebase), runs `bash scripts/verify-once.sh` on the merge, and submits the merge only when
+that ends 0 (exit 5 otherwise, nothing submitted). The queue then lands it by its prefixes. Without
+`--verify` land.sh is what it was and runs no lane (RFC 0001 stage M3, the post-merge run judges
+it), so a landing that does not verify first (a ledger round, an item already verified) is unchanged. `gate_ledger.land_verify_problems` holds the order of those steps
+against the script's text.
+
+## 13. The key checked against what the build read
+
+S(s, t) is read from the tree: the closure of the packages a call builds, what its sources and
+manifests name, the toolchain. A read the tree does not show (`include!(env!(..))`, a build script
+that opens a path it computes) is not in it, and a pass kept under such a key would be reused where
+the build reads something else. So every pass is checked:
+
+- A unit is handed its key's listing (`--inputs`, the files and gitlinks of `build_record`, compressed),
+  and runs cargo with `--message-format=json-render-diagnostics`. Its key is made without that word:
+  the listing is a function of the key.
+- On a pass the runner (`shape_runner.py`) reads each artifact's dep-info (`.d`, the Makefile rules
+  rustc writes with `--emit=dep-info`), and the `rerun-if-changed` and `rerun-if-env-changed` of each
+  build script cargo ran. Every path under the checkout must be a listed file or under a listed
+  gitlink; every path outside it must be under the target directory, cargo's home or the toolchain's
+  sysroot; every variable that had a value must be one the unit sets (`CARGO*` and the ones cargo
+  sets for a build script are cargo's, made from what the key holds).
+- A read outside that is `UNSOUND` (exit 4): the run is red, the read is named, no pass is kept, and
+  the key is repaired in `lane_graph`. An artifact whose dep-info cannot be read is `UNAUDITED` (exit
+  5), unmeasured. This is RFC 0001 section 4.4's first mechanism (a traced audit: declared covers
+  read) for a shape, with the build's own record of its reads in place of a trace, and the
+  verifying trace of Build Systems a la Carte (Mokhov, Mitchell, Peyton Jones, 2018) applied to a
+  key a constructive reading made.

@@ -81,8 +81,8 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   and a landing each within five minutes): hosted CI runs every lane on each
   push to main, and a red there is paid as a round of its own.
   `bash scripts/verify-once.sh` is the on-demand tool to re-run a lane by
-  digest (`--only-red`, `--plan`), not a landing step. Never chain the whole
-  gate by hand.
+  digest (`--only-red`, `--plan`); `land.sh --verify` runs it on the item
+  before submitting. Never chain the whole gate by hand.
   Append-round arguments after `--` (no `--entry-id`) become a round
   descriptor committed under `docs/rounds/pending/` (`scripts/file-round.sh`).
   Pre-push gate 0p refuses a push to main from any clone but the integrator's
@@ -96,13 +96,19 @@ driver of `deploy/tokio_exit_ratchet.json` (`docs/agent-reference.md`
   The hook has no opt-in sweep: `bash scripts/verify-once.sh` re-runs a lane on
   demand and `bash scripts/run-ci.sh` is the full local CI.
   Gate list and timings: `docs/agent-reference.md` § Local CI gates.
-- **Verification is batched** (owner, 2026-10-09 and 2026-12-05). A
-  worker on one item verifies only that item: `cargo check` of the crates it
-  touched and the tests it wrote or changed, by name — not clippy, the full
-  gate array, the Layer C0 family or the count-guard oracle, which hosted CI
-  runs on each push to main. Finished work merges into ONE integration branch
-  and lands ONCE. Do not hold work waiting for a hosted run; read its result
-  when it arrives. Never skip a failing gate and never bypass the hooks.
+- **One lane, one item** (owner, 2026-12-10; 2026-12-05 for what a worker
+  runs). A worker on one item verifies only that item: `cargo check` of the
+  crates it touched and the tests it wrote or changed, by name — not clippy,
+  the full gate array, the Layer C0 family or the count-guard oracle, which
+  hosted CI runs on each push to main. Each lane lands as an item of its own
+  (`bash scripts/land.sh`; `--verify` first merges origin/main and runs
+  `verify-once.sh` on it); no integration branch merges lanes by hand, so
+  the queue returns only the item that broke. The cost the batch of
+  2026-10-09 shared is shared by the input-keyed receipts instead: a lane or
+  build shape whose key holds a pass is run by nobody again
+  (`docs/design/verify-incremental.md`). Do not hold work waiting for a
+  hosted run; read its result when it arrives. Never skip a failing gate and
+  never bypass the hooks.
 
 ## A change keeps its name
 
