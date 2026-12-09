@@ -14457,6 +14457,31 @@
         "Read Platform for the serialize-quota door rows on both widths.",
         "Zephyr group transports do not yet report a source address."
       ]
+    },
+    "Round 4988": {
+      "decision_summary": "Three lane branches land as one batch on main.\nA Zephyr group transport tells its address and its datagrams' source.\nThe config reader reads a string array over lines as TOML does.\nGuarded legs carry no hand-kept counts, and labels are unique.\nThe Z8 examples job is bound to the shards that leave it.",
+      "changes_bullets": [
+        "itcoop12-zephyr: group_addr and source_addr on Zephyr; v6 scope kept.",
+        "tsets-1208: wz_config reads multi-line string arrays; tomllib parity.",
+        "tsets-1208: labels name their legs; test_sets refuses a duplicate.",
+        "tsets-1208: each script names its bash floor through bash-floor.sh.",
+        "z8-residue: shard_matrix_binding binds a part its shards leave."
+      ],
+      "verification_bullets": [
+        "Each branch was checked by its lane on its own commit.",
+        "tsets-1208: wz_config selftest 832/832 on the new reader.",
+        "capi_manual 57 and round_descriptor 26 selftests pass on that reader.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Read the hosted CI run of the landed commit job by job.",
+        "Zephyr IPv6 node form and board targets are not built yet."
+      ]
     }
   },
   "inventory_entries": {
