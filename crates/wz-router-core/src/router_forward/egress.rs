@@ -910,7 +910,7 @@ impl<
         let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head());
         if behind_held(face, Lane::Data) && !self.offered_room(dest, face, Lane::Data) {
             let body = match spliced {
-                Some(spliced) => HeldBody::Shared(HeldShare::of(carrier.counted(encoded), spliced)),
+                Some(spliced) => HeldBody::Shared(HeldShare::of(carrier.counted(), spliced)),
                 None => {
                     let Some(msg) = message() else {
                         return Credited::Refused;
@@ -938,7 +938,7 @@ impl<
         match unsent {
             // Held as the bytes every face of the fan-out shares, not as a message of its own.
             UnsentShared::NoRoom => {
-                let share = HeldShare::of(carrier.counted(encoded), spliced);
+                let share = HeldShare::of(carrier.counted(), spliced);
                 self.hold_and_recheck(
                     dest,
                     face,

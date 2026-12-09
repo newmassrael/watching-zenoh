@@ -148,10 +148,7 @@ impl<'a> LiteralPush<'a> {
 pub(super) struct SharedCarrier<'a> {
     relay: RelayPush<'a>,
     copy: OnceCell<Option<LiteralPush<'static>>>,
-    encoded: OnceCell<EncodedPush>,
-    /// The encoding in a counted buffer and the Put's payload bytes, made the first time a face of
-    /// the fan-out holds it, which every face that holds the Put keeps ([`Self::counted`]).
-    counted: OnceCell<(Arc<EncodedPush>, usize)>,
+    encoded: OnceCell<FanoutBytes>,
     /// Whether the faces are sent the shared bytes, per channel (best effort, reliable).
     shared: [OnceCell<bool>; 2],
     /// Whether the faces no lane holds the Put for are sent the shared bytes all the same.
@@ -162,6 +159,14 @@ pub(super) struct SharedCarrier<'a> {
     named: OnceCell<NamedHead>,
 }
 
+/// A fan-out's bytes and, kept with them, their counted copy and the Put's payload bytes, made
+/// for the first face that holds the Put ([`SharedCarrier::counted`]). Kept in the one cell the
+/// encoding is made in, so a fan-out no face holds drops no more than its bytes.
+struct FanoutBytes {
+    encoded: EncodedPush,
+    counted: OnceCell<(Arc<EncodedPush>, usize)>,
+}
+
 impl<'a> SharedCarrier<'a> {
     /// The fan-out of `leaf`, the received Put as a leaf is sent it.
     pub(super) fn new(relay: RelayPush<'a>) -> Self {
@@ -169,7 +174,6 @@ impl<'a> SharedCarrier<'a> {
             relay,
             copy: OnceCell::new(),
             encoded: OnceCell::new(),
-            counted: OnceCell::new(),
             shared: [OnceCell::new(), OnceCell::new()],
             unheld: OnceCell::new(),
             #[cfg(feature = "shared-key-ids")]
@@ -221,22 +225,30 @@ impl<'a> SharedCarrier<'a> {
 
     /// The carrier's bytes, encoded on the first call; `on_encode` runs then and on no other call.
     pub(super) fn encoded(&self, on_encode: impl FnOnce()) -> &EncodedPush {
+        &self.bytes(on_encode).encoded
+    }
+
+    fn bytes(&self, on_encode: impl FnOnce()) -> &FanoutBytes {
         self.encoded.get_or_init(|| {
             on_encode();
-            self.relay.encode()
+            FanoutBytes {
+                encoded: self.relay.encode(),
+                counted: OnceCell::new(),
+            }
         })
     }
 
-    /// The carrier's bytes, `encoded`, in one counted buffer, for a face that holds the Put until
-    /// its link has room, and the payload bytes the Put is counted at
+    /// The carrier's bytes ([`Self::encoded`]) in one counted buffer, for a face that holds the
+    /// Put until its link has room, and the payload bytes the Put is counted at
     /// ([`RelayPush::payload_len`]): made once for the fan-out, on the first face that holds it,
     /// and shared by every later one. A fan-out no face holds makes and reads neither, so the path
     /// where every link has room asks for nothing more than the encoding.
-    pub(super) fn counted(&self, encoded: &EncodedPush) -> (Arc<EncodedPush>, usize) {
-        let (bytes, payload) = self
+    pub(super) fn counted(&self) -> (Arc<EncodedPush>, usize) {
+        let bytes = self.bytes(|| {});
+        let (shared, payload) = bytes
             .counted
-            .get_or_init(|| (Arc::new(encoded.clone()), self.relay.payload_len()));
-        (Arc::clone(bytes), *payload)
+            .get_or_init(|| (Arc::new(bytes.encoded.clone()), self.relay.payload_len()));
+        (Arc::clone(shared), *payload)
     }
 
     /// `encoded`, the carrier's bytes, as the face of `runtime` is sent them: under the head of
@@ -541,16 +553,15 @@ mod tests {
         let push = build_push_literal("demo/a", b"payload").expect("build literal push");
         let carrier = SharedCarrier::new(RelayPush::leaf(&push, "demo/a").expect("a literal key"));
         let encoded = carrier.encoded(|| {});
-        let (first, payload) = carrier.counted(encoded);
-        let (second, again) = carrier.counted(encoded);
+        let (first, payload) = carrier.counted();
+        let (second, again) = carrier.counted();
         assert!(Arc::ptr_eq(&first, &second), "one copy for every face");
         assert_eq!(first.as_bytes(), encoded.as_bytes());
         assert_eq!((payload, again), (b"payload".len(), b"payload".len()));
 
         let del = wz_session_core::push_build::build_push_del_literal("demo/a").expect("a delete");
         let carrier = SharedCarrier::new(RelayPush::leaf(&del, "demo/a").expect("a literal key"));
-        let encoded = carrier.encoded(|| {});
-        assert_eq!(carrier.counted(encoded).1, 0, "a delete carries no payload");
+        assert_eq!(carrier.counted().1, 0, "a delete carries no payload");
     }
 
     /// A carrier asks whether its faces share its bytes once per channel however many faces ask,
