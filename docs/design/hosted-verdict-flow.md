@@ -470,6 +470,23 @@ repository only by taking less.
 
 ### 4.2 Recommended: (b), larger runners in runner groups
 
+**The push tier goes first, now (coordinator, 2026-12-09).** Until a group reserves W for the push
+tier, the one lever in this tree is the order of arrival: a night or an asked run that is due is not
+dispatched while a push run of `main` is in flight (queued, pending or in progress), so its 43 to 52
+jobs do not enter the queue ahead of the push jobs (`night_dispatch.py`, `yields`). On 2026-12-09
+at 01:13Z the CI night 48197397628, dispatched at 00:35Z when a push run ended, held 26 jobs queued
+ahead of the five queued jobs of push run 48200234397. A yielded run goes when the push group is
+idle, which the dispatcher sees at the end of each CI run and every hour.
+
+*The aging bound, `AGING_H` = 12 h.* Without one, a day of landings with no gap would keep the
+nights from running: on 2026-12-07 247 landings and push runs of 40 to 170 minutes left the group
+idle for none of the working day. A night is due `PERIOD_H` (24 h) after the last, so with the bound
+the nights are at most 36 h apart, the same order as the one-a-day schedule they replaced, and an
+asked run (a release candidate, a culprit search's step) waits behind push runs at most half a day.
+A shorter bound puts a night ahead of the push runs on an ordinary busy day, which is the starvation
+this ends; a longer one lets a night and a candidate's verdict slip past a day. It is one constant,
+moved here when either measurement moves.
+
 It is the one way that reserves capacity for the push tier without making the verdict depend on the
 fleet it judges, and without putting the fleet's machines within reach of a fork. Its shape:
 
