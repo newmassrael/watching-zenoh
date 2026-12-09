@@ -205,8 +205,11 @@ fails the lane once and names every failed and skipped leg, and so do the
 run's final verdict line and its `::error` annotation. Repairing a red in a
 ledger lane therefore shows the lane's other reds on the same run. A gate's
 grade leans on its own `.selftest` leg. `tools/wz-verify/wz-verify/src/gates/runci_leg_ledger_gate.rs`
-(Layer C0) holds these rules and refuses a lane whose stop-at-first legs run two
-or more independent gates, except the lanes in its shrinking `BASELINE`.
+(Layer C0) holds these rules, refuses a `trap ... RETURN` (a lane's files go
+under `_runci_lane_mktemp`, which `run_layer` removes), and holds two counts to
+a ratchet that may only fall: lanes off the ledger that stop between two or
+more checks, and `cargo test` commands that can run more than one test binary
+without `--no-fail-fast`.
 
 **Soft jobs and steps.** A `continue-on-error` job or step, or a step whose
 command ends `|| echo "::warning::..."`, concludes `success` whatever it did,
