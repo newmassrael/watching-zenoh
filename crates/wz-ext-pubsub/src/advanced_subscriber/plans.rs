@@ -208,6 +208,9 @@ type Digits = wz_session_core::text_out::FixedText<U64_DIGITS>;
 
 /// `n` in decimal.
 #[cfg(feature = "advanced-recovery")]
+// Out of line: every number a get's parameters and an age's fraction write goes through this one
+// body.
+#[inline(never)]
 fn digits(n: u64) -> Digits {
     use wz_session_core::text_out::TextOut as _;
     let mut text = Digits::new();

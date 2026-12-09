@@ -378,6 +378,8 @@ impl<E: SubscriberHost> Shared<E> {
 
     /// Add `lost` to the count of the samples lost that no miss listener is told of, where the
     /// host lent one; it stops at its greatest value.
+    // Out of line: every loss a walk, a keep and a recovery counts goes through this one body.
+    #[inline(never)]
     fn count_losses(&self, lost: u64) {
         let Some(at) = self.losses.0 else {
             return;
@@ -415,6 +417,9 @@ impl<E: SubscriberHost> Shared<E> {
     /// what the walk hands on is handed with no lock of the engine held. Nothing before the row
     /// stands, and nothing once it is retracted: the engine walks the column of a standing row
     /// alone.
+    // Out of line: a sample, a reply, a get's end and every tick walk the column through this one
+    // body.
+    #[inline(never)]
     fn walk(&self, entry: Entry<'_>) {
         if let (Some(engine), Some(row)) = (E::upgrade(&self.engine), self.row()) {
             engine.walk_column(row, entry);
@@ -492,6 +497,8 @@ impl Finish {
 
     /// The finish as the tag a get's row keeps and its end hands back: its kind in the low bits,
     /// its source's tag above them.
+    // Out of line: a get's ask, its end and its finish write the tag through this one body.
+    #[inline(never)]
     fn tag(self) -> u64 {
         match self {
             Self::History => 0,
@@ -1849,6 +1856,8 @@ fn mark_alive(state: &mut State, zid: &[u8], eid: Option<u32>) {
 
 /// Hand the recovery get `request` asks for to the host, its mark taken back when it does not go
 /// out.
+// Out of line: a live sample's gap, a walked one's and a heartbeat's ask through this one body.
+#[inline(never)]
 fn ask_recovery(state: &mut State, request: RecoveryRequest) {
     let finish = Finish::Sequenced(request.tag);
     if !state.ask(ask_of_recovery(request)) {
@@ -1857,6 +1866,9 @@ fn ask_recovery(state: &mut State, request: RecoveryRequest) {
 }
 
 /// The engine's ask of the recovery get `request` names.
+// Out of line: a recovery's ask and a periodic job's, which is handed it as a function, share
+// this one body.
+#[inline(never)]
 fn ask_of_recovery(request: RecoveryRequest) -> Ask {
     Ask {
         tag: Finish::Sequenced(request.tag).tag(),
@@ -2177,6 +2189,8 @@ unsafe fn keep_lent<E: SubscriberHost>(shared: &Shared<E>, sample: &WalkedSample
 ///
 /// # Safety
 /// As [`keep_reentered`]'s.
+// Out of line: a get's end, a tick and a lent record are kept for their turn through this one body.
+#[inline(never)]
 unsafe fn keep_for_turn<E: SubscriberHost>(shared: &Shared<E>, kept: Reentered) {
     // SAFETY: the caller's.
     let Err(refused) = (unsafe { shared.with_afters(|afters| afters.push(After::Entry(kept))) })
