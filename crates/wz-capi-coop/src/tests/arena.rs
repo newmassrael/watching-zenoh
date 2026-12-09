@@ -1702,25 +1702,52 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
     }
 }
 
-/// The arena's reassembly buffers are the pool's count times a buffer's bytes, and the pool's rows
-/// take the same span, for a session of no face beside its dial role's, of a few and of the
-/// build's `MAX_FACES`. Turned red by a pool laid out for each face (`ArenaPlan::lay_out`).
+/// A link's stage declares the chain buffers it claims at once: one for each reliability where
+/// the link rejoins in its own buffers, and a Router's slots with the message it keeps where the
+/// session may hold a Router. Turned red by a declaration other than what the stage holds.
+#[test]
+fn a_links_stage_claims_a_buffer_a_reliability_or_a_routers_slots_and_its_kept_message() {
+    let expected = if cfg!(feature = "reassembly-router") {
+        wz_runtime_coop::reassembly_rx::SESSION_CHAIN_BUFFERS
+    } else {
+        2
+    };
+    assert_eq!(crate::engine::LINK_CHAINS, Some(expected));
+}
+
+/// The arena's reassembly buffers are the pool's count times a buffer's bytes, the count what the
+/// session's links claim at once (`engine::LINK_CHAINS` each) up to the build's
+/// `REASSEMBLY_CHAINS`, for a session of no face beside its dial role's, of a few and of the
+/// build's `MAX_FACES`; two sessions whose pools hold as many lay out the same span, and a session
+/// of more links never holds fewer. Turned red by a pool laid out at the stated count past what the
+/// links claim, or for each face past the stated count (`ArenaPlan::lay_out`).
 #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
 #[test]
-fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() {
+fn the_arenas_reassembly_bytes_are_the_pool_its_links_claim_times_a_buffer() {
     let spans = |max_faces: usize| {
         let config = CoopConfig {
             max_faces,
             ..client_config()
         };
+        let links = crate::arena::links_of(&config).expect("the links are counted");
+        let claimed = crate::engine::LINK_CHAINS
+            .and_then(|each| links.checked_mul(each))
+            .map_or(caps::REASSEMBLY_CHAINS, |claimed| {
+                claimed.min(caps::REASSEMBLY_CHAINS)
+            });
         let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
         let buffers = row(&plan, "reassembly buffers");
+        assert_eq!(buffers.count, claimed, "{max_faces} faces");
         assert_eq!(
             buffers.bytes(),
-            caps::REASSEMBLY_CHAINS.checked_mul(caps::PICO_FRAG_MAX_BYTES),
+            claimed.checked_mul(caps::PICO_FRAG_MAX_BYTES),
             "{max_faces} faces"
         );
-        (buffers.span(), row(&plan, "reassembly record").span())
+        (
+            claimed,
+            buffers.span(),
+            row(&plan, "reassembly record").span(),
+        )
     };
     let alone = spans(0);
     let most = if crate::arena::TAKES_FACES {
@@ -1729,7 +1756,11 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
         0
     };
     for max_faces in [BESIDE_DIAL, most] {
-        assert_eq!(spans(max_faces), alone, "{max_faces} faces");
+        let laid = spans(max_faces);
+        assert!(laid.0 >= alone.0, "{max_faces} faces hold fewer");
+        if laid.0 == alone.0 {
+            assert_eq!(laid, alone, "{max_faces} faces");
+        }
     }
 }
 

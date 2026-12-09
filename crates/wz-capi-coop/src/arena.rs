@@ -59,11 +59,11 @@
 //!   binds no port and holds none. Where the tables take their memory on use none of them is laid
 //!   out: the ports take rows and buffers of the heap counted to the same (`HeapPorts`);
 //! - the buffers the links of the session stage the chains of their fragmented messages in, one
-//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
-//!   chains are as many as the messages rejoined at once, which the face bound does not set. By
-//!   default one for each reliability a peer has a chain open in and one for the rejoined
-//!   message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
-//!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
+//!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), and no more than its
+//!   links and groups claim at once, as each claimant declares (`chains_claimed`): a link's own
+//!   buffers one for each reliability, a Router its slots and the rejoined message the read hands
+//!   out where its chain lay (`SESSION_CHAIN_BUFFERS` of `wz_runtime_coop::reassembly_rx`, the
+//!   default). Each face's Router claims from the pool and holds at most
 //!   `face_chains` open at once, so one face never takes the whole of it. A reliable first
 //!   fragment that finds none free is left unread where its link keeps it until a buffer is
 //!   given back (`wz_session_core::drive`, `DatagramPath::FragmentHeld`); a best-effort one is
@@ -2247,9 +2247,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             ArenaLimit::PicoFragMaxBytes,
             limits.pico_frag_max_bytes(),
         );
-        // The session's one pool of chains, which every face's Router claims from and which bounds
-        // the chains a Router holds open; laid out once, whatever the faces.
-        let pool = match reassembly_pool(limits) {
+        // The session's one pool of chains, which every link's stage and every group's member rows
+        // claim from and which bounds the chains a Router holds open: what they claim at once, up
+        // to what the session states.
+        let pool = match reassembly_pool(chains_claimed(links, shape.groups), limits) {
             Ok(pool) => pool,
             Err(refused) => {
                 self.refuse(refused);
@@ -3125,12 +3126,12 @@ pub struct LinkBuffers {
     /// handshake's room where that is wider ([`LINK_HANDSHAKE_BYTES`]).
     pub bytes: usize,
     /// The reassembly buffers of the session's one pool, which its faces share: its stated
-    /// `REASSEMBLY_CHAINS`, whatever the faces.
+    /// `REASSEMBLY_CHAINS`, up to what its links claim at once.
     pub chains: usize,
 }
 
-/// The buffers of the links of a session that holds `links` links at most, advertises `batch` and
-/// authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
+/// The buffers of the links of a session that holds `links` links at most, joins no group,
+/// advertises `batch` and authenticates nothing, under `limits`: what its plan lays out for them, from the same reckoning
 /// ([`ArenaPlan::lay_out`]), so a report of the session's memory reads what its open reserves. A
 /// session whose links authenticate holds buffers as long as its handshake with the credentials
 /// where that is wider, which its open counts from them ([`PlanShape::of`]). Refused as the plan
@@ -3142,7 +3143,7 @@ pub const fn link_buffers(
 ) -> Result<LinkBuffers, ArenaRefused> {
     let bytes = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
     let receive = tried!(receive_buffers(links, limits));
-    let chains = tried!(reassembly_pool(limits));
+    let chains = tried!(reassembly_pool(chains_claimed(links, 0), limits));
     Ok(LinkBuffers {
         receive,
         transmit: links,
@@ -3153,11 +3154,44 @@ pub const fn link_buffers(
 
 /// The buffers of the session's one pool of chains under `limits`: its `REASSEMBLY_CHAINS`, held
 /// under the build's value, which a session lowers and never raises, so a value over it is refused
-/// under its own name. However many faces and links the session holds: a chain is claimed from the
-/// pool for as long as its message is being rejoined, so the pool bounds the messages rejoined at
-/// once, which grow with the traffic and not with the face bound.
-const fn reassembly_pool(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    lent::<{ caps::REASSEMBLY_CHAINS }>(ArenaLimit::ReassemblyChains, limits.reassembly_chains())
+/// under its own name, and no more than its claimants hold at once (`claimed`, [`chains_claimed`]),
+/// as a buffer no claimant can take is memory nothing uses. A chain is claimed from the pool for as
+/// long as its message is being rejoined, so the pool bounds the messages rejoined at once.
+const fn reassembly_pool(
+    claimed: Option<usize>,
+    limits: &SessionLimits,
+) -> Result<usize, ArenaRefused> {
+    let stated = tried!(lent::<{ caps::REASSEMBLY_CHAINS }>(
+        ArenaLimit::ReassemblyChains,
+        limits.reassembly_chains()
+    ));
+    Ok(match claimed {
+        Some(claimed) => least(stated, claimed),
+        None => stated,
+    })
+}
+
+/// The most chain buffers `links` links and `groups` groups claim of the session's pool at once:
+/// each link's stage's (`engine::LINK_CHAINS`) and each group's (`engine::GROUP_CHAINS`), as each
+/// claimant declares it (`wz_session_core::chain_staging::ChainClaims`). `None` where a claimant's
+/// grows, or past the address space: the pool is then the one the session states.
+const fn chains_claimed(links: usize, groups: usize) -> Option<usize> {
+    let by_links = match crate::engine::LINK_CHAINS {
+        Some(each) => links.checked_mul(each),
+        None => None,
+    };
+    #[cfg(feature = "group")]
+    let by_groups = match crate::engine::GROUP_CHAINS {
+        Some(each) => groups.checked_mul(each),
+        None => None,
+    };
+    // A build without groups refuses a config that joins one.
+    #[cfg(not(feature = "group"))]
+    let by_groups = if groups == 0 { Some(0) } else { None };
+    match (by_links, by_groups) {
+        (Some(links), Some(groups)) => links.checked_add(groups),
+        _ => None,
+    }
 }
 
 /// The receive buffers of `links` links under `limits`. A build that listens lends a pool the

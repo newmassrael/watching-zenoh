@@ -4102,6 +4102,26 @@ mod preset_region_tests {
         }
     }
 
+    /// A session of one link and no group, the dial role's, holds two chain buffers in its pool
+    /// where its link rejoins in its own buffers (`reassembly-router` off), one for each
+    /// reliability, whatever more the build states: no chain of that session can take a third.
+    /// Turned red by a pool laid out at `REASSEMBLY_CHAINS` past what the link claims.
+    #[cfg(not(feature = "reassembly-router"))]
+    #[test]
+    fn the_dial_roles_pool_of_chains_is_one_buffer_a_reliability() {
+        let limits = opening_limits();
+        let stated = limits.reassembly_chains().most().unwrap_or(usize::MAX);
+        assert!(
+            stated > 2,
+            "CONTROL: the build states more than a link claims"
+        );
+        let chains =
+            wz_capi_coop::arena::link_buffers(1, super::pico_unicast_batch(&limits), &limits)
+                .expect("the build's batch")
+                .chains;
+        assert_eq!(chains, 2);
+    }
+
     /// Where the build scouts, the dial role's shape is listed twice, the one that dials the
     /// endpoints its config lists first and the one whose walk looks its node up after it, and no
     /// other shape looks up: the first region holds no place for the lookup's sockets and the

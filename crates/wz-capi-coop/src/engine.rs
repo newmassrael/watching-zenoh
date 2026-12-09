@@ -278,6 +278,8 @@ mod group;
 #[cfg(feature = "group")]
 use group::GroupFaces;
 #[cfg(feature = "group")]
+pub(crate) use group::GROUP_CHAINS;
+#[cfg(feature = "group")]
 use group::{GroupFace, GroupPut};
 
 mod deliveries;
@@ -6528,6 +6530,11 @@ type LinkStage = ChosenStage<RouterLend<SessionReassembly, RouterPlace>, OwnStag
 /// link's own buffers.
 #[cfg(not(feature = "reassembly-router"))]
 type LinkStage = OwnStage;
+
+/// The most chain buffers one link's stage claims of the session's pool at once, `None` where
+/// that grows: what the arena sums over the session's links (`crate::arena`'s pool of chains).
+pub(crate) const LINK_CHAINS: Option<usize> =
+    <LinkStage as wz_session_core::chain_staging::ChainClaims>::AT_ONCE;
 
 /// A hold of the session's send lock (`wz_send_lock`), let go of as it drops, its rank's mark
 /// after the lock: zenoh-pico's transmit lock of its transport
