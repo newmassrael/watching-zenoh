@@ -58,6 +58,14 @@ directory is the tracked manifest of that name the workspace's members, its path
     graph_file(path) -> bool                       whether cargo reads what that path holds when
                                                    it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
+    named_reach(tree, spaces, paths, views) -> (paths, gitlinks)
+                                                   what a build's inputs name outside themselves:
+                                                   the files below a place a source's string
+                                                   literal or a manifest's string names (an
+                                                   `include!` of generated code, a build script
+                                                   elsewhere), followed until nothing new is
+                                                   named; a package directory a manifest names is
+                                                   an edge, not a read
     test_free(tree, spaces, builds, paths) -> (left_out, {path: listed_as})
                                                    of a closure's inputs, what a package built
                                                    only as a dependency does not compile: its
@@ -1541,12 +1549,21 @@ def _places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str
         return frozenset(_raw_places(tree, path, owner, narrowed))
     key = (shape(tree), entry.oid, path, owner, narrowed)
     if key not in _PLACES:
-        raw_key = (entry.oid, path, owner, narrowed)
-        if raw_key not in _RAW_PLACES:
-            _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
         dirs = tree_dirs(tree)
-        _PLACES[key] = frozenset(p for p in _RAW_PLACES[raw_key] if p in tree.entries or p in dirs)
+        _PLACES[key] = frozenset(p for p in _named_places(tree, path, owner, narrowed)
+                                 if p in tree.entries or p in dirs)
     return _PLACES[key]
+
+
+def _named_places(tree, path: str, owner: str | None, narrowed: bool) -> frozenset[str]:
+    """`_raw_places` of a file, made once a blob; a place the tree does not hold is kept."""
+    entry = tree.entries.get(path)
+    if entry is None:
+        return frozenset(_raw_places(tree, path, owner, narrowed))
+    raw_key = (entry.oid, path, owner, narrowed)
+    if raw_key not in _RAW_PLACES:
+        _RAW_PLACES[raw_key] = frozenset(_raw_places(tree, path, owner, narrowed))
+    return _RAW_PLACES[raw_key]
 
 
 def _raw_places(tree, path: str, owner: str | None, narrowed: bool) -> set[str]:
@@ -1615,6 +1632,50 @@ def test_free(tree, spaces: dict[str, Workspace], builds: dict[str, set[str]],
                 if free is not None:
                     views[p] = TEST_FREE + free
     return dropped, views
+
+def named_reach(tree, spaces: dict[str, Workspace], paths: set[str], views: dict[str, str]
+                ) -> tuple[set[str], dict[str, str]]:
+    """What the inputs `paths` of a build name outside themselves: every tracked file below a
+    place a Rust source's string literal or a manifest's string may name (`_raw_places`), and
+    what those files name in turn, until nothing new is named. A source `views` lists without its
+    test-only items is a dependency's, read for its kept literals and `mod`s; any other source is
+    read for every literal, as a build of its tests compiles them. This is how
+    `include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../x/", ..))`, an `include_str!` and a
+    manifest's `build = ".."` reach a file no package holds. A manifest's string that names a
+    package directory is an edge of the graph, not a read. A place inside a submodule is its
+    gitlink. (the tracked paths not in `paths`, {gitlink: commit})."""
+    level = {d: 0 for ws in spaces.values() for p in ws.packages.values() for d in p.dirs}
+    # A manifest's string that names a package's directory, or one holding packages, is a member or
+    # a path dependency: an edge of the graph the lock holds, not a file the build reads.
+    graph_dirs = {"/".join(d.split("/")[:i]) for d in level for i in range(1, d.count("/") + 2)}
+    gitlinks = tree.gitlinks()
+    held = set(paths)
+    found: set[str] = set()
+    links: dict[str, str] = {}
+    followed: set[str] = set()
+    queue = sorted(paths, reverse=True)
+    while queue:
+        path = queue.pop()
+        manifest = posixpath.basename(path) == "Cargo.toml"
+        if not (manifest or path.endswith(".rs")):
+            continue
+        for place in sorted(_named_places(tree, path, _owner(path, level), manifest or path in views)):
+            if place in followed or (manifest and place in graph_dirs):
+                continue
+            followed.add(place)
+            link = next((g for g in gitlinks if place == g or place.startswith(g + "/")), None)
+            if link is not None:
+                links[link] = gitlinks[link]
+                continue
+            for named in [place] if place in tree.entries else tree.under(place):
+                if named in gitlinks:
+                    links[named] = gitlinks[named]
+                elif named not in held:
+                    held.add(named)
+                    found.add(named)
+                    queue.append(named)
+    return found, links
+
 
 def reads_alike(old, new, path: str, viewed: bool) -> bool:
     """Whether `test_free` reads the Rust source `path` of two trees that are commits, with the
@@ -2000,6 +2061,57 @@ def selftest() -> int:
         expect("a scan another process made is held", scan_known(tree, "src/lib.rs")
                and scan_of(tree, "src/lib.rs") is other, scan_of(tree, "src/lib.rs"))
         _SCANS.clear()
+    with Fixture() as fx:
+        reach_files = {
+            "w/Cargo.toml": '[workspace]\nmembers = ["gen", "dep", "lone"]\n',
+            "w/lone/Cargo.toml": '[package]\nname = "lone"\nversion = "0.1.0"\n',
+            "w/lone/src/lib.rs": "pub fn l() {}\n",
+            "w/gen/Cargo.toml": '[package]\nname = "gen"\nversion = "0.1.0"\n\n[dependencies]\ndep = { path = "../dep" }\n',
+            "w/gen/src/lib.rs": ('include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/gen/", "table.rs"));\n'
+                                 'const S: &str = include_str!("../../../share/data.txt");\n'),
+            "w/dep/Cargo.toml": '[package]\nname = "dep"\nversion = "0.1.0"\nbuild = "../../build/dep.rs"\n',
+            "w/dep/src/lib.rs": ('pub fn f() {}\nconst V: &str = include_str!("../../../vendor/sub/v.txt");\n'
+                                 '#[cfg(test)]\nmod t {\n    const T: &str = include_str!("../../../share/test-only.txt");\n}\n'),
+            "w/Cargo.lock": ('version = 3\n\n[[package]]\nname = "dep"\nversion = "0.1.0"\n\n'
+                             '[[package]]\nname = "lone"\nversion = "0.1.0"\n\n'
+                             '[[package]]\nname = "gen"\nversion = "0.1.0"\ndependencies = [\n "dep",\n]\n'),
+            "out/gen/table.rs": 'include!("more.rs");\n',
+            "out/gen/more.rs": "pub const M: u8 = 1;\n",
+            "out/other/x.rs": "pub const X: u8 = 2;\n",
+            "build/dep.rs": "fn main() {}\n",
+            "share/data.txt": "d\n",
+            "share/test-only.txt": "t\n",
+        }
+        tree = GitTree(fx.root, fx.commit(reach_files, {"vendor/sub": "2" * 40}))
+        spaces = workspaces(tree)
+        ws = spaces["w"]
+        gen, dep = ws.find("gen"), ws.find("dep")
+        paths, _links, _lock = inputs(tree, ws, gen, {gen[0]: Ask(frozenset(), True)})
+        dropped, views = test_free(tree, spaces, {"w": set(gen)}, paths)
+        files, links = named_reach(tree, spaces, paths - dropped, views)
+        # Red if a closure's string literals are not followed out of its packages (the generated
+        # sources an `include!` names), or a file such a file names is not followed in turn.
+        expect("what a closure names outside itself is reached, transitively",
+               {"out/gen/table.rs", "out/gen/more.rs", "share/data.txt"} <= files, sorted(files))
+        # Red if a dependency's manifest strings are not read: its build script lies outside it.
+        expect("a dependency's manifest names its build script outside the package",
+               "build/dep.rs" in files, sorted(files))
+        # Red if a dependency's test-only literal is followed, or a file nothing names is reached.
+        expect("a dependency's test-only literal and an unnamed file are not reached",
+               "share/test-only.txt" not in files and "out/other/x.rs" not in files, sorted(files))
+        # Red if a manifest's member or path dependency is read as a file the build reads: the
+        # workspace manifest names every member, and none of them is in this build.
+        expect("a member a manifest names is no read", not any(p.startswith("w/lone/") for p in files),
+               sorted(files))
+        # Red if a place inside a submodule is dropped for not being in the tree's table.
+        expect("a place inside a submodule is its gitlink", links == {"vendor/sub": "2" * 40}, links)
+        # Red if what the closure holds itself is reported again.
+        expect("the closure's own files are not reported", not (files & paths), sorted(files & paths))
+        dep_paths, _l, _k = inputs(tree, ws, dep, {dep[0]: Ask(frozenset(), True)})
+        dep_files, _dl = named_reach(tree, spaces, dep_paths, {})
+        # Red if a package whose own tests are built is read narrowed: its test-only literal counts.
+        expect("a package built with its tests reaches what its tests name",
+               "share/test-only.txt" in dep_files, sorted(dep_files))
     print(f"lane_graph selftest: {cases} cases pass")
     return 0
 
