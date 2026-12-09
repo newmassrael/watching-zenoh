@@ -1,9 +1,0 @@
-summary = '''
-The messages a link lost in its current life (the link-facts capability): `zext_link_facts_t` and
-`zext_session_links_t` append `messages_lost_this_life`, the network messages the session accepted
-for a link and did not put on the wire since the link was placed, for any cause on its own side,
-a message sent in fragments counted once; a group's member reports its group's link, and the
-summary adds each group's link once. `ZEXT_LINK_LOST_MESSAGES_UNREAD` marks a count the session
-does not keep. A program sized before the member is written as before.
-'''
-change = "addition"
