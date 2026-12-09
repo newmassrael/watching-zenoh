@@ -10239,42 +10239,47 @@ layer_c1w_cargo_test_routing_accept() {
 # `routing-router` pulls `router-hat-router`, which compiles these. Each still
 # counts one.
 layer_c1bl_cargo_test_router_failfast() {
-    _runci_guarded_test "C1BL unixpipe_listen" \
+    _c1bl_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bl || return 1
+    _runci_leg unixpipe-listen -- _runci_guarded_test "C1BL unixpipe_listen" \
         cargo test -p wz-ap-demo --features routing-router,transport-link-unixpipe \
-        run_router_hat_without_zid_on_a_unixpipe_listen_serves --quiet || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --all-targets \
-        --features routing-router,transport-link-unixpipe --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL router_quic_listen" \
+        run_router_hat_without_zid_on_a_unixpipe_listen_serves --no-fail-fast --quiet
+    _runci_leg clippy-ap-demo-alltargets.routing-router.transport-link-unixpipe -- \
+        _c1bl_cargo clippy -p wz-ap-demo --all-targets --features routing-router,transport-link-unixpipe --quiet -- -D warnings
+    _runci_leg router-quic-listen -- _runci_guarded_test "C1BL router_quic_listen" \
         cargo test -p wz-ap-demo --features routing-router,quic \
-        run_router_hat_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
+        run_router_hat_admits_a_quic_listen_with_cert_at_bind --no-fail-fast --quiet
     # R2886 — the R2723 serial admit witness, moved onto the router hat with
     # `--router`. It was a test no lane ran: nothing here or in the workflows
     # built `wz-ap-demo` with `transport-link-serial`, so its cfg compiled it
     # out of every run. Guarded like its two siblings above.
-    _runci_guarded_test "C1BL router_serial_listen" \
+    _runci_leg router-serial-listen -- _runci_guarded_test "C1BL router_serial_listen" \
         cargo test -p wz-ap-demo --features routing-router,transport-link-serial \
-        run_router_accepts_a_serial_listen_at_bind --quiet || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --all-targets \
-        --features routing-router,quic --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL peer_quic_listen" \
+        run_router_accepts_a_serial_listen_at_bind --no-fail-fast --quiet
+    _runci_leg clippy-ap-demo-alltargets.routing-router.quic -- \
+        _c1bl_cargo clippy -p wz-ap-demo --all-targets --features routing-router,quic --quiet -- -D warnings
+    _runci_leg peer-quic-listen -- _runci_guarded_test "C1BL peer_quic_listen" \
         cargo test -p wz-ap-demo --features routing-peer,quic \
-        run_peer_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --all-targets \
-        --features routing-peer,quic --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL router_hat_quic_listen" \
+        run_peer_admits_a_quic_listen_with_cert_at_bind --no-fail-fast --quiet
+    _runci_leg clippy-ap-demo-alltargets.routing-peer.quic -- \
+        _c1bl_cargo clippy -p wz-ap-demo --all-targets --features routing-peer,quic --quiet -- -D warnings
+    _runci_leg router-hat-quic-listen -- _runci_guarded_test "C1BL router_hat_quic_listen" \
         cargo test -p wz-ap-demo --features router-hat-router,quic \
-        run_router_hat_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
-    (cd crates && cargo clippy -p wz-ap-demo --all-targets \
-        --features router-hat-router,quic --quiet -- -D warnings) || return 1
+        run_router_hat_admits_a_quic_listen_with_cert_at_bind --no-fail-fast --quiet
+    _runci_leg clippy-ap-demo-alltargets.router-hat-router.quic -- \
+        _c1bl_cargo clippy -p wz-ap-demo --all-targets --features router-hat-router,quic --quiet -- -D warnings
     # R311y809 — the mesh `--connect` target resolution, on BOTH hosts. Same lane
     # because it is the same claim as the four above: what this binary ADMITS at
     # startup. Run under each mesh feature ALONE, not only together, because the
     # helper is `cfg(any(..))` and a build with one of the two must still compile
     # and still resolve; a single combined run would not distinguish them.
-    _runci_guarded_test "C1BL mesh_dial_target peer" \
-        cargo test -p wz-ap-demo --features routing-peer mesh_dial_target --quiet || return 1
-    _runci_guarded_test "C1BL mesh_dial_target router-hat" \
-        cargo test -p wz-ap-demo --features router-hat-router mesh_dial_target --quiet || return 1
+    _runci_leg mesh-dial-target-peer -- _runci_guarded_test "C1BL mesh_dial_target peer" \
+        cargo test -p wz-ap-demo --features routing-peer mesh_dial_target --no-fail-fast --quiet
+    _runci_leg mesh-dial-target-router-hat -- _runci_guarded_test "C1BL mesh_dial_target router-hat" \
+        cargo test -p wz-ap-demo --features router-hat-router mesh_dial_target --no-fail-fast --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1bm — pico admits a multi-client unixpipe listen (R311y392) ─────
