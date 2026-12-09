@@ -8294,21 +8294,26 @@ layer_c1bc_cargo_test_mcast_qos() {
 #     every "binding to lo works" and "absent device gives ENODEV" test;
 #   - the multicast honor rides Layer M (it needs real group sockets), not here.
 layer_c1bd_locator_iface() {
-    _runci_guarded_test "C1bd locator" cargo test -p wz-session-core --lib locator::tests --quiet \
-        || return 1
-    _runci_guarded_test "C1bd link_interfaces" \
-        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-udp --lib link_interfaces --quiet \
-        || return 1
-    wz_test_args wz-runtime-tokio quic_e2e || return 1
-    _runci_guarded_test "C1bd quic_e2e" \
-        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-udp,transport-link-ws --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-tls --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-quic,transport-link-quic-datagram --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-multicast --quiet -- -D warnings \
-        && cargo build -p wz --features locator-iface --quiet)
+    _c1bd_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1bd || return 1
+    _runci_leg locator -- _runci_guarded_test "C1bd locator" cargo test -p wz-session-core --lib locator::tests --quiet
+    _runci_leg link-interfaces -- _runci_guarded_test "C1bd link_interfaces" \
+        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-udp --lib link_interfaces --quiet
+    wz_test_args wz-runtime-tokio quic_e2e
+    _runci_leg quic-e2e -- _runci_guarded_test "C1bd quic_e2e" \
+        cargo test -p wz-runtime-tokio --features locator-iface,transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.locator-iface.transport-link-udp.transport-link-ws -- \
+        _c1bd_cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-udp,transport-link-ws --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.locator-iface.transport-link-tls -- \
+        _c1bd_cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-tls --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.locator-iface.transport-link-quic.transport-link-quic-datagram -- \
+        _c1bd_cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-link-quic,transport-link-quic-datagram --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.locator-iface.transport-multicast -- \
+        _c1bd_cargo clippy -p wz-runtime-tokio --all-targets --features locator-iface,transport-multicast --quiet -- -D warnings
+    _runci_leg build-wz.locator-iface -- _c1bd_cargo build -p wz --features locator-iface --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1ae — compression transport: lz4 wrap + ext 0x6 + e2e ─
