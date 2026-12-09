@@ -12472,6 +12472,9 @@ layer_c1ch_capi_c_config_surface() {
 # The reduced POINTS (open-debt items 339 and 730) are graded at push time only,
 # over the files a push changed; this lane runs their selector's selftest so a
 # change to it is judged even when no push grades a point.
+#
+# Hosted CI runs the sweep in shards (`WZ_C1CF_SHARD` of `WZ_C1CF_SHARDS`, which
+# the gate script reads); unsharded, a local run, it builds every member.
 layer_c1cf_reduced_features() {
     _runci_legs_open C1cf || return 1
     _runci_leg reduced_points_gate.selftest -- python3 scripts/lib/reduced_points_gate.py --selftest
