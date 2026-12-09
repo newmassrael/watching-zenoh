@@ -1454,11 +1454,14 @@ impl QueryReply {
                 #[cfg(feature = "pubsub-ts-stack")]
                 ts_stack,
             } => {
-                // As for a reply: an empty text names no key, and is refused by the key's bound.
-                let key = crate::wire_key::WireKey::literal(&keyexpr_literal)
-                    .ok_or(CodecError::LengthOutOfRange)?;
-                let mut builder =
-                    crate::response_build::ResponseErrBuilder::new(rid, key, &payload);
+                // An empty text is an Err that names no key (`ReplyParts::with_err_key`).
+                let mut builder = if keyexpr_literal.is_empty() {
+                    crate::response_build::ResponseErrBuilder::keyless(rid, &payload)
+                } else {
+                    let key = crate::wire_key::WireKey::literal(&keyexpr_literal)
+                        .ok_or(CodecError::LengthOutOfRange)?;
+                    crate::response_build::ResponseErrBuilder::new(rid, key, &payload)
+                };
                 if let Some((id, schema)) = encoding {
                     builder = builder.encoding(id, schema.as_deref());
                 }

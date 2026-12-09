@@ -668,6 +668,67 @@ fn an_endpoint_stated_twice_is_refused_at_the_open() {
     });
 }
 
+/// `liveliness-interest-keyexprs` = `omit` opens only where every link names keys by the
+/// dictionary: a session at `declared`, or at `shared` with an endpoint stated `literal`, is
+/// refused before anything is dialled, and one whose every form is `shared` goes on (and fails
+/// for the endpoint the config does not name), as `ask` does under any form.
+#[test]
+fn omitting_the_key_expressions_is_refused_where_a_link_is_not_shared() {
+    use wz_session_core::policy::LivelinessInterestKeyexprs;
+    let under = |form: KeyWireForm, keyexprs: LivelinessInterestKeyexprs| {
+        let mut policy = policy_of(form);
+        policy
+            .select_liveliness_interest_keyexprs(keyexprs)
+            .expect("a host build allows every value");
+        policy
+    };
+    let stated = |form: KeyWireForm| {
+        OpenKeyIds::new(KeyIdsAtOpen {
+            ids: Some(dictionary()),
+            links: vec![(listen_at(), form)],
+        })
+    };
+    let omit = LivelinessInterestKeyexprs::Omit;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |policy: SessionPolicy, key_ids: OpenKeyIds| {
+            sim.open_ip_keyed(SESSION_HOST, client_config(), policy, key_ids)
+                .err()
+        };
+        let refused = Some(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted));
+        assert_eq!(
+            open(
+                under(KeyWireForm::Declared, omit),
+                OpenKeyIds::shared(dictionary())
+            ),
+            refused
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Shared, omit),
+                stated(KeyWireForm::Literal)
+            ),
+            refused,
+            "one endpoint stated apart that is not shared refuses it"
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Shared, omit),
+                stated(KeyWireForm::Shared)
+            ),
+            Some(OpenError::NoEndpoint)
+        );
+        assert_eq!(
+            open(
+                under(KeyWireForm::Declared, LivelinessInterestKeyexprs::Ask),
+                stated(KeyWireForm::Literal)
+            ),
+            Some(OpenError::NoEndpoint),
+            "CONTROL: ask opens wherever the forms do"
+        );
+    });
+}
+
 /// How the reply to a query a peer asks by the dictionary's id 43 and the rest `/x` names its key
 /// on the wire, when the session that answers is opened under `form`: the peer is a stand-in that
 /// records each Response as it arrived.

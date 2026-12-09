@@ -475,6 +475,14 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     if stance.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
         return Some("a `key-wire-form` other than `declared`");
     }
+    // Its faces' interests ask for key expressions: `omit` needs a dictionary they do not read.
+    if !stance
+        .session_policy
+        .liveliness_interest_keyexprs()
+        .admitted(false)
+    {
+        return Some("`liveliness-interest-keyexprs` = `omit`");
+    }
     #[cfg(feature = "shared-key-ids")]
     if stance.session_defaults.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default() {
         return Some(concat!(
