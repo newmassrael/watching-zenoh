@@ -3,7 +3,7 @@
 Status: a reading, 2026-12-10. Nothing was built or measured for this note. It reads the API twin
 (`pico-api-coop-nostd`) the way `session-job-closure.md` read the cooperative peer
 (`pico-peer-coop`), and splits what the twin carries beyond the peer into what zenoh-pico also
-pays for the same planes (the planes' cost) and what wz pays on top (the structural excess). Two
+pays for the same planes (the planes' cost) and what wz pays on top (the structural excess). Three
 readings, each named where it is used:
 
 - **R1**: the hosted C1cs job's size ledger tables of main `74b76f7324` (2026-12-09), both cases
@@ -14,6 +14,8 @@ readings, each named where it is used:
   597,604 B against 302,040 B, the peer 261,193 B against 180,663 B. R2 compares two commits; its
   totals agree with R1's within 1% on both sides, and R1, of one commit, is the reading every job
   figure below is checked against.
+- **R3**: `--explain --lines .` of the twin at main `a65c97f3d8` (580,290 B against 302,040 B),
+  read beside the peer's `--lines` reading of the same main (261,193 B); used for AX-1a and AX-4.
 
 The coordinator's latest reading of the twin is 579,922 B against 302,040 B (1.92x). The split below
 is of the readings named, and is not moved by that later total.
@@ -136,13 +138,41 @@ body it has an arm in. The new `common` bodies are of the same kind: `Session::p
 (7,097 B whole, section 4.4) and `DirectSink`'s `record`, `declare`, `request` and
 `response` arms, out of line in the twin because the group and the link both call them.
 
-- **AX-1a, a reading.** The eight bodies above by `--lines` on the twin, each line given to the
-  plane whose arm it is. Without it no estimate of AX-1 can be stated; its bound is the 30,153 B of
-  growth plus the share of the 33,732 B of new bodies the lines place in arms.
-- **AX-1b, the structure.** The turn is E2x's one read turn (`api-one-body-per-job.md` 3.7): each
-  plane a row of due work that the one turn steps, its body its own, so a plane adds its rows and
-  its bodies and no arm to a shared body. AX-1b is E2x applied plane by plane on AX-1a's reading,
-  not a step beside it.
+- **AX-1a, read.** R3: `--explain --lines .` of the twin at main `a65c97f3d8` (580,290 B of
+  function bytes), against the peer's `--lines` reading of the same main (261,193 B). Each line of
+  the eight bodies is given to the function it lies in, at `a65c97f3d8`'s source, and each
+  function's growth (twin less peer) to the plane it serves. The eight bodies grow by 24,420 B
+  whole; their lines place 24,161 B of it:
+
+  | plane | B | the functions whose lines grew most |
+  |---|---:|---|
+  | lines of no source line, collections, glue | 4,049 | the bodies' own frames, `heapless`'s and `bounded`'s inlined walks |
+  | declaring and letting go of more kinds (A1) | 3,109 | `declare_row` +598, `try_make` +476, `into_anchor` +382, `let_go_of_rows` +644 |
+  | multicast | 2,778 | `join_group_face` 288, `open_groups` 228, `first_group_steps` 213, `plan_group` 274, `leave_group_rows` 218, `let_go_when_joined` 237 |
+  | lines under 40 B each, of many functions | 2,594 | |
+  | connectivity (the face's facts told) | 2,349 | `names_into` 328, `bring_up_with` +307, `lose_face_link` +245, `of_actions` 233, `EndNames::keep` and `keep_end` 383, `Untold::went` 182 |
+  | periodic jobs | 1,673 | `take_next_due` 792, `run_due_tickers` 251, `take_all` 224 |
+  | the turn's own passes | 1,573 | `turn_rows` +520, `pump_wait` +361 |
+  | the send lock's keep | 1,427 | `pass_on_kept` 505, `kept_turn` 465, `KeptWaits::steady` 254 |
+  | the scouting look | 1,288 | `Lookup`'s steps, `link_life`'s look |
+  | the host lock | 1,194 | `RawLock::unlock`, `Seated::drop`, `notify_all` |
+  | liveliness | 827 | `tell_history` 245, `liveliness_subscriber_declared` 138 |
+  | listen and dial | 680 | `listen_retrying` +409 |
+  | get | 620 | `settle_get_due` 113 |
+
+  What the lines say: no plane's arm is copied into several of the eight bodies. Each arm is one
+  plane's own work, inlined where the turn calls it (the group's join in the open, its leave in the
+  close, the jobs' due in the turn), and each would cost the same out of line, as the lesson of
+  B1 measured (`b1-read-turn.md` 7: a body of one caller put out of line adds its call). The
+  `common` excess of section 3 (+77,871 B) is therefore an upper bound: the lines move about
+  20 KB of these eight bodies' 24 KB into the planes they serve, where each plane is judged
+  against zenoh-pico's bytes for it (multicast in AX-3, the declare kinds in A1, the jobs in E2x,
+  connectivity against zenoh-pico's 12,740 B).
+- **AX-1b, the structure, re-estimated.** E2x's one read turn (`api-one-body-per-job.md` 3.7),
+  each plane a row of due work with its own body, removes no arm's bytes, since no arm is copied;
+  what it can take is the glue that grows with the bodies' size (4,049 B) and the share of the
+  small lines that are the bodies' own (part of 2,594 B). Estimate -1,500 to -3,000 B, down from
+  the bound of 30 KB the R2 reading left open. It is E2x's, not a step of this note.
 
 ### 4.2 AX-2: the query plane (+51.1 KB)
 
@@ -239,51 +269,64 @@ zenoh-pico's whole query plane in the twin is 26,405 B: `_z_trigger_queryables` 
 `d2-multicast-one-transport.md` the transport common. This reading adds two things to those:
 11,048 B of the plane's increment lie in the session job (the group's look, step and join in the
 engine), and the group's arms inside the turn bodies of section 4.1 are counted under AX-1, not
-here, so AX-1a's reading will move bytes into this plane. No new step.
+here; AX-1a's lines move 2,778 B of the turn bodies' growth into this plane. No new step.
 
-### 4.4 AX-4: one write path for every form (threaded write and the put, about +14 KB)
+### 4.4 AX-4: one write path for every form
 
-The put's bodies:
+R2 (`6926c04ffb`) read the twin's put in the plan form: 19,298 B against the peer's 5,139 B
+(`put_on_faces` 7,097, `write_leg` 3,407, `write_plan` 3,041, ...). Main has since written the
+twin's links and groups under the send lock alone (`fa9e3ec122`), and R3 (`a65c97f3d8`) reads
+another put: `put_on_faces`, `write_leg` and `write_plan` are gone from the twin, and its put is
+the peer's bodies grown. (`hold_leg`, 3,109 B in R3, holds a get's legs, `begin_get` and
+`owe_leg` among its lines: it is the get's, not the put's.)
 
-| | peer | twin |
-|---|---:|---:|
-| wz | 5,139: `put_on_links` 2,411, `decide_put` 1,324, `send_on_links` 1,020, `leg_of` 384 | 19,298: `put_on_faces` 7,097, `write_leg` 3,407, `hold_leg` 3,163, `write_plan` 3,041, `decide_put` 1,316, `put_on_group_rows` 750, `put_on_links` 524 |
-| zenoh-pico | 3,469 | 3,732 |
+| | peer | twin (R3) | added |
+|---|---:|---:|---:|
+| wz | 7,866: `fan_out_unheld` 2,727, `put_on_links` 2,411, `decide_put` 1,324, `send_on_links` 1,020, `leg_of` 384 | 12,828: `fan_out_unheld` 8,519, `put_on_links` 2,113, `decide_put` 1,395, `look_for_room` 414, `leg_of` 387 | +4,962 |
+| zenoh-pico | 3,469 | 3,732 | +263 |
+
+`fan_out_unheld`'s growth (+5,792 B) by its lines: the send lock's legs after the take
+(`legs_after_take` 418, `fan_out_after_take` 400, `waiting_on` 287, `went_on` 91, `until_room`
++563, `handed`'s slots 457, the lock 301): about 2,500 B; the group's put
+(`multicast_tx_publication` 148, `put_on_group_rows_after_take` 109, `filter_scope`'s groups
+156, `publish` 68): about 480 B; the local answers a put reaches (`answers_query`,
+`has_matching`, `delivers`): about 225 B; no source line 595.
 
 zenoh-pico's put is one path in both builds: `_z_write` to `_z_send_n_msg` to the transport's
 transmit, the threaded build adding only the lock it takes
 (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_write(`;
-`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(`). wz's has one path
-for each form: the single-threaded form writes each link in the call, the threaded form decides a
-plan under the session's lock and writes each leg after it (`engine::plan`), holding a leg that
-finds no room, and the group has its own rows. `write_leg`, `hold_leg` and `write_plan` serve
-every operation's plan, not the put's alone, so the put's own excess is below the 14,159 B the
-table shows. **AX-4**: the plan the only write path, the single-threaded form a plan written at
-once; with S3-1's one put record (`s3-1-one-put-record.md`) the decision is the plan's entry.
-It is A3 (the put decided once, L3P P2) and SP1 to SP3 of `api-one-body-per-job.md` 3.7 joined with
-S3-1; no estimate is stated beyond theirs until AX-1a's lines place `put_on_faces`'s arms.
+`vendor/zenoh-pico/src/transport/common/tx.c` @ `z_result_t _z_send_n_msg(`). wz's twin has two:
+the legs written in the call, and the legs that wait for room written after the take
+(`legs_after_take`, `fan_out_after_take`), beside the send lock's keep (`kept.rs`, whose
+decision `nrt-size-head` made one body for every operation). **AX-4**: the put's legs that wait
+written by that one kept writer, so the after-take path is the keep's and not the put's own; with
+S3-1's one put record (`s3-1-one-put-record.md`) the decision is the keep's entry. Estimate
+-1,500 to -2,500 B (of the ~2,500 B of after-take legs, less the entry they become), read again
+once `nrt-size-head` and S3-1 land. It replaces A3 and SP1 to SP3 of `api-one-body-per-job.md`,
+which read the plan form main no longer builds for the twin.
 
 ## 5. The overlap map
 
 | step | bodies | lanes with unlanded work on them (2026-12-10) | waits on |
 |---|---|---|---|
-| AX-1a | the eight turn bodies | none: a reading | the coordinator's `--lines` run of the twin |
+| AX-1a | the eight turn bodies | none: a reading | done (R3, section 4.1) |
 | AX-1b | the same | E2 and E2x (one read turn), A1 (`declare_row`, L3P E1 and E2), A5 (`assemble`, U1 R1); branches hostcpu-1209, opcost-1209, nrt-size (engine and direct), demand-1209 (replay, group), this lane's B1 and S1-4 | AX-1a, E2 |
 | AX-2a' | `engine::owed`, `engine::parked`, `RowSend::refused`, the `Unsent` Final | nr-tests-1209b, nrt-read-on, nrt-size-head (owed, parked, kept), redc1cc-1209 and opcost-1209 (engine) | those three nr lanes landed, then a reading of their tip |
 | AX-2b | `lent_request`, `lent_response`, `network_message`, `query::in_place`, `reply::in_place` | codecone-k3a (one layout for every message), m2b2-1209 (lent_response, network_message, the reply's marshal), handlegen2-1209 (get and query doors) | codecone-k3a and m2b2-1209 landed |
 | (A4, H3) | `get_on`, `hand_ended_gets`, `retire_gets_by` | U6 | as `api-one-body-per-job.md` states |
 | (MC, S-D, D2) | the group's open, walk, look and send | mcumem-s2-1209 (group), demand-1209 (group), nr-c1bzr2-1209 and winscout-1209 (the POSIX group socket) | as those notes state |
-| AX-4 | `put_on_faces`, `write_plan`, `write_leg`, `hold_leg` | opcost-1209 (send place, put), nrt-size (plan), sp-1206's SP1 to SP3, S3-1 of this lane | S3-1, SP1 to SP3, AX-1a |
+| AX-4 | `fan_out_unheld`'s after-take legs (`legs_after_take`, `fan_out_after_take`, `waiting_on`), the send lock's keep (`kept.rs`) | nrt-size-head (the keep's one body), opcost-1209 (send place, put), S3-1 of this lane | nrt-size-head and S3-1 landed |
 | (AV) | the advanced plane | m2b2-1209 (AV-1) | `arch-api-adv.md` |
 | (system, +11.3 KB) | the host locks | D6, AD-4, O1 | as those notes state |
 
-AX-1a is the one step nothing waits on and that every other step here reads: it is first.
+AX-1a is read. Of the rest, AX-2a', AX-2b and AX-4 each wait on a lane named above; none is begun before it lands.
 
 ## 6. What this note does not claim
 
 - No figure here was measured by this lane. R2 compares two commits 646 apart; a body renamed
   between them reads as one only the twin has and one only the peer has, which is why the tables
   are checked against R1's totals of one commit.
-- The planes are placed by names. A plane's arm inlined into a shared body is `common` until
-  AX-1a's lines place it; the planes' figures are lower bounds and `common` an upper one.
+- The planes of section 3 are placed by names. A plane's arm inlined into a shared body is
+  `common` there; AX-1a's lines placed those of the eight turn bodies (section 4.1), and the rest of
+  `common` is still an upper bound.
 - The estimates of AX-2a' and AX-2b are from the bodies named, not from a build.
