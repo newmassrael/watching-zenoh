@@ -251,6 +251,8 @@ mod query;
 
 #[cfg(wz_finals_kept)]
 mod owed;
+#[cfg(wz_finals_kept)]
+mod parked;
 #[cfg(feature = "queryable")]
 pub(crate) use query::QueryableCall;
 // Read where a state lends the Finals and refusals their rows (`state_places`, `arena`): the
@@ -2456,6 +2458,10 @@ pub struct Session<
     /// row (`owed`).
     #[cfg(wz_finals_kept)]
     answers_owed: owed::OwedAnswers,
+    /// The Requests the session's reader read from a link it owes answers and keeps for their
+    /// dispatch once the link owes none (`parked`).
+    #[cfg(wz_finals_kept)]
+    requests_kept: parked::KeptRequests,
     /// How long the read of a link stops for room before what it owes is settled by the session's
     /// expiry policy: a blocking message's wait (`blocking_wait_us`).
     #[cfg(wz_finals_kept)]
@@ -14636,6 +14642,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_finals_kept)]
             owed::OwedAnswers::init_at(NonNull::new_unchecked(addr_of_mut!((*at).answers_owed)));
             #[cfg(wz_finals_kept)]
+            parked::KeptRequests::init_at(NonNull::new_unchecked(addr_of_mut!(
+                (*at).requests_kept
+            )));
+            #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owed_wait_us).write(owed_wait_us);
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*at).faces).write(faces);
@@ -14786,6 +14796,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     plane: _,
                 #[cfg(wz_finals_kept)]
                     answers_owed: _,
+                #[cfg(wz_finals_kept)]
+                    requests_kept: _,
                 #[cfg(wz_finals_kept)]
                     owed_wait_us: _,
                 #[cfg(feature = "connectivity")]

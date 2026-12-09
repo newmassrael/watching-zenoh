@@ -351,9 +351,9 @@ pub trait FaceWire: FaceSession {
     /// buffer back.
     fn waits_for_buffer(&self) -> bool;
 
-    /// Whether the read of the link stopped until the link has room for what its reader owes its
-    /// peer: its input is left where it lies, and it is waited on for its room alone. The provided
-    /// form is a link whose read never stops so.
+    /// Whether the link's reader owes its peer answers the link had no room for: it is waited on for
+    /// its room as well as its input, its read going on meanwhile. The provided form is a link
+    /// whose reader never owes so.
     fn waits_for_room(&self) -> bool {
         false
     }
@@ -426,7 +426,7 @@ pub enum WireLook {
     HoldsInput,
     /// Its stack holds input it cannot read until another link gives a receive buffer back.
     WaitsForBuffer,
-    /// Its read stopped until it has room for what its reader owes: waited on for its room alone.
+    /// Its reader owes answers it had no room for: waited on for its room as well as its input.
     WaitsForRoom,
     /// It owes its stack the rest of a frame: waited on for its room as well as its input.
     OwesWrite,
@@ -1258,8 +1258,7 @@ pub struct ReadFacts {
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]).
     pub waits_for_buffer: bool,
-    /// Whether the read of the link stopped until it has room for what its reader owes
-    /// ([`FaceWire::waits_for_room`]).
+    /// Whether the link's reader owes answers it had no room for ([`FaceWire::waits_for_room`]).
     pub waits_for_room: bool,
     /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
@@ -4692,11 +4691,9 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
                     WireLook::WaitsForBuffer => {}
-                    // Its read waits for room, not for the input it leaves where it lies.
-                    WireLook::WaitsForRoom => match wire.room_wait() {
-                        Some(on) => look_again |= !put_wait(&mut waits, LinkWait::room(on)),
-                        None => own_loop = true,
-                    },
+                    // A link that owes its stack a write, or its reader answers it had no room
+                    // for, is waited on for its room as well as its input: its read goes on, so
+                    // its peer's stream drains and the peer finds room for what it owes in turn.
                     look => match wire.input_wait() {
                         Some(on) => {
                             // A link whose stack has a timer of its own is stepped when it falls
@@ -4714,11 +4711,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                                 dial_left_ms =
                                     Some(dial_left_ms.map_or(left_ms, |held| held.min(left_ms)));
                             }
-                            let wait = if look == WireLook::OwesWrite {
-                                LinkWait::input_or_room(on)
-                            } else {
-                                LinkWait::input(on)
-                            };
+                            let wait =
+                                if matches!(look, WireLook::OwesWrite | WireLook::WaitsForRoom) {
+                                    LinkWait::input_or_room(on)
+                                } else {
+                                    LinkWait::input(on)
+                                };
                             look_again |= !put_wait(&mut waits, wait);
                         }
                         None => own_loop = true,
@@ -8573,7 +8571,7 @@ mod tests {
         assert_eq!(
             at.look(),
             WireLook::WaitsForRoom,
-            "a read stopped for room ahead of an owed write"
+            "a reader owing answers ahead of an owed write"
         );
         facts.tell(ReadFacts {
             waits_for_buffer: true,

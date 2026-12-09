@@ -2323,6 +2323,43 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         queries.pin_request_in_place(record, spaces, room, finals)
     }
 
+    /// The key the Request of face `face` that `record` lends names, read over the aliases of the
+    /// face's peer and the session's own under one lookup of the face, as its dispatch reads it
+    /// (`Self::pin_request`): what a Request the reader keeps for its dispatch later is kept under
+    /// (`parked`), so no declaration the peer makes or lets go of meanwhile names it another way.
+    /// `None` for a record that is no Request, a key that does not resolve or is past the bound,
+    /// and a face the face table no longer holds: those the dispatch answers as they come.
+    #[cfg(wz_finals_kept)]
+    pub(super) fn request_key<'k, 'f: 'k>(
+        &'k mut self,
+        face: HeldFace,
+        record: &InPlaceRecord<'_, 'f>,
+        room: &'k mut wz_session_core::wireexpr_resolve::KeyexprBuf,
+    ) -> Option<&'k str> {
+        let request = record.request()?;
+        let looked = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut self.state.delivery.counts,
+            &self.state.matching,
+            &mut self.state.faces,
+            face,
+            false,
+        )?;
+        let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
+        let spaces = looked
+            .peer
+            .subscribers()
+            .mapping_spaces_over(own)
+            .from_sender(record.sender());
+        wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
+            &request.keyexpr.body,
+            spaces,
+            room,
+        )
+        .ok()
+        .flatten()
+    }
+
     /// The key the record of face `face` whose facts are `facts` names, read over the aliases of
     /// the face's peer and the session's own under one lookup of the face: what the session's
     /// ingress rules judge the record by. `None` for a record that names no key, an alias the
