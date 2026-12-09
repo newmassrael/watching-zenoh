@@ -26151,11 +26151,16 @@ layer_e7s_router_hat_data_plane_scaling() {
 # switched off the `Block` one fails (the live subscriber waited 10.0 s and received 280 of
 # 1200); with it on the wait is 12.7 ms and all 1200 arrive.
 layer_e7m_wz_mesh_client_conformance() {
-    (cd crates && cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet) || return 1
+    _e7m_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7m || return 1
+    _runci_leg demo -- _e7m_cargo build -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router,routing-token-tables --quiet
     wz_test_args wz-integration-tests wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does
-    _runci_guarded_test "E7m wz mesh client conformance" \
+    _runci_leg mesh-client-conformance --after demo -- _runci_guarded_test "E7m wz mesh client conformance" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E8 — router-hat CROSS-IMPL vs zenoh-pico (P4 §5.21) ───
