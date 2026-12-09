@@ -21110,17 +21110,20 @@ run: bash scripts/build-zenoh-pico-cli.sh)"
     # Fragment chain (and drops one past the reassembly slot), and says its member table is full
     # when a peer past its rows is turned away.
     local group_pkg=""
-    _m_group_package() {
-        group_pkg="$(_runci_lane_mktemp -d)" || return 1
-        python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
-            --node slot-group --out "$group_pkg/slot-group" || return 1
+    _m_group_dir() {
+        group_pkg="$(_runci_lane_mktemp -d)"
+    }
+    _m_group_executable() {
         [ -x "$group_pkg/slot-group/bin/declared-node" ] && return 0
         echo "  Mgrp FAIL: the packaged slot-group is not executable"
         return 1
     }
-    _runci_leg group-package -- _m_group_package
+    _runci_leg group-package.dir -- _m_group_dir
+    _runci_leg group-package --after group-package.dir -- python3 scripts/lib/wz_package.py \
+        --platform linux-x86_64-glibc --artifact declared-node --node slot-group --out "$group_pkg/slot-group"
+    _runci_leg group-package.executable --after group-package -- _m_group_executable
     wz_test_args wz-integration-tests wz_declared_group_pico_interop
-    _runci_leg mgrp --after group-package -- _runci_guarded_test Mgrp env \
+    _runci_leg mgrp --after group-package.executable -- _runci_guarded_test Mgrp env \
         WZ_DECLARED_NODE_GROUP="$group_pkg/slot-group/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
@@ -21725,7 +21728,7 @@ layer_z_zenohd_interop() {
             return 1
         fi
     }
-    _runci_leg store-reason-citation -- _z_store_reason_citation
+    _runci_leg store-reason-citation --after store-reason-citation.selftest -- _z_store_reason_citation
     # R2260 (open-debt item 593's residue) — the ORACLE arm of the link-axis
     # gate, here for the reason the resolution arm above is: it needs a zenoh
     # SOURCE tree. `--require` is what makes a missing checkout a FAIL instead of
@@ -22061,17 +22064,17 @@ layer_z_zenohd_interop() {
     # the committed surfaces in deploy/upstream-api/. The toolchain is installed here, by the
     # pin, and without letting rustup update itself: a run must not change the machine it
     # grades on.
-    _z_rust_api_surface() {
+    _z_rustdoc_json_toolchain() {
         local rdj_toolchain
         rdj_toolchain="$(sed -n 's/^RUSTDOC_JSON_TOOLCHAIN=//p' scripts/rustdoc-json.pin)"
         if [[ -z "$rdj_toolchain" ]]; then
             echo "  Z FAIL: scripts/rustdoc-json.pin names no RUSTDOC_JSON_TOOLCHAIN"
             return 1
         fi
-        rustup toolchain install "$rdj_toolchain" --profile minimal --no-self-update || return 1
-        python3 scripts/lib/rust_api_surface.py --upstream || return 1
+        rustup toolchain install "$rdj_toolchain" --profile minimal --no-self-update
     }
-    _runci_leg rust-api-surface -- _z_rust_api_surface
+    _runci_leg rustdoc-json-toolchain -- _z_rustdoc_json_toolchain
+    _runci_leg rust-api-surface --after rustdoc-json-toolchain -- python3 scripts/lib/rust_api_surface.py --upstream
     # The legs from the close scope witness down to the feature build of the demo below read
     # `target/debug/wz-ap-demo` at its default features, and nothing in this lane built it: in
     # the hosted job the E lanes before this step left one there, so the lane run alone (a
@@ -23315,20 +23318,24 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # both directions, so the node is judged by a peer it shares no code with. Two legs: a put is
     # kept and the answer follows the latest; another key is not kept, a payload over the
     # declared size is cut, and a delete empties the answer.
-    local decl_pkg=""
-    _z_decl_package() {
-        local decl_node
-        decl_pkg="$(_runci_lane_mktemp -d)" || return 1
-        for decl_node in slot-recorder slot-reporter slot-asker slot-beacon slot-server; do
-            python3 scripts/lib/wz_package.py --platform linux-x86_64-glibc --artifact declared-node \
-                --node "$decl_node" --out "$decl_pkg/$decl_node" || return 1
-            [ -x "$decl_pkg/$decl_node/bin/declared-node" ] || {
-                echo "  Zdecl FAIL: the packaged $decl_node is not executable"; return 1; }
-        done
+    local decl_pkg="" decl_node
+    _z_decl_dir() {
+        decl_pkg="$(_runci_lane_mktemp -d)"
     }
-    _runci_leg decl.package -- _z_decl_package
+    _z_decl_executable() {
+        [ -x "$decl_pkg/$1/bin/declared-node" ] && return 0
+        echo "  Zdecl FAIL: the packaged $1 is not executable"
+        return 1
+    }
+    _runci_leg decl.dir -- _z_decl_dir
+    for decl_node in slot-recorder slot-reporter slot-asker slot-beacon slot-server; do
+        _runci_leg "decl.$decl_node" --after decl.dir -- python3 scripts/lib/wz_package.py \
+            --platform linux-x86_64-glibc --artifact declared-node --node "$decl_node" \
+            --out "$decl_pkg/$decl_node"
+        _runci_leg "decl.$decl_node.executable" --after "decl.$decl_node" -- _z_decl_executable "$decl_node"
+    done
     wz_test_args wz-integration-tests wz_declared_node_zenohd_interop
-    _runci_leg zdecl --after decl.package -- _runci_guarded_test Zdecl env WZ_ZENOHD_BIN="$zenohd" \
+    _runci_leg zdecl --after decl.slot-recorder.executable -- _runci_guarded_test Zdecl env WZ_ZENOHD_BIN="$zenohd" \
         WZ_DECLARED_NODE_RECORDER="$decl_pkg/slot-recorder/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
@@ -23338,7 +23345,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # samples in order, mutated and paced as declared, and the node puts again with the session that
     # follows a router restart.
     wz_test_args wz-integration-tests wz_declared_publisher_zenohd_interop
-    _runci_leg zpub --after decl.package -- _runci_guarded_test Zpub env WZ_ZENOHD_BIN="$zenohd" \
+    _runci_leg zpub --after decl.slot-reporter.executable -- _runci_guarded_test Zpub env WZ_ZENOHD_BIN="$zenohd" \
         WZ_DECLARED_NODE_REPORTER="$decl_pkg/slot-reporter/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
@@ -23346,7 +23353,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # the reply, keeps it when nothing answers and answers from it, and asks again with the session
     # that follows a router restart.
     wz_test_args wz-integration-tests wz_declared_querier_zenohd_interop
-    _runci_leg zask --after decl.package -- _runci_guarded_test Zask env WZ_ZENOHD_BIN="$zenohd" \
+    _runci_leg zask --after decl.slot-asker.executable -- _runci_guarded_test Zask env WZ_ZENOHD_BIN="$zenohd" \
         WZ_DECLARED_NODE_ASKER="$decl_pkg/slot-asker/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
@@ -23354,7 +23361,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # `z_get_liveliness` as the asker: the four tokens appear when the session is established and
     # drop with it, the router's table lists them, and they come back with the next session.
     wz_test_args wz-integration-tests wz_declared_token_zenohd_interop
-    _runci_leg ztok --after decl.package -- _runci_guarded_test Ztok env WZ_ZENOHD_BIN="$zenohd" \
+    _runci_leg ztok --after decl.slot-beacon.executable -- _runci_guarded_test Ztok env WZ_ZENOHD_BIN="$zenohd" \
         WZ_DECLARED_NODE_BEACON="$decl_pkg/slot-beacon/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
@@ -23363,7 +23370,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     # holds the two sessions it declared and closes a third at once, serves the next client in a row
     # a session left, and frees the rows of connections that say nothing at the handshake deadline.
     wz_test_args wz-integration-tests wz_declared_server_zenohd_interop
-    _runci_leg zsrv --after decl.package -- _runci_guarded_test Zsrv env \
+    _runci_leg zsrv --after decl.slot-server.executable -- _runci_guarded_test Zsrv env \
         WZ_DECLARED_NODE_SERVER="$decl_pkg/slot-server/bin/declared-node" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet --test-threads=1
