@@ -198,7 +198,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// The face at place `at` was written nothing of it at a plan's write: the link its leg was
     /// decided on is no longer the face's, having ended between the decision and the write. By
     /// default what an operation keeps of a face whose link refused it ([`Self::told`]).
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     fn told_no_link(&self, at: usize) {
         self.told(at, false);
     }

@@ -8748,7 +8748,7 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for GetSend<'_>
     // A leg the plan's write found on no link was decided on a link that ended before the write:
     // passed over where the session passes over a link that ends under its send, and the link's
     // refusal otherwise, as `face_took` reads a link that ends under the send itself.
-    #[cfg(wz_plans)]
+    #[cfg(any(wz_plans, wz_send_lock))]
     fn told_no_link(&self, at: usize) {
         self.ended_now.set(self.passes_ended.get());
         <Self as SendTo<C, D>>::told(self, at, false);
@@ -18458,12 +18458,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
             }
-            let Some(face) = self.direct.get(at) else {
-                continue;
-            };
-            #[cfg(test)]
-            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let step = OnThisThread(|actions: &LinkHandle<C, SinkOf<L>>| {
+            let step = |actions: &LinkHandle<C, SinkOf<L>>| {
                 // A pass of a put that may not be dropped stands back from a face another's wait
                 // for its room stands ahead of it on, as from one with no room.
                 if asks_room && self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
@@ -18479,11 +18474,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait.answered(sent.fate, kept, || actions.kept_chain_sent(sender));
                 }
                 Some(sent)
-            });
-            let Some(sent) = face
-                .lend_actions(move |actions| OnThisThread(step.get()(actions)))
-                .map(OnThisThread::get)
-            else {
+            };
+            let Some(sent) = self.lend_after_take(at, step) else {
                 continue;
             };
             let Some(sent) = sent else {
@@ -18514,6 +18506,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         outcome
+    }
+
+    /// `step` on the link of the face at place `at`, lent under the session's send lock the caller
+    /// holds with the session's lock let go of, as every send this form makes after the take that
+    /// decided it is (`Self::legs_after_take`, `Self::own_after_take`): `None` where the face's
+    /// place holds no link by now, as a link that is down.
+    #[cfg(wz_send_lock)]
+    #[inline(always)]
+    fn lend_after_take<T>(
+        &self,
+        at: usize,
+        step: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> T,
+    ) -> Option<T> {
+        let face = self.direct.get(at)?;
+        #[cfg(test)]
+        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+        let step = OnThisThread(step);
+        face.lend_actions(move |actions| OnThisThread(step.get()(actions)))
+            .map(OnThisThread::get)
+    }
+
+    /// The operation's own message `own` written to each face of `to` once the take that decided
+    /// it is let go of, where the faces share the session's send lock: by passes under that lock
+    /// alone, as a put's legs are (`Self::fan_out_unheld`), each asking a face's link for room once
+    /// (`RoomAsk::Tries`) and the faces that had none waited for with nothing of the session held
+    /// (`Self::until_room`), the last pass asking once the wait is spent (`RoomAsk::Spent`), whose
+    /// want of room is the message's expiry. Each face is told what came of it (`SendTo::told`), a
+    /// face whose place holds no link by now as one whose link ended before the write
+    /// (`SendTo::told_no_link`). The session's reader, which waits for no room, tells a face that
+    /// had none that its link did not take the message.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn own_after_take(&self, own: &dyn SendTo<C, SinkOf<L>>, to: &DroppedOn) {
+        use wz_session_core::session_actions::RoomAsk;
+        let reader = self.waits_for_no_room();
+        let sender = self.chain_sender();
+        self.until_room(
+            0,
+            &SendWait::of(false),
+            |spent, again, no_room| {
+                let _send = self.send_held();
+                let ask = if spent {
+                    RoomAsk::Spent
+                } else {
+                    RoomAsk::Tries
+                };
+                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| to.contains(at)) {
+                    // A pass after a wait for room writes to the faces the pass before found none
+                    // on alone.
+                    if again.is_some_and(|again| !again.contains(at)) {
+                        continue;
+                    }
+                    let wrote = self.lend_after_take(at, |actions: &LinkHandle<C, SinkOf<L>>| {
+                        // A face another send's wait for its room stands ahead of this one on is
+                        // one with no room (`Self::passes_over`).
+                        if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                            return None;
+                        }
+                        let _sending =
+                            SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+                        let before = actions.set_room_ask(ask);
+                        let named = actions.set_chain_sender(sender);
+                        // A refusal before this send was another send's.
+                        let _ = actions.take_room_refused();
+                        let took = own.send_to(actions);
+                        let refused = actions.take_room_refused();
+                        actions.set_chain_sender(named);
+                        actions.set_room_ask(before);
+                        Some((took, refused))
+                    });
+                    match wrote {
+                        None => own.told_no_link(at),
+                        Some(None) => no_room.insert(at),
+                        Some(Some((_, true))) if !reader => no_room.insert(at),
+                        Some(Some((took, refused))) => own.told(at, took && !refused),
+                    }
+                }
+            },
+            |()| (),
+        );
     }
 
     /// The put `put` as each link is sent it ([`LinkLeg`]), read off the session's tables:
@@ -20152,7 +20224,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // asks the faces for the session (`EngineHalf::speaks_on_faces`), once the lock is let go.
         #[cfg(feature = "router")]
         let routed = core::cell::Cell::new(None);
+        // Where the faces share the session's send lock, the faces whose links the request is
+        // written to once the take is let go of (`Self::own_after_take`).
+        #[cfg(wz_send_lock)]
+        let mut after = DroppedOn::none(0);
         let decided = self.planned_with(Some(&send), |core, legs| {
+            // The request is written after the take, not through the take's legs.
+            #[cfg(wz_send_lock)]
+            let _ = legs;
             // The tables' row of the get is what bounds the gets of its kind pending
             // (`MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`), whatever room the
             // legs have: a get past it is refused here, before anything is sent, as
@@ -20314,6 +20393,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
             let mut asked = None;
+            #[cfg(not(wz_send_lock))]
             let mut entry = None;
             while let Some(face) = core.next_face_on(remote, asked, reach) {
                 asked = Some(face);
@@ -20369,10 +20449,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 send.rid.set(rid);
                 planned_get = Some(get);
-                match core
+                #[cfg(not(wz_send_lock))]
+                let sent = core
                     .up_wire(face)
-                    .and_then(|link| legs.own(at, &link, &mut entry))
-                {
+                    .and_then(|link| legs.own(at, &link, &mut entry));
+                // Claimed under the take and written after it, as a plan's leg is where the build
+                // writes plans: a face whose link is up is one the request is owed to.
+                #[cfg(wz_send_lock)]
+                let sent = core.up_wire(face).map(|_| {
+                    after.insert(at);
+                    true
+                });
+                match sent {
                     // Planned, or taken by its link where the build writes no plan.
                     Some(true) => {
                         let _ = planned.owe(at, wz_session_core::get_legs::LegOwes::Final);
@@ -20420,6 +20508,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.end_asker_in(core, &mut *ask.get, ended, refused);
             }
         });
+        // The request leaves once the take is let go of, its wait for its links' room made with
+        // nothing of the session held, as a put's legs are.
+        #[cfg(wz_send_lock)]
+        if !after.is_empty() {
+            self.own_after_take(&send, &after);
+        }
         #[cfg(test)]
         self.hand_out_mid_issue();
         if closing {
@@ -20504,6 +20598,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 from = at.saturating_add(1);
                 over |= tables_mut(&mut core.app).unsent_leg(get, at) == Some(LegEnded::Over);
                 refused_by_a_link |= !link_ended.owes(at);
+                // A link that refused the request written after the take, or ended under it, leaves
+                // the view at the refusal, as one that refused it under the take would
+                // (`Replays::exclude_refused_now`).
+                #[cfg(wz_send_lock)]
+                core.exclude_refused_now(at);
             }
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
