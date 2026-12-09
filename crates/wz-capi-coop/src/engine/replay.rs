@@ -2652,6 +2652,75 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
         self.keeping.as_ref().map(super::kept::Keeping::made)
     }
 
+    /// Reserve room for `changes` more changes and `text` more bytes of their text in the keep
+    /// the operation keeps its changes in, before the decision they are for changes anything
+    /// (`kept::KeptChanges::reserve`): whether the keep has it. Sends made now, and a form that
+    /// keeps nothing, need no room of a keep.
+    #[inline(always)]
+    pub(super) fn reserve(&mut self, changes: usize, text: usize) -> bool {
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            return keeping.reserve(changes, text);
+        }
+        let _ = (changes, text);
+        true
+    }
+
+    /// Give back what the operation reserved and has not kept, where it keeps what it decides
+    /// with no reservation of its own.
+    #[cfg(wz_send_lock)]
+    pub(super) fn unreserve(&mut self) {
+        if let Some(keeping) = self.keeping.as_mut() {
+            keeping.unreserve();
+        }
+    }
+
+    /// Pledge `changes` and `text` of the operation's reservation to the later operation its
+    /// decision stands for (`kept::Keeping::pledge`).
+    #[cfg(feature = "liveliness")]
+    #[inline(always)]
+    pub(super) fn pledge(&mut self, changes: usize, text: usize) {
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            keeping.pledge(changes, text);
+        }
+        let _ = (changes, text);
+    }
+
+    /// Take the room an earlier operation pledged to this one as its reservation
+    /// (`kept::Keeping::redeem`).
+    #[cfg(feature = "liveliness")]
+    #[inline(always)]
+    pub(super) fn redeem(&mut self, changes: usize, text: usize) {
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            keeping.redeem(changes, text);
+        }
+        let _ = (changes, text);
+    }
+
+    /// Whether a declaration's retraction is owed to the peers, where the operation keeps what
+    /// it decides (`kept::KeptChanges::owes_retraction`); never where nothing is kept.
+    #[inline(always)]
+    pub(super) fn owes_retraction(&self) -> bool {
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_ref() {
+            return keeping.owes_retraction();
+        }
+        false
+    }
+
+    /// Mark a declaration's retraction owed to the peers, its operation having had no room for
+    /// it, or none owed any more (`owed` false), once every one owed was kept.
+    #[inline(always)]
+    pub(super) fn owe_retraction(&mut self, owed: bool) {
+        #[cfg(wz_send_lock)]
+        if let Some(keeping) = self.keeping.as_mut() {
+            keeping.owe_retraction(owed);
+        }
+        let _ = owed;
+    }
+
     /// Legs that tell no face and no group: what the program's undeclaration on a session a step
     /// ended takes its rows out through, the replays' order moved past them, as that
     /// undeclaration sends nothing (`Session::unreleased`), though a face's link may stand

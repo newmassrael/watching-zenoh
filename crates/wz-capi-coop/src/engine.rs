@@ -322,6 +322,29 @@ pub(crate) mod owners;
 mod runtime_variable;
 #[cfg(wz_owners)]
 pub use runtime_variable::RuntimeVariableRefused;
+/// The changes one operation keeps at most of what it decides where the faces share the
+/// session's send lock (`kept::KeptChanges`): an entity's declaration with the key it declares
+/// and the Interest it asks, or its retraction with the key it lets go of and the Interest it
+/// ends. A declaration reserves them before it decides (`Legs::reserve`).
+pub(crate) const OPERATION_CHANGES: usize = 3;
+
+/// The bytes of text one operation keeps at most: the key it declares and its entity's key, each
+/// of the longest key the session takes.
+pub(crate) const OPERATION_TEXT: usize = 2 * caps::MAX_KEYEXPR_BYTES;
+
+/// The changes of the Interest a liveliness subscriber with history asks once it was handed the
+/// tokens the session knows, a later operation than its declaration, whose room the declaration
+/// reserves for it.
+#[cfg(feature = "liveliness")]
+const HISTORY_ASK_CHANGES: usize = 1;
+
+/// The bytes of text of that Interest: its key, of the longest the session takes.
+#[cfg(feature = "liveliness")]
+const HISTORY_ASK_TEXT: usize = caps::MAX_KEYEXPR_BYTES;
+
+/// The changes of a key expression declaration's retraction, which names it by its id alone.
+const KEY_RETRACTION_CHANGES: usize = 1;
+
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(any(wz_plans, wz_send_lock))]
 mod copied;
@@ -11259,6 +11282,28 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     where
         C: Clone;
 
+    /// Keep the retractions of key expression declarations the peers are owed
+    /// (`SessionTables::repay_keyexpr_retraction`) ahead of anything the operation decides, in
+    /// the table's order, each once room is reserved for it: how many were kept. Where the room
+    /// runs out the rest stay owed, for the next operation, and for the writer that next makes
+    /// room (`Session::repay_owed`), to keep.
+    fn repay_retractions(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize
+    where
+        C: Clone;
+
+    /// Reserve `changes` and `text` for the operation deciding now (`Legs::reserve`), behind the
+    /// retractions the peers are owed, each kept first ([`Self::repay_retractions`]): whether
+    /// every one was and the room is the operation's. Refused, nothing of the operation's own is
+    /// decided, so what the peers are told stays in the order the session decided it.
+    fn reserve_behind_owed(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        changes: usize,
+        text: usize,
+    ) -> bool
+    where
+        C: Clone;
+
     /// Take back the key expression declaration `row` names, which failed whole as it was announced
     /// (`Replays::announce_whole`): its place is read while it stands, its row goes, and every face's
     /// replay is moved past the place it counted it at. No destination is told: none took it, and
@@ -11689,6 +11734,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         let gone = tables_mut(&mut self.app).let_go_of_keyexpr(row);
         // The row went before the links are told: a send never finds the table borrowed.
         self.retract_keyexpr(gone, legs);
+    }
+
+    fn repay_retractions(&mut self, legs: &mut Legs<'_, C, L, Abi>) -> usize
+    where
+        C: Clone,
+    {
+        let mut repaid = 0usize;
+        while legs.owes_retraction() {
+            if !tables(&self.app).owes_keyexpr_retraction() {
+                legs.owe_retraction(false);
+                break;
+            }
+            if !legs.reserve(KEY_RETRACTION_CHANGES, 0) {
+                break;
+            }
+            let gone = tables_mut(&mut self.app).repay_keyexpr_retraction();
+            self.retract_keyexpr(gone, legs);
+            repaid = repaid.saturating_add(1);
+        }
+        repaid
+    }
+
+    fn reserve_behind_owed(
+        &mut self,
+        legs: &mut Legs<'_, C, L, Abi>,
+        changes: usize,
+        text: usize,
+    ) -> bool
+    where
+        C: Clone,
+    {
+        self.repay_retractions(legs);
+        !legs.owes_retraction() && legs.reserve(changes, text)
     }
 
     fn take_back_keyexpr(&mut self, row: KeyexprHandle, legs: &mut Legs<'_, C, L, Abi>)
@@ -16101,13 +16179,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(own) = own else {
             return self.planned(decide);
         };
+        let mut decide = Some(decide);
+        let mut decided = None;
+        self.planned_now(own, &mut |core, legs| {
+            if let Some(decide) = decide.take() {
+                decided = Some(decide(core, legs));
+            }
+        })?;
+        decided
+    }
+
+    /// The one body of [`Self::planned_with`] of an operation with a message of its own, whatever
+    /// its caller: `decide` runs once, under the take.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_now(
+        &self,
+        own: &dyn SendTo<C, SinkOf<L>>,
+        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+    ) -> Option<()> {
         #[cfg(wz_behind_waiters)]
         self.behind_waiting_sends();
         self.live_on_link_kept(|core, tx, keep, links| {
             decide(
                 core,
                 &mut Legs::now(tx, Some(own)).behind_kept(kept::Ahead::new(keep, links)),
-            )
+            );
         })
     }
 
@@ -16130,6 +16227,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// before its take: what `decide` answered, and whether the operation fails whole, by a
     /// change the keep had no room for where `fails_short`, or by its declaration refused at the
     /// write.
+    ///
+    /// The retractions the peers are owed are kept first, each as room is found for it
+    /// (`Declarations::repay_retractions`), so what the peers are told stays in the order the
+    /// session decided it; an operation that reserves room for its own changes reserves it behind
+    /// them (`Declarations::reserve_behind_owed`), and one that reserves none keeps what it
+    /// decides unchecked. Once its changes are written, the room they held is the owed
+    /// retractions' (`Self::repay_owed`).
     #[cfg(wz_send_lock)]
     #[inline(always)]
     fn planned_kept<U>(
@@ -16137,16 +16241,81 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         fails_short: bool,
         decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
     ) -> Option<(U, bool)> {
+        let mut decide = Some(decide);
+        let mut decided = None;
+        let fails = self.planned_kept_body(fails_short, &mut |core, legs| {
+            if let Some(decide) = decide.take() {
+                decided = Some(decide(core, legs));
+            }
+        })?;
+        decided.map(|decided| (decided, fails))
+    }
+
+    /// The one body of [`Self::planned_kept`], whatever its caller: `decide` runs once, under
+    /// the take, behind the retractions owed; whether the operation fails whole.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_kept_body(
+        &self,
+        fails_short: bool,
+        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+    ) -> Option<bool> {
+        let fails = self.planned_kept_once(fails_short, &mut |core, legs| {
+            core.repay_retractions(legs);
+            legs.unreserve();
+            decide(core, legs);
+        });
+        self.repay_owed();
+        fails
+    }
+
+    /// Keep the retractions the peers are owed once a write made room in the keep, until none is
+    /// owed or the keep has no room for the next: each pass an operation of its own
+    /// (`Self::planned_kept_once`), written as every operation's changes are. A retraction owed
+    /// so is sent once the writer of the changes that held its room has written them, whatever
+    /// operation comes next, or none.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn repay_owed(&self) {
+        while self.send_held().kept().owes_retraction() {
+            let mut repaid = 0;
+            let ran = self.planned_kept_once(false, &mut |core, legs| {
+                repaid = core.repay_retractions(legs);
+            });
+            if ran.is_none() || repaid == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Give back the room a declaration pledged to a later operation of its own that will not be
+    /// made (`kept::KeptChanges::unpledge`); nothing where nothing is kept.
+    #[cfg(feature = "liveliness")]
+    fn unpledge(&self, changes: usize, text: usize) {
+        #[cfg(wz_send_lock)]
+        self.send_held().kept().unpledge(changes, text);
+        let _ = (changes, text);
+    }
+
+    /// One decision of [`Self::planned_kept`], its changes kept and written, with no retraction
+    /// owed kept ahead of it and none kept after: whether the operation fails whole. One body for
+    /// every operation of this form.
+    #[cfg(wz_send_lock)]
+    #[inline(never)]
+    fn planned_kept_once(
+        &self,
+        fails_short: bool,
+        decide: &mut dyn FnMut(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>),
+    ) -> Option<bool> {
         #[cfg(wz_behind_waiters)]
         self.behind_waiting_sends();
         let sender = self.chain_sender();
-        let (decided, made) = self.live_on_link_kept(|core, tx, keep, links| {
+        let made = self.live_on_link_kept(|core, tx, keep, links| {
             let mut legs = Legs::kept(tx, kept::Keeping::new(keep, links, sender, fails_short));
-            let decided = decide(core, &mut legs);
-            (decided, legs.made())
+            decide(core, &mut legs);
+            legs.made()
         })?;
-        let fails = made.is_some_and(|made| self.write_kept(&made));
-        Some((decided, fails))
+        Some(made.is_some_and(|made| self.write_kept(&made)))
     }
 
     /// Write what an operation's decision kept (`made`) once its take is let go of, where the faces
@@ -19439,6 +19608,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.is_closing() {
             return Err(closed);
         }
+        // No room for what the declaration keeps declares nothing: refused before the key step.
+        let no_room = naming.refused(Declined::ExceedsCapacity);
+        // A liveliness subscriber with history asks its Interest once it was handed the tokens
+        // the session knows, after the take (`Self::liveliness_subscriber_declared`): the
+        // declaration reserves that ask's room with its own and pledges it to the ask, so the two
+        // are made or refused as one.
+        #[cfg(feature = "liveliness")]
+        let asks_after = matches!(
+            unmade.as_ref(),
+            Some(RowOrder::Entity { order, .. })
+                if order.ask().kind() == ListenerKind::Tokens && order.ask().history()
+        );
+        #[cfg(feature = "liveliness")]
+        let (ask_changes, ask_text) = if asks_after {
+            (HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT)
+        } else {
+            (0, 0)
+        };
+        #[cfg(not(feature = "liveliness"))]
+        let (ask_changes, ask_text) = (0, 0);
+        // Whether the declaration pledged its ask's room, which a declaration that fails gives back.
+        #[cfg(feature = "liveliness")]
+        let mut pledged = false;
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
@@ -19506,6 +19698,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut host_aggregate: Option<((DeclaredRow, EntityId), String)> = None;
         let declared = self.planned_whole(
             |core, legs| -> Result<Declared<EntityRow>, DeclareRefusal> {
+                if !core.reserve_behind_owed(
+                    legs,
+                    OPERATION_CHANGES.saturating_add(ask_changes),
+                    OPERATION_TEXT.saturating_add(ask_text),
+                ) {
+                    return Err(no_room);
+                }
+                #[cfg(feature = "liveliness")]
+                if asks_after {
+                    legs.pledge(ask_changes, ask_text);
+                    pledged = true;
+                }
                 // Taken once: the declaration runs once.
                 let Some(mut order) = unmade.take() else {
                     return Err(DeclareRefusal::Entity(Declined::NoEntityId));
@@ -19782,6 +19986,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(unmade);
         drop(refused);
         drop(unbuilt);
+        // The ask a declaration that failed pledged its room to will not be made.
+        #[cfg(feature = "liveliness")]
+        if pledged && !matches!(declared, Some((Ok(_), false))) {
+            self.unpledge(ask_changes, ask_text);
+        }
         let (declared, refused_at_write) = match declared {
             Some((Ok(declared), refused_at_write)) => (declared, refused_at_write),
             Some((Err(why), _)) => return Err(why),
@@ -21634,7 +21843,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The listener's callback the tables refuse, let go of once neither is held: the
         // declaration answers only why, so its answer carries no callback.
         let mut refused_call = None;
+        // The declaration not made for want of room is let go of with the callback it carries
+        // once neither is held.
+        let mut declare = Some(declare);
         let declared = self.planned(|core, legs| -> Result<MatchId, Declined> {
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(Declined::ExceedsCapacity);
+            }
+            let Some(declare) = declare.take() else {
+                return Err(Declined::Closed);
+            };
             let watching = match declare(core) {
                 Ok(watching) => watching,
                 Err(refused) => {
@@ -21657,6 +21875,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(watching.handle.to_word())
         });
         drop(refused_call);
+        drop(declare);
         match declared {
             Some(Ok(id)) => {
                 self.tell_matching(true);
@@ -22324,16 +22543,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle = row_of(row_id_of(declared.id)).ok_or(gone)?;
+        let Some(handle): Option<LivelinessSubscriberHandle> = row_of(row_id_of(declared.id))
+        else {
+            if history {
+                self.unpledge(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT);
+            }
+            return Err(gone);
+        };
         // With `history`, the subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
+        // The ask takes the room its declaration pledged to it, given back where it is not made.
         if history {
             self.hand_history(handle);
-            self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
-                .ok_or(gone)?;
+            self.planned(|core, legs| {
+                legs.redeem(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT);
+                core.ask_liveliness_subscriber(handle, legs)
+            })
+            .ok_or(gone)
+            .inspect_err(|_| self.unpledge(HISTORY_ASK_CHANGES, HISTORY_ASK_TEXT))?;
         }
         // A subscriber its own history's callback undeclared names no key, there being no record
         // left to lend one from, so the door binds no loan, as for a subscriber already gone. One
@@ -22942,8 +23172,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(declared) = DeclaredRow::from_bits(row.bits()) else {
             return Err(wz_capi_port::RedeclareRefusal::Undeclared);
         };
-        self.planned(|core, legs| core.reannounce(declared, legs))
-            .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
+        self.planned(|core, legs| {
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(wz_capi_port::RedeclareRefusal::NoRoom);
+            }
+            core.reannounce(declared, legs)
+        })
+        .unwrap_or(Err(wz_capi_port::RedeclareRefusal::Closed))
     }
 
     /// The session's [`SessionApi::undeclare_entity`].
@@ -23361,6 +23596,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The declaration a new key was made in, which a refusal at a plan's write takes back.
         let mut made = None;
         let held = self.planned_whole(|core, legs| -> Result<KeyHold, Declined> {
+            // No room for what the declaration keeps declares nothing.
+            if !core.reserve_behind_owed(legs, OPERATION_CHANGES, OPERATION_TEXT) {
+                return Err(Declined::ExceedsCapacity);
+            }
             let declared = core.declare_own_key(keyexpr, links, legs)?;
             if declared.new {
                 made = Some(declared.handle);
@@ -24290,7 +24529,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.holds.fetch_sub(1, Ordering::Relaxed);
         let released = self.planned(|core, legs| {
             // A row that went names nothing, whichever declaration took its slot or its id since.
-            core.let_go_of_keyexpr(row, legs);
+            // Where no room is found for its retraction, the hold goes all the same and the
+            // retraction is owed, kept once a writer makes room (`Self::repay_owed`): the release
+            // answers nothing, and the program may let go as it drops what held it.
+            if core.reserve_behind_owed(legs, KEY_RETRACTION_CHANGES, 0) {
+                core.let_go_of_keyexpr(row, legs);
+            } else if tables_mut(&mut core.app).owe_keyexpr_retraction(row) {
+                legs.owe_retraction(true);
+            }
         });
         // On a session a step ended the hold goes back to the tables alone, the last taking the
         // row, with nothing told ([`Self::unreleased`]), as zenoh-pico unregisters a declaration

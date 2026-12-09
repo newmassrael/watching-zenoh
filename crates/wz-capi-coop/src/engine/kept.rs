@@ -153,15 +153,49 @@ pub(crate) struct KeptChanges {
     /// everything the session holds.
     links: [u16; FACE_SLOT_WORDS * WORD_BITS],
     next_ticket: u64,
+    /// What the operation deciding under the take reserved and has not kept yet
+    /// ([`Self::reserve`]).
+    reserved: Option<Reserved>,
+    /// The room reserved for a later operation that an earlier one's decision stands for
+    /// ([`Keeping::pledge`]), kept from every other reservation until that operation decides.
+    pledged: Reserved,
+    /// Whether a declaration's retraction is owed to the peers in the session's tables, to be
+    /// sent before any new change is kept (`Session::planned_kept`).
+    owes: bool,
+}
+
+/// The room an operation reserved of the keep before its decision ([`KeptChanges::reserve`]),
+/// less what it kept since.
+#[derive(Clone, Copy, Default)]
+struct Reserved {
+    changes: usize,
+    text: usize,
+}
+
+impl Reserved {
+    /// `self` and `more` together.
+    fn and(self, more: Self) -> Self {
+        Self {
+            changes: self.changes.saturating_add(more.changes),
+            text: self.text.saturating_add(more.text),
+        }
+    }
+
+    /// `self` less `less`; debug builds find a `less` past it.
+    #[cfg(feature = "liveliness")]
+    fn less(self, less: Self) -> Self {
+        debug_assert!(
+            self.changes >= less.changes && self.text >= less.text,
+            "more given back than was reserved"
+        );
+        Self {
+            changes: self.changes.saturating_sub(less.changes),
+            text: self.text.saturating_sub(less.text),
+        }
+    }
 }
 
 impl KeptChanges {
-    /// The changes the keep has room for now beside those it holds: what a test fills it by.
-    #[cfg(all(test, feature = "std"))]
-    pub(super) fn room(&self) -> usize {
-        KEPT_CHANGES.saturating_sub(self.len)
-    }
-
     /// Write an empty keep at `at`: its entries and its text are read only up to what was written.
     ///
     /// # Safety
@@ -173,6 +207,86 @@ impl KeptChanges {
             core::ptr::addr_of_mut!((*at).text_len).write(0);
             core::ptr::addr_of_mut!((*at).links).write([0; FACE_SLOT_WORDS * WORD_BITS]);
             core::ptr::addr_of_mut!((*at).next_ticket).write(0);
+            core::ptr::addr_of_mut!((*at).reserved).write(None);
+            core::ptr::addr_of_mut!((*at).pledged).write(Reserved::default());
+            core::ptr::addr_of_mut!((*at).owes).write(false);
+        }
+    }
+
+    /// Reserve `changes` more changes and `text` more bytes of text for the operation deciding
+    /// under the take, before what they are for changes anything of the session: whether the
+    /// keep has that room beside what it holds and what the operation reserved already, nothing
+    /// reserved where it has not. An operation refused here changes nothing and answers its caller
+    /// so, rather than find no room for a change after its tables changed. No other operation
+    /// keeps a change while the take holds the keep, so the room stays the operation's until it
+    /// lets the reservation go ([`Self::release`]).
+    pub(super) fn reserve(&mut self, changes: usize, text: usize) -> bool {
+        let wanted = self
+            .reserved
+            .unwrap_or_default()
+            .and(Reserved { changes, text });
+        let held = wanted.and(self.pledged);
+        let room = KEPT_CHANGES.saturating_sub(self.len) >= held.changes
+            && KEPT_TEXT.saturating_sub(self.text_len) >= held.text;
+        if room {
+            self.reserved = Some(wanted);
+        }
+        room
+    }
+
+    /// Move `part` of the operation's reservation to the room pledged to a later operation.
+    #[cfg(feature = "liveliness")]
+    fn pledge(&mut self, part: Reserved) {
+        self.reserved = Some(self.reserved.unwrap_or_default().less(part));
+        self.pledged = self.pledged.and(part);
+    }
+
+    /// Move `part` of the room pledged to a later operation to the reservation of the operation
+    /// deciding now, the one it was pledged to.
+    #[cfg(feature = "liveliness")]
+    fn redeem(&mut self, part: Reserved) {
+        self.pledged = self.pledged.less(part);
+        self.reserved = Some(self.reserved.unwrap_or_default().and(part));
+    }
+
+    /// Give back `part` of the room pledged to a later operation that will not decide.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn unpledge(&mut self, changes: usize, text: usize) {
+        self.pledged = self.pledged.less(Reserved { changes, text });
+    }
+
+    /// The changes the keep has room for now beside those it holds: what a test fills it by.
+    #[cfg(all(test, feature = "std"))]
+    pub(super) fn room(&self) -> usize {
+        KEPT_CHANGES.saturating_sub(self.len)
+    }
+
+    /// Whether a declaration's retraction is owed to the peers ([`Self::owe_retraction`]).
+    pub(super) fn owes_retraction(&self) -> bool {
+        self.owes
+    }
+
+    /// Mark a declaration's retraction owed to the peers, its operation having had no room for
+    /// it, or, with `owed` false, none owed any more: every one owed was kept for its write.
+    pub(super) fn owe_retraction(&mut self, owed: bool) {
+        self.owes = owed;
+    }
+
+    /// Give back what the reservation holds past what the operation kept.
+    pub(super) fn release(&mut self) {
+        self.reserved = None;
+    }
+
+    /// Count the change of `len` bytes of text just kept against the reservation: an operation
+    /// that keeps more than it reserved is a fault of its decision, found in a debug build.
+    fn charge(&mut self, len: usize) {
+        if let Some(reserved) = self.reserved.as_mut() {
+            debug_assert!(
+                reserved.changes > 0 && reserved.text >= len,
+                "an operation kept more than it reserved"
+            );
+            reserved.changes = reserved.changes.saturating_sub(1);
+            reserved.text = reserved.text.saturating_sub(len);
         }
     }
 
@@ -282,8 +396,10 @@ impl KeptChanges {
             from,
             len: self.text_len.saturating_sub(from),
         };
+        let len = entry.len;
         self.entries.get_mut(index)?.write(entry);
         self.len = index.saturating_add(1);
+        self.charge(len);
         Some(index)
     }
 
@@ -525,6 +641,40 @@ impl<'a> Keeping<'a> {
         }
     }
 
+    /// Reserve room in the keep for what the operation may keep next ([`KeptChanges::reserve`]).
+    pub(super) fn reserve(&mut self, changes: usize, text: usize) -> bool {
+        self.keep.reserve(changes, text)
+    }
+
+    /// Move `changes` and `text` of the operation's reservation to the room pledged to a later
+    /// operation its decision stands for, which redeems it ([`Self::redeem`]) or gives it back
+    /// ([`KeptChanges::unpledge`]).
+    #[cfg(feature = "liveliness")]
+    pub(super) fn pledge(&mut self, changes: usize, text: usize) {
+        self.keep.pledge(Reserved { changes, text });
+    }
+
+    /// Take the room pledged to this operation ([`Self::pledge`]) as its reservation.
+    #[cfg(feature = "liveliness")]
+    pub(super) fn redeem(&mut self, changes: usize, text: usize) {
+        self.keep.redeem(Reserved { changes, text });
+    }
+
+    /// Give back what the operation reserved and has not kept ([`KeptChanges::release`]).
+    pub(super) fn unreserve(&mut self) {
+        self.keep.release();
+    }
+
+    /// Whether a declaration's retraction is owed ([`KeptChanges::owes_retraction`]).
+    pub(super) fn owes_retraction(&self) -> bool {
+        self.keep.owes_retraction()
+    }
+
+    /// Mark a retraction owed, or none owed any more ([`KeptChanges::owe_retraction`]).
+    pub(super) fn owe_retraction(&mut self, owed: bool) {
+        self.keep.owe_retraction(owed);
+    }
+
     /// Keep `delta`, which the declaration `row` tells where it is one, for the face at `at`
     /// (`KeptChanges::keep`), its entry where `entry` says: `Some(true)` where the face is owed it
     /// or owed nothing of it, as a leg of a plan; `None` where the keep has no room for it and the
@@ -568,6 +718,13 @@ impl<'a> Keeping<'a> {
     /// What the decision kept.
     pub(super) fn made(&self) -> Made {
         self.made
+    }
+}
+
+impl Drop for Keeping<'_> {
+    /// The decision is over: what it reserved and did not keep goes back to the keep.
+    fn drop(&mut self) {
+        self.keep.release();
     }
 }
 
@@ -622,6 +779,7 @@ mod tests {
 
     use std::boxed::Box;
 
+    use super::super::{OPERATION_CHANGES, OPERATION_TEXT};
     use super::*;
     use wz_session_core::declare_form::DeclaredKind;
     use wz_session_core::named_key::NamedKey;
@@ -770,6 +928,78 @@ mod tests {
             Keep::NoRoom,
             "every entry held"
         );
+    }
+
+    /// An operation reserves the most one keeps before it decides, and is refused that reservation,
+    /// with nothing kept, where the keep lacks the room; what it reserved and did not keep goes
+    /// back as its keeping ends. The CONTROL is the reservation of an empty keep. Turned red by a
+    /// reservation that ignores the entries or the text held, or one never given back.
+    #[test]
+    fn an_operation_reserves_its_most_before_it_decides() {
+        let mut keep = empty();
+        let links = OneLink(Some(1));
+        let most = |keep: &mut KeptChanges| {
+            Keeping::new(keep, &links, 0, true).reserve(OPERATION_CHANGES, OPERATION_TEXT)
+        };
+        assert!(most(&mut keep), "CONTROL");
+        assert!(keep.reserved.is_none(), "given back as the keeping ends");
+        for id in 0..(KEPT_CHANGES - OPERATION_CHANGES) {
+            assert_eq!(kept(&mut keep, 0, 0, &gone(id as u32)), Keep::Owed);
+        }
+        assert!(most(&mut keep), "room for one more");
+        assert_eq!(kept(&mut keep, 0, 0, &gone(99)), Keep::Owed);
+        assert!(!most(&mut keep), "no room for the most one keeps");
+        {
+            let mut keeping = Keeping::new(&mut keep, &links, 0, true);
+            assert!(
+                keeping.reserve(OPERATION_CHANGES - 1, 0),
+                "the room left fits a part of it"
+            );
+            assert!(
+                !keeping.reserve(1, 0),
+                "what it reserved counts against what it asks next"
+            );
+        }
+        assert_eq!(
+            keep.held(),
+            KEPT_CHANGES - OPERATION_CHANGES + 1,
+            "nothing kept by it"
+        );
+        let mut keep = empty();
+        let long = "k".repeat(caps::MAX_KEYEXPR_BYTES);
+        for ticket in 0..(KEPT_TEXT - OPERATION_TEXT) / caps::MAX_KEYEXPR_BYTES {
+            assert_eq!(
+                kept(
+                    &mut keep,
+                    ticket as u64,
+                    0,
+                    &subscriber(ticket as u32, &long)
+                ),
+                Keep::Owed
+            );
+        }
+        assert!(most(&mut keep), "text for one more");
+        assert_eq!(kept(&mut keep, 9, 0, &subscriber(9, "demo/x")), Keep::Owed);
+        assert!(!most(&mut keep), "no text for the most one keeps");
+    }
+
+    /// An operation that keeps more changes than it reserved is a fault of its decision, which a
+    /// debug build stops at. Turned red by a keep that does not count a change against the
+    /// reservation (`KeptChanges::charge`).
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "an operation kept more than it reserved")]
+    fn an_operation_that_keeps_past_its_reservation_is_stopped() {
+        let mut keep = empty();
+        let links = OneLink(Some(1));
+        let mut keeping = Keeping::new(&mut keep, &links, 0, true);
+        assert!(
+            keeping.reserve(OPERATION_CHANGES, OPERATION_TEXT),
+            "an empty keep"
+        );
+        for id in 0..=OPERATION_CHANGES {
+            let _ = keeping.keep(0, None, &gone(id as u32), &mut None);
+        }
     }
 
     /// The links of one face, its link `link`.

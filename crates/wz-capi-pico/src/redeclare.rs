@@ -22,6 +22,7 @@
 
 use crate::result::{
     ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_TX_FAILED,
 };
 use crate::session::{session_handle, z_loaned_session_t};
 
@@ -32,6 +33,8 @@ pub(crate) fn result_of(told: Result<usize, wz_capi_port::RedeclareRefusal>) -> 
         Err(wz_capi_port::RedeclareRefusal::Closed) => Z_ERR_SESSION_CLOSED,
         Err(wz_capi_port::RedeclareRefusal::Unsupported) => ZEXT_ERR_UNSUPPORTED,
         Err(wz_capi_port::RedeclareRefusal::Undeclared) => Z_ERR_ENTITY_UNKNOWN,
+        // Nothing went out, as a send zenoh-pico's transport could not make.
+        Err(wz_capi_port::RedeclareRefusal::NoRoom) => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -144,6 +147,10 @@ mod tests {
         assert_eq!(
             result_of(Err(RedeclareRefusal::Undeclared)),
             Z_ERR_ENTITY_UNKNOWN
+        );
+        assert_eq!(
+            result_of(Err(RedeclareRefusal::NoRoom)),
+            Z_ERR_TRANSPORT_TX_FAILED
         );
     }
 
