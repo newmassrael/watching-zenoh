@@ -130,6 +130,37 @@ zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and t
 (`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure, built on the landing candidate
 (`perf-1209-land`), removes the 306 ns and the 93 to 121 ns (M4 of section 6).
 
+**The put by stage, counted (E).** `pico-compare.sh opprofile` at a65c97f3d8 (8 B over tcp, one send a put;
+the run `opprofile-runs/host-20261209T140137-2745300` of its tree, `per-op.tsv` and `put-*-{2000,12000}`):
+instructions a put, the 12,000-put run less the 2,000-put one over 10,000, each function's own (self) count
+summed by the stage it belongs to, the calls of each stage read from the calling tree of the same runs.
+
+| stage | P | W | W less P | W's functions (P's) |
+|---|---:|---:|---:|---|
+| the door | 655 | 306 | -349 | `publisher_write`, the payload's read and drop (`_z_publisher_put_impl`, the payload's copy, `malloc` and `free`) |
+| the decision | 138 | 1,288 | +1,150 | `put_on_links` 313, `fan_out_unheld` 419 of its own, `decide_put` 120, `behind` 90 with the face's lock, the hold's drop that writes the verdicts again (the session's weak count, the filter's flag) |
+| the message to its link | 52 | 456 | +404 | `send_as` 148, `dispatch_network_message_in` 189, `TxRoute::write` 119 (`_z_send_n_msg`) |
+| frame and encode | 763 | 876 | +113 | `push_within` 224, `frame_room` and the room's lease, `write_wire`, the numbers (the `_z_wbuf` writes, the encoders) |
+| the hand-over to the socket | 372 | 1,005 | +633 | `send_batch`, `offer_lent`, `emit_on_link`, `tx_slot_send`, `hand_over`, `write_owed` (`first_mark` three times, `begin_take`, `end_take`), `publish_marked`, the ring's holds (the transmit mutex, `_z_transport_tx_send_n_msg`, the buffer's reset) |
+| the send call | 407: 167, and 240 of calls through the library's table and the link's write | 130 | -277 | `send` (`send`, `_z_link_send_wbuf`, `_z_tcp_write`) |
+| the probe | 152 | 152 | 0 | |
+| not placed | 0 | 14 | +14 | |
+| **a put** | **2,539** | **4,229** | **+1,690** | net of the paced loop: 2,375 and 4,065, 1.71 |
+
+The decision is two thirds of the difference: a bare put takes the session, decides, and walks the faces,
+each under its place, with a hold whose drop writes the filters' verdicts again, where P reads a flag. It is what
+C1's structure (3.1) removes; how much of it a prepared put still pays is M4's count (the same opprofile on the
+lane's tip). The rest, 1,037, is the path from the session's message to the socket: three layers that hand one
+message on (`send_as`, `dispatch_network_message_in`, `TxRoute::write`) and a transmit ring a writer leases a
+slot of, marks and then takes again to write (`tx_ring.rs`), where P holds one mutex across the encode and the
+send. With batching on, the hand-over is paid once a batch and the decision and the three layers every put:
+the batched put's 93 to 121 ns are the decision and the layers. The encode is level (+113 of 876).
+
+The subscriber's side is level in instructions: `subprofile` of 64 B at the same tree
+(`subprofile-runs/host-20261209T141635-2745304`) counts 4,032 (P) and 4,063 (W) a message received, net, 1.01,
+and as many reads and waits a message (0.988 and 0.991 reads, 0.978 and 0.981 waits). Its time cells
+(latency, the resident set) are not read from it.
+
 ### 2.2 C1k: the batched put's kernel time
 
 With batching on, W's publisher spends 18 (8 B) and 63 (64 B) ns more of kernel time a put, 10 and 2.3 times P's,
