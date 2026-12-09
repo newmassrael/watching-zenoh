@@ -307,6 +307,8 @@ struct CountingLink {
     writer_only: AtomicUsize,
     /// Whether the link drops each write as past what one write holds, writing nothing.
     oversize: AtomicBool,
+    /// Whether the link answers that it has no room for a frame.
+    full: AtomicBool,
     /// The bytes of each write the link took, in order.
     frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
@@ -334,6 +336,19 @@ impl BoxedLinkDriver for CountingLink {
 
     fn tx_writer_only(&self) {
         self.writer_only.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wait_for_room_for(
+        &self,
+        _class: Reliability,
+        _priority: crate::qos::Priority,
+        _wait: crate::link::RoomWait,
+    ) -> crate::link::RoomAnswer {
+        crate::link::RoomAnswer::at_once(if self.full.load(Ordering::SeqCst) {
+            crate::link::LinkRoom::Congested
+        } else {
+            crate::link::LinkRoom::Free
+        })
     }
 }
 
@@ -701,6 +716,66 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     assert!(
         !actions.link.tx.transport_available.is_open(),
         "the writer gone closed the send gate"
+    );
+}
+
+/// A message the session answered as sent and its link did not carry is counted lost on the link
+/// for the link's life: one in a frame the driver dropped, and one dropped for want of room before
+/// it entered a frame. A reconnect's placement starts the count again, and leaves the frames the
+/// link lost as they were. The CONTROL is the message written, which is not counted. Turned red
+/// by a given-up frame or a congestion drop left out of the count, or a count the placement keeps.
+#[cfg(all(
+    feature = "link-loss-count",
+    feature = "codec-push",
+    not(feature = "tx-lend-only"),
+    not(feature = "transport-batching")
+))]
+#[test]
+fn a_message_the_link_did_not_carry_is_counted_lost_for_its_life() {
+    let (actions, link) = bundle();
+    actions.open_without_handshake();
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(0),
+        "CONTROL: a message written is not lost"
+    );
+    assert_eq!(actions.link_messages_lost_at(1), None, "one link");
+
+    link.oversize.store(true, Ordering::SeqCst);
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(actions.link_lost_frames_at(0), Some(1), "its frame lost");
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(1),
+        "the message of the frame the driver dropped"
+    );
+
+    link.oversize.store(false, Ordering::SeqCst);
+    link.full.store(true, Ordering::SeqCst);
+    assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "no frame was handed over"
+    );
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(2),
+        "the message dropped for want of room"
+    );
+
+    let next = Arc::new(CountingLink::default());
+    place_next(&actions, &next);
+    assert_eq!(
+        actions.link_messages_lost_at(0),
+        Some(0),
+        "the next life counts from zero"
+    );
+    assert_eq!(
+        actions.link_lost_frames_at(0),
+        Some(1),
+        "the frames lost are kept"
     );
 }
 
