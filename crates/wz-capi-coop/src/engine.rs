@@ -2646,6 +2646,10 @@ pub(crate) struct Takes {
     /// (`Session::hand_out_mid_issue`).
     #[cfg(feature = "query")]
     pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
+    /// The takes of the session a walk of the ended gets made to hand them out
+    /// (`Session::hand_out_ended_gets`).
+    #[cfg(feature = "query")]
+    pub(crate) ended_walk_holds: core::sync::atomic::AtomicUsize,
     /// Set by a test: what a get's issue runs once, at the first of its steps that hands the ended
     /// gets out (`Session::hand_out_mid_issue`), with no lock held, as another thread may
     /// between two of the issue's holds.
@@ -16480,6 +16484,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut core) = self.unreleased() else {
                 break;
             };
+            #[cfg(test)]
+            self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
@@ -16526,8 +16532,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // held: owed until both are over, so a cancellation of its owner's gets, or the close,
             // that finds it gone waits for them.
             let _owed = (timeout.is_some() || retired.is_some()).then(|| self.deliveries.owe());
+            // The next ended get is found in the hold that retired this one: a walk that finds
+            // none left ends here, with no take of the session of its own.
+            current = tables.next_ended_get(&mut cursor);
             drop(core);
-            current = None;
             if let Some((reply, call)) = timeout {
                 self.make_get_call(call, &reply);
                 handed = true;
@@ -16535,6 +16543,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The callback of a row no call held is handed back here and dropped with no lock
             // held; a row a call still holds is let go of by the call that ends last.
             drop(retired);
+            if current.is_none() {
+                break;
+            }
         }
         handed
     }
@@ -20135,6 +20146,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         use wz_session_core::get_legs::LegColumn;
         let mut planned = registry::GetColumn::NONE;
         let mut planned_get = None;
+        // Whether groups are asked after the links, decided in the links' hold (`links_last`).
+        #[cfg(feature = "group")]
+        let mut groups_asked = false;
         // The request id of the get's leg on the router, once held: in the router role the router
         // asks the faces for the session (`EngineHalf::speaks_on_faces`), once the lock is let go.
         #[cfg(feature = "router")]
@@ -20262,6 +20276,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // them then takes the asker's own leg as it is held, or the asker's own leg ends in this
             // hold where none is held, so the issue takes no hold of its own to end it. The session's
             // own queryables' leg was held first, and keeps the get standing until its Final.
+            //
+            // Whether a group is asked is read here, with the faces: a session that joins no group
+            // asks none, so the links' last leg is the get's last and no hold follows to end the
+            // asker's own leg. A group joined after this hold is not asked, as a face that came up
+            // after it is not.
+            #[cfg(feature = "group")]
+            {
+                groups_asked = asks_groups && core.engine.groups.joins().next().is_some();
+            }
+            #[cfg(feature = "group")]
+            let links_last = !groups_asked;
+            #[cfg(not(feature = "group"))]
             let links_last = !asks_groups;
             #[cfg(feature = "router")]
             if remote && self.router().is_some() {
@@ -20300,16 +20326,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             }
-            let mut asked = None;
+            let mut next = core.next_face_on(remote, None, reach);
             let mut entry = None;
-            while let Some(face) = core.next_face_on(remote, asked, reach) {
-                asked = Some(face);
+            while let Some(face) = next {
+                // The face after this one, found once, before this one's leg is held: where there is
+                // none, this leg is the get's last. One whose link goes meanwhile is passed over in
+                // its turn, and the asker's own leg then ends with the walk.
+                next = core.next_face_on(remote, Some(face), reach);
                 // A face whose link went since the walk found it is not asked.
                 if core.up_wire(face).is_none() {
                     continue;
                 }
-                // Whether a face is up after this one: where none is, this leg is the get's last.
-                let last = links_last && core.next_face_on(remote, asked, reach).is_none();
+                let last = links_last && next.is_none();
                 // A query's leg carries the get's own request id, which its peer's answer names; a
                 // snapshot's the Interest id its row names, in the range no other Interest of the
                 // session takes.
@@ -20510,7 +20538,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // takes them, and the leg written through the send part that place holds. A snapshot asks
         // no group.
         #[cfg(feature = "group")]
-        if let (Some(opts), Some(request)) = (asked_for.opts.filter(|_| asks_groups), request) {
+        if let (Some(opts), Some(request)) = (asked_for.opts.filter(|_| groups_asked), request) {
             // A get addressed to one node falls back to the groups that hold it only where no link
             // took it: a link that reaches the node is its one leg.
             let fallback = reach.fallback_node();

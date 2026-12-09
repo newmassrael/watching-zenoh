@@ -303,10 +303,11 @@ fn a_gets_leg_carries_the_id_of_its_row() {
 }
 
 /// A get of the link's peer alone reads the session's timestamp policy, holds its leg and finds that
-/// no other link is up under one hold of the session; a build that asks groups takes one more to
-/// find that no group is asked. The CONTROL is the leg's end, which says the get was asked. Turned
-/// red by the policy read under a hold of its own, before the walk of the faces, or by a hold taken
-/// after the last leg only to find no face left.
+/// no other link is up under one hold of the session, and a build that asks groups finds in that
+/// hold that the session joins none. The CONTROL is the leg's end, which says the get was asked.
+/// Turned red by the policy read under a hold of its own, before the walk of the faces, by a hold
+/// taken after the last leg only to find no face left, or by one taken to end the asker's own leg
+/// after a walk of the groups that finds none.
 #[test]
 fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     each_seed(|seed| {
@@ -318,11 +319,41 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
         let held = takes() - before;
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         assert_eq!(
-            held,
-            1 + usize::from(cfg!(feature = "group")),
-            "one hold for the policy, the leg and the walk of the links"
+            held, 1,
+            "one hold for the policy, the leg, the walk of the links and of the groups"
         );
         sim.reads_until(&engine, "CONTROL: the leg to end", || ended(&leg));
+    });
+}
+
+/// A get its Final ends is handed out in one take of the session where it held nothing back, and in
+/// two where it held its reply to its end: the hold that retires it finds that no other get is
+/// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
+/// gets that takes the session once more after the last get only to find none.
+#[test]
+fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
+    use wz_session_core::query_mode::ConsolidationMode;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let walked = || engine.takes.ended_walk_holds.load(Ordering::SeqCst);
+        for (mode, holds, held) in [
+            (ConsolidationMode::None, 1, "nothing held"),
+            (ConsolidationMode::Latest, 2, "its reply held"),
+        ] {
+            let before = walked();
+            let opts = remote_get().with_consolidation(mode);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "CONTROL: one leg, the link's peer");
+            sim.reads_until(&engine, "CONTROL: the get to end", || ended(&leg));
+            assert_eq!(walked() - before, holds, "{held}");
+            assert_eq!(
+                leg.lock().unwrap().replies.len(),
+                1,
+                "CONTROL: {held}, the get answered"
+            );
+        }
     });
 }
 
