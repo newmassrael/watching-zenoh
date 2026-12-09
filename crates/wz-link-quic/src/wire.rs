@@ -575,9 +575,12 @@ impl Wire {
         now: Instant,
         reading: Option<ConnectionHandle>,
     ) {
-        // A receive that fails says nothing of one connection: the next drive reads on.
-        while let Ok(Some((len, from))) = socket.try_recv(&mut self.rx) {
-            self.receive(socket, now, from, len);
+        // A receive that fails says nothing of one connection: the next drive reads on. A datagram
+        // longer than the buffer is no packet quinn could read whole, and none of it is handed in.
+        while let Ok(Some(got)) = socket.try_recv(&mut self.rx) {
+            if !got.cut {
+                self.receive(socket, now, got.from, got.len);
+            }
         }
         let handles: Vec<ConnectionHandle> = self.conns.keys().copied().collect();
         for handle in handles {

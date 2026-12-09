@@ -300,8 +300,14 @@ impl<S: ReadableAmong> ScoutMembers<S> {
             }
             match member.socket.try_recv(buffer) {
                 Ok(None) => {}
+                // A datagram longer than the buffer is no answer the scout can read: none of it is.
+                // It was read all the same, so the window reads on.
+                Ok(Some(got)) if got.cut => {
+                    any = true;
+                    wz_session_core::diag_debug!("scout: a datagram longer than the buffer");
+                }
                 // A read that says it wrote more than the buffer holds failed.
-                Ok(Some((len, _from))) => match buffer.get(..len) {
+                Ok(Some(got)) => match buffer.get(..got.len) {
                     Some(datagram) => {
                         any = true;
                         on_datagram(datagram);
@@ -336,6 +342,7 @@ mod tests {
     use crate::net::PosixUdpSocket;
     use alloc::vec::Vec;
     use core::net::{Ipv4Addr, Ipv6Addr};
+    use wz_runtime_coop::udp_link::Received;
 
     fn loopback() -> PosixUdpSocket {
         PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("a loopback socket")
@@ -445,7 +452,7 @@ mod tests {
         let members = ScoutMembers::asking([dead, asking(responder.local())]);
         assert!(members.send(b"scout"));
         let mut got = [0u8; 16];
-        let (len, _) = responder
+        let Received { len, .. } = responder
             .recv_waiting(&mut got)
             .expect("no error")
             .expect("the Scout arrived");
@@ -553,11 +560,11 @@ mod tests {
             false
         }
 
-        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<(usize, SocketAddr)>, ()> {
+        fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
             self.try_recv(buf)
         }
 
-        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<(usize, SocketAddr)>, ()> {
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, ()> {
             if self.broken.get() {
                 return Err(());
             }
@@ -568,9 +575,9 @@ mod tests {
             let len = bytes.len().min(buf.len());
             buf[..len].copy_from_slice(&bytes[..len]);
             if self.overstates {
-                return Ok(Some((buf.len() + 1, self.local())));
+                return Ok(Some(Received::whole(buf.len() + 1, self.local())));
             }
-            Ok(Some((len, self.local())))
+            Ok(Some(Received::copied(bytes.len(), buf.len(), self.local())))
         }
     }
 
@@ -686,6 +693,26 @@ mod tests {
         assert!(!members.drain(&mut buffer, |_| panic!(
             "the member that overstated is not read"
         )));
+    }
+
+    /// A datagram longer than the buffer, which the socket tells cut, is handed on to nobody and
+    /// costs its member nothing: the member stays and its next datagram is read. Turned red by a
+    /// drain that hands on the head of a cut datagram, or loses the member for it.
+    #[test]
+    fn a_datagram_cut_to_the_buffer_is_handed_to_nobody_and_the_member_stays() {
+        // A `Scripted` socket hands its queue out from the back.
+        let mut members =
+            ScoutMembers::asking([scripted(1, false, false, &["two", "far too long"])]);
+        let mut buffer = [0u8; 8];
+        let mut seen = Vec::new();
+        assert!(
+            members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())),
+            "a round that read a cut datagram read one, so the window reads on"
+        );
+        assert!(seen.is_empty(), "the cut datagram is handed to nobody");
+        assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
+        assert_eq!(seen, [b"two".to_vec()], "the member is read on");
+        assert_eq!(places(&members), (alloc::vec![1], alloc::vec![1]));
     }
 
     /// A window asks on at most `MAX_SCOUT_INTERFACES` members: one past the bound is left out

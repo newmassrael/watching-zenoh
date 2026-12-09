@@ -76,7 +76,7 @@ fn arrives(rx: &UdpSocket, budget: Duration) -> Option<Vec<u8>> {
     while Instant::now() < deadline {
         rx.wait_readable(50);
         match rx.try_recv(&mut buf) {
-            Ok(Some((len, _))) => return Some(buf[..len].to_vec()),
+            Ok(Some(got)) => return Some(buf[..got.len].to_vec()),
             Ok(None) => {}
             Err(e) => panic!("the receiver failed a read: {e:?}"),
         }

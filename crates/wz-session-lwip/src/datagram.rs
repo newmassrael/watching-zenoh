@@ -213,6 +213,13 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
     pub fn rx_drop_count(&self) -> u32 {
         self.socket.borrow().rx_drop_count()
     }
+
+    /// How many datagrams the socket dropped whole because each was longer than it takes
+    /// (`SESSION_RX_SLOT_SIZE`), which lwIP tells by the datagram's whole length: none is
+    /// lent in part.
+    pub fn rx_cut_count(&self) -> u32 {
+        self.socket.borrow().rx_cut_count()
+    }
 }
 
 /// A socket bound for a listener (`crate::listener::SessionListener::listen`): on `port`, on every
@@ -334,13 +341,13 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         Ok(None)
     }
 
-    // The lent datagram copied out, as much of it as `buf` holds.
+    // The lent datagram copied out, as much of it as `buf` holds, told cut when that is not all.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, LwipDatagramError> {
         let mut got = None;
         self.lend_recv(&mut |datagram, from| {
-            let len = datagram.len().min(buf.len());
-            buf[..len].copy_from_slice(&datagram[..len]);
-            got = Some((len, from));
+            let taken = Received::copied(datagram.len(), buf.len(), from);
+            buf[..taken.len].copy_from_slice(&datagram[..taken.len]);
+            got = Some(taken);
             true
         })?;
         Ok(got)
@@ -428,6 +435,40 @@ mod tests {
         };
         assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
         assert!(names([192, 0, 2, 1]).is_empty());
+    }
+
+    /// A datagram longer than the socket takes is lent to nobody and counted as cut, not as a
+    /// full queue; one of exactly that length is read whole (the CONTROL). Turned red by a
+    /// socket that lends the first `SESSION_RX_SLOT_SIZE` bytes of a longer datagram, or counts
+    /// it with the back-pressure drops.
+    #[test]
+    fn a_datagram_longer_than_the_socket_is_counted_cut_and_read_by_nobody() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let socket = LwipDatagram::bind(&net(link), at(7515)).expect("bind");
+        let wide: wz_link_lwip::LwipUdpSocket<{ SESSION_RX_SLOT_SIZE + 1 }, 2> =
+            wz_link_lwip::test_bind::bind(link, 7516).expect("bind the wide socket");
+        let to = wz_link_lwip::ipv4_addr_loopback();
+        let past = std::vec![0x5Au8; SESSION_RX_SLOT_SIZE + 1];
+        let mut buf = std::vec![0u8; SESSION_RX_SLOT_SIZE];
+
+        wide.send_to(to, 7515, &past)
+            .expect("a datagram past the socket leaves a wider one");
+        link.poll_loopback();
+        link.check_timeouts();
+        assert_eq!(socket.try_recv(&mut buf), Ok(None));
+        assert_eq!(socket.rx_cut_count(), 1);
+        assert_eq!(socket.rx_drop_count(), 0);
+
+        wide.send_to(to, 7515, &past[..SESSION_RX_SLOT_SIZE])
+            .expect("CONTROL: a datagram of the socket's length leaves");
+        link.poll_loopback();
+        link.check_timeouts();
+        assert_eq!(
+            socket.try_recv(&mut buf),
+            Ok(Some(Received::whole(SESSION_RX_SLOT_SIZE, at(7516))))
+        );
+        assert_eq!(socket.rx_cut_count(), 1);
     }
 
     /// Everything `socket` is lent now, each taken off its queue.

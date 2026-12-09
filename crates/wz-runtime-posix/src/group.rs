@@ -92,7 +92,7 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     fn try_recv_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
         Ok(self
             .try_recv(buf)?
-            .map(|(len, from)| Arrival::untold(len, from)))
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
     }
 
     /// [`DatagramSocket::recv_waiting`], with what the host told of the datagram's arrival. The
@@ -101,7 +101,7 @@ pub trait MulticastSocket: DatagramSocket<Net = ()> {
     fn recv_waiting_to(&self, buf: &mut [u8]) -> Result<Option<Arrival>, Self::Error> {
         Ok(self
             .recv_waiting(buf)?
-            .map(|(len, from)| Arrival::untold(len, from)))
+            .map(|got| Arrival::untold(got.len, got.from, got.cut)))
     }
 
     /// Make a receive that passes no flag of its own wait, for at most the socket's receive
@@ -168,6 +168,8 @@ pub struct GroupSockets<S: MulticastSocket, const RX: usize> {
     /// The failure that ended the link, of the receiver or of the sender: the one carrier state
     /// both halves of the value answer by.
     failure: Option<S::Error>,
+    /// How many datagrams the receiver cut to `rx`, which the group reads none of.
+    cut: u32,
 }
 
 /// The wildcard address of `group`'s family on `port`: what a group's receiver and sender bind,
@@ -234,6 +236,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             group,
             rx: [0; RX],
             failure: None,
+            cut: 0,
         })
     }
 
@@ -253,6 +256,12 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
     pub fn failure(&self) -> Option<S::Error> {
         self.failure
     }
+
+    /// How many datagrams were longer than the receive array, which the socket cut to it and the
+    /// group read none of.
+    pub fn cut(&self) -> u32 {
+        self.cut
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +278,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             egress: Some(egress),
             rx: [0; RX],
             failure: None,
+            cut: 0,
         })
     }
 }
@@ -289,6 +299,7 @@ impl<S: MulticastSocket, const RX: usize> GroupSockets<S, RX> {
             group: link.group,
             rx: [0; RX],
             failure: None,
+            cut: 0,
         }
     }
 }
@@ -469,9 +480,10 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         let own = self.egress.as_ref().map(DatagramSocket::local);
         loop {
             match socket.try_recv(&mut self.rx) {
-                Ok(Some((_, from))) if own.is_some_and(|own| sent_by_own(own, from)) => {}
-                Ok(Some((len, from))) => {
-                    f(&self.rx[..len], from);
+                Ok(Some(got)) if got.cut => self.cut = self.cut.saturating_add(1),
+                Ok(Some(got)) if own.is_some_and(|own| sent_by_own(own, got.from)) => {}
+                Ok(Some(got)) => {
+                    f(&self.rx[..got.len], got.from);
                     return true;
                 }
                 Ok(None) => return false,
@@ -698,6 +710,7 @@ mod tests {
             group,
             rx: [0; 64],
             failure: None,
+            cut: 0,
         };
         transport.send_to_group(b"own");
         member.send_to(group, b"member").expect("sent");
@@ -713,6 +726,45 @@ mod tests {
             "the member's datagram, past the one its own sender sent"
         );
         assert!(!transport.recv_with(&mut |_, _| panic!("its own datagram was dropped")));
+    }
+
+    /// A member's datagram longer than the receive array is cut by the socket, counted as cut and
+    /// lent to nobody; the receive reads on to the next member's datagram in the same call. The
+    /// CONTROL is that next datagram, lent whole with its source. Turned red by a receive that
+    /// lends the head of a cut datagram, or that counts it as anything else.
+    #[test]
+    fn a_group_reads_none_of_a_datagram_longer_than_its_array() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ingress = PosixUdpSocket::bind(loopback).expect("a receiver");
+        let egress = PosixUdpSocket::bind(loopback).expect("a sender");
+        let member = PosixUdpSocket::bind(loopback).expect("a member's socket");
+        let group = ingress.local();
+        let mut transport = GroupSockets::<PosixUdpSocket, 8> {
+            ingress: Some(ingress),
+            egress: Some(egress),
+            group,
+            rx: [0; 8],
+            failure: None,
+            cut: 0,
+        };
+        member.send_to(group, b"longer than eight").expect("sent");
+        member.send_to(group, b"member").expect("sent");
+        let mut seen = None;
+        for _ in 0..100_000 {
+            if transport.recv_with(&mut |bytes, src| seen = Some((bytes.to_vec(), src))) {
+                break;
+            }
+        }
+        assert_eq!(
+            seen,
+            Some((b"member".to_vec(), member.local())),
+            "CONTROL: the next datagram, past the cut one"
+        );
+        assert_eq!(transport.cut(), 1, "the cut one is counted as cut");
+        assert!(
+            transport.failure().is_none(),
+            "a cut datagram is no failure"
+        );
     }
 
     /// A send the sender refuses for good ends the link: the carrier reads down, and the failure
@@ -733,6 +785,7 @@ mod tests {
             group,
             rx: [0; 64],
             failure: None,
+            cut: 0,
         };
         transport.send_to_group(&std::vec![0u8; 65_508]);
         assert!(
@@ -778,6 +831,7 @@ mod tests {
             group,
             rx: [0; 64],
             failure: None,
+            cut: 0,
         };
         let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let host = named(|each| control.interfaces_of(address, each));

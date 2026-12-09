@@ -480,7 +480,8 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
 /// can state (RFC 768), so no Hello is cut short whatever the link carries, as zenoh's scout reads
 /// into a buffer of that size (`zenoh/src/net/runtime/orchestrator.rs` @
 /// `const RCV_BUF_SIZE: usize = u16::MAX as usize;`). The one size every survey's buffer is made
-/// with: a session's autoconnect, zenoh-c's `z_scout` and the Rust preset's `scout`.
+/// with: a session's autoconnect, zenoh-c's `z_scout` and the Rust preset's `scout`, and a found
+/// node's read of the Scouts it answers.
 #[cfg(feature = "scout-survey")]
 pub const DATAGRAM_BYTES: usize = u16::MAX as usize;
 

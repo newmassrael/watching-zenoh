@@ -164,7 +164,7 @@ impl DatagramSocket for Port {
         match buf.first_mut() {
             Some(first) => {
                 *first = self.mark;
-                Ok(Some((1, at(9000))))
+                Ok(Some(Received::whole(1, at(9000))))
             }
             None => Err(Broken),
         }
@@ -236,7 +236,7 @@ fn each_call_reaches_the_socket_it_was_made_for() {
 
     assert_eq!(p.local(), Some(at(9)));
     assert_eq!(p.send_to(at(1), b"x"), Ok(()));
-    assert_eq!(p.try_recv(&mut buf), Ok(Some((1, at(9000)))));
+    assert_eq!(p.try_recv(&mut buf), Ok(Some(Received::whole(1, at(9000)))));
     assert_eq!(buf[0], 9);
     p.wait_readable(1);
     assert!(p.times_out() && p.can_set_receive_timeout());
@@ -274,7 +274,10 @@ fn a_socket_that_reads_in_the_call_posts_nothing() {
     assert_eq!(unsafe { a.read_posted(&mut buf) }, Ok(Some(1)));
     assert_eq!(buf[0], 3);
     // SAFETY: as above, for a receive.
-    assert_eq!(unsafe { p.recv_posted(&mut buf) }, Ok(Some((1, at(9000)))));
+    assert_eq!(
+        unsafe { p.recv_posted(&mut buf) },
+        Ok(Some(Received::whole(1, at(9000))))
+    );
     assert_eq!(buf[0], 9);
     assert_eq!(
         (a.posted_read(), p.posted_read()),

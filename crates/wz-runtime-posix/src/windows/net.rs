@@ -314,11 +314,10 @@ impl WindowsUdpSocket {
     }
 
     /// One `recvfrom` into `buf`, made once the socket has reported input or on a socket that
-    /// does not block: the length and source, `Ok(None)` when the read answered "nothing yet",
-    /// any other failure as an error. A datagram longer than `buf` is the buffer's length, as a
-    /// POSIX stack truncates it (the session reads it as a bad frame); Winsock fills the buffer
-    /// and says `WSAEMSGSIZE`. A datagram whose source is named in a family other than the two is
-    /// an error: there is no end to judge it by.
+    /// does not block: what it took, `Ok(None)` when the read answered "nothing yet", any other
+    /// failure as an error. A datagram longer than `buf` fills the buffer and the read says
+    /// `WSAEMSGSIZE`: the buffer's length, told cut. A datagram whose source is named in a family
+    /// other than the two is an error: there is no end to judge it by.
     fn receive(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
         let mut src = RawAddr::empty();
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
@@ -333,19 +332,23 @@ impl WindowsUdpSocket {
                 src.size_mut(),
             )
         };
-        let got = if got == ws::SOCKET_ERROR {
+        let cut = if got == ws::SOCKET_ERROR {
             match last_error() {
                 ws::WSAEWOULDBLOCK | ws::WSAEINTR => return Ok(None),
-                ws::WSAEMSGSIZE => room,
+                ws::WSAEMSGSIZE => true,
                 other => return Err(WindowsNetError::Recv(other)),
             }
         } else {
-            got
+            false
         };
         let from = src
             .to_socket_addr()
             .ok_or(WindowsNetError::Recv(ws::WSAEAFNOSUPPORT))?;
-        Ok(Some((got as usize, from)))
+        Ok(Some(if cut {
+            Received::cut_to(buf.len(), from)
+        } else {
+            Received::whole(got as usize, from)
+        }))
     }
 }
 
@@ -396,7 +399,7 @@ impl WindowsUdpSocket {
         let Some(receiver) = receiver else {
             return Ok(self
                 .receive(buf)?
-                .map(|(len, from)| Arrival::untold(len, from)));
+                .map(|got| Arrival::untold(got.len, got.from, got.cut)));
         };
         receiver
             .recv(self.socket, buf, wait)
@@ -505,22 +508,26 @@ impl DatagramSocket for WindowsUdpSocket {
 
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
-    // A datagram longer than `buf` is the buffer's length, as `receive` reads one.
+    // A datagram longer than `buf` is the buffer's length, told cut, as `receive` reads one.
     unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
-        let got = match unsafe { self.posted.read(buf) } {
+        let (got, cut) = match unsafe { self.posted.read(buf) } {
             None => return self.try_recv(buf),
             Some(Ok(None)) => return Ok(None),
-            Some(Ok(Some(got))) => got,
-            Some(Err(ws::WSAEMSGSIZE)) => buf.len(),
+            Some(Ok(Some(got))) => (got, false),
+            Some(Err(ws::WSAEMSGSIZE)) => (buf.len(), true),
             Some(Err(code)) => return Err(WindowsNetError::Recv(code)),
         };
         let from = self
             .posted
             .source()
             .ok_or(WindowsNetError::Recv(ws::WSAEAFNOSUPPORT))?;
-        Ok(Some((got, from)))
+        Ok(Some(if cut {
+            Received::cut_to(got, from)
+        } else {
+            Received::whole(got, from)
+        }))
     }
 
     fn posted_read(&self) -> wz_runtime_coop::session_drive::PostedRead {
@@ -623,7 +630,7 @@ mod tests {
         a.send_to(b.local(), b"ping").expect("a send");
         let mut buf = [0u8; 16];
         assert!(b.set_receive_timeout(500));
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -644,7 +651,7 @@ mod tests {
         a.send_to(b.local(), b"ping6").expect("a send");
         let mut buf = [0u8; 16];
         assert!(b.set_receive_timeout(500));
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("a datagram within the receive timeout");
@@ -672,7 +679,7 @@ mod tests {
         a.send_to(b.local(), b"now").expect("a send");
         b.wait_readable(500);
         let mut buf = [0u8; 16];
-        let (len, ..) = b
+        let Received { len, .. } = b
             .try_recv(&mut buf)
             .expect("no error")
             .expect("a queued datagram");
@@ -722,7 +729,7 @@ mod tests {
             polls + 1,
             "CONTROL: the wait polls"
         );
-        let (len, src) = b
+        let Received { len, from: src, .. } = b
             .try_recv(&mut buf)
             .expect("no error")
             .expect("the queued datagram");
@@ -785,19 +792,27 @@ mod tests {
         assert!(!b.set_receive_timeout(0), "a wait of no length is refused");
     }
 
+    /// A datagram longer than the buffer fills it, and the read that says `WSAEMSGSIZE` gives the
+    /// buffer's length told cut, with its source; one exactly as long after it is whole. Turned
+    /// red by a receive that reads `WSAEMSGSIZE` as a whole datagram or as a failure.
     #[test]
-    fn a_datagram_longer_than_the_buffer_is_truncated_to_it() {
+    fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
         let (a, b) = pair();
         a.send_to(b.local(), b"0123456789").expect("a send");
+        a.send_to(b.local(), b"abcd").expect("a send");
         let mut buf = [0u8; 4];
         assert!(b.set_receive_timeout(500));
-        let (len, src) = b
-            .recv_waiting(&mut buf)
-            .expect("a long datagram is no error")
-            .expect("a datagram");
-        assert_eq!(len, 4, "the buffer's length, as a POSIX stack truncates");
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::cut_to(4, a.local()))),
+            "a long datagram is no error, and is told cut"
+        );
         assert_eq!(&buf, b"0123");
-        assert_eq!(src, a.local());
+        assert_eq!(
+            b.recv_waiting(&mut buf),
+            Ok(Some(Received::whole(4, a.local()))),
+            "one as long as the buffer is whole"
+        );
     }
 
     /// A send to a port nobody holds brings back an unreachable report; with the report turned
@@ -815,7 +830,7 @@ mod tests {
         b.send_to(a.local(), b"after").expect("a send");
         let mut buf = [0u8; 16];
         assert!(a.set_receive_timeout(500));
-        let (len, ..) = a
+        let Received { len, .. } = a
             .recv_waiting(&mut buf)
             .expect("the report of the closed port is not a failed read")
             .expect("the datagram behind it");
@@ -924,7 +939,7 @@ mod tests {
             .expect("a send to the group");
         let mut buf = [0u8; 16];
         assert!(member.set_receive_timeout(1000));
-        let (len, ..) = member
+        let Received { len, .. } = member
             .recv_waiting(&mut buf)
             .expect("no error")
             .expect("the group's datagram");
@@ -999,10 +1014,10 @@ mod tests {
             a.send_to(b.local(), b"two").expect("a send");
             assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
             let mut buf = [0u8; 16];
-            let (len, src) = b.try_recv(&mut buf).expect("no error").expect("the first");
+            let Received { len, from: src, .. } = b.try_recv(&mut buf).expect("no error").expect("the first");
             assert_eq!((&buf[..len], src), (&b"one"[..], a.local()));
             assert_eq!(waits.wait_ready(&mut [on], 1_000), 1, "the second keeps it ready");
-            let (len, _) = b.try_recv(&mut buf).expect("no error").expect("the second");
+            let Received { len, .. } = b.try_recv(&mut buf).expect("no error").expect("the second");
             assert_eq!(&buf[..len], b"two");
             assert_eq!(waits.wait_ready(&mut [on], 50), 0, "nothing is left");
         }
@@ -1028,7 +1043,10 @@ mod tests {
             assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
             assert_eq!(b.posted_read(), PostedRead::Done);
             // SAFETY: as above.
-            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(Some((6, a.local()))));
+            assert_eq!(
+                unsafe { b.recv_posted(&mut buf) },
+                Ok(Some(Received::whole(6, a.local())))
+            );
             assert_eq!(buf.get(..6), Some(&b"posted"[..]));
             let mut small = [0u8; 4];
             // SAFETY: as above, for the second buffer.
@@ -1036,7 +1054,11 @@ mod tests {
             a.send_to(b.local(), b"0123456789").expect("a send");
             assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
             // SAFETY: as above.
-            assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(Some((4, a.local()))));
+            assert_eq!(
+                unsafe { b.recv_posted(&mut small) },
+                Ok(Some(Received::cut_to(4, a.local()))),
+                "a long datagram completes cut to the buffer, and told so"
+            );
             assert_eq!(&small, b"0123");
             drop(b);
         }
@@ -1059,7 +1081,10 @@ mod tests {
             a.send_to(b.local(), b"one").expect("a send");
             assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
             // SAFETY: as above.
-            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(Some((3, a.local()))));
+            assert_eq!(
+                unsafe { b.recv_posted(&mut buf) },
+                Ok(Some(Received::whole(3, a.local())))
+            );
             assert_eq!(waits.wait_ready(&mut [on], 0), 1, "kept ready after the datagram");
             // SAFETY: as above.
             assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "posted again");

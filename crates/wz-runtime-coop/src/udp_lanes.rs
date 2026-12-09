@@ -309,18 +309,21 @@ impl<S: DatagramSocket + 'static> DatagramSocket for LaneSocket<S> {
         }
     }
 
-    // A lane's datagram copied out of the queue, as much of it as `buf` holds.
+    // A lane's datagram copied out of the queue, as much of it as `buf` holds, and told cut when
+    // that is not all of it.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, S::Error> {
         match self {
             Self::Own(socket) => socket.try_recv(buf),
             Self::Lane { .. } => {
                 let mut got = None;
                 self.lend_recv(&mut |datagram, from| {
-                    let len = datagram.len().min(buf.len());
-                    if let (Some(to), Some(bytes)) = (buf.get_mut(..len), datagram.get(..len)) {
+                    let taken = Received::copied(datagram.len(), buf.len(), from);
+                    if let (Some(to), Some(bytes)) =
+                        (buf.get_mut(..taken.len), datagram.get(..taken.len))
+                    {
                         to.copy_from_slice(bytes);
                     }
-                    got = Some((len, from));
+                    got = Some(taken);
                     true
                 })?;
                 Ok(got)
