@@ -10223,10 +10223,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// declares nothing to a node it holds no change of, and its declarations were retracted
     /// here when it was let go of.
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10246,10 +10246,10 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// and told in the group's own words (`GroupFace::tell`): what a join again owes the group. A
     /// subscriber limited to a set asks the groups whose slots it names alone.
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone;
 
@@ -10637,10 +10637,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_filters_of<P: group::GroupPush + ?Sized>(
+    fn ask_filters_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
@@ -10695,10 +10695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(all(feature = "group", feature = "liveliness"))]
-    fn ask_liveliness_of<P: group::GroupPush + ?Sized>(
+    fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &P,
+        push: &dyn group::GroupPush,
     ) where
         C: Clone,
     {
