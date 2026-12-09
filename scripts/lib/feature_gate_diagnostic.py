@@ -512,6 +512,10 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # which imports these tables.
             "adminspace-metrics",
             "adminspace-read",
+            # `metrics-gzip` is forwarded to `wz-admin` (its metrics leg gzipped as upstream's is,
+            # 1dbec26e3a) and gates nothing in this package: the codec and the leg's encoding are
+            # `wz-admin`'s, under its feature of the same name.
+            "metrics-gzip",
             # `clock-source` is forwarded to `wz-node-time` (`time-hlc` and the clock registry)
             # and gates nothing in this package: the registry is `wz-node-time`'s, which this
             # package re-exports module by module at the paths it has always had.
