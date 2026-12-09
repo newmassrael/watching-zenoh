@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 /// The package that carries the compressor.
 const COMPRESSOR: &str = "flate2";
 
-/// The crates of the builds that carry none of it: the MCU session and stack, the lwIP session and
-/// link, and the pico ABI with its library and extension.
+/// The crates of the builds that carry none of it, each with every feature it has: the MCU session
+/// and stack, the lwIP session and link, and the pico ABI with its library and extension.
 const WITHOUT: [&str; 7] = [
     "wz-session-mcu",
     "wz-mcu-stack",
@@ -23,6 +23,30 @@ const WITHOUT: [&str; 7] = [
     "wz-capi-pico",
     "wz-capi-pico-lib",
     "wz-capi-pico-ext",
+];
+
+/// The pico ABI's library without `std` in the arm of its admin space, the one the release
+/// package carries (`configs/profiles/host-peer-ext-admin.conf`): an admin space of a preset
+/// upstream does not compress.
+const PICO_ADMIN_ARM: [&str; 3] = [
+    "--no-default-features",
+    "--features",
+    "abi/default,abi/admin-space",
+];
+
+/// The builds of the presets upstream compresses in: zenoh's, by default and on the cooperative
+/// engine alone, and zenoh-c's on the cooperative engine with its admin space (`queryable`), as
+/// zenoh-c links zenoh's metrics leg.
+const WITH: [(&str, &[&str]); 3] = [
+    ("zenoh", &[]),
+    (
+        "zenoh",
+        &["--no-default-features", "--features", "engine-coop"],
+    ),
+    (
+        "wz-capi-c",
+        &["--no-default-features", "--features", "os-host,queryable"],
+    ),
 ];
 
 /// The packages of the normal and build graph of `package` under `features`, one `name vX.Y.Z` a
@@ -59,30 +83,26 @@ fn names(graph: &str, package: &str) -> bool {
 }
 
 /// No build of an MCU, of lwIP or of the pico ABI reaches the compressor, with every feature of
-/// its crate on. CONTROL first: the zenoh preset's graph, by default and on the cooperative engine
-/// alone, names it, so a probe that could not see the package would not pass the claim. Turned red
-/// by a feature of one of those crates that turns `metrics-gzip` on, or by a preset that stops
-/// carrying it.
+/// its crate on, nor the pico library without `std` in the arm of its admin space. CONTROL first:
+/// the builds of the presets upstream compresses in name it, so a probe that could not see the
+/// package would not pass the claim. Turned red by a feature of one of those crates that turns
+/// `metrics-gzip` on, or by a preset that stops carrying it.
 #[test]
 fn the_metrics_compressor_reaches_no_build_of_an_mcu_lwip_or_the_pico_abi() {
-    assert!(
-        names(&graph("zenoh", &[]), COMPRESSOR),
-        "CONTROL: the zenoh preset carries {COMPRESSOR}"
-    );
-    assert!(
-        names(
-            &graph(
-                "zenoh",
-                &["--no-default-features", "--features", "engine-coop"]
-            ),
-            COMPRESSOR
-        ),
-        "CONTROL: the zenoh preset on the cooperative engine carries {COMPRESSOR}"
-    );
-    let reached: Vec<&str> = WITHOUT
+    for (package, features) in WITH {
+        assert!(
+            names(&graph(package, features), COMPRESSOR),
+            "CONTROL: {package} {features:?} carries {COMPRESSOR}"
+        );
+    }
+    let mut reached: Vec<String> = WITHOUT
         .into_iter()
         .filter(|package| names(&graph(package, &["--all-features"]), COMPRESSOR))
+        .map(str::to_owned)
         .collect();
+    if names(&graph("wz-capi-pico-lib", &PICO_ADMIN_ARM), COMPRESSOR) {
+        reached.push(format!("wz-capi-pico-lib {PICO_ADMIN_ARM:?}"));
+    }
     assert!(
         reached.is_empty(),
         "{COMPRESSOR} reaches the builds of {reached:?}, which carry none of the compressor"
