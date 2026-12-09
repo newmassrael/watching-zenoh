@@ -3699,6 +3699,10 @@ layer_c0_test_discipline() {
     # its build scripts, tools and submodules from the crates graph, so a crate
     # that enters a bundle's closure with a build script fails here until its
     # tools are declared; Layer C1ob builds the bundles to prove the entry.
+    # A build root outside the checkout is named by the tree it builds, not by the
+    # checkout's path (Layer Ero's artifact root, Layer C1ob's stage); the selftest
+    # holds the identity, the claim and the retiring of old roots.
+    _runci_leg tree_root.selftest -- python3 scripts/lib/tree_root.py --selftest
     _runci_leg offline_build.selftest -- python3 scripts/lib/offline_build.py --selftest
     _runci_leg offline_build --after offline_build.selftest -- python3 scripts/lib/offline_build.py --check
     # R2281 (open-debt item 617) — and TWO ORACLES AT ONE ARM measure one thing
@@ -18654,8 +18658,14 @@ layer_ewire_pico_wire_dissection() {
 # the root is caught by the last check here (the oracle must exist under the root
 # and only there is it fresh).
 #
-# The root persists per checkout (`WZ_RO_TREE_ROOT`, else the machine's cache
-# directory) so the second run is incremental; it is a cache, never the checkout.
+# The root is named by the tree it builds (scripts/lib/tree_root.py), under
+# `WZ_RO_TREE_BASE`, else the machine's cache directory; it is a cache, never the
+# checkout. Not by the checkout's path: every bx slot runs at one path, and cargo,
+# which judges a path dependency fresh by times, would keep another tree's build
+# script output in a root that tree built there. A run of the same tree again is
+# incremental; the `WZ_RO_TREE_KEEP` roots used last (2) are kept, the rest retired.
+# The root's flock is held for the run, so a root in use is never retired and two
+# runs of one tree take turns.
 # Ewire was chosen because it is the consumer's own lane, it builds an oracle with
 # CMake and runs cargo and a test binary, which are the three ways a lane writes.
 layer_ero_read_only_tree() {
@@ -18672,9 +18682,30 @@ layer_ero_read_only_tree() {
         echo "Layer Ero SKIP ($RO_TREE_WHY; set WZ_RO_TREE_REQUIRE=1 to make it a FAIL)"
         return 0
     fi
-    local key ro_artifacts
-    key="$(printf '%s' "$repo_root" | sha256sum | cut -c1-12)"
-    ro_artifacts="${WZ_RO_TREE_ROOT:-${XDG_CACHE_HOME:-$HOME/.cache}/watching-zenoh/ro-tree/$key}"
+    local base ro_artifacts lock="" try rc=0
+    base="${WZ_RO_TREE_BASE:-${XDG_CACHE_HOME:-$HOME/.cache}/watching-zenoh/ro-tree}"
+    # The protocol of scripts/lib/tree_root.py: claim, lock the root, and claim
+    # again when the root locked is no longer the one at its path.
+    for try in 1 2 3; do
+        ro_artifacts="$(python3 scripts/lib/tree_root.py --claim --base "$base" \
+            --tree "$repo_root" --keep "${WZ_RO_TREE_KEEP:-2}")" || {
+            echo "  Ero FAIL — no artifact root could be claimed for this tree (above)" >&2
+            return 1
+        }
+        exec {lock}<"$ro_artifacts" || continue
+        if ! flock "$lock"; then
+            exec {lock}<&-
+            echo "  Ero FAIL — the lock of the artifact root $ro_artifacts could not be taken" >&2
+            return 1
+        fi
+        [[ /proc/self/fd/$lock -ef $ro_artifacts ]] && break
+        exec {lock}<&-
+        lock=""
+    done
+    if [[ -z "$lock" ]]; then
+        echo "  Ero FAIL — the artifact root was retired under each of $try claims" >&2
+        return 1
+    fi
     echo "  Ero: checkout $repo_root read-only ($([[ $mode == 0 ]] && echo bwrap || echo sudo))," \
         "artifact root $ro_artifacts"
     # The inner run must not inherit an outer location that names the checkout.
@@ -18682,12 +18713,14 @@ layer_ero_read_only_tree() {
         env -u RUNCI_LOG_DIR -u RUNCI_LOG_FILE -u CARGO_TARGET_DIR -u WZ_ARTIFACT_SHIM_TARGET_DIR \
         bash -c 'bash scripts/build-zenoh-pico-cli.sh \
             && WZ_PICO_REQUIRE=1 bash scripts/run-ci.sh --layer Ewire' \
-        || return 1
-    if [[ ! -x "$ro_artifacts/target/zenoh-pico-cli/z_put" ]]; then
+        || rc=1
+    if (( rc == 0 )) && [[ ! -x "$ro_artifacts/target/zenoh-pico-cli/z_put" ]]; then
         echo "  Ero FAIL — the pico oracle is not under the artifact root" \
             "($ro_artifacts/target/zenoh-pico-cli)" >&2
-        return 1
+        rc=1
     fi
+    exec {lock}<&-
+    (( rc == 0 )) || return 1
     echo "  Ero: the oracle built and Layer Ewire passed with nothing written into the checkout"
 }
 
