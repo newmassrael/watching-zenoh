@@ -737,12 +737,15 @@ def build_graph(image: Image) -> Graph:
                 target_node(where, "addr", f.start)
 
     # Data regions: bounded by every address code or a relocation names, every data symbol and
-    # every section's start, so a region never spans two objects something names apart.
+    # every section's start, so a region never spans two objects something names apart; and each
+    # word of a GOT is a region of its own, since code loads one slot and never walks to the next
+    # (a slot no relocation fills, a TLS offset, holds no address at all).
     pointed = [v for v in image.relocs.values() if isinstance(v, int)]
+    got_words = [a for s in data_sections if s.name.startswith(".got") for a in range(s.start, s.end, 8)]
     bounds = sorted(set([a for _, a in refs] + [a for a in named if section_of(a, data_sections)]
                         + [v for v in pointed if section_of(v, data_sections)]
                         + image.data_symbols + [s.start for s in data_sections]
-                        + [s.end for s in data_sections]))
+                        + [s.end for s in data_sections] + got_words))
     words = sorted(image.relocs)
 
     def region(addr: int) -> int:
@@ -1375,7 +1378,8 @@ def _synthetic(dis: str = _SYNTH_DIS, relocs: str = _SYNTH_RELOCS, sections: str
 # handed, d_any calls through a register; d_const calls T's second word after taking T's address,
 # d_const_panic V's 0x20 word; d_joined does as d_const_panic with a jump landing between, and
 # d_clobbered with a call between that the register does not survive; d_kept keeps V in a register
-# a call preserves; d_loaded loads T's second word and calls it.
+# a call preserves; d_loaded loads T's second word and calls it; d_tls loads a GOT slot no
+# relocation fills (a TLS offset), next to a slot that holds a function that panics.
 _SYNTH_IND_DIS = """
 libb.so:     file format elf64-x86-64
 
@@ -1419,6 +1423,10 @@ Disassembly of section .text:
     10b7:\tmov    0x8(%rsi),%rax
     10bb:\tcall   *%rax
     10bd:\tret
+00000000000010c0 <d_tls>:
+    10c0:\tmov    0x1f39(%rip),%rax        # 3000 <_GLOBAL_OFFSET_TABLE_>
+    10c7:\tmov    %fs:(%rax),%eax
+    10cb:\tret
 0000000000001100 <wz_b::t0>:
     1100:\tret
 0000000000001110 <wz_b::t1>:
@@ -1453,10 +1461,10 @@ OFFSET           TYPE              VALUE
 0000000000002040 R_X86_64_RELATIVE  *ABS*+0x0000000000001120
 0000000000002058 R_X86_64_RELATIVE  *ABS*+0x0000000000001130
 0000000000002060 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
-0000000000003000 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
+0000000000003008 R_X86_64_RELATIVE  *ABS*+0x0000000000001140
 """
 _SYNTH_IND_DOORS = ["d_slot_clean", "d_slot_panic", "d_any", "d_const", "d_const_panic", "d_joined",
-                    "d_clobbered", "d_kept", "d_loaded"]
+                    "d_clobbered", "d_kept", "d_loaded", "d_tls"]
 
 
 def _synthetic_indirect(dis: str = _SYNTH_IND_DIS, relocs: str = _SYNTH_IND_RELOCS) -> tuple[Graph, Reading]:
@@ -1642,6 +1650,10 @@ def cmd_selftest() -> int:
            and graph.slots == {0: {n("wz_b::drop")}, 0x18: {n("wz_b::m_clean")}, 0x20: {n("wz_b::m_panic")}})
     expect("CONTROL: a GOT slot's function does not escape by being in the GOT",
            n("wz_b::m_panic") not in graph.escaping)
+    expect("a GOT slot is a region of its own: loading one reaches nothing its neighbour holds",
+           "d_tls" not in reading.reaching and "d_tls" not in reading.indirect_only
+           and (DATA | 0x3000, "data") in graph.edges.get(n("d_tls"), set())
+           and not graph.edges.get(DATA | 0x3000))
     expect("a dyn call's candidates are the methods at its offset in every vtable: no vtable's size "
            "or slot signature is known, so the set is coarse, and sound while a vtable's word is only "
            "read to be called",
