@@ -172,6 +172,7 @@
 # clause reads off the site.
 "axis_reachable wz-runtime-coop link-interfaces" = ""
 "axis_reachable wz-runtime-coop link-loss-count" = ""
+"axis_reachable wz-runtime-coop link-pipeline" = ""
 
 # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
 # `BothWaits`) are in `pub mod either_links`, which the derivation probes, as `listen`'s in
@@ -1062,6 +1063,7 @@
 "off_axis wz-runtime-coop link-expiry" = ""
 "off_axis wz-runtime-coop link-interfaces" = ""
 "off_axis wz-runtime-coop link-loss-count" = ""
+"off_axis wz-runtime-coop link-pipeline" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""
 "off_axis wz-runtime-coop query" = ""

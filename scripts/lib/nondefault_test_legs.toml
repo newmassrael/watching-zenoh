@@ -1274,6 +1274,13 @@
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 app-transport" = ""
 "wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 listen-in-background" = ""
 
+# A session whose links take their buffers of their pipeline (`link-pipeline`): its plan lays out no
+# link row (`tests::arena::`), and its links carry puts and redial over the heap's buffers
+# (`tests::arena_links::`).
+"wz-capi-coop:tests::arena:747397d5" = "wz-capi-coop|hook|tests::arena|"
+"wz-capi-coop:tests::arena:747397d5 link-pipeline" = ""
+"wz-capi-coop:tests::arena:747397d5 listen" = ""
+
 # The same tables on use in the form that keeps the round (`WZ_COOP_VALUE_LOCKS=off`, rows
 # below): the one build of a session that listens and keeps the publishes a held session
 # dropped for its other faces, whose table is then its own, counted at the open and taken as
@@ -1940,6 +1947,11 @@
 "wz-capi-coop:tests::namespace:::85532859 query" = ""
 "wz-capi-coop:tests::namespace:::85532859 queryable" = ""
 "wz-capi-coop:tests::namespace:::85532859 routing-namespace" = ""
+
+# The pipeline's source where the tables take their memory on use: sized to the session's batch.
+"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef" = "wz-capi-coop|hook|tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap|"
+"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef link-pipeline" = ""
+"wz-capi-coop:tests::on_use::an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap:279e86ef tables-on-use" = ""
 
 # The crate in the form of a `threads` image with no host lock: the environment withholds the
 # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
@@ -4371,6 +4383,14 @@
 "wz-runtime-coop:*:7b47ad05 reassembly" = ""
 "wz-runtime-coop:*:7b47ad05 session-slot" = ""
 "wz-runtime-coop:*:7b47ad05 session-unicast" = ""
+
+# A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): the lanes of
+# batches and their order (`link_lanes::`) and a stream link's shaped queue and receive pool
+# (`stream_link::`). No filter, so the crate's every test runs in the form.
+"wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
+"wz-runtime-coop:*:9cd0d689 alloc" = ""
+"wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
+"wz-runtime-coop:*:9cd0d689 session-unicast" = ""
 
 # `reassembly-slots` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
 # over the generated `reassembly_pool_mcu` table and its six tests
