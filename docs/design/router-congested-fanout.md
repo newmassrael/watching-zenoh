@@ -82,6 +82,24 @@ Instruments, each run against the base of its step:
   `callgrind`), which counts the encodings the allocation figure does not see.
 - `router/fanout/r1/{1,16}` and `router/thr/r1/8` of the AP matrix on a quiet host (M1, M2).
 
+**What the fan-out cells need of the layout.** A fan-out cell reads the router only while its
+subscribers have CPU to spare (`harness_bound` in `scripts/host-bench/ap_matrix.py`, since
+2026-11-28): N subscribers each take the whole stream, so the server side does N times the work of
+one subscriber while the router side does the fan-out once. The layout's rule of the cores each role
+is given (`scripts/host-bench/cpu_layout.py`) gives the server side as many cores as the client
+side whatever the cell, and on a host of eight CPUs, one core of two threads a side, every
+repetition of `router/fanout/r1/16` and `/128` of both arms was skipped as bound by the
+subscribers (M1 on 2026-12-09, `ap-fanout-m1`). The rule needs a fan-out shape: the server side's
+cores in proportion to the subscribers the cell runs, the router's beside them, and a host without
+that many refused for the cell rather than read. Until it has one, the fan-out cells are judged on a
+host with enough cores chosen at the time (`bx --explain-choice`), not on one named here.
+
+The 35.8 of section 1 was read on 2026-11-22, before `harness_bound` existed, so whether it read
+the router or saturated subscribers is not known. One explanation the profile (M2, sorted by program)
+can confirm or rule out: a router that frames each held Put alone gives every subscriber a read and a
+frame for each message, which costs the subscribers more CPU a message than a router that batches,
+and bounds the cell sooner on the same cores.
+
 ## 5. Steps
 
 | step | change | judged by | expected |
