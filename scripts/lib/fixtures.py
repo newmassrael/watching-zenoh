@@ -300,8 +300,56 @@ def build(fx: Fixture, checkout: Path, environ: dict[str, str], entry: Path, man
     log(f"fixtures: built {fx.name} (key {key}) in {time.monotonic() - started:.0f}s")
 
 
+def _other_worktrees(checkout: Path) -> list[Path] | None:
+    """The other worktrees of the checkout's repository; None where git cannot list them."""
+    run = subprocess.run(["git", "-C", str(checkout), "worktree", "list", "--porcelain"],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        return None
+    mine = checkout.resolve()
+    trees = [Path(line[len("worktree "):]) for line in run.stdout.splitlines()
+             if line.startswith("worktree ")]
+    return [t for t in trees if t.resolve() != mine]
+
+
+def _claimant(dest: Path, rel: str, checkout: Path, environ: dict[str, str]) -> str | None:
+    """Why the product at `dest` (not a link) may be another tree's, or None when it is this one's.
+
+    A worktree's `target` can be a link into a build directory, and two worktrees can name one:
+    then a directory one of them built is at the other's path too, and removing it would remove
+    the work of a session running there. So a directory is this tree's only where no other
+    worktree of the repository reads the same directory at the same tree path. Under
+    WZ_ARTIFACT_ROOT the caller named the root, and what is under it is the caller's."""
+    if environ.get("WZ_ARTIFACT_ROOT"):
+        return None
+    others = _other_worktrees(checkout)
+    if others is None:
+        return f"git cannot list the worktrees of {checkout}, so no other tree can be ruled out"
+    real = dest.resolve()
+    for other in others:
+        try:
+            if (other / rel).resolve() == real:
+                return f"the worktree {other} reads the same directory at its own {rel}"
+        except OSError:
+            continue
+    return None
+
+
 def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str]) -> list[str]:
-    """Link each product into the tree at the path its consumers read; returns those relinked."""
+    """Link each product into the tree at the path its consumers read; returns those relinked.
+
+    A product that is not a link (a build a direct run of the recipe left, from before the store)
+    is removed first, and only when it is this tree's (`_claimant`). Every product is judged
+    before any is touched, so a refusal leaves the tree as it found it."""
+    for rel in fx.products:
+        dest = artifact_root.artifact(rel, environ, checkout)
+        if dest.exists() and not dest.is_symlink():
+            claim = _claimant(dest, rel, checkout, environ)
+            if claim is not None:
+                raise FixtureError(
+                    f"{dest} is a build that is not a link of the fixture store, and {claim}. "
+                    "Nothing was removed: remove it from the tree that owns it"
+                )
     moved = []
     for rel in fx.products:
         dest = artifact_root.artifact(rel, environ, checkout)
@@ -312,7 +360,6 @@ def materialize(fx: Fixture, entry: Path, checkout: Path, environ: dict[str, str
         if dest.is_symlink() or dest.is_file():
             dest.unlink()
         elif dest.is_dir():
-            # A directory a direct run of the recipe left in the tree, from before the store.
             retired = dest.with_name(f".{dest.name}.retired.{os.getpid()}")
             os.replace(dest, retired)
             _rmtree(retired)
@@ -461,6 +508,7 @@ def selftest() -> int:
         (tree / "recipe-input.txt").write_text("one\n")
         decl = tree / "fixtures.toml"
         decl.write_text(_DECL)
+        git(tree, "init", "-q")
         git(sub, "init", "-q")
         (sub / "f.c").write_text("int f;\n")
         git(sub, "add", "f.c")
@@ -602,6 +650,39 @@ def selftest() -> int:
             expect(False, "an oracle-store fixture with a key input of this store was accepted")
         except FixtureError:
             expect(True, "")
+
+        # A directory at a product's path that another worktree of the repository reads at its own
+        # path (both trees' `target` link one build directory) is that tree's too: refused, and
+        # nothing in it or beside it is touched. Once no other tree reads it, it is replaced.
+        mine = base / "mine"
+        mine.mkdir()
+        for name in ("recipe.sh", "recipe-input.txt", "fixtures.toml"):
+            shutil.copy(tree / name, mine / name)
+        shutil.copytree(sub, mine / "vendor" / "sub", symlinks=True)
+        git(mine, "init", "-q")
+        git(mine, "add", "recipe.sh")
+        git(mine, "commit", "-q", "-m", "m")
+        peer = base / "peer"
+        git(mine, "worktree", "add", "-q", "-b", "peer", str(peer))
+        shared = base / "shared-target"
+        (shared / "fx-made").mkdir(parents=True)
+        (shared / "fx-made" / "work").write_text("a session's build")
+        (mine / "target").symlink_to(shared)
+        (peer / "target").symlink_to(shared)
+        try:
+            ensure("fx", mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
+            expect(False, "a directory another worktree reads was replaced")
+        except FixtureError as e:
+            expect(str(peer) in str(e), f"the refusal does not name the tree that reads it: {e}")
+        expect((shared / "fx-made" / "work").read_text() == "a session's build"
+               and not (shared / "fx-made").is_symlink(),
+               "a refused ensure touched the directory another worktree reads")
+        expect(not (shared / "fx-out").exists(),
+               "a refused ensure linked a product before it judged them all")
+        (peer / "target").unlink()
+        ensure("fx", mine, env, mine / "fixtures.toml", log=messages.append, out=quiet)
+        expect((shared / "fx-made").is_symlink(),
+               "a directory no other worktree reads was not replaced by the link")
 
         # An unknown fixture is refused by name.
         try:
