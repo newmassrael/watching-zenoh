@@ -1398,11 +1398,16 @@ SCRIPTS_NOT_PLAYED = {
 # dropped, so a row outlives no fix of the host, and a library failing more often than the control
 # FAILs. A run without it (ci.yml's push) does not play them, since its failure there would read as
 # the library's.
-_PERF_END = ("zenoh-pico's z_perf_rx mostly does not print that its test ended: the samples stop reaching it "
-             "before the sender's last packet, with zenoh-pico on both sides and the stock router between them, "
-             "on either host (11 of 12 control plays of Platform runs 47994178989, 48069704321 and 48121151063 "
-             "on Windows; 2 of 2 of Nightly run 48298372495 on Linux, whose receiver counted the 262144 and "
-             "131072 byte runs and heard nothing once the 65536 byte run began)")
+_PERF_END = ("zenoh-pico's z_perf_rx stops hearing samples partway through, with zenoh-pico on both sides "
+             "and the stock router between them, on either host and at no fixed length (11 of 12 control "
+             "plays of Platform runs 47994178989, 48069704321 and 48121151063 on Windows, stopping by the "
+             "2048 or 4096 byte run; 2 of 2 of Nightly run 48298372495 on Linux, at the 65536 byte run; a "
+             "fleet play held at the stall, at the 131072 byte run). It is the router that stops sending: "
+             "held there, its link-writing thread slept in epoll with no CPU while its link-reading thread "
+             "ran a whole core taking the sender's stream, and the receiver's reading thread slept in poll "
+             "waiting for bytes, its link kept open by the router's keep-alives. Not a length limit (the "
+             "same build carried the 65536 byte run on Windows) and not the harness (no socket options, "
+             "the router on its defaults)")
 # The scenarios above are judged on samples, at the error rates and on at most the pairs of the
 # classification of a failing lane (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md,
 # section 8.2, step 3; `sequential_rates`).
