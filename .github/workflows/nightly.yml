@@ -2381,6 +2381,14 @@ jobs:
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
         run: bash scripts/lib/rust-toolchain-pinned.sh
 
+      - name: Give the trace checker TLC
+        # scripts/lib/api_trace_check.py's selftest judges the recorded traces of docs/formal/api-trace
+        # with TLC and gives no verdict without it, which this lane reads as NOT-MEASURED, a FAIL.
+        # The release scripts/formal-tools.json pins, admitted by its digest, at the place a build
+        # machine's store links it (`[tools.tlc]` of bx.toml), where formal_tools.py looks. Java is
+        # the runner's: formal_tools.py takes JAVA_HOME's before the store's runtime.
+        run: python3 scripts/lib/formal_tools.py --store tlc
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"

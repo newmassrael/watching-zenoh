@@ -4,7 +4,7 @@
 """R4980 (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
 
     formal_tools.py --install [--cache DIR]
-    formal_tools.py --store java|tlc --prefix DIR
+    formal_tools.py --store java|tlc [--prefix DIR]
     formal_tools.py --selftest
 
 One supply path for every reader of a TLA+ module in this tree that is not SCE's judge
@@ -25,8 +25,9 @@ A build machine is given the Java runtime and TLC the trace checker runs on as t
 (`[tools.jre]` and `[tools.tlc]` of bx.toml), each at the place SCE's own declaration gives its
 runtime: `~/.local/jre/<version>` (the release's tree, `bin/java`) and `~/.local/tlc/<version>`
 (`tla2tools.jar`, and `bin/tlc`, which answers `--version` by itself and runs the jar on that
-runtime). `--store` installs one of them into the directory the store gives it, by the pins of
-`scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
+runtime). `--store` installs one of them into the directory the store gives it (`--prefix`), else
+into the place the store links it, which a machine without bx's store (a hosted runner) is given
+so, by the pins of `scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
 toolchain is a file of the SCE submodule, so those two entries are copied there, and
 `sce_pin_copies.py --check` holds each to the toolchain's. Java is taken from an option, JAVA or JAVA_HOME, else the store's runtime,
 else the machine's; TLC from an option or TLA2TOOLS_JAR, else the store's, else the cache.
@@ -87,6 +88,12 @@ def store_place(name, pins=STORE_PINS):
     """Where a build machine's store links the tool `name` (`java` or `tlc`) of its pin."""
     place = {"java": "jre", "tlc": "tlc"}[name]
     return os.path.join(os.path.expanduser("~"), ".local", place, pinned(name, pins)["version"])
+
+
+def store_prefix(name, prefix=None, pins=STORE_PINS):
+    """The directory `--store` installs `name` into: the one bx's store gives, else the place it
+    links the tool, where the readers above look on a machine bx's store does not keep."""
+    return prefix or store_place(name, pins)
 
 
 def tlc_wrapper(tlc_version, java_version):
@@ -333,6 +340,12 @@ def _selftest_store(work):
 
     write_pins(pins, hashlib.sha256(runtime).hexdigest())
     got = {"u:java": runtime, "u:tlc": jar_bytes}.get
+    # Red if a store's directory given is not taken, or none given is not the place the readers
+    # look (`store_place`), at the pin's version.
+    if (store_prefix("tlc", "/given", pins) != "/given"
+            or store_prefix("tlc", None, pins) != os.path.join(os.path.expanduser("~"), ".local", "tlc", "8.8")
+            or store_prefix("java", None, pins) != os.path.join(os.path.expanduser("~"), ".local", "jre", "9.9.9+1")):
+        fails.append("--store does not install where it is told, else where the store links the tool")
     tlc = os.path.join(work, "store", "tlc")
     store_install("tlc", tlc, pins, got)
     program = os.path.join(tlc, "bin", "tlc")
@@ -451,15 +464,14 @@ def main(argv=None):
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--cache", help="the cache directory (default SCE_FORMAL_CACHE, else %s)"
                     % DEFAULT_CACHE)
-    ap.add_argument("--prefix", help="the store's directory of the tool (--store)")
+    ap.add_argument("--prefix", help="the store's directory of the tool (--store; default the "
+                    "place the store links it, ~/.local/jre/<version> or ~/.local/tlc/<version>)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.store and not args.prefix:
-        ap.error("--store takes --prefix DIR")
     try:
         if args.store:
-            store_install(args.store, args.prefix, STORE_PINS, fetch)
+            store_install(args.store, store_prefix(args.store, args.prefix), STORE_PINS, fetch)
             return 0
         install(args.cache)
     except (Missing, OSError) as e:
