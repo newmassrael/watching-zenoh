@@ -8032,14 +8032,18 @@ layer_c1ab_cargo_test_vsock() {
 #      integration). NO reconnect e2e yet (a QUIC reconnect would re-dial the
 #      `quic/...` locator like tls/ws — a clean follow-up; deferred here).
 layer_c1ac_cargo_test_quic() {
-    _runci_guarded_test "C1ac locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
+    _c1ac_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ac || return 1
+    _runci_leg locator -- _runci_guarded_test "C1ac locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
     wz_test_args wz-runtime-tokio quic_e2e
-    _runci_guarded_test C1ac cargo test -p wz-runtime-tokio --features transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-quic --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-quic --quiet -- -D warnings)
+    _runci_leg quic-e2e -- _runci_guarded_test C1ac cargo test -p wz-runtime-tokio --features transport-link-quic "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-quic -- \
+        _c1ac_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-quic --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-quic -- \
+        _c1ac_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-quic --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ad — lowlatency transport: ext codec + lean tx/rx + e2e ─
