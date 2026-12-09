@@ -73,8 +73,10 @@ headers, wz's headers, the configuration documents, the usage notes, the example
 part of the release notes; `stage_source_texts`) as `--build` stages them, in the default names
 and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
 package for in them: a name of the core, a directory of the source tree, wz's header by a name the
-package does not ship it under (`source_text_findings`). It builds nothing and runs on any host,
-in Layer C0. One line a finding; exit 1 when any.
+package does not ship it under (`source_text_findings`). It holds the ceiling table's rows of this
+lane's cases to the toolset and the CMake the lane builds with (`off_pin_findings`): a row read on
+another toolchain is one no run of the lane can grade. It builds nothing and runs on any host, in
+Layer C0. One line a finding; exit 1 when any.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -154,10 +156,11 @@ build in that arm on Windows, by its row of `deploy/pico_host_ceiling.json` (`CE
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
 by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
 of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
-10). The reading states the digest of the package's build statement and the row the landing whose
-statement it measures (`pico_host_ceiling.py`): a DLL of another statement, a profile that turns a
-door on among them, is another product, and its row is locked again from it, naming that landing,
-in place of a size verdict. Three steps, so that a host with no Python can build the reference:
+10). The reading states the digest of what the package's build statement says the DLL compiles
+(`wz_config.build_digest`) and the row the landing whose build it measures (`pico_host_ceiling.py`):
+a DLL of another build, a profile that turns a door on among them, is another product, and its row
+is locked again from it, naming that landing, in place of a size verdict; an entry the catalogue
+gains off is no other build. Three steps, so that a host with no Python can build the reference:
 `--size-plan` derives, from a package zip, zenoh-pico's switches for the package's features (the
 derivation the size gate and the host performance matrix use) and the rest of the same build
 (`REFERENCE_CMAKE`, the width's CMake platform), and refuses a package of another form than the one a
@@ -623,15 +626,20 @@ REFERENCE_CMAKE = ("-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DBU
                    "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF")
 REFERENCE_CONFIG = "Release"
 # The MSVC toolset and the CMake every Windows build this lane grades is made with, on a hosted runner
-# and on a host given a plan by hand alike: a ratio is graded only against a row read on the toolchain
-# it was read with (`pico_host_ceiling.grade_ceiling`), so a runner image that moved to the next
-# compiler or CMake would leave every row unread. The toolset is the one `vcvarsall.bat` sets up
-# (`-vcvars_ver`), of an installation whose default it is (`pinned_instance`), since the C a crate's
-# build script compiles (Mbed TLS, through the cc and cmake crates) is compiled with a default toolset;
-# CMake is the one `CMAKE_REQUIREMENTS` pins by version and hash, first on PATH. Moving either moves
-# the toolchain every row states, so the rows are read again on the new one in the same change.
+# and on a host given a plan by hand alike: a row's ratio is a reading of one compiler, which builds
+# zenoh-pico, its denominator, so a runner image that moved to the next compiler or CMake would grade
+# every row against another compiler's reading (`off_pin_findings` holds the rows to this pin). The
+# toolset is the one `vcvarsall.bat` sets up (`-vcvars_ver`), of an installation whose default it is
+# (`pinned_instance`), since the C a crate's build script compiles (Mbed TLS, through the cc and cmake
+# crates) is compiled with a default toolset; CMake is the one `CMAKE_REQUIREMENTS` pins by version
+# and hash, first on PATH. Moving either moves the toolchain every row states, so the rows are read
+# again on the new one in the same change.
 MSVC_TOOLSET = "14.52"
 CMAKE_VERSION = "4.5.1"
+# The compiler and the CMake a reading's toolchain states (`size_ceiling.ps1` writes the compiler's
+# banner first, then CMake's version): MSVC's compiler 19.<n> is the toolset 14.<n>.
+READING_MSVC_RE = re.compile(r"^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version 19\.(\d+)\.\d+ for ")
+READING_CMAKE_RE = re.compile(r"; cmake version ([^;]+);")
 CMAKE_REQUIREMENTS = "scripts/requirements-cmake-windows.txt"
 # Where a Visual Studio installation states its default MSVC toolset, the one a build that sets up no
 # toolset of its own compiles with.
@@ -3075,13 +3083,41 @@ def shipped_core_names(text: str) -> list[str]:
     return found
 
 
+def off_pin_findings(rows: dict) -> list[str]:
+    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the toolset and
+    the CMake the lane builds with (`MSVC_TOOLSET`, `CMAKE_VERSION`). Every run of the lane builds
+    on the pin (`pinned_instance`), so such a row is graded against a reading of another compiler:
+    a lock fails whatever it reads (`pico_host_ceiling.moved_compiler`), and a ratchet, whose
+    tolerance is the spread between hosts of one compiler, reads the compiler's move as the library's
+    growth or gain. It is found on the tree that commits it, not first by a hosted run, and is read
+    again on the pin in the change that moves the pin. A row with no reading yet is left to its own
+    rule."""
+    minor = MSVC_TOOLSET.split(".")[1]
+    out: list[str] = []
+    for case in sorted(CASE_TARGETS):
+        row = rows.get(case)
+        reading = row.get("reading") if isinstance(row, dict) else None
+        if not isinstance(reading, dict):
+            continue
+        toolchain = str(reading.get("toolchain", ""))
+        compiler = READING_MSVC_RE.match(toolchain)
+        cmake = READING_CMAKE_RE.search(toolchain)
+        if compiler and compiler.group(1) == minor and cmake and cmake.group(1).strip() == CMAKE_VERSION:
+            continue
+        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}, not on the lane's "
+                   f"MSVC {MSVC_TOOLSET} and CMake {CMAKE_VERSION}, so no run of the lane grades it: read it "
+                   f"again on the pin (the Platform workflow's package jobs print the row each reading sets)")
+    return out
+
+
 def check() -> int:
     """`--check`: the texts a package ships of its source (`stage_source_texts`) and the written
     part of its release notes, staged as `build` stages them in each naming of `CHECK_NAMINGS`
     and each threading arm, held to what `build` refuses a package for in them
-    (`source_text_findings`). No build and no Windows host: a text that would refuse every package
-    is found where the change that wrote it lands. One line a finding, with the stagings it is
-    found in; exit 1 when any."""
+    (`source_text_findings`), and the rows of this lane's cases held to the toolchain the lane
+    builds with (`off_pin_findings`). No build and no Windows host: a text that would refuse every
+    package, or a row no run of the lane can grade, is found where the change that wrote it lands.
+    One line a finding, with the stagings it is found in; exit 1 when any."""
     found: dict[str, list[str]] = {}
     stagings = 0
     for label, naming in CHECK_NAMINGS:
@@ -3098,7 +3134,12 @@ def check() -> int:
         print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
     print(f"  pico-package check: the texts a package ships of its source, staged {stagings} ways: "
           f"{'FAIL' if found else 'OK'}")
-    return 1 if found else 0
+    off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
+    for finding in off_pin:
+        print(f"  pico-package check: {finding}", file=sys.stderr)
+    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_TOOLSET} and "
+          f"CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
+    return 1 if found or off_pin else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -3904,9 +3945,9 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     budget = row.get("budget") if isinstance(row, dict) else None
     target = CASE_TARGETS[case]
     then = row.get("reading") if isinstance(row, dict) else None
-    # A reading of the row's own statement keeps the row's landing; one of another has it unnamed.
+    # A reading of the row's own build keeps the row's landing; one of another has it unnamed.
     landing = (row.get(ceiling.LANDING) if isinstance(then, dict) and
-               then.get(ceiling.STATEMENT_DIGEST) == point.get(ceiling.STATEMENT_DIGEST) else None)
+               then.get(ceiling.BUILD_DIGEST) == point.get(ceiling.BUILD_DIGEST) else None)
     sets = ceiling.ceiling_row(point, debt if isinstance(debt, str) else None, target,
                                budget if type(budget) is int else None, landing)
     say(f"{where}: the row this reading sets: {ceiling.format_row(case, sets)}")
@@ -3944,7 +3985,7 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     say(f"{where}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
     if not findings:
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        statement_digest=statement["digest"])
+                                        build_digest=wz_config.build_digest(statement))
         graded, more = ceiling_grade(case, point, where,
                                      f"`pico_windows_package.py --size-judge` on a reading of {arch}")
         findings += graded
@@ -4869,6 +4910,33 @@ def selftest() -> int:
            pinned_instance([vs26, {**vs26, "version": "18.1.0.1"}])["version"] == "18.1.0.1")
     expect("cc is held to the pinned installation by the full toolset it states, and to none where none is",
            toolset_env([vs22, vs26]) == {"VCToolsVersion": f"{MSVC_TOOLSET}.37029"} and toolset_env([vs22]) == {})
+    pin_minor = MSVC_TOOLSET.split(".")[1]
+
+    def read_with(compiler: str, cmake: str) -> dict:
+        return {"ratio_at_most": 1.5, "reading": {"toolchain": (
+            f"Microsoft (R) C/C++ Optimizing Compiler Version {compiler} for x64; cmake version {cmake}; "
+            "generator Visual Studio 18 2026 x64; linker LLD 22.1.6")}}
+
+    on_pin = read_with(f"19.{pin_minor}.37029", CMAKE_VERSION)
+    case, other_case = "pico-api-windows-x64", "pico-api-windows-x86"
+    expect("a row of the lane read on the pinned toolset and CMake, at any build of that toolset, is no "
+           "finding, nor is an unfilled row or a case of another lane",
+           off_pin_findings({case: on_pin, other_case: read_with(f"19.{pin_minor}.40000", CMAKE_VERSION),
+                             "pico-release-windows-x64": {"target": "ratchet", "ratio_at_most": None},
+                             "not-a-windows-case": read_with("19.44.35216", "4.2.1")}) == [])
+    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(f"19.{pin_minor}.37029", "4.2.1"),
+           "pico-api-windows-x64-with-udp-listen": {"ratio_at_most": 1.5, "reading": {"toolchain": "gcc 13"}},
+           "pico-release-windows-x86": {"ratio_at_most": 1.5, "reading": {}}}
+    found_off = off_pin_findings(off)
+    expect("a row of the lane read on another compiler, another CMake, a toolchain that is not MSVC's or "
+           "none stated is a finding each, naming the case, what it was read with and the pin",
+           len(found_off) == 4
+           and all(any(f.startswith(f"{c}: ") for f in found_off) for c in off)
+           and all(MSVC_TOOLSET in f and CMAKE_VERSION in f for f in found_off)
+           and any("19.44.35216" in f for f in found_off)
+           and any("no stated toolchain" in f for f in found_off))
+    expect("the committed table's rows of the lane are all read on the pin",
+           off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling())) == [])
     expect("a host whose newest installation's default is the pin and whose cmake is the pinned one is held "
            "to nothing, another installation beside it kept at its own default",
            toolchain_findings([vs22, vs26], pinned_cmake) == [])
@@ -6770,20 +6838,20 @@ def selftest() -> int:
     release_row = committed_rows[release_case]
     then = release_row["reading"]
 
-    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.STATEMENT_DIGEST)) -> dict:
+    def release_reading(wz_text: int, digest: str | None = then.get(ceiling.BUILD_DIGEST)) -> dict:
         return ceiling.ceiling_reading(wz_text, then["pico_text"], then["pico_pin"], then["toolchain"],
-                                       "2026-11-28", statement_digest=digest)
+                                       "2026-11-28", build_digest=digest)
 
     expect("the release DLL's row of each width in the multi-threaded arm, which the Platform job "
-           "grades, states the build statement it was read from and the landing it measures",
-           all(ceiling.STATEMENT_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
+           "grades, states the build it was read from and the landing it measures",
+           all(ceiling.BUILD_DIGEST in committed_rows[ceiling_case(arch, True)]["reading"]
                and ceiling.landing_findings(ceiling_case(arch, True), committed_rows[ceiling_case(arch, True)]) == []
                for arch in ARCHES))
-    moved_statement, _ = ceiling.grade_ceiling(release_case, release_row,
-                                               release_reading(then["wz_text"], "sha256:" + "f" * 64))
-    expect("a release DLL of another build statement is not graded by its size: its row is to be "
-           "locked again from it",
-           len(moved_statement) == 1 and "another product" in moved_statement[0])
+    moved_build, _ = ceiling.grade_ceiling(release_case, release_row,
+                                           release_reading(then["wz_text"], "sha256:" + "f" * 64))
+    expect("a release DLL of another build is not graded by its size: its row is to be locked again "
+           "from it",
+           len(moved_build) == 1 and "another product" in moved_build[0])
 
     expect("the release DLL's row states no debt and is held to no WIN",
            release_row.get("target") == ceiling.TARGET_RATCHET

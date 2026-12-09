@@ -8045,6 +8045,35 @@ def statement_digest(body: dict) -> str:
     return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+# What a size row of a library is held to (`pico_host_ceiling.BUILD_DIGEST`): not the statement's
+# `digest`, which names every capability, limit and policy of the catalogue, so that an entry the
+# catalogue gains off moves it, but what the build compiles: its ABI, engine and platform, the layout
+# switches and capabilities on, each limit at another value than the catalogue's default and each
+# policy at another value than the original's own build of the same capabilities runs (the
+# statement's `upstream`). An entry the catalogue gains off, at its default or at the original's own
+# value leaves it as it was; one turned on, or set to another value, is another build.
+BUILD_DIGEST_FORMAT = "build-inputs"
+BUILD_DIGEST_FORMAT_VERSION = 1
+
+
+def build_digest(statement: dict) -> str:
+    """SHA-256 over the canonical JSON of what the build `statement` states compiles (above)."""
+    identity = {
+        "format": BUILD_DIGEST_FORMAT,
+        "format_version": BUILD_DIGEST_FORMAT_VERSION,
+        "abi": statement["abi"],
+        "engine": statement["engine"],
+        "platform": statement["platform"],
+        "arm": sorted(a["id"] for a in statement["arm"] if a["on"]),
+        "capabilities": sorted(c["id"] for c in statement["capabilities"] if c["supported"]),
+        "limits": sorted([x["id"], x["value"]] for x in statement["limits"] if x["value"] != x["default"]),
+        "policies": sorted([p["id"], p["value"]] for p in statement["policies"]
+                           if p["value"] != p["upstream"]),
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
 def resolved_statement(decl: dict, abi: str, kconf, derived_from: dict) -> dict:
     """The conformance statement of the `abi` build a resolved configuration gives."""
     return conformance_statement(
@@ -9406,6 +9435,41 @@ def cmd_selftest() -> int:
     expect("the build script's digest form gives the fixture the digest this one does",
            statement_digest(fixture)
            == "sha256:dfa69c02112cb5a58e9a3218eda38afcf07323ca53c4941b3d2c338fefe5e740")
+    # A size row is held to what the build compiles (`build_digest`), so the catalogue gaining a
+    # capability off, a limit at its default or a policy at the original's own value leaves it.
+    gained = {**stated,
+              "capabilities": stated["capabilities"] + [{"id": "selftest-cap", "supported": False}],
+              "limits": stated["limits"] + [{"id": "SELFTEST_LIMIT", "value": 7, "default": 7}],
+              "policies": stated["policies"] + [{"id": "selftest-policy", "value": "a", "upstream": "a"}]}
+    expect("a statement whose catalogue gained an entry off, at its default or at the original's "
+           "own value is another statement of the same build",
+           statement_digest(gained) != stated["digest"] and build_digest(gained) == build_digest(stated))
+    turned = [
+        {**gained, "capabilities": stated["capabilities"] + [{"id": "selftest-cap", "supported": True}]},
+        {**gained, "limits": stated["limits"] + [{"id": "SELFTEST_LIMIT", "value": 8, "default": 7}]},
+        {**gained, "policies": stated["policies"] + [{"id": "selftest-policy", "value": "b", "upstream": "a"}]},
+        {**gained, "arm": stated["arm"] + [{"id": "selftest-arm", "on": True}]},
+        {**gained, "engine": "selftest-engine"},
+    ]
+    expect("a build with one more capability or layout switch on, a limit off its default, a policy "
+           "off the original's own value or another engine is another build",
+           len({build_digest(s) for s in turned} | {build_digest(stated)}) == len(turned) + 1)
+    expect("the build digest does not follow the order a statement lists its entries in",
+           build_digest({**stated, "capabilities": stated["capabilities"][::-1],
+                         "limits": stated["limits"][::-1], "policies": stated["policies"][::-1]})
+           == build_digest(stated))
+    # The rows of deploy/pico_host_ceiling.json hold digests of this form: a change of the form is a
+    # lock of every such row again, so the form is pinned on a fixture.
+    build_fixture = {"abi": "pico", "engine": "tokio", "platform": "host",
+                     "arm": [{"id": "x-arm", "on": True}, {"id": "y-arm", "on": False}],
+                     "capabilities": [{"id": "a-cap", "supported": True}, {"id": "b-cap", "supported": False}],
+                     "limits": [{"id": "L_ONE", "value": 256, "default": 16},
+                                {"id": "L_TWO", "value": 0, "default": 0}],
+                     "policies": [{"id": "p-one", "value": "on", "upstream": "off"},
+                                  {"id": "p-two", "value": "os-default", "upstream": "os-default"}]}
+    expect("the build digest's form gives its fixture the digest the size rows were locked with",
+           build_digest(build_fixture)
+           == "sha256:522c11b50e0c45aace1a01d5939d4079922253dffcb58d48cba07bc53bf09be4")
     on_coop = conformance_statement(decl, "pico", coop, defaults, upstream, {})
     on_zephyr = conformance_statement(
         decl, "pico", ["os-zephyr"] + [f for f in coop if f != "os-host"], defaults,

@@ -214,9 +214,12 @@ at all). Proposed row for `contract-switches.md` section 3:
 
 ### 7.5 The release DLL's growth under one build statement
 
-The release rows (`pico-release-windows-x64`, `-x86`) state the build statement they were read
-from and the landing whose statement they measure (`pico_host_ceiling.py`: a DLL of another
-statement is another product, and its row is locked again from it). Platform run 48121151063 at
+The release rows (`pico-release-windows-x64`, `-x86`) state the build they were read from, the
+digest of what the build statement says the DLL compiles (`wz_config.build_digest`: the
+capabilities and layout switches on, the limits and policies set apart), and the landing whose build
+they measure (`pico_host_ceiling.py`: a DLL of another build is another product, and its row is
+locked again from it; an entry the catalogue gains off, at its default or at zenoh-pico's own value
+is no other build). Platform run 48121151063 at
 `04501dcc43` read x64 2,081,465 B against the row's 1,982,861 and x86 1,901,208 against 1,814,056.
 Between the green run 48069704321 (`e940ec1b2a`) and that run, the statement moved from 99
 capabilities on to 103: `a724fba5e0` (merge `4f1e2e40ac`) turned `config-e2e`, `log-sink` and

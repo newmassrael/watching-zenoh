@@ -4389,7 +4389,8 @@ layer_c0_test_discipline() {
     # The texts a Windows package ships of its source (its headers, configuration documents, usage
     # notes, examples and the written part of its release notes), staged as the packager stages them
     # and held to what it refuses a package for, a name of the core above all: no build, so a text
-    # that would refuse every package is found where it lands and not on the Windows host after.
+    # that would refuse every package is found where it lands and not on the Windows host after;
+    # and the ceiling's rows of the Windows cases held to the lane's pinned MSVC toolset and CMake.
     _runci_leg pico_windows_package.check --after pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --check
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library

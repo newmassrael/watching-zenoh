@@ -33,11 +33,13 @@ graded by a reading of another C compiler than the one it was locked from fails,
 that reading sets.
 
 A row of a library built from a build statement (the release DLL, which
-`pico_windows_package.py --size-judge` reads from its package) states that statement's digest in its
-reading and names the landing whose statement it measures. A library of another statement is
-another product, a profile that turns a door on among them: its size is not graded against the row,
-which is locked again from that reading, naming the commit that changed the statement and why. A
-library of the same statement that grows fails as any growth does.
+`pico_windows_package.py --size-judge` reads from its package) states in its reading the digest of
+what that statement says the library compiles (`wz_config.build_digest`) and names the landing whose
+build it measures. A library of another build is another product, a profile that turns a door on
+among them: its size is not graded against the row, which is locked again from that reading, naming
+the commit that changed the build and why. An entry the catalogue gains off, at its default or at
+zenoh-pico's own value is no other build and moves no row. A library of the same build that grows
+fails as any growth does.
 
 Usage:
     pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings; the
@@ -108,20 +110,20 @@ OVER_BOUND = {
                     "its row holds its reading and refuses growth (docs/upstream-parity.md D9 "
                     "rule 10)"),
 }
-# What a reading of a library built from a build statement states besides: the statement's digest
-# (`wz_config.conformance_statement`), which names the product by its capabilities, limits and
-# policies and by nothing of the commit it was built at. A reading of a library with no statement
-# omits it.
-STATEMENT_DIGEST = "statement_digest"
-STATEMENT_DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
-# A row whose reading states a statement names the landing whose statement it measures: the commit
-# and why the row was locked from it. The row a reading of another statement prints carries
+# What a reading of a library built from a build statement states besides: the digest of what the
+# statement says it compiles (`wz_config.build_digest`), which names the product by its capabilities
+# on and its limits and policies set apart, and by nothing of the catalogue's other entries or of the
+# commit it was built at. A reading of a library with no statement omits it.
+BUILD_DIGEST = "build_digest"
+BUILD_DIGEST_FORM = re.compile(r"sha256:[0-9a-f]{64}")
+# A row whose reading states a build names the landing whose build it measures: the commit and why
+# the row was locked from it. The row a reading of another build prints carries
 # `LANDING_UNNAMED` until the landing is written in, and a row that states that form is refused.
 LANDING = "landing"
 LANDING_KEYS = ("commit", "why")
 LANDING_COMMIT = re.compile(r"[0-9a-f]{10,40}")
-LANDING_UNNAMED = {"commit": "<the commit that changed the statement>",
-                   "why": "<what the change did to the statement>"}
+LANDING_UNNAMED = {"commit": "<the commit that changed the build>",
+                   "why": "<what the change did to the build>"}
 ROW_KEYS = frozenset(("target", "verdict", "budget", "ratio_at_most", "debt", "reading", LANDING))
 CEILING_NO_BUDGET = ("no budget or row move clears it: take the bytes back, or the owner "
                      "decides (docs/upstream-parity.md D9)")
@@ -144,16 +146,16 @@ def ceil_ratio(wz_text: int, pico_text: int) -> float:
 
 
 def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date: str,
-                    door_bytes: int | None = None, statement_digest: str | None = None) -> dict:
+                    door_bytes: int | None = None, build_digest: str | None = None) -> dict:
     """A reading; `door_bytes` is what a door adds over the library without it, when the run built
-    that library too, and `statement_digest` the digest of the build statement the library was built
-    from, when it was built from one."""
+    that library too, and `build_digest` the digest of what the build statement the library was built
+    from says it compiles, when it was built from one."""
     reading = {"date": date, "wz_text": wz_text, "pico_text": pico_text, "pico_pin": pin,
                "toolchain": toolchain}
     if door_bytes is not None:
         reading[DOOR_BYTES] = door_bytes
-    if statement_digest is not None:
-        reading[STATEMENT_DIGEST] = statement_digest
+    if build_digest is not None:
+        reading[BUILD_DIGEST] = build_digest
     return reading
 
 
@@ -198,10 +200,10 @@ def within_budget(budget: object, reading: dict) -> bool:
 def ceiling_row(reading: dict, debt: str | None, target: str = TARGET_WIN,
                 budget: int | None = None, landing: dict | None = None) -> dict:
     """The row a reading sets (`target_row`); a reading of a build statement's library names the
-    landing whose statement it measures, `landing` when the caller knows it (the row's own, for a
-    reading of the same statement), else the unnamed form, which is to be filled in."""
+    landing whose build it measures, `landing` when the caller knows it (the row's own, for a
+    reading of the same build), else the unnamed form, which is to be filled in."""
     row = target_row(reading, debt, target, budget)
-    if STATEMENT_DIGEST in reading:
+    if BUILD_DIGEST in reading:
         row[LANDING] = dict(landing) if landing else dict(LANDING_UNNAMED)
     return row
 
@@ -238,10 +240,10 @@ def format_row(case_id: str, row: dict) -> str:
 
 def reading_findings(case_id: str, reading: object, door: bool = False) -> list[str]:
     """What makes `reading` no reading; `door` admits the door's bytes beside its keys."""
-    allowed = set(READING_KEYS) | {STATEMENT_DIGEST} | ({DOOR_BYTES} if door else set())
+    allowed = set(READING_KEYS) | {BUILD_DIGEST} | ({DOOR_BYTES} if door else set())
     if not isinstance(reading, dict) or not set(READING_KEYS) <= set(reading) <= allowed:
         return [f"{case_id}: its reading must state exactly {', '.join(READING_KEYS)}, and may state "
-                f"{STATEMENT_DIGEST}" + (f" and {DOOR_BYTES}" if door else "")]
+                f"{BUILD_DIGEST}" + (f" and {DOOR_BYTES}" if door else "")]
     out: list[str] = []
     for key in ("wz_text", "pico_text"):
         if type(reading[key]) is not int or reading[key] <= 0:
@@ -251,55 +253,54 @@ def reading_findings(case_id: str, reading: object, door: bool = False) -> list[
             out.append(f"{case_id}: its reading's {key} is empty")
     if DOOR_BYTES in reading and type(reading[DOOR_BYTES]) is not int:
         out.append(f"{case_id}: its reading's {DOOR_BYTES} is not a byte count")
-    if STATEMENT_DIGEST in reading and not (isinstance(reading[STATEMENT_DIGEST], str)
-                                            and STATEMENT_DIGEST_FORM.fullmatch(reading[STATEMENT_DIGEST])):
-        out.append(f"{case_id}: its reading's {STATEMENT_DIGEST} is not a build statement's digest "
+    if BUILD_DIGEST in reading and not (isinstance(reading[BUILD_DIGEST], str)
+                                        and BUILD_DIGEST_FORM.fullmatch(reading[BUILD_DIGEST])):
+        out.append(f"{case_id}: its reading's {BUILD_DIGEST} is not a build's digest "
                    f"(sha256: and 64 hex digits)")
     return out
 
 
 def landing_findings(case_id: str, row: dict) -> list[str]:
-    """What keeps a row's `landing` from naming the landing whose build statement its reading
-    measures: a reading of a statement and no landing, a landing beside a reading of none, or a
-    landing that names no commit or no reason (the unnamed form a re-lock prints among them)."""
+    """What keeps a row's `landing` from naming the landing whose build its reading measures: a
+    reading of a build and no landing, a landing beside a reading of none, or a landing that names no
+    commit or no reason (the unnamed form a re-lock prints among them)."""
     reading = row.get("reading")
-    stated = isinstance(reading, dict) and STATEMENT_DIGEST in reading
+    built = isinstance(reading, dict) and BUILD_DIGEST in reading
     if LANDING not in row:
-        return ([f"{case_id}: its reading is of the build statement {reading[STATEMENT_DIGEST]}, and "
-                 f"its row names no `{LANDING}`: the commit whose statement it measures and why the "
-                 f"row was locked from it"] if stated else [])
-    if not stated:
-        return [f"{case_id}: its row names a `{LANDING}`, and its reading states no build statement"]
+        return ([f"{case_id}: its reading is of the build {reading[BUILD_DIGEST]}, and its row names "
+                 f"no `{LANDING}`: the commit whose build it measures and why the row was locked from "
+                 f"it"] if built else [])
+    if not built:
+        return [f"{case_id}: its row names a `{LANDING}`, and its reading states no build"]
     landing = row[LANDING]
     if (not isinstance(landing, dict) or set(landing) != set(LANDING_KEYS)
             or not isinstance(landing["commit"], str) or not LANDING_COMMIT.fullmatch(landing["commit"])
             or not isinstance(landing["why"], str) or not landing["why"].strip()
             or landing["why"] == LANDING_UNNAMED["why"]):
         return [f"{case_id}: its `{LANDING}` states exactly {', '.join(LANDING_KEYS)}: the commit "
-                f"(10 to 40 hex digits) whose change of the build statement the row was locked for, "
-                f"and why; the form a re-lock prints is filled in, not committed"]
+                f"(10 to 40 hex digits) whose change of the build the row was locked for, and why; "
+                f"the form a re-lock prints is filled in, not committed"]
     return []
 
 
-def statement_moved(case_id: str, row: dict, reading: dict, said: str) -> list[str]:
-    """The failure of a row graded by a reading of another build statement than the one it was
-    locked from, with the row that reading sets, its landing to be named. A library of another
-    statement is another product (a profile that turns a door on is one), so its size is not graded
-    against the row, whichever way it moved. Empty when neither states a statement, or both the
-    same one."""
-    then = row["reading"].get(STATEMENT_DIGEST)
-    now = reading.get(STATEMENT_DIGEST)
+def build_moved(case_id: str, row: dict, reading: dict, said: str) -> list[str]:
+    """The failure of a row graded by a reading of another build than the one it was locked from,
+    with the row that reading sets, its landing to be named. A library of another build is another
+    product (a profile that turns a door on is one), so its size is not graded against the row,
+    whichever way it moved. Empty when neither states a build, or both the same one."""
+    then = row["reading"].get(BUILD_DIGEST)
+    now = reading.get(BUILD_DIGEST)
     if then == now:
         return []
     landing = row.get(LANDING)
     of = (f" (locked for {landing['commit']})" if isinstance(landing, dict)
           and isinstance(landing.get("commit"), str) else "")
     sets = ceiling_row(reading, row.get("debt"), row_target(row), row.get("budget"))
-    return [f"{said}; the row was read from the build statement {then or 'of no digest'}{of}, and this "
-            f"library is of {now or 'no stated statement'}: a library of another statement is another "
-            f"product, so its size is not graded against the row. Lock the row again from this "
-            f"reading, its `{LANDING}` naming the commit that changed the statement and why: replace "
-            f"its row with {format_row(case_id, sets)}"]
+    return [f"{said}; the row was read from the build {then or 'of no digest'}{of}, and this library "
+            f"is of {now or 'no stated build'}: a library of another build is another product, so its "
+            f"size is not graded against the row. Lock the row again from this reading, its "
+            f"`{LANDING}` naming the commit that changed the build and why: replace its row with "
+            f"{format_row(case_id, sets)}"]
 
 
 def ratchet_findings(case_id: str, row: dict, door: bool = False) -> list[str]:
@@ -493,9 +494,9 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
     target = row_target(row)
     said = (f"{case_id}: wz text {wz_text} against zenoh-pico {pico_text} as the same build, "
             f"ratio {ratio:.4f}, {verdict}")
-    moved_statement = statement_moved(case_id, row, reading, said) if row.get("reading") else []
-    if moved_statement:
-        return moved_statement, []
+    moved_build = build_moved(case_id, row, reading, said) if row.get("reading") else []
+    if moved_build:
+        return moved_build, []
     landing = row.get(LANDING)
     budget_found: list[str] = []
     budget_notes: list[str] = []
@@ -616,52 +617,54 @@ def selftest() -> int:
     expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
            grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
 
-    # The build statement a reading is of: a release DLL's row, locked for the landing whose
-    # statement it measures, refuses growth of that statement and grades no other statement's size.
-    stated_then, stated_now = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+    # The build a reading is of: a release DLL's row, locked for the landing whose build it
+    # measures, refuses growth of that build and grades no other build's size.
+    built_then, built_now = "sha256:" + "a" * 64, "sha256:" + "b" * 64
     landing = {"commit": "0123456789", "why": "the release profile turned three doors on"}
 
     def of(wz: int, digest: str | None) -> dict:
         return ceiling_reading(wz, 400_000, "6a881c21dad1", f"{now}; cmake version 4.5.1", "2026-12-08",
-                               statement_digest=digest)
+                               build_digest=digest)
 
-    release = ceiling_row(of(2_000_000, stated_then), None, TARGET_RATCHET, landing=landing)
-    expect("a row read from a build statement states its digest and the landing it measures, and "
-           "is well formed",
-           release.get(LANDING) == landing and release["reading"].get(STATEMENT_DIGEST) == stated_then
+    release = ceiling_row(of(2_000_000, built_then), None, TARGET_RATCHET, landing=landing)
+    expect("a row read from a build statement states its build's digest and the landing it measures, "
+           "and is well formed",
+           release.get(LANDING) == landing and release["reading"].get(BUILD_DIGEST) == built_then
            and row_findings("t", release, TARGET_RATCHET) == [])
-    expect("a reading of the same statement within the tolerance passes",
-           grade_ceiling("t", release, of(2_040_000, stated_then)) == ([], []))
-    grown, _ = grade_ceiling("t", release, of(2_100_000, stated_then))
-    expect("a reading of the same statement past the tolerance fails as growth",
-           len(grown) == 1 and "refuses growth" in grown[0] and stated_now not in grown[0])
-    _, tighter = grade_ceiling("t", release, of(1_800_000, stated_then))
-    expect("the tighter row a smaller reading of the same statement prints keeps the row's landing",
+    expect("a reading of the same build within the tolerance passes",
+           grade_ceiling("t", release, of(2_040_000, built_then)) == ([], []))
+    grown, _ = grade_ceiling("t", release, of(2_100_000, built_then))
+    expect("a reading of the same build past the tolerance fails as growth",
+           len(grown) == 1 and "refuses growth" in grown[0] and built_now not in grown[0])
+    _, tighter = grade_ceiling("t", release, of(1_800_000, built_then))
+    expect("the tighter row a smaller reading of the same build prints keeps the row's landing",
            len(tighter) == 1 and json.dumps(landing) in tighter[0])
-    other, other_notes = grade_ceiling("t", release, of(2_000_000, stated_now))
-    relock = ceiling_row(of(2_000_000, stated_now), None, TARGET_RATCHET)
-    expect("a reading of another statement fails at the row's own size, naming both statements and "
-           "the landing, and prints the row locked again with its landing unnamed",
-           len(other) == 1 and other_notes == [] and stated_then in other[0] and stated_now in other[0]
+    other, other_notes = grade_ceiling("t", release, of(2_000_000, built_now))
+    relock = ceiling_row(of(2_000_000, built_now), None, TARGET_RATCHET)
+    expect("a reading of another build fails at the row's own size, naming both builds and the "
+           "landing, and prints the row locked again with its landing unnamed",
+           len(other) == 1 and other_notes == [] and built_then in other[0] and built_now in other[0]
            and landing["commit"] in other[0] and format_row("t", relock) in other[0]
            and relock[LANDING] == LANDING_UNNAMED)
-    smaller, _ = grade_ceiling("t", release, of(1_500_000, stated_now))
-    expect("a smaller library of another statement fails too: its size says nothing against the row",
-           len(smaller) == 1 and stated_now in smaller[0])
+    smaller, _ = grade_ceiling("t", release, of(1_500_000, built_now))
+    expect("a smaller library of another build fails too: its size says nothing against the row",
+           len(smaller) == 1 and built_now in smaller[0])
     unstated = ceiling_row(of(2_000_000, None), None, TARGET_RATCHET)
-    expect("a row of no statement graded by a reading of one fails, and one of a statement graded by "
-           "a reading of none fails",
+    expect("a row of no build graded by a reading of one fails, and one of a build graded by a "
+           "reading of none fails",
            LANDING not in unstated
-           and len(grade_ceiling("t", unstated, of(2_000_000, stated_then))[0]) == 1
+           and len(grade_ceiling("t", unstated, of(2_000_000, built_then))[0]) == 1
            and len(grade_ceiling("t", release, of(2_000_000, None))[0]) == 1)
-    expect("a row that names no landing beside a reading of a statement, the unnamed landing, or a "
+    expect("a row that names no landing beside a reading of a build, the unnamed landing, or a "
            "landing beside a reading of none, is refused",
            row_findings("t", {k: v for k, v in release.items() if k != LANDING}, TARGET_RATCHET) != []
            and row_findings("t", relock, TARGET_RATCHET) != []
            and row_findings("t", {**unstated, LANDING: landing}, TARGET_RATCHET) != []
            and row_findings("t", {**release, LANDING: {"commit": "a724", "why": "x"}}, TARGET_RATCHET) != [])
-    expect("a reading's statement digest is a sha256 digest",
-           reading_findings("t", {**release["reading"], STATEMENT_DIGEST: "a724"}) != []
+    expect("a reading's build digest is a sha256 digest, and the statement's own key is no key of a "
+           "reading",
+           reading_findings("t", {**release["reading"], BUILD_DIGEST: "a724"}) != []
+           and reading_findings("t", {**release["reading"], "statement_digest": built_then}) != []
            and reading_findings("t", release["reading"]) == [])
     print(f"  pico-host-ceiling selftest: {'PASS' if not fails else f'{fails} FAIL'}")
     return 1 if fails else 0
