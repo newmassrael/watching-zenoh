@@ -33,6 +33,25 @@ QEMU (below) every fast-forward desynchronises the FIFO.
 **Fix.** Discard a frame by reading its DWORDs from `RX_DATA_PORT`, which is correct for every size,
 and drop the fast-forward and its wait (deploy/zephyr-patches/0002).
 
+## Zephyr: a reassembled IP datagram is delivered after later packets
+
+**Where.** subsys/net/ip/net_core.c, `net_queue_rx`, reached from `reassemble_packet` in
+subsys/net/ip/ipv4_fragment.c (and ipv6_fragment.c) through `net_recv_data`; daad7c59 and main at
+db08068f2e68.
+
+**What.** The reassembled datagram is fed back while the RX thread processes its last fragment and is
+appended to the RX queue, which already holds the packets the interface received after that fragment.
+A sender that writes a datagram past the MTU and then a short one has them handed over back to back, and
+the short one is delivered first. A protocol that reads datagrams in send order (a fragmenting transport
+over UDP) drops both.
+
+**Reproduce.** mps2/an385 on QEMU under user networking; send the board a 2,048-byte UDP datagram and a
+100-byte one right after it; the socket reads the 100-byte one first, every time.
+
+**Fix.** Queue a reassembled datagram at the head of its traffic class's RX queue, the place of the
+fragment that completed it (deploy/zephyr-patches/0003). A class processed at once already delivers it
+in order.
+
 ## QEMU: lan9118 RX_FFWD leaves the RX data FIFO's count behind
 
 **Where.** hw/net/lan9118.c, the write of `CSR_RX_DP_CTRL` with `RX_FFWD`, read at v8.2.2.

@@ -862,10 +862,13 @@ def layers_of(workload: str, console: str, probe: str, wire: dict[str, int] | No
                   router_lease_expired=lease_expired)
     # The guest's Ethernet driver drops a frame it cannot take into a buffer and counts nothing, so its
     # layer is the IPv4 frames the card was handed and did not refuse less what the stack's core counted:
-    # what reached IPv4 and what its Ethernet layer discarded (the stack's processing errors).
+    # what reached IPv4 and what its Ethernet layer discarded (the stack's processing errors). The stack
+    # counts a datagram it reassembled from fragments at IPv4 once more, when it hands it back to itself,
+    # so each datagram the wire carried split is one more count expected there: a lost fragment counts
+    # itself and the reassembly it broke, and a guest that lost nothing counts 0.
     layers["guest_l2_dropped"] = net["processing_error"] if net else None
-    layers["guest_link_lost"] = ((wire["in_ipv4"] - refused - net["ipv4_recv"] - net["processing_error"])
-                                 if wire and net else None)
+    layers["guest_link_lost"] = ((wire["in_ipv4"] + wire["in_split"] - refused - net["ipv4_recv"]
+                                  - net["processing_error"]) if wire and net else None)
     return layers
 
 
@@ -1421,14 +1424,17 @@ def cmd_selftest() -> int:
            (layers["pacer_sent"], layers["router_dropped"], layers["router_lease_expired"], layers["slirp_dropped"],
             layers["wire_in_frames"], layers["card_refused"], layers["guest_udp_recv"], layers["samples"])
            == (2500, 5, 1, 0, 1, 3, 4, 2400))
-    expect("the guest's link lost the frames the card took and its stack did not",
-           layers_of("sub", sub_layers, pacer_text, wire, 0, 0, 0, 0)["guest_link_lost"] == 6 - 5
+    # The wire holds six IPv4 frames, one datagram of them split in two; the stack counted five at IPv4.
+    expect("the guest's link lost the frames the card took and its stack did not, a broken reassembly with them",
+           layers_of("sub", sub_layers, pacer_text, wire, 0, 0, 0, 0)["guest_link_lost"] == 6 + 1 - 5
+           and layers_of("sub", sub_layers.replace("ipv4_recv=5", "ipv4_recv=7"), pacer_text, wire, 0, 0, 0,
+                         0)["guest_link_lost"] == 0
            and layers_of("sub", sub_layers, pacer_text, None, 0, 0, 0, 0)["guest_link_lost"] is None
            and layers_of("sub", "", pacer_text, wire, 0, 0, 0, 0)["guest_link_lost"] is None)
     l2_layers = layers_of("sub", sub_layers.replace("processing_error=0", "processing_error=1"), pacer_text, wire,
                           0, 0, 0, 0)
     expect("a frame the guest's Ethernet layer discarded is its own layer and not the driver's",
-           l2_layers["guest_l2_dropped"] == 1 and l2_layers["guest_link_lost"] == 0)
+           l2_layers["guest_l2_dropped"] == 1 and l2_layers["guest_link_lost"] == 1)
     # The probe of a put cell: 800 samples before the end marker, five more of the next loop's after it.
     put_probe = ("perf_probe sub end pub_sent=1000 received_before_end=800\n"
                  "perf_probe sub total=805 last_growth_ns=1 peers=1\n")
