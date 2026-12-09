@@ -61,7 +61,7 @@ The ORDER of the boots alternates by round (A B, B A, A B, ...) as the kit lane'
 drift of the host over the run falls on both images alike.
 
     parity.py --family pico|c|rust --bin-dir DIR --run DIR --boots N --image KEY --reference KEY
-              --rss-wrapper PATH [--sizes 8,1024] [--client-cpus 4-7] [--server-cpus 8-11] [--pings 20000]
+              --rss-wrapper PATH [--sizes 8,1024] [--client-cpus CPUS] [--server-cpus CPUS] [--pings 20000]
               [--warmup-s 3] [--window-s 10] [--nodrop-trial-s 3] [--heap-shim PATH]
               [--size-binary P=PATH --size-binary W=PATH] [--steps rtt,fanin,...] [--fan-in N:W[:S] ...]
     parity.py --selftest
@@ -69,7 +69,11 @@ drift of the host over the run falls on both images alike.
 
 DIR holds <program>_P and <program>_W for z_put z_sub z_get z_queryable z_pub_thr z_sub_thr z_ping
 z_pong, and for the C families paced_pub and count_sub. The client side (z_ping, z_pub_thr, z_put,
-z_get, paced_pub) is pinned to --client-cpus and the server side to --server-cpus.
+z_get, paced_pub) is pinned to the client role and the server side to the server role of the one rule of
+cpu_layout.py (plan pair): a side whose flag names CPUs is held to them once checked, a side whose flag is
+unset is derived from the host's topology, and the runner itself is pinned to the harness's core. Every
+boot's host.json carries the layout (`layout`, the record), which kit_compare.py holds to one per run; a
+boot written before the record is read as the old fixed default, LEGACY_LAYOUT.
 """
 
 from __future__ import annotations
@@ -92,10 +96,13 @@ import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import cpu_layout  # noqa: E402
 from nodrop import FOREIGN_LIMIT, MAX_RUNS, busy_seconds, cpu_list, search, trial  # noqa: E402
 from readiness import await_listed, endpoint_fact  # noqa: E402
 
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+#: The CPUs a boot written before the layout record ran on unless it was told others: the flags' old defaults.
+LEGACY_LAYOUT = {"client": "4-7", "server": "8-11"}
 PROGRAMS = ("z_put", "z_sub", "z_get", "z_queryable", "z_pub_thr", "z_sub_thr", "z_ping", "z_pong")
 FAMILIES = ("pico", "c", "rust")
 #: The paced pair of the no-drop search (scripts/host-bench/paced_pub.c and count_sub.c), C sources that
@@ -877,8 +884,8 @@ def main() -> int:
     parser.add_argument("--image", required=True, help="the key of arm W (wz) in the run")
     parser.add_argument("--reference", required=True, help="the key of arm P (the original) in the run")
     parser.add_argument("--sizes", default="8,1024")
-    parser.add_argument("--client-cpus", default="4-7")
-    parser.add_argument("--server-cpus", default="8-11")
+    parser.add_argument("--client-cpus", default="", help="the client side's CPUs; unset, derived (cpu_layout.py)")
+    parser.add_argument("--server-cpus", default="", help="the server side's CPUs; unset, derived (cpu_layout.py)")
     parser.add_argument("--pings", type=int, default=20000)
     parser.add_argument("--warmup-s", type=float, default=3.0)
     parser.add_argument("--window-s", type=float, default=10.0)
@@ -911,6 +918,13 @@ def main() -> int:
     if not os.access(args.rss_wrapper, os.X_OK):
         print(f"parity: NOT-MEASURED, no launcher that reads a peak resident set at {args.rss_wrapper}", flush=True)
         return 2
+    try:
+        layout = cpu_layout.resolve("pair", {"client": args.client_cpus, "server": args.server_cpus},
+                                    {"client": "--client-cpus", "server": "--server-cpus"})
+    except cpu_layout.Refused as why:
+        print(f"parity: NOT-MEASURED, no layout on this host: {why}", flush=True)
+        return 2
+    args.client_cpus, args.server_cpus = layout.spec("client"), layout.spec("server")
     run = pathlib.Path(args.run)
     run.mkdir(parents=True, exist_ok=False)
     keys = {"P": args.reference, "W": args.image}
@@ -926,6 +940,8 @@ def main() -> int:
           f"sizes {args.sizes}; {args.pings} round trips; no-drop trials of {args.nodrop_trial_s} s; "
           f"free-running throughput (diagnostic) window {args.window_s:g} s after {args.warmup_s:g} s; "
           f"heap shim {'on' if args.heap_shim else 'off'}; steps {', '.join(n for n, _ in args.plan)}", flush=True)
+    print(f"parity: layout {layout.said()}", flush=True)
+    layout.pin_harness()
     with (run / "manifest.tsv").open("w", encoding="utf-8") as manifest:
         for rnd in range(1, args.boots + 1):
             order = ("P", "W") if rnd % 2 else ("W", "P")
@@ -934,7 +950,8 @@ def main() -> int:
                 sub = f"{key}-r{rnd}"
                 (run / sub).mkdir()
                 result = Boot(args, arm, run / sub).run()
-                result.update({"image": key, "arm": arm, "round": rnd, "family": args.family})
+                result.update({"image": key, "arm": arm, "round": rnd, "family": args.family,
+                               "layout": layout.record()})
                 (run / sub / "host.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n",
                                                      encoding="utf-8")
                 manifest.write(f"{rnd}\t{key}\t{sub}\n")
