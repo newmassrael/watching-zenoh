@@ -353,6 +353,29 @@ pub mod common {
         wz_codegen_build::artifact(rel)
     }
 
+    /// A workspace binary a test spawns: the build a lane made at the path every lane build of it
+    /// writes (`crates/target/{debug,release}`), else the `<package>` test fixture
+    /// (`scripts/lib/fixtures.toml`), built with its default features in a target directory of its
+    /// own, so a test run by itself has the binary it would otherwise ask someone to build. One that
+    /// can be had neither way fails the test with the reason.
+    pub fn workspace_binary(package: &str) -> PathBuf {
+        let name = format!("{package}{}", std::env::consts::EXE_SUFFIX);
+        for profile in ["debug", "release"] {
+            let built = artifact(format!("crates/target/{profile}")).join(&name);
+            if built.is_file() {
+                return built;
+            }
+        }
+        wz_codegen_build::ensure_fixture(package);
+        let path = artifact(format!("crates/target/fixtures/{package}/debug")).join(&name);
+        assert!(
+            path.is_file(),
+            "{} is absent although the {package} fixture (scripts/lib/fixtures.toml) was made",
+            path.display()
+        );
+        path
+    }
+
     /// Locate the freshly-built `wz-ap-demo` binary. Cargo emits it at
     /// `crates/target/<profile>/wz-ap-demo`; the test profile is
     /// usually debug, but release is checked as a fallback so a
@@ -372,20 +395,7 @@ pub mod common {
     /// only need the path (usage strings, argv rejection) and staleness cannot
     /// mislead those.
     pub fn wz_ap_demo_binary() -> PathBuf {
-        // The host's own name for an executable: `wz-ap-demo.exe` on Windows.
-        let name = format!("wz-ap-demo{}", std::env::consts::EXE_SUFFIX);
-        let candidates = [
-            artifact("crates/target/debug").join(&name),
-            artifact("crates/target/release").join(&name),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-ap-demo binary not found in {candidates:?}; run `cargo build -p wz-ap-demo` first"
-        );
+        workspace_binary("wz-ap-demo")
     }
 
     /// The flag a leg gives every `wz-ap-demo` it spawns to run it on the zenoh API over the
@@ -780,71 +790,33 @@ pub mod common {
     /// Locate the `wz-e2e-pubsub` binary — the minimal pubsub-only
     /// facade-subset e2e consumer (R311fg). Same debug/release lookup
     /// shape as [`wz_ap_demo_binary`]; the Layer E2 lane builds it
-    /// under its pinned subset before the e2e test drives it, so a
-    /// missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// under its pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_pubsub_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-pubsub"),
-            artifact("crates/target/release/wz-e2e-pubsub"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-pubsub binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-pubsub` first"
-        );
+        workspace_binary("wz-e2e-pubsub")
     }
 
     /// Locate the `wz-e2e-queryable` binary — the minimal queryable-only
     /// facade-subset e2e consumer (sibling of [`wz_e2e_pubsub_binary`]).
     /// Same debug/release lookup shape; the Layer E2 lane builds it
-    /// under its pinned subset before the e2e test drives it, so a
-    /// missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// under its pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_queryable_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-queryable"),
-            artifact("crates/target/release/wz-e2e-queryable"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-queryable binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-queryable` first"
-        );
+        workspace_binary("wz-e2e-queryable")
     }
 
     /// Locate the `wz-e2e-silent-peer` binary — the R311y338 test double
     /// that completes the session handshake and then never answers a
     /// Request. Same debug/release lookup shape as its siblings; Layer E
-    /// builds it before the query-timeout e2e drives it, so a missing
-    /// binary is a CI-prep error surfaced as a panic, not a graceful SKIP.
+    /// builds it before the query-timeout e2e drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     ///
     /// Its silence is enforced by its manifest (no `codec-response` /
     /// `codec-response-final` / `query-queryable`, so a Reply and a
     /// ResponseFinal are types it does not have), which is the whole reason
     /// it exists — see its `Cargo.toml`.
     pub fn wz_e2e_silent_peer_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-silent-peer"),
-            artifact("crates/target/release/wz-e2e-silent-peer"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-silent-peer binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-silent-peer` first"
-        );
+        workspace_binary("wz-e2e-silent-peer")
     }
 
     /// Locate the `wz-e2e-admin-probe` binary — R2745 (open-debt item 665),
@@ -854,22 +826,10 @@ pub mod common {
     /// CONNECTION. Every foreign client this tree can drive is one-shot, so
     /// that distinction had no instrument before this. Same debug/release
     /// lookup shape as its siblings; the lane builds it before driving it, so
-    /// a missing binary is a CI-prep error surfaced as a panic, not a
-    /// graceful SKIP.
+    /// a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_admin_probe_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-admin-probe"),
-            artifact("crates/target/release/wz-e2e-admin-probe"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-admin-probe binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-admin-probe` first"
-        );
+        workspace_binary("wz-e2e-admin-probe")
     }
 
     /// Locate the `wz-e2e-zget` binary — the minimal z_get-initiator
@@ -877,44 +837,20 @@ pub mod common {
     /// mirror of [`wz_e2e_queryable_binary`]: wz ISSUES the query, the
     /// foreign peer answers). Same debug/release lookup shape; the Layer
     /// E2 lane builds it under its pinned subset before the e2e test
-    /// drives it, so a missing binary is a CI-prep error surfaced as a
-    /// panic, not a graceful SKIP.
+    /// drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_zget_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-zget"),
-            artifact("crates/target/release/wz-e2e-zget"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-zget binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-zget` first"
-        );
+        workspace_binary("wz-e2e-zget")
     }
 
     /// Locate the `wz-e2e-liveliness` binary — the minimal liveliness-
     /// subscriber-only facade-subset e2e consumer (sibling of
     /// [`wz_e2e_pubsub_binary`] / [`wz_e2e_queryable_binary`]). Same
     /// debug/release lookup shape; the Layer E2 lane builds it under its
-    /// pinned subset before the e2e test drives it, so a missing binary
-    /// is a CI-prep error surfaced as a panic, not a graceful SKIP.
+    /// pinned subset before the e2e test drives it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_liveliness_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-liveliness"),
-            artifact("crates/target/release/wz-e2e-liveliness"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-liveliness binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-liveliness` first"
-        );
+        workspace_binary("wz-e2e-liveliness")
     }
 
     /// Locate the `wz-e2e-liveliness-token` binary — the minimal
@@ -923,19 +859,7 @@ pub mod common {
     /// debug/release lookup shape; the Layer E2 lane builds it under its
     /// pinned subset before the e2e test drives it.
     pub fn wz_e2e_liveliness_token_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-liveliness-token"),
-            artifact("crates/target/release/wz-e2e-liveliness-token"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-liveliness-token binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-liveliness-token` first"
-        );
+        workspace_binary("wz-e2e-liveliness-token")
     }
 
     /// Locate the `wz-e2e-declare-observer` binary — the minimal
@@ -943,22 +867,10 @@ pub mod common {
     /// OBSERVER; wz passively decodes a foreign z_sub's proactive
     /// `DeclSubscriber`). Same debug/release lookup shape; the Layer E2
     /// lane builds it under its pinned subset before the e2e test drives
-    /// it, so a missing binary is a CI-prep error surfaced as a panic,
-    /// not a graceful SKIP.
+    /// it, so a tree without it
+    /// builds it as a fixture ([`workspace_binary`]).
     pub fn wz_e2e_declare_observer_binary() -> PathBuf {
-        let candidates = [
-            artifact("crates/target/debug/wz-e2e-declare-observer"),
-            artifact("crates/target/release/wz-e2e-declare-observer"),
-        ];
-        for c in &candidates {
-            if c.is_file() {
-                return c.clone();
-            }
-        }
-        panic!(
-            "wz-e2e-declare-observer binary not found in {candidates:?}; \
-             run `cargo build -p wz-e2e-declare-observer` first"
-        );
+        workspace_binary("wz-e2e-declare-observer")
     }
 
     /// Locate the `wz-capi-pico` C-ABI shared object — the artifact a
@@ -989,9 +901,10 @@ pub mod common {
         wz_capi_pico_cdylib_of(PicoLibraryForm::stated())
     }
 
-    /// [`wz_capi_pico_cdylib`] of the form `form`, in its own directory, with a panic that names
-    /// how that form is built when it is not there.
+    /// [`wz_capi_pico_cdylib`] of the form `form`, in its own directory, made present first by the
+    /// form's test fixture, with a panic that names how that form is built when it is not there.
     pub fn wz_capi_pico_cdylib_of(form: PicoLibraryForm) -> PathBuf {
+        wz_codegen_build::ensure_fixture(form.fixture());
         let target = artifact("crates").join(form.target_dir());
         find_pico_cdylib(&target, || form.build_hint(&target))
     }
@@ -1032,12 +945,14 @@ pub mod common {
             Self::ALL.into_iter().find(|form| form.word() == word)
         }
 
-        /// The form the lane running this leg states ([`Self::STATED_BY`]). A lane that states
-        /// none, or a word that names none, is refused with each form's build named: a default
-        /// here would read a directory the lane may not have built.
+        /// The form the lane running this leg states ([`Self::STATED_BY`]), else, where no lane
+        /// states one (a test run by itself), the reference form: the build of zenoh-pico's own
+        /// reference header, the form a drop-in is compared with and the one most lanes state. Each
+        /// form is a test fixture ([`Self::fixture`]), so the form read is the form built. A word
+        /// that names no form is refused with each form's build named.
         pub fn stated() -> Self {
             let stated = std::env::var(Self::STATED_BY).ok();
-            if let Some(form) = stated.as_deref().and_then(Self::of_word) {
+            if let Some(form) = Self::of_stated(stated.as_deref()) {
                 return form;
             }
             let builds: Vec<String> = Self::ALL
@@ -1048,10 +963,29 @@ pub mod common {
                 })
                 .collect();
             panic!(
-                "{} is {stated:?}, which names no build of the pico C library; state the form the                  library was built in, one of {}",
+                "{} is {stated:?}, which names no build of the pico C library; state the form the \
+                 library was built in, one of {}",
                 Self::STATED_BY,
                 builds.join("; ")
             );
+        }
+
+        /// The form `stated`, the value of [`Self::STATED_BY`], names: the reference form where
+        /// it is unset or empty, `None` for a word that names no form.
+        pub fn of_stated(stated: Option<&str>) -> Option<Self> {
+            match stated {
+                None | Some("") => Some(Self::Reference),
+                Some(word) => Self::of_word(word),
+            }
+        }
+
+        /// The test fixture that builds this form (`scripts/lib/fixtures.toml`), in
+        /// [`Self::target_dir`].
+        pub fn fixture(self) -> &'static str {
+            match self {
+                Self::Reference => "wz-capi-pico-reference",
+                Self::Default => "wz-capi-pico-default",
+            }
         }
 
         /// The target directory, under `crates/`, this form lands in. A tree path: read it through
@@ -8657,6 +8591,23 @@ mod tests {
         }
         assert_eq!(PicoLibraryForm::of_word(""), None);
         assert_eq!(PicoLibraryForm::of_word("coop"), None);
+        assert_eq!(
+            PicoLibraryForm::of_stated(None),
+            Some(PicoLibraryForm::Reference)
+        );
+        assert_eq!(
+            PicoLibraryForm::of_stated(Some("")),
+            Some(PicoLibraryForm::Reference)
+        );
+        assert_eq!(
+            PicoLibraryForm::of_stated(Some("default")),
+            Some(PicoLibraryForm::Default)
+        );
+        assert_eq!(PicoLibraryForm::of_stated(Some("coop")), None);
+        assert_ne!(
+            PicoLibraryForm::Reference.fixture(),
+            PicoLibraryForm::Default.fixture()
+        );
         assert_eq!(
             PicoLibraryForm::Reference.target_dir(),
             "target/wz-capi-pico-coop"
