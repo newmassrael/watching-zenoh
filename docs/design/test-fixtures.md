@@ -105,6 +105,114 @@ consequences:
    the `pico-forms` fixture, so `WZ_PICO_FORMS_REQUIRE` is gone. An in-tree recipe (oracle,
    cargo) runs under a lock of its name in the tree, since it replaces its products in place.
 
+## Network fixtures: a test that needs a network states it and runs in its own
+
+### The defect
+
+Layer M's legs meet on IPv4 groups (224.0.0.224 to .241, 239.x) and an IPv6 group, and every one
+of them runs on whatever network the host happens to have. On the workstation that ran the lane on
+2026-12-09, 40 of 70 legs failed with a Scout or a datagram that never arrived. Hosted runners
+behave differently, and the hosted run that reached Layer M (main, 74b76f7324) passed three of
+the same legs. Measured there, with nothing of wz involved: a socket joined to 224.0.0.224 and sent
+to that group on the same port received nothing in 2 s. `ip route get 224.0.0.224` leaves by the
+wired interface, which shares its subnet with a wireless one. So the verdict a leg gives is a
+verdict on the host's routing and filtering, not on wz. A test run by name inherits the same host,
+so an agent cannot judge such a test outside a lane, or inside one.
+
+`moved-scouting-socket-both-ends` belongs here too. Its first arm pins a fact about
+`IP_MULTICAST_ALL`: a wildcard-bound socket receives a group that another socket on the same
+device holds. That fact depends on every group sitting on one device, so it is red on the hosted
+run, where the groups are not.
+
+### The structure
+
+This is the textbook answer, the same one as the artifact fixtures: a hermetic test environment,
+declared by the test. Bazel's sandboxed network and the `requires-network` tag are the model.
+zenoh-pico's own CI makes the same move by hand (`ip link set lo multicast on` before its
+tests).
+
+- **A network is declared once.** `scripts/lib/fixtures.toml` gains `[[network]]` tables. Each
+  gives a name, the function of `scripts/lib/netns-topology.sh` that builds it, and the
+  capabilities it needs. `fixtures.py --check` holds each declared function to that script, and
+  holds each name a test asks for to the declaration. A network is not content-addressed: it is
+  built for each run and torn down after it.
+- **The topology has one author.** `netns-topology.sh` already builds the sandbox (`bwrap`, its
+  own user and network namespace, `lo` multicast on, a dummy default-route device) and the veth
+  pairs of `NetnsPair`. A profile is a function there, and `netns_fixture_exec <network> --
+  <command>` runs a command in a fresh stack built by it. Under `bwrap` it needs no sudo. With
+  `sudo -n` it uses a named `ip netns` and steps down to the tree's owner, the way
+  `NetnsPair::test_inside` already does. It sets `WZ_NET_FIXTURE=<network>`, and inside the
+  sandbox `WZ_NETNS_SANDBOX=1`, so that `NetnsPair` builds its pair inside that stack.
+- **The test enters it itself.** The door is `wz_codegen_build::network::enter(name, test)`,
+  beside `ensure_fixture`, in the crate every test crate already reaches. When
+  `WZ_NET_FIXTURE` already names the network, it returns and the body runs. Otherwise it re-runs
+  the same test binary on that one test (`--exact <libtest name> --ignored --nocapture`)
+  under `netns_fixture_exec`, and fails unless the child ran exactly one test and passed it. A
+  `skip:` line counts as not passed, the rule `rerun_tests_inside` already holds. The outer
+  call then returns `Entered`, and the test returns without running its body a second time.
+  `libtest_path` moves into the same crate, so the name rule has one home.
+- **No network is a FAIL.** The test fails with the reason: no `bwrap`, a policy that refuses a
+  user namespace, or no non-interactive sudo. `netns_topology_probe` already words this, and it is
+  never a skip. The lane stops probing for it: Layer M's `netns_wrap`, the `netns.probe`
+  absence leg and its `environment` decline go away, because each leg is the test itself.
+
+### Profiles
+
+| network | built by | what the stack holds | capabilities |
+|---|---|---|---|
+| `multicast-loopback` | `netns_net_multicast_loopback` | `lo` up with multicast on; `224.0.0.0/4` and `ff00::/8` routed to `lo`, so every group is on one device; the sandbox's dummy default-route device `wzhost0` | NET_ADMIN |
+| `multicast-loopback+pairs` | the same, then the test's own `NetnsPair` | the above, plus veth pairs the test builds inside it | NET_ADMIN, SYS_ADMIN |
+| `raw-ethernet` | the same | the above, with raw sockets allowed | NET_ADMIN, NET_RAW |
+
+Three points are still to measure. Delivery inside the sandbox could not be measured from a coding
+session: the guard refuses `netns-sandbox.sh`. The other two are the IPv6 route on `lo` and
+whether the `IP_MULTICAST_ALL` arm holds with every group on `lo`. Step N2 measures all three
+with the first tests that use the profile.
+
+### Which test needs which network (Layer M, 2026-12-09)
+
+| leg(s) | test (crate) | network |
+|---|---|---|
+| scouting-multicast-loopback, responder-multicast, scout-autoconnect-dials-what-answered | scouting_multicast_loopback, scouting_responder_multicast, scouting_autoconnect_loopback (wz-runtime-tokio) | multicast-loopback |
+| moved-scouting-socket-both-ends | scouting_socket_move_loopback (wz-runtime-tokio), `IP_MULTICAST_ALL` arm | multicast-loopback |
+| multicast-pubsub-loopback(.qos), compressing-group, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
+| host-multicast-roundtrip, demo.scouting-active | multicast_host_roundtrip (wz-runtime-tokio) | multicast-loopback |
+| router-hat-answers-a-scout | wz_router_hat_answers_a_scout (wz-integration-tests) | multicast-loopback (`IP_MULTICAST_ALL`) |
+| zenohd-to-wz-config-router-scout, scout-to-zenohd, zenohd-to-wz-scout, zenohd-to-wz-router-scout | zenohd_scouts_wz_*_interop, wz_scout_zenohd_interop | multicast-loopback; zenohd is the test's child, so it is in the same stack |
+| wz-publisher-to-pico-multicast-zsub, wz-subscriber-from-pico-multicast, group-package.executable, mgrp, pico.mcdecl, pico-multicast-peer-test-on-wz | the pico multicast interop tests | multicast-loopback |
+| wz-router-hat-multicast-(ingress-)(federation-)pico-interop, -reach-pico-zsub, departure-witnessed-by-pico, router-lists-a-pico-multicast-member | the router-hat multicast tests | multicast-loopback |
+| router-group-put-stays-out-of-its-peer-region, client-multicast-peer-sessions-in-one-process, sessions-file-zenohd-client-group-peer, router-multicast-group-in-its-node-registry / -snapshot | the zenohd group tests and the router registry tests | multicast-loopback |
+| zenoh-c-multicast-group-on-wz, zenoh-c-multicast-member-cap | zenoh_c_peer_multicast_on_wz_capi, zenoh_c_multicast_max_sessions_twice_and_diff | multicast-loopback |
+| multicast-locator-flag-installs-its-memberships | wz_multicast_locator_flag_installs_its_memberships | multicast-loopback (IPv6 groups) |
+| pico-to-wz-join-across-a-namespace, scout-fan-out-reaches-a-second-interface, datagram-link-lost-at-a-failed-write, multicast-ttl-on-the-wire-vs-zenohd, group-session-re-joins-a-re-attached-device | the five `*_netns*` tests | multicast-loopback+pairs (they already build a `NetnsPair`; today the lane wraps them in the sandbox) |
+| pico-raweth-scenario-on-wz, pico-open-failure-codes-on-wz | pico_raweth_on_wz_capi, pico_open_failure_on_wz_capi | raw-ethernet (today `reth_wrap` in the lane) |
+| a-c-abi-session-scouts-and-is-found, a-scout-carries-the-configured-multicast-ttl, autoconnect-decides-…, cooperative-groups-on-the-host-s-sockets(-one-thread), group-links-on-one-port-read-their-own-groups | scouting_open, scouting_ttl, scouting_autoconnect (wz-capi-c) | multicast-loopback |
+| a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
+| sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
+| clippy.*, demo.*, group-package(.dir), pico.coop-reference, admin-probe.* | builds and checks | none |
+
+This table was read from each test's source (the groups it names, and whether it builds a
+`NetnsPair`, opens a raw socket or reads `IP_MULTICAST_ALL`). A test that runs in a profile
+states the profile in its own code, so the table is checked by `fixtures.py --check` (step N6),
+not kept by hand.
+
+### Steps
+
+1. **N1.** The `multicast-loopback` profile and `netns_fixture_exec` in `netns-topology.sh`.
+   The `[[network]]` declaration and its check in `fixtures.py`, with selftest. The Rust door
+   `wz_codegen_build::network`, with unit tests: the inside/outside decision, the refusal of an
+   undeclared name, a child that skipped or ran nothing, and a host with no privilege.
+2. **N2.** The four wz-runtime-tokio scouting tests enter the profile, including the
+   `IP_MULTICAST_ALL` arm. Run them by name on the host where the lane failed. This step
+   measures the three open points above.
+3. **N3.** The rest of the multicast-loopback rows, one crate per commit. Their Layer M legs stay
+   as they are, because the test does the entering.
+4. **N4.** The `+pairs` rows. Layer M's `netns_wrap`, the `netns.probe` leg and its decline
+   go away.
+5. **N5.** `raw-ethernet`. Layer M's `reth_wrap` and its decline go away.
+6. **N6.** `fixtures.py --check` refuses a test under `crates/*/tests` that names a multicast
+   group and enters no network.
+
 ## E. Choosing less than a lane (design)
 
 ### Today's unit
