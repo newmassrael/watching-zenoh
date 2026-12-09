@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""How many workers a pool of this workspace's Python tools starts.
+"""R<landing> (no register item) -- how many workers a pool of this workspace's Python tools starts.
 
 The one count every pool follows, by the rule of the Rust tools' `wz_corpus::jobs`
 (`tools/wz-verify/wz-corpus/src/jobs.rs`): what the caller asks (`WZ_JOBS`), else the cores bx
@@ -78,7 +78,8 @@ def selftest() -> int:
             fails.append(f"{what}: {got!r}")
 
     table = [(None, None, 32), ("", None, 32), ("4", None, 32), ("64", None, 8), ("0", None, 8),
-             ("x", None, 8), ("+4", None, 8), ("\u00b2", None, 8), ("99999999999999999999999", None, 8),
+             ("x", None, 8), ("+4", None, 8), ("\u00b2", None, 8),
+             ("99999999999999999999999", None, 8),
              (None, "6", 32), (None, "64", 8), ("2", "6", 32), ("x", "6", 32), (None, "0", 32)]
     got = [jobs_of(*row) for row in table]
     # Red if a pool starts more than one worker unasked, more than the variable asks or the grant
@@ -94,7 +95,8 @@ def selftest() -> int:
             jobs({JOBS_ENV: "1", GRANT_ENV: str(mask + 7)}), jobs({"OTHER": "9"})]
     # Red if `jobs` reads other variables, puts the grant before the ask, or does not hold to
     # this process's CPU mask.
-    expect("jobs reads WZ_JOBS, the grant and the mask", seen == [1, mask, mask, 1, 1], (seen, mask))
+    expect("jobs reads WZ_JOBS, the grant and the mask", seen == [1, mask, mask, 1, 1],
+           (seen, mask))
     widths = [workers(0, {JOBS_ENV: "4"}), workers(2, {JOBS_ENV: str(mask + 7)}), workers(9, {})]
     expect("a pool has no more workers than items, and at least one",
            widths == [1, min(2, mask), 1], widths)
