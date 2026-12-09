@@ -281,7 +281,9 @@ Every rule is the host matrix's (docs/pico-perf-matrix.md section 5), from the s
 **Filling the table.** A null row fails, so no lane runs the matrix until the table is filled (section 6).
 Run the matrix with the defaults and paste the rows the gate prints in the table's shape (each with its
 debt) into the table, run the gate again over the same result to see it pass, and commit the table with
-the run's record. The sixteen rows of the fragmenting cells are null until the first run that has them.
+the run's record. The sixteen rows of the fragmenting cells are the reading of the run of 2026-12-09 on
+images built with `--zephyr-queue apply` (section 8), every repetition of all four cells measured for
+both libraries: ratchets at that run's upper end, every one a debt. Only such images measure them.
 The committed rows are the reading of the run of 2026-11-22: 70 rows, 5 of them WIN, the
 rest ratchets at that run's upper end, every one a debt. The eight rows of the 1,024-byte receiving cells
 are from a later run at the byte-held offer (117 samples a second), since 1,000 a second stopped the
