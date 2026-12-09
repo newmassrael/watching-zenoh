@@ -72,8 +72,9 @@ static const uint8_t OPEN_ACK[] = {0x20 | 0x02, 0x00, 0x00};
         abort();                                       \
     } while (0)
 
-/* The far end and what the session asked of the program. Every field is under
- * `lock`: the session calls in from its read task. */
+/* The far end and what the session asked of the program, named `peer`: <windows.h>, which
+ * zenoh-pico's Windows platform header includes, defines `far` (and `near`) to nothing. Every
+ * field is under `lock`: the session calls in from its read task. */
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport;
@@ -87,23 +88,23 @@ static struct {
     int drops;
     int dropped;
     int samples;
-} far;
+} peer;
 
-static void far_lock(void) { z_mutex_lock(z_mutex_loan_mut(&far.lock)); }
-static void far_unlock(void) { z_mutex_unlock(z_mutex_loan_mut(&far.lock)); }
+static void peer_lock(void) { z_mutex_lock(z_mutex_loan_mut(&peer.lock)); }
+static void peer_unlock(void) { z_mutex_unlock(z_mutex_loan_mut(&peer.lock)); }
 
-static const zext_loaned_transport_t *loan(void) { return zext_transport_loan(&far.transport); }
+static const zext_loaned_transport_t *loan(void) { return zext_transport_loan(&peer.transport); }
 
 /* Called with the lock held. */
 static void called(const char *what) {
-    if (far.dropped) FAIL("the program's %s was called after its drop", what);
+    if (peer.dropped) FAIL("the program's %s was called after its drop", what);
 }
 
 static int was_closed(zext_link_t link) {
-    far_lock();
+    peer_lock();
     int found = 0;
-    for (int i = 0; i < far.closed_count; i++) found |= far.closed[i] == link;
-    far_unlock();
+    for (int i = 0; i < peer.closed_count; i++) found |= peer.closed[i] == link;
+    peer_unlock();
     return found;
 }
 
@@ -111,16 +112,16 @@ static zext_link_result_t ZEXT_CALL on_open(void *context, zext_link_t link, zex
                                             const char *locator) {
     (void)context;
     (void)locator;
-    far_lock();
+    peer_lock();
     called("open");
-    zext_link_kind_t wanted = far.stream ? ZEXT_LINK_STREAM_DIAL : ZEXT_LINK_DATAGRAM;
+    zext_link_kind_t wanted = peer.stream ? ZEXT_LINK_STREAM_DIAL : ZEXT_LINK_DATAGRAM;
     if (kind != wanted) {
-        far_unlock();
+        peer_unlock();
         return ZEXT_LINK_FAILED;
     }
-    far.opens++;
-    far.link = link;
-    far_unlock();
+    peer.opens++;
+    peer.link = link;
+    peer_unlock();
     return ZEXT_LINK_OK;
 }
 
@@ -128,11 +129,11 @@ static zext_link_result_t ZEXT_CALL on_send(void *context, zext_link_t link, con
                                             size_t *written) {
     (void)context;
     (void)data;
-    far_lock();
+    peer_lock();
     called("send");
-    int reply = far.replies_sent < 2 ? far.replies_sent++ : -1;
-    int stream = far.stream;
-    far_unlock();
+    int reply = peer.replies_sent < 2 ? peer.replies_sent++ : -1;
+    int stream = peer.stream;
+    peer_unlock();
     *written = len;
     if (reply < 0) return ZEXT_LINK_OK;
     /* Each of the session's first sends is answered by the reply it calls for, from inside
@@ -153,32 +154,32 @@ static zext_link_result_t ZEXT_CALL on_send(void *context, zext_link_t link, con
 
 static void ZEXT_CALL on_close(void *context, zext_link_t link) {
     (void)context;
-    far_lock();
+    peer_lock();
     called("close");
-    far.closes++;
-    for (int i = 0; i < far.closed_count; i++) {
-        if (far.closed[i] == link) FAIL("the session closed link %llu on the program twice", (unsigned long long)link);
+    peer.closes++;
+    for (int i = 0; i < peer.closed_count; i++) {
+        if (peer.closed[i] == link) FAIL("the session closed link %llu on the program twice", (unsigned long long)link);
     }
-    if (far.closed_count == MAX_LINKS) FAIL("the session closed more than %d links", MAX_LINKS);
-    far.closed[far.closed_count++] = link;
-    far_unlock();
+    if (peer.closed_count == MAX_LINKS) FAIL("the session closed more than %d links", MAX_LINKS);
+    peer.closed[peer.closed_count++] = link;
+    peer_unlock();
 }
 
 static void ZEXT_CALL on_drop(void *context) {
     (void)context;
-    far_lock();
+    peer_lock();
     called("drop");
-    far.drops++;
-    far.dropped = 1;
-    far_unlock();
+    peer.drops++;
+    peer.dropped = 1;
+    peer_unlock();
 }
 
 static void on_sample(z_loaned_sample_t *sample, void *arg) {
     (void)arg;
     if (z_sample_payload(sample) == NULL) FAIL("a sample handed to the subscriber has no payload");
-    far_lock();
-    far.samples++;
-    far_unlock();
+    peer_lock();
+    peer.samples++;
+    peer_unlock();
 }
 
 /* Hand `bytes` in on `link`: whether the link still takes bytes. A full link is given
@@ -198,7 +199,7 @@ static int hand_in(zext_link_t link, const uint8_t *bytes, size_t len) {
                 /* Every bound holds one byte at least, so a refused call is one that can be cut. */
                 if (len <= 1) FAIL("transport_received: %zu byte(s) are more than link %llu can ever hold", len,
                                    (unsigned long long)link);
-                if (!far.stream) return 1;
+                if (!peer.stream) return 1;
                 return hand_in(link, bytes, len / 2) && hand_in(link, bytes + len / 2, len - len / 2);
             case ZEXT_ERR_LINK_FULL:
                 if (z_clock_elapsed_ms(&start) >= DRAIN_WAIT_MS) return 0;
@@ -233,10 +234,10 @@ static int next_unit(const uint8_t **rest, size_t *rest_len, const uint8_t **uni
     return 1;
 }
 
-static int far_read(const int *field) {
-    far_lock();
+static int peer_read(const int *field) {
+    peer_lock();
     int value = *field;
-    far_unlock();
+    peer_unlock();
     return value;
 }
 
@@ -246,9 +247,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     size_t input_len = size > 0 ? size - 1 : 0;
     size_t chunk = (size_t)(args >> 1);
 
-    memset(&far, 0, sizeof far);
-    z_mutex_init(&far.lock);
-    far.stream = (args & 1) == 0;
+    memset(&peer, 0, sizeof peer);
+    z_mutex_init(&peer.lock);
+    peer.stream = (args & 1) == 0;
 
     zext_transport_t calls;
     memset(&calls, 0, sizeof calls);
@@ -257,11 +258,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     calls.send = on_send;
     calls.close = on_close;
     calls.drop = on_drop;
-    if (zext_transport_new(&far.transport, &calls) != Z_OK) FAIL("zext_transport_new");
+    if (zext_transport_new(&peer.transport, &calls) != Z_OK) FAIL("zext_transport_new");
 
     z_owned_config_t config;
     if (z_config_default(&config) != Z_OK) FAIL("z_config_default");
-    if (zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, far.stream ? STREAM_AT : DATAGRAM_AT) !=
+    if (zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, peer.stream ? STREAM_AT : DATAGRAM_AT) !=
         Z_OK) {
         FAIL("zp_config_insert");
     }
@@ -278,19 +279,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                                          z_closure_sample_move(&closure), NULL);
     if (rc != Z_OK) FAIL("the subscriber on ** is refused (%d)", (int)rc);
 
-    far_lock();
-    zext_link_t link = far.link;
-    far_unlock();
+    peer_lock();
+    zext_link_t link = peer.link;
+    peer_unlock();
     const uint8_t *rest = input;
     size_t rest_len = input_len;
     const uint8_t *unit;
     size_t unit_len, whole;
-    if (far.stream && chunk > 0) {
+    if (peer.stream && chunk > 0) {
         for (size_t at = 0; at < input_len; at += chunk) {
             size_t n = input_len - at < chunk ? input_len - at : chunk;
             if (!hand_in(link, input + at, n)) break;
         }
-    } else if (far.stream) {
+    } else if (peer.stream) {
         /* Each unit with its length, as the stream carries it. */
         const uint8_t *from = rest;
         while (next_unit(&rest, &rest_len, &unit, &unit_len, &whole)) {
@@ -307,17 +308,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     z_close(z_session_loan_mut(&session), NULL);
     z_session_drop(z_session_move(&session));
-    zext_transport_drop(zext_transport_move(&far.transport));
+    zext_transport_drop(zext_transport_move(&peer.transport));
     z_clock_t let_go = z_clock_now();
-    while (far_read(&far.drops) == 0) {
+    while (peer_read(&peer.drops) == 0) {
         if (z_clock_elapsed_ms(&let_go) >= DROP_WAIT_MS) FAIL("the program's drop never ran: the transport was not let go");
         z_sleep_ms(1);
     }
-    if (far_read(&far.drops) != 1) FAIL("the program's drop ran more than once");
-    if (far_read(&far.closes) != far_read(&far.opens)) {
-        FAIL("the links opened on the program (%d) are not each closed once (%d)", far_read(&far.opens),
-             far_read(&far.closes));
+    if (peer_read(&peer.drops) != 1) FAIL("the program's drop ran more than once");
+    if (peer_read(&peer.closes) != peer_read(&peer.opens)) {
+        FAIL("the links opened on the program (%d) are not each closed once (%d)", peer_read(&peer.opens),
+             peer_read(&peer.closes));
     }
-    z_mutex_drop(z_mutex_move(&far.lock));
+    z_mutex_drop(z_mutex_move(&peer.lock));
     return 0;
 }
