@@ -4458,17 +4458,17 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// which their kernel routes on the joined links.
     #[cfg(wz_face_joins)]
     carried: AtomicBool,
-    /// The number of the last take of a publish that found the face's link up
-    /// (`Session::mark_faces_up`), and zero from the moment the face's place is given a link:
-    /// a publish sends its leg to the face only while this is its own take's number or a later
-    /// one, read with the face's place held, so a link the place was given after the take, not up
-    /// at it, is sent nothing. The faces a publish goes to are this column of the face table, as
-    /// a plan's legs are (`legs`), with no list of its own. Written under the
-    /// session's lock; read with no order of its own, since the take that wrote a publish's number
-    /// is the reading thread's own, and the place's hold orders a link's placing, and the zero
-    /// written before it, ahead of the reading.
+    /// The number of the first take of a publish that can have found up the link the face's place
+    /// holds now: one past the takes drawn when the place was given it (`Session::faces_reached`).
+    /// A publish sends its leg to the face only where its own take reached the face and is this
+    /// one or a later one, read with the face's place held, so a link the place was given after
+    /// the take is sent nothing, though a later take found it up. Which faces a take reached is
+    /// the publish's own set, not a word of the face: a later take that reaches the face tells
+    /// nothing of an earlier one that did not. Written under the session's lock, which the takes
+    /// are drawn under, before the link is placed; read with no order of its own, since the
+    /// place's hold orders a link's placing, and the word written before it, ahead of the reading.
     #[cfg(wz_face_places)]
-    up_at_take: AtomicU64,
+    up_from_take: AtomicU64,
     /// The face's legs of the operations' plans, and the tickets that order the face's writers
     /// (`plan::FaceLegs`): a column of the face table, so a plan keeps no list of its faces.
     #[cfg(wz_plans)]
@@ -5008,7 +5008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ),
             });
             #[cfg(wz_face_places)]
-            addr_of_mut!((*at).up_at_take).write(AtomicU64::new(0));
+            addr_of_mut!((*at).up_from_take).write(AtomicU64::new(0));
             #[cfg(wz_finals_kept)]
             addr_of_mut!((*at).owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_finals_kept)]
@@ -5067,12 +5067,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owed_spent.load(Ordering::Relaxed)
     }
 
-    /// Whether the take of a publish numbered `take`, or one after it, found the face's link up
-    /// (`Self::up_at_take`): whether the publish sends the face its leg.
+    /// Whether the take of a publish that read `reached`, the face at place `at` among them,
+    /// found the link the face's place holds now (`Self::up_from_take`): whether the publish
+    /// sends the face its leg.
     #[cfg(wz_face_places)]
     #[inline(always)]
-    fn up_since(&self, take: u64) -> bool {
-        self.up_at_take.load(Ordering::Relaxed) >= take
+    fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
+        reached.names(at, self.up_from_take.load(Ordering::Relaxed))
     }
 
     /// When the row's link's due word says the link is next due, in microseconds from
@@ -5169,7 +5170,7 @@ fn print_the_fields_of_a_face_row() {
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fields.push(("last_reading", offset_of!(Row, last_reading)));
     #[cfg(wz_face_places)]
-    fields.push(("up_at_take", offset_of!(Row, up_at_take)));
+    fields.push(("up_from_take", offset_of!(Row, up_from_take)));
     #[cfg(wz_plans)]
     fields.push(("legs (plans)", offset_of!(Row, legs)));
     fields.push(("due_word", offset_of!(Row, due_word)));
@@ -6054,15 +6055,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The number of the next take of a publish that reads which faces are up
-    /// (`DirectFace::up_since`): drawn under the session's lock, so the takes are numbered in the
-    /// order they hold it, and never zero, which a face given a link holds until a take finds it
-    /// up. A word of 64 bits is not spent by any count of puts; were it, the number would stay at
-    /// its last, still above the zero of a link placed after a take, where a wrap would read zero.
+    /// (`DirectFace::reached_by`): drawn under the session's lock, so the takes are numbered in the
+    /// order they hold it and against the links placed under it, from one. A word of 64 bits is not
+    /// spent by any count of puts; were it, the number would stay at its last rather than wrap
+    /// below the links placed before it.
     #[cfg(wz_face_places)]
     fn next_put(&self) -> u64 {
         self.put_takes
             .fetch_add(1, Ordering::Relaxed)
             .saturating_add(1)
+    }
+
+    /// The number the next take of a publish draws (`Self::next_put`), read under the session's
+    /// lock: the first take that can find up a link placed now (`DirectFace::up_from_take`).
+    #[cfg(wz_face_places)]
+    fn first_take_after(&self) -> u64 {
+        self.put_takes.load(Ordering::Relaxed).saturating_add(1)
     }
 
     /// How many faces past the dial role's hold a read slot now: each is made at its place's first
@@ -11452,10 +11460,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         *slot.beside_mut() = Some(dispatch);
         #[cfg(any(feature = "listen", feature = "group"))]
         self.direct.set_rests(face, false);
-        // No publish whose take came before is sent on the link the place is given now: the zero
-        // goes ahead of the link, which a publish finds only with the place held.
+        // No publish whose take came before is sent on the link the place is given now: the
+        // number goes ahead of the link, which a publish finds only with the place held.
         #[cfg(wz_face_places)]
-        face.up_at_take.store(0, Ordering::Relaxed);
+        face.up_from_take
+            .store(self.first_take_after(), Ordering::Relaxed);
         // The face's record holds the wire's waits, read once here, and no handle.
         let (input, room) = (wire.input_wait(), wire.room_wait());
         // A stack whose waits are registrations takes the link's input once, for the link's life
@@ -12376,23 +12385,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.wake_owner(face.at());
     }
 
-    /// Number the take of a publish that holds `core`, and mark each face whose link is up and
-    /// that `reach` takes the publish to with that number (`DirectFace::up_at_take`): the faces
-    /// the publish's legs go to, read once under the take that decides it (`Self::put_on_faces`),
-    /// as a column of the face table.
+    /// Number the take of a publish that holds `core`, and read the places of the faces whose
+    /// link is up and that `reach` takes the publish to: the faces the publish's legs go to, read
+    /// once under the take that decides it (`Self::put_on_faces`), a set the publish keeps on its
+    /// own stack and its number the set's mark, so no take reads another's.
     #[cfg(wz_face_places)]
-    pub(super) fn mark_faces_up(&self, core: &EngineState<L, C, Abi>, reach: Reach<'_>) -> u64 {
-        let take = self.next_put();
+    pub(super) fn faces_reached(
+        &self,
+        core: &EngineState<L, C, Abi>,
+        reach: Reach<'_>,
+    ) -> DroppedOn {
+        let mut reached = DroppedOn::none(self.next_put());
         for (at, _) in core.up_wires_on(reach) {
-            if let Some(face) = self.direct.get(at) {
-                face.up_at_take.store(take, Ordering::Relaxed);
-            }
+            reached.insert(at);
         }
-        take
+        reached
     }
 
-    /// The faces' legs of a publish whose take is numbered `take` (`Self::put_on_faces`): `leg`
-    /// on each face that take found up (`Self::mark_faces_up`), in the order of the face table,
+    /// The faces' legs of a publish whose take read `reached` (`Self::put_on_faces`): `leg`
+    /// on each face that take found up (`Self::faces_reached`), in the order of the face table,
     /// under a hold of the face's send place taken as [`Self::live_on_link`] takes each and let go
     /// of before the next face's is taken, so no thread holds two faces' places and a face that
     /// waits holds up no other. A droppable publish's place is tried (`Self::try_leg`). `leg`
@@ -12406,7 +12417,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn on_face_legs(
         &self,
         droppable: bool,
-        take: u64,
+        reached: &DroppedOn,
         again: Option<&DroppedOn>,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
@@ -12417,7 +12428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us);
         for (at, face) in self.direct.walked_at() {
-            if !face.up_since(take) || again.is_some_and(|again| !again.contains(at)) {
+            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }
             #[cfg(wz_behind_waiters)]
@@ -12428,9 +12439,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             // A place another thread holds is held only where there are other threads.
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-                self.try_leg(face, at, take, leg)
+                self.try_leg(face, at, reached, leg)
             } else {
-                Self::wait_leg(face, at, take, leg)
+                Self::wait_leg(face, at, reached, leg)
             };
             if let Some(Err(error)) = sent {
                 outcome = Err(error);
@@ -12446,8 +12457,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// One pass of the faces' legs of a publish that states an admission retry, whose take is
-    /// numbered `take` (`Self::retry_on_faces`): `offer` on each face that take found up and,
+    /// One pass of the faces' legs of a publish that states an admission retry, whose take read
+    /// `reached` (`Self::retry_on_faces`): `offer` on each face that take found up and,
     /// after the first pass, `again` names, its send place held or tried as
     /// [`Self::on_face_legs`] holds or tries it. What each face made of the offer is noted in
     /// `passes`, and a face that had no room is put in `no_room`, the faces the next pass offers
@@ -12458,7 +12469,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn offer_face_legs(
         &self,
         droppable: bool,
-        take: u64,
+        reached: &DroppedOn,
         again: Option<&DroppedOn>,
         no_room: &mut DroppedOn,
         passes: &mut RetryPasses,
@@ -12466,7 +12477,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, face) in self.direct.walked_at() {
-            if !face.up_since(take) || again.is_some_and(|again| !again.contains(at)) {
+            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }
             #[cfg(test)]
@@ -12479,9 +12490,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A place another thread holds is held only where there are other threads.
             let sent = if droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
-                self.try_leg(face, at, take, &mut leg)
+                self.try_leg(face, at, reached, &mut leg)
             } else {
-                Self::wait_leg(face, at, take, &mut leg)
+                Self::wait_leg(face, at, reached, &mut leg)
             };
             if let Some(made) = offered {
                 passes.note(made);
@@ -12498,20 +12509,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// `leg` on `face`, the face at place `at`, under a hold of its send place, which waits for
     /// whatever holds it now. `None`, with `leg` not run, while the place holds no parts, or
-    /// holds a link the take numbered `take` did not find up.
+    /// holds a link the take that read `reached` did not find up.
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn wait_leg(
         face: &DirectFace<L, C, Abi>,
         at: usize,
-        take: u64,
+        reached: &DroppedOn,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Option<Result<usize, FanoutError>> {
         // SAFETY: no handle on a cell of the link leaves the parts or comes into them: `leg`
         // reaches the send part only as `LinkTx`, a shared borrow of the hold that ends before it.
         let mut send = unsafe { face.site.hold_send() }?;
         // Read with the place held: a link given the place since the take is not the one it found.
-        if !face.up_since(take) {
+        if !face.reached_by(reached, at) {
             return None;
         }
         Some(leg(FaceTx {
@@ -12529,20 +12540,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place (`SiteFacts`), as zenoh-pico's read takes no transmit lock to look at its transport,
     /// so a place found held is a transmit lock found taken. What the leg left owed on the link
     /// is told to the place as the try lets go. `None`, with `leg` not run, while the place
-    /// holds no parts, or holds a link the take numbered `take` did not find up.
+    /// holds no parts, or holds a link the take that read `reached` did not find up.
     #[cfg(wz_face_places)]
     #[inline(never)]
     fn try_leg(
         &self,
         face: &DirectFace<L, C, Abi>,
         at: usize,
-        take: u64,
+        reached: &DroppedOn,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Option<Result<usize, FanoutError>> {
         loop {
             let lent = face.site.try_lend(|parts| {
                 // Read with the place held, as `Self::wait_leg` reads it.
-                if !face.up_since(take) {
+                if !face.reached_by(reached, at) {
                     return None;
                 }
                 let mark = face.site.facts().write_mark();
@@ -12569,7 +12580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             match self.behind_held_place(at) {
                 Behind::TryAgain => core::hint::spin_loop(),
-                Behind::WaitForSession => return Self::wait_leg(face, at, take, leg),
+                Behind::WaitForSession => return Self::wait_leg(face, at, reached, leg),
                 Behind::Dropped { told, .. } => return Some(self.dropped_on_face(told)),
             }
         }
@@ -13439,7 +13450,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many legs a publish's walk of the faces hands out, and how many faces that are up
     /// those legs reach between them: where each face's leg is sent apart, the walk of the faces a
-    /// take found up (`Self::mark_faces_up`, `Self::on_face_legs`); elsewhere the walk
+    /// take found up (`Self::faces_reached`, `Self::on_face_legs`); elsewhere the walk
     /// `Self::on_faces` makes, or, where the dial role's face is the only face, the pass
     /// `Self::on_dial_unheld` makes.
     #[cfg(all(test, feature = "std"))]
@@ -13470,10 +13481,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_face_places)]
         {
-            let take = self
-                .live()
-                .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, Reach::every()));
-            let _ = self.on_face_legs(false, take, None, &mut { leg });
+            let faces =
+                self.faces_reached_on(wz_session_core::link_restriction::LinkRestriction::Any);
+            let _ = self.on_face_legs(false, &faces, None, &mut { leg });
         }
         #[cfg(all(not(wz_face_places), not(wz_dial_alone)))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
@@ -13482,25 +13492,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (legs.get(), reached.get())
     }
 
-    /// The number of a take of a publish limited to `links`, which marks the faces it reaches
-    /// (`Self::mark_faces_up`): what a test hands [`Self::legs_of_take`].
+    /// The faces a take of a publish limited to `links` reaches now (`Self::faces_reached`):
+    /// what a test hands [`Self::legs_of_take`], none where the session is closed.
     #[cfg(all(test, feature = "std", wz_face_places))]
-    pub(crate) fn take_faces_up_on(
+    pub(crate) fn faces_reached_on(
         &self,
         links: wz_session_core::link_restriction::LinkRestriction,
-    ) -> u64 {
+    ) -> DroppedOn {
         let links = wz_session_core::link_restriction::RowLinks::keeping(links);
-        self.live().map_or(u64::MAX, |core| {
-            self.mark_faces_up(&core.0, Reach::new(links, None))
+        self.live().map_or(DroppedOn::none(0), |core| {
+            self.faces_reached(&core.0, Reach::new(links, None))
         })
     }
 
-    /// How many legs the walk of the faces of the take numbered `take` hands out now
+    /// How many legs the walk of the faces a take read as `reached` hands out now
     /// (`Self::on_face_legs`).
     #[cfg(all(test, feature = "std", wz_face_places))]
-    pub(crate) fn legs_of_take(&self, take: u64) -> usize {
+    pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
         let legs = core::cell::Cell::new(0);
-        let _ = self.on_face_legs(false, take, None, &mut |_: LinkTxOf<'_, C, L>| {
+        let _ = self.on_face_legs(false, reached, None, &mut |_: LinkTxOf<'_, C, L>| {
             legs.set(legs.get() + 1);
             Ok(0)
         });

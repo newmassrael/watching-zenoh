@@ -109,8 +109,9 @@ Which faces still owe the frame is a set of the face table's places on the publi
 (`FaceSlots`, the set a droppable publish's drops are kept in), filled by a pass with the faces
 that had no room and read by the next. A column of the face table would serve one publish at a
 time: two publishers on two threads retrying at once would write each other's marks. No list is
-made on the heap, and the pass after the first still visits only faces the take found up
-(`DirectFace::up_at_take`).
+made on the heap, and the pass after the first still visits only faces the take found up, a set
+of the same kind the take reads onto the publisher's stack (`Session::faces_reached`), with the
+face's `up_from_take` passing over a link placed after the take.
 
 **Where.** The arm whose faces' legs are sent apart (`wz_face_places`) of a build that takes
 faces on its ports (`listen`), the release form: that is where a link's owed bytes are written

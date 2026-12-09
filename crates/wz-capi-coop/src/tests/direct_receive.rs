@@ -1846,7 +1846,7 @@ fn an_operation_on_a_closed_session_runs_nothing_and_holds_nothing() {
 /// session's lock as their one send place, that one leg is every face's. Turned red by a walk that
 /// skips the dial role's row (`PumpRows::iter`), a leg that reaches no face
 /// (`FaceTx::reaches`, or where each face's leg is sent apart a take that finds no face up,
-/// `Session::mark_faces_up`).
+/// `Session::faces_reached`).
 #[test]
 fn a_publish_hands_each_face_a_leg_of_its_own() {
     each_seed(|seed| {
@@ -1886,7 +1886,7 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
             open_timeout_ms: 300,
             ..sim.config()
         });
-        let before = engine.take_faces_up_on(LinkRestriction::Any);
+        let before = engine.faces_reached_on(LinkRestriction::Any);
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the face's link to be lost", || {
@@ -1896,14 +1896,14 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
         sim.steps_with_time(&engine, 10, "the link to be dialled again", || {
             engine.dial_phase() == Some(LinkPhase::Up)
         });
-        let after = engine.take_faces_up_on(LinkRestriction::Any);
+        let after = engine.faces_reached_on(LinkRestriction::Any);
         assert_eq!(
-            engine.legs_of_take(after),
+            engine.legs_of_take(&after),
             1,
             "CONTROL: the take after the link came up reached the face"
         );
         assert_eq!(
-            engine.legs_of_take(before),
+            engine.legs_of_take(&before),
             0,
             "the take before the link was lost reached a link the face no longer holds"
         );

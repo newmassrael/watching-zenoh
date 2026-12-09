@@ -258,8 +258,9 @@ faces it is owed by, written by the get rows' lane): the K2 relation chained by 
 
 (b) Plans and legs.
 - An operation takes the session's lock. The core changes the session's state and writes a bounded plan:
-  - the faces the operation's legs go to, a column of the face table numbered by the take, as a
-    publish's `up_at_take` is now;
+  - the faces the operation's legs go to, a column of the face table numbered by the take (a
+    publish keeps its own set of faces instead, `Session::faces_reached`: a column one take
+    writes is read by every take before it);
   - the leg each face is owed, a value with no heap: the message with its ids and key form resolved
     per face.
 - The operation lets the session's lock go. For each face in the table's order, it takes that face's
