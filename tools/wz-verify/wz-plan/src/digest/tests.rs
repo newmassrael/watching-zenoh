@@ -384,10 +384,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let w = dg
         .record(&first, "W", Some(reader), None)
         .expect("a record");
-    assert_eq!(
-        env_machine(&w).get("machine").and_then(J::as_str),
-        Some("m1"),
-        "an E lane's key holds it"
+    assert!(
+        env_machine(&w).get("machine").is_none(),
+        "nor does an E lane's: the planning machine is not the one that runs it"
     );
     let defs: Vec<String> = match runci_of(&rec).get("defs") {
         Some(J::List(items)) => items
@@ -774,17 +773,109 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "the machine's compiler moves every lane"
     );
     set("rustc", "rustc 1.0.0 (fixture)");
-    let before_m = d(&mut dg, &cls.1, "G");
+    let before_m = (d(&mut dg, &cls.1, "G"), d(&mut dg, &cls.1, "W"));
     set("machine", "m2");
-    let w2 = dg
-        .record(&cls.1, "W", Some(reader), None)
-        .expect("a record");
-    assert!(
-        d(&mut dg, &cls.1, "G") == before_m
-            && env_machine(&w2).get("machine").and_then(J::as_str) == Some("m2"),
-        "another machine moves an E lane and not a D lane"
+    let other_machine = |c: Option<&str>| reading(c);
+    let after_m = (
+        dg.digest(&cls.1, "G", Some(&other_machine), None)
+            .expect("a digest"),
+        dg.digest(&cls.1, "W", Some(&other_machine), None)
+            .expect("a digest"),
+    );
+    assert_eq!(
+        after_m, before_m,
+        "another planning machine moves no lane, an E lane included"
     );
     set("machine", "m1");
+
+    // The tools of bx.toml a lane's key holds are the ones it asks: C by `--layer C`, G by the
+    // script it runs (`gate.py`), W none.
+    let bx_text = "[tools.alpha]\nversion_file = \"deploy/alpha.pin\"\nversion_pattern = '^ALPHA=([0-9.]+)'\n\
+                   needed_by = [\"--layer C\"]\n\n\
+                   [tools.beta]\nversion_file = \"deploy/beta.pin\"\nversion_pattern = '^BETA=([0-9.]+)'\n\
+                   needed_by = [\"gate.py\"]\n";
+    h.step(
+        &[
+            ("deploy/alpha.pin", Some("x\nALPHA=1.0\n")),
+            ("deploy/beta.pin", Some("BETA=2.0\n")),
+        ],
+        &[],
+    );
+    let tooled = h.step(&[(BX_TOML, Some(bx_text))], &[]);
+    let tools_of = |dg: &mut Digester, rev: &str, lane: &str| {
+        dg.record(rev, lane, Some(reader), None)
+            .expect("a record")
+            .get("env")
+            .and_then(|e| e.get("tools"))
+            .cloned()
+            .unwrap_or(J::Null)
+    };
+    // Red if a lane's key holds every tool table (the whole of `[tools.*]` hashed for each).
+    assert!(
+        moved(&mut dg, &tooled, "C")
+            && moved(&mut dg, &tooled, "G")
+            && !moved(&mut dg, &tooled, "W"),
+        "a tool table moves the lanes that ask it and no other"
+    );
+    let c_tools = tools_of(&mut dg, &tooled.1, "C");
+    assert_eq!(
+        c_tools.get("alpha").and_then(|t| t.get("version")).cloned(),
+        Some(J::strs(["1.0"])),
+        "a lane's key names the tools it asks and the version each holds"
+    );
+    assert!(
+        c_tools.get("beta").is_none() && tools_of(&mut dg, &tooled.1, "W") == J::Dict(vec![]),
+        "and no other tool"
+    );
+    let bumped = h.step(&[("deploy/alpha.pin", Some("x\nALPHA=1.1\n"))], &[]);
+    // Red if the version a tool's file holds leaves the key: a bump would reuse the old tool's pass.
+    assert!(
+        moved(&mut dg, &bumped, "C")
+            && !moved(&mut dg, &bumped, "G")
+            && !moved(&mut dg, &bumped, "W"),
+        "a tool's version moves the lanes that ask it alone"
+    );
+    let checked = bx_text.replace(
+        "needed_by = [\"gate.py\"]",
+        "needed_by = [\"gate.py\"]\ncheck = \"b\"",
+    );
+    let retold = h.step(&[(BX_TOML, Some(checked.as_str()))], &[]);
+    assert!(
+        moved(&mut dg, &retold, "G")
+            && !moved(&mut dg, &retold, "C")
+            && !moved(&mut dg, &retold, "W"),
+        "another tool's table moves only the lanes that ask it"
+    );
+    let noted_text = format!(
+        "# what the tools are\n{}",
+        checked.replace("[tools.beta]", "# beta\n[tools.beta]")
+    );
+    let noted_bx = h.step(&[(BX_TOML, Some(noted_text.as_str()))], &[]);
+    // Red if a comment in bx.toml is read as part of the table above it.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| !moved(&mut dg, &noted_bx, lane)),
+        "a comment in bx.toml moves no lane"
+    );
+    let refused_text = format!("{bx_text}\nodd = 1.5\n");
+    let refused_bx = h.step(&[(BX_TOML, Some(refused_text.as_str()))], &[]);
+    // Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| moved(&mut dg, &refused_bx, lane))
+            && tools_of(&mut dg, &refused_bx.1, "W").get("*").is_some(),
+        "a bx.toml the reader refuses keys every lane by all its tables"
+    );
+    h.step(
+        &[
+            (BX_TOML, None),
+            ("deploy/alpha.pin", None),
+            ("deploy/beta.pin", None),
+        ],
+        &[],
+    );
 
     let text = dg
         .explain(&dep.0, &dep.1, "C", Some(reader))

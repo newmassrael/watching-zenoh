@@ -90,11 +90,15 @@ to HEAD and are anything `git rev-parse` reads.
   `scripts/run-ci.sh` (`runci`, see "The dispatch script"); and the blob of every script those
   name, transitively (`scripts/...` paths, a sibling a script names, a python module it imports).
 * **env** -- what the verdict depends on outside the tree: the toolchain pin's blob, the
-  `[tools.*]` tables of `bx.toml`, the oracle pins (`scripts/zenoh-c-oracle.pin`, the
-  `UPSTREAM_VERSION` line of `scripts/lib/upstream_feature_census.py`), and what `env_reader`
-  reads from the machine: `rustc -vV` and `cargo -V` of the pinned channel, `cc --version`,
-  `python3 --version`, and for an E lane alone the machine's identity (a hash of
-  `/etc/machine-id`, never the value).
+  `[tools.*]` tables of `bx.toml` the lane asks (its unit's `tools` and each table whose
+  `needed_by` names the lane or a script it runs), each as read and with the version its
+  `version_file` holds, so a tool no lane asks moves no lane; the oracle pins
+  (`scripts/zenoh-c-oracle.pin`, the `UPSTREAM_VERSION` line of
+  `scripts/lib/upstream_feature_census.py`); and what `env_reader` reads from the machine:
+  `rustc -vV` and `cargo -V` of the pinned channel, `cc --version`, `python3 --version`. No
+  lane's key holds the identity of the machine that reads it, which plans the lane and does not
+  run it; an E lane's machine is the one its receipt names (`host`), and the hosted key holds the
+  runner image (`lane_verdicts.py`).
 * **inputs** -- M(L, t): (path, mode, blob) of every tracked file in inputs(L, t), (path, commit)
   of every submodule gitlink in it, and the lock entries of the packages it builds.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
@@ -117,7 +121,7 @@ to HEAD and are anything `git rev-parse` reads.
   is how `#[path]`, `include_str!` and `CARGO_MANIFEST_DIR` reach one, or a `mod`) and a file
   the lane names itself are read whole.
 
-The time, the machine (for D and S lanes), the commit id and the branch are not in the key.
+The time, the machine's identity, the commit id and the branch are not in the key.
 
 ## The dispatch script
 
@@ -249,6 +253,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
@@ -4099,25 +4104,96 @@ def _tree_env(tree: GitTree) -> tuple[str | None, dict]:
     if tree.commit not in _TREE_ENV:
         toolchain = tree.text(TOOLCHAIN) or ""
         m = re.search(r'(?m)^\s*channel\s*=\s*"([^"]+)"', toolchain)
-        bx = tree.text(BX_TOML) or ""
-        tools = "\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx))
         upstream = re.search(r"(?m)^UPSTREAM_VERSION\s*=.*$", tree.text(UPSTREAM) or "")
         pin = tree.entries.get(ORACLE_PIN)
         _TREE_ENV[tree.commit] = (m.group(1) if m else None, {
             "toolchain": tree.entries[TOOLCHAIN].oid if TOOLCHAIN in tree.entries else None,
-            "tools": _sha(tools),
             "oracle_pin": pin.oid if pin else None,
             "upstream_version": upstream.group(0) if upstream else None,
         })
     return _TREE_ENV[tree.commit]
 
 
-def _env(ctx: Ctx, entry: lane_decl.LaneDecl, reader: EnvReader) -> dict:
+class ToolTable(NamedTuple):
+    """A `[tools.<name>]` table of bx.toml as a lane's key holds it: the table as read, so a comment
+    near it is not part of it, and the version its `version_file` holds by its `version_pattern`,
+    which a bump of moves the lanes that ask the tool and no other."""
+
+    table: dict
+    version: list[str]
+    #: the file the version is read from, which a record's env therefore reads (`told`)
+    version_file: str | None
+
+
+#: The tool tables of a tree, by its commit (`_tool_tables`): None where bx.toml does not read.
+_TOOL_TABLES: dict[str, dict[str, ToolTable] | None] = {}
+
+
+def _tool_tables(tree: GitTree) -> dict[str, ToolTable] | None:
+    """Each `[tools.<name>]` table of the tree's bx.toml, by name; None when bx.toml is a TOML the
+    floor's reader refuses, and every lane is then keyed by every table's text (`_lane_tools`)."""
+    if tree.commit not in _TOOL_TABLES:
+        try:
+            doc = read_decl_toml(tree.text(BX_TOML) or "")
+        except ValueError:
+            _TOOL_TABLES[tree.commit] = None
+            return None
+        out: dict[str, ToolTable] = {}
+        for name, table in sorted((doc.get("tools") or {}).items()):
+            if not isinstance(table, dict):
+                continue
+            path, pattern = table.get("version_file"), table.get("version_pattern")
+            version: list[str] = []
+            if isinstance(path, str) and isinstance(pattern, str):
+                found = re.compile(pattern, re.M)
+                # Its group where the pattern has one and it took part, else the whole match.
+                version = sorted({m.group(0) if not found.groups or m.group(1) is None else m.group(1)
+                                  for m in found.finditer(tree.text(path) or "")})
+            out[str(name)] = ToolTable(table, version, path if isinstance(path, str) else None)
+        _TOOL_TABLES[tree.commit] = out
+    return _TOOL_TABLES[tree.commit]
+
+
+def _asks_tool(needed_by: object, lane: str, scripts: Iterable[str]) -> bool:
+    """Whether a tool's `needed_by` names the lane: its id, `--layer <id>`, or a script the lane
+    runs, by its path or the end of it (`capability_cost_gate.py`)."""
+    if not isinstance(needed_by, list):
+        return False
+    paths = list(scripts)
+    for named in needed_by:
+        if not isinstance(named, str):
+            continue
+        if named in (lane, f"--layer {lane}"):
+            return True
+        if any(p == named or p.endswith("/" + named) for p in paths):
+            return True
+    return False
+
+
+def _lane_tools(tree: GitTree, lane: str, unit: dict, scripts: Iterable[str]) -> dict:
+    """The tool tables a lane's key holds: the tools its unit asks (`runci_plan.Asks.tools`) and
+    those whose `needed_by` names it. A tool no lane asks moves no lane's key; a bx.toml the reader
+    refuses keys every lane by the text of all its tables, as the key did before it read them."""
+    tables = _tool_tables(tree)
+    if tables is None:
+        bx = tree.text(BX_TOML) or ""
+        return {"*": _sha("\n".join(re.findall(r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)", bx)))}
+    asked = set(unit.get("tools") or [])
+    paths = list(scripts)
+    return {name: {"table": t.table, "version": t.version} for name, t in tables.items()
+            if name in asked or _asks_tool(t.table.get("needed_by"), lane, paths)}
+
+
+def _env(ctx: Ctx, reader: EnvReader, tools: dict) -> dict:
+    """The record's env. The machine's identity is left out of every lane's, an E lane's too: the
+    machine that reads a record plans the lane and is not the one that runs it (a build machine of
+    the fleet, or a hosted runner whose image the hosted key holds), so it would key a verdict by
+    who asked for it. The machine a verdict was judged on is its receipt's (`host`), and an E lane
+    that passes on one and fails on another at one digest reads as flaky there."""
     channel, env = _tree_env(ctx.tree)
     machine = dict(reader(channel))
-    if entry.cls != "E":
-        machine.pop("machine", None)
-    return {**env, "machine": machine}
+    machine.pop("machine", None)
+    return {**env, "tools": tools, "machine": machine}
 
 
 # -- the public functions --------------------------------------------------------------------------
@@ -4179,7 +4255,7 @@ def _record(root: Path, rev: str, lane_id: str, env_reader: EnvReader | None, de
         "lane": lane_id,
         "opaque": a.opaque,
         "spec": spec,
-        "env": _env(ctx, entry, env_reader or machine_reader),
+        "env": _env(ctx, env_reader or machine_reader, _lane_tools(ctx.tree, lane, spec["unit"], a.scripts)),
         "inputs": inputs,
     }
 
@@ -5044,6 +5120,16 @@ def _one_machine(channel: str | None) -> dict[str, str]:
 _ENV_PATHS = frozenset({TOOLCHAIN, BX_TOML, UPSTREAM, ORACLE_PIN})
 
 
+def _version_files(root: Path, base: str, head: str) -> frozenset[str]:
+    """The files the tool tables of either commit read their versions from, which a record's env
+    reads as well (`_lane_tools`)."""
+    out: set[str] = set()
+    for rev in (base, head):
+        tables = _tool_tables(_tree(root, rev)) or {}
+        out.update(t.version_file for t in tables.values() if t.version_file)
+    return frozenset(out)
+
+
 def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     """Whether the unit's digest differs between the commits, told without making either record:
     where one analysis stands at both (`_carried`), it is not opaque and nothing the record's env
@@ -5065,7 +5151,8 @@ def told(root: Path, base: str, head: str, lane_id: str) -> bool | None:
     if (before.opaque or after.opaque) and d.paths:
         COUNTS["told moved"] += 1
         return True
-    if d.wide or before is not after or after.opaque or not d.paths.isdisjoint(_ENV_PATHS):
+    if (d.wide or before is not after or after.opaque
+            or not d.paths.isdisjoint(_ENV_PATHS | _version_files(root, base, head))):
         return None
     moved = any(p not in after.views for p in d.paths & after.files)
     COUNTS["told moved" if moved else "told unmoved"] += 1
@@ -5425,9 +5512,10 @@ def selftest() -> int:
         rec = record(root, first, "C", env_reader=reader)
         expect("a record recomputes its own digest", digest_of(rec) == d(first, "C"))
         expect("the digest is 64 hex digits", re.fullmatch(r"[0-9a-f]{64}", d(first, "C")) is not None)
-        # Red if the D lane's key carries the machine (`_env` stops dropping it for D).
+        # Red if a lane's key carries the machine that plans it (`_env` stops dropping it).
         expect("a D lane's key holds no machine identity", "machine" not in rec["env"]["machine"], rec["env"])
-        expect("an E lane's key holds it", record(root, first, "W", env_reader=reader)["env"]["machine"].get("machine") == "m1")
+        expect("nor does an E lane's: the planning machine is not the one that runs it",
+               "machine" not in record(root, first, "W", env_reader=reader)["env"]["machine"])
         listed = record(root, first, "C", env_reader=reader)["inputs"]
         # Red if a listing's bytes made from its rows' are not the canonical bytes of the listing.
         expect("a listing is encoded as its canonical bytes",
@@ -5602,11 +5690,51 @@ def selftest() -> int:
         # Red if the machine's toolchain leaves env.
         expect("the machine's compiler moves every lane", d(cls[1], "C") != digest(root, cls[1], "C", env_reader=lambda c: dict(machine, rustc="rustc 1.0.0 (fixture)")))
         machine["rustc"] = "rustc 1.0.0 (fixture)"
-        before_m = d(cls[1], "G")
+        before_m = {lane: d(cls[1], lane) for lane in ("G", "W")}
         machine["machine"] = "m2"
-        expect("another machine moves an E lane and not a D lane",
-               d(cls[1], "G") == before_m and record(root, cls[1], "W", env_reader=reader)["env"]["machine"]["machine"] == "m2")
+        expect("another planning machine moves no lane, an E lane included",
+               {lane: digest(root, cls[1], lane, env_reader=lambda c: dict(machine)) for lane in ("G", "W")} == before_m)
         machine["machine"] = "m1"
+
+        # The tools of bx.toml a lane's key holds are the ones it asks: C by `--layer C`, G by the
+        # script it runs (`gate.py`), W none.
+        bx_text = ('[tools.alpha]\nversion_file = "deploy/alpha.pin"\nversion_pattern = \'^ALPHA=([0-9.]+)\'\n'
+                   'needed_by = ["--layer C"]\n\n'
+                   '[tools.beta]\nversion_file = "deploy/beta.pin"\nversion_pattern = \'^BETA=([0-9.]+)\'\n'
+                   'needed_by = ["gate.py"]\n')
+        # A commit of its own first: a record of the commit before is held with another machine.
+        step({"deploy/alpha.pin": "x\nALPHA=1.0\n", "deploy/beta.pin": "BETA=2.0\n"})
+        tooled = step({BX_TOML: bx_text})
+        # Red if a lane's key holds every tool table (the whole of `[tools.*]` hashed for each).
+        expect("a tool table moves the lanes that ask it and no other",
+               moved(tooled, "C") and moved(tooled, "G") and not moved(tooled, "W"),
+               {lane: record(root, tooled[1], lane, env_reader=reader)["env"]["tools"] for lane in "CGW"})
+        expect("a lane's key names the tools it asks and the version each holds",
+               record(root, tooled[1], "C", env_reader=reader)["env"]["tools"]
+               == {"alpha": {"table": {"version_file": "deploy/alpha.pin", "version_pattern": "^ALPHA=([0-9.]+)",
+                                       "needed_by": ["--layer C"]}, "version": ["1.0"]}}
+               and record(root, tooled[1], "W", env_reader=reader)["env"]["tools"] == {})
+        bumped = step({"deploy/alpha.pin": "x\nALPHA=1.1\n"})
+        # Red if the version a tool's file holds leaves the key: a bump would reuse the old tool's pass.
+        expect("a tool's version moves the lanes that ask it alone",
+               moved(bumped, "C") and not moved(bumped, "G") and not moved(bumped, "W"))
+        # Red if `told` reads a version file as no input of the env: it would call the bump unmoved.
+        expect("a tool's version file is read by the env, so told leaves it to the records",
+               told(root, bumped[0], bumped[1], "C") is None)
+        retold = step({BX_TOML: bx_text.replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
+        expect("another tool's table moves only the lanes that ask it",
+               moved(retold, "G") and not moved(retold, "C") and not moved(retold, "W"))
+        noted_bx = step({BX_TOML: "# what the tools are\n" + bx_text.replace("[tools.beta]", "# beta\n[tools.beta]")
+                         .replace('needed_by = ["gate.py"]', 'needed_by = ["gate.py"]\ncheck = "b"')})
+        # Red if a comment in bx.toml is read as part of the table above it.
+        expect("a comment in bx.toml moves no lane",
+               not any(moved(noted_bx, lane) for lane in ("C", "G", "W")))
+        refused_bx = step({BX_TOML: bx_text + "\nodd = 1.5\n"})
+        # Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
+        expect("a bx.toml the reader refuses keys every lane by all its tables",
+               all(moved(refused_bx, lane) for lane in ("C", "G", "W"))
+               and set(record(root, refused_bx[1], "W", env_reader=reader)["env"]["tools"]) == {"*"})
+        step({BX_TOML: None, "deploy/alpha.pin": None, "deploy/beta.pin": None})
 
         # Red if explaining a lane makes again the two records its digests made.
         digest(root, dep[1], "C", env_reader=reader)

@@ -229,6 +229,72 @@ fn tools_re() -> &'static Re {
     re(&RE, r"(?ms)^\[tools\.[^\]]+\]\n.*?(?=^\[|\Z)")
 }
 
+/// `_asks_tool`: whether a tool's `needed_by` names the lane: its id, `--layer <id>`, or a
+/// script the lane runs, by its path or the end of it.
+fn asks_tool(needed_by: Option<&J>, lane: &str, scripts: &[&String]) -> bool {
+    let Some(J::List(named)) = needed_by else {
+        return false;
+    };
+    let layer = format!("--layer {lane}");
+    named.iter().filter_map(J::as_str).any(|n| {
+        n == lane
+            || n == layer
+            || scripts
+                .iter()
+                .any(|p| p.as_str() == n || p.ends_with(&format!("/{n}")))
+    })
+}
+
+/// `_lane_tools`: the tool tables of bx.toml a lane's key holds, each as read with the version
+/// its `version_file` holds; a bx.toml the reader refuses keys every lane by all its tables.
+fn lane_tools<'s>(
+    tree: &Corpus,
+    lane: &str,
+    unit: &J,
+    scripts: impl Iterator<Item = &'s String>,
+) -> Result<J, Error> {
+    let bx = tree.text(BX_TOML)?.unwrap_or_default();
+    let Ok(doc) = lane_decl::read_decl_toml(bx) else {
+        let all = tools_re().findall(bx).join("\n");
+        return Ok(J::Dict(vec![("*".into(), J::s(sha(all.as_bytes())))]));
+    };
+    let asked: BTreeSet<&str> = match unit.get("tools") {
+        Some(J::List(names)) => names.iter().filter_map(J::as_str).collect(),
+        _ => BTreeSet::new(),
+    };
+    let scripts: Vec<&String> = scripts.collect();
+    let mut out = Vec::new();
+    if let Some(J::Dict(tables)) = doc.get("tools") {
+        for (name, table) in tables {
+            if !matches!(table, J::Dict(_))
+                || !(asked.contains(name.as_str())
+                    || asks_tool(table.get("needed_by"), lane, &scripts))
+            {
+                continue;
+            }
+            let mut version = BTreeSet::new();
+            if let (Some(path), Some(pattern)) = (
+                table.get("version_file").and_then(J::as_str),
+                table.get("version_pattern").and_then(J::as_str),
+            ) {
+                let text = tree.text(path)?.unwrap_or_default();
+                let found = Re::new(pattern, pyre::M);
+                for m in found.finditer(text) {
+                    version.insert(m.get(1).unwrap_or_else(|| m.whole()).to_string());
+                }
+            }
+            out.push((
+                name.clone(),
+                J::Dict(vec![
+                    ("table".into(), table.clone()),
+                    ("version".into(), J::strs(version)),
+                ]),
+            ));
+        }
+    }
+    Ok(J::Dict(out))
+}
+
 fn upstream_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(&RE, r"(?m)^UPSTREAM_VERSION\s*=.*$")
@@ -2149,12 +2215,12 @@ impl Digester {
         out
     }
 
-    fn env(&mut self, b: &Base, entry: &LaneDecl, reader: Option<EnvReader>) -> Result<J, Error> {
+    /// `_env`: no lane's key holds the identity of the machine that reads it, which plans the
+    /// lane and does not run it.
+    fn env(&mut self, b: &Base, reader: Option<EnvReader>, tools: J) -> Result<J, Error> {
         let tree = &b.tree;
         let toolchain = tree.text(TOOLCHAIN)?.unwrap_or_default();
         let channel = channel_re().search(toolchain).map(|m| m.g(1).to_string());
-        let bx = tree.text(BX_TOML)?.unwrap_or_default();
-        let tools = tools_re().findall(bx).join("\n");
         let upstream_text = tree.text(UPSTREAM)?.unwrap_or_default();
         let upstream = upstream_re()
             .search(upstream_text)
@@ -2163,13 +2229,11 @@ impl Digester {
             Some(read) => read(channel.as_deref()),
             None => self.machine_reader(channel.as_deref()),
         };
-        if entry.cls != "E" {
-            machine.shift_remove("machine");
-        }
+        machine.shift_remove("machine");
         let oid = |path: &str| -> Result<J, Error> { Ok(tree.oid(path)?.map_or(J::Null, J::s)) };
         Ok(J::Dict(vec![
             ("toolchain".into(), oid(TOOLCHAIN)?),
-            ("tools".into(), J::s(sha(tools.as_bytes()))),
+            ("tools".into(), tools),
             ("oracle_pin".into(), oid(ORACLE_PIN)?),
             ("upstream_version".into(), upstream.map_or(J::Null, J::s)),
             ("machine".into(), env_json(&machine)),
@@ -2237,12 +2301,14 @@ impl Digester {
         });
         let mut scripts: Vec<(&String, &String)> = a.scripts.iter().collect();
         scripts.sort();
+        let unit = self.unit(&b, &lane, part.as_deref())?;
+        let tools = lane_tools(&b.tree, &lane, &unit, a.scripts.keys())?;
         let spec = J::Dict(vec![
             ("lane".into(), J::s(lane.clone())),
             ("part".into(), part.clone().map_or(J::Null, J::s)),
             ("fn".into(), J::s(b.dispatch[&lane].clone())),
             ("decl".into(), lane_decl::canonical(&entry)),
-            ("unit".into(), self.unit(&b, &lane, part.as_deref())?),
+            ("unit".into(), unit),
             ("hosted".into(), hosted),
             ("runci".into(), a.runci.clone()),
             (
@@ -2296,7 +2362,7 @@ impl Digester {
         links.sort();
         self.spent.add("record: listing", since);
         let since = Instant::now();
-        let env = self.env(&b, &entry, reader)?;
+        let env = self.env(&b, reader, tools)?;
         self.spent.add("record: env", since);
         Ok(J::Dict(vec![
             ("schema".into(), J::s(SCHEMA)),
