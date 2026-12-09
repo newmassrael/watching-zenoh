@@ -366,6 +366,50 @@ M1. The ratios are 1.04 to 1.08: the fixed part is some 230 to 290 KiB a cell, a
 alone is estimated to close it (`rss-parity.md` section 4 left about +124 KiB of text and +60 to +110 of arena a
 process).
 
+### 3.6 C1r: the lines of the table of rooms, read with nothing held where no send stands in one
+
+**The reading.** The bare put's instructions in user mode (opprofile `put,none`, the W role, callgrind, the
+12,000-put run less the 2,000-put run) by tree, pico's 2,525 to 2,540 throughout:
+
+| tree | wz a put | step |
+|---|---:|---:|
+| e359527c85 | 2,455 | |
+| c4425cc42d^ | 2,843 | +388 (send path) |
+| 462226885a | 3,260 | +413 (send path) |
+| c5a37feb16 | 3,812 | +440 (send path, the ring) |
+| aa81433ed8 | 3,841 | +29 |
+| a4e6855fb4 | 4,150 | +309 (engine) |
+| a65c97f3d8 | 4,065 | -85 |
+| C1 (3.1) | 3,618 | -447 |
+
+The three send-path steps are the send path's (`opcost-1209`). The engine's step, aa81433ed8 to a4e6855fb4,
+is the functions `put_on_faces` (+93), its pass closures (+172, one old closure -70) and `LinkRooms::behind`
+(45 to 90). Of the ten commits between the two, those that touch a put's pass are four: the first sends a
+droppable put through the wait of a send with nothing held (`until_room`, its `SendWait`, a sender named for
+each put, a kept chain read before and after each face's send, and the pass's ask for room, so its first pass
+asks `passes_over` on each face as well as `BehindWaiters::drops`); the next two give that wait its
+no-progress window; the fourth tells it a leg taken from a link that is down. C1 took the closures and
+`put_on_faces` off the bare put; `LinkRooms::behind` it did not: 90 a put at C1's tip, the table's lock taken
+twice for each face, by the drop's ask and by the pass's, to answer that no send waits there.
+
+**What.** A put that finds no send standing in any face's line reads one word and answers "behind none",
+taking no lock. The table of rooms keeps, beside its lock, whether any send stands in a face's line, written
+under the lock by every change of the lines (a send's join, its leaving, a face's going, the session's end) and
+read without it. Where it reads no send, every `behind` answer is false (a send in a line counts in the line
+of each face it joined, so a send that asks for its own line reads one), and so is the set of faces waited on
+that an operation of the one-lock form stands behind. Where it reads one, the table is read under its lock as
+before. zenoh-pico's batched put takes its transmit lock alone and no table beside it
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_flush_or_incr_batch`). The word is a hint, as
+every answer of the table is: a read that misses a send's join just made is ordered before that join, which the
+lock would have allowed as well.
+
+**Steps.** One: a test that counts the table's reads, red where a send in no line reads the table though no
+send waits. Two: the word, its writers and its readers.
+
+**Expected (estimate).** `LinkRooms::behind` from 90 a put to about 10, and the lock's take and release twice a
+face fewer. **Decided by** the opprofile of the step's tip against C1's tip, 3,618.1 a put: not lower, and the
+step goes back.
+
 ## 4. The designs of C1k and C3
 
 Both are bound by the owner's rulings of 2026-12-01 (each face its own send lock, not one send lock for the
