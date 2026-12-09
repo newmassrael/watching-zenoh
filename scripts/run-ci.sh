@@ -28165,17 +28165,29 @@ layer_e18_zenoh_family_conformance() {
         echo "  Layer E18 FAIL: the shared-memory transport tests did not build"
         return 1
     }
-    # The probe reads the host: what it answers is whether its one named test passed, which libtest
-    # prints as that test's own line. It is a leg only because hosted CI makes a host that hands no
-    # group put a failure; elsewhere it passes and names the group cells NOT-MEASURED, and the leg
-    # after it reads the label and the skips it chose.
+    # The probe reads the host: whether its one test passes, held to what it lists as every filtered
+    # run is, so a probe renamed or compiled out fails here rather than reading as a host that hands
+    # no group put. It is listed first because a guarded run that fails does not say why. It is a
+    # leg only because hosted CI makes a host that hands no group put a failure; elsewhere it passes
+    # and names the group cells NOT-MEASURED, and the leg after it reads the label and the skips it
+    # chose.
     _e18_group_probe() {
         probe_out="$( (cd crates && cargo test --locked \
             --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm \
-            -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members) 2>&1 )" || true
-        printf '%s\n' "$probe_out" >&2
-        if grep -qxF 'test the_host_hands_a_group_put_between_two_upstream_members ... ok' \
-            <<< "$probe_out"; then
+            -- --ignored --exact the_host_hands_a_group_put_between_two_upstream_members --list) 2>&1 )" || {
+            printf '%s\n' "$probe_out" >&2
+            echo "  Layer E18 FAIL: the shared-memory transport tests did not list the group probe"
+            return 1
+        }
+        if ! grep -qxF 'the_host_hands_a_group_put_between_two_upstream_members: test' <<< "$probe_out"; then
+            printf '%s\n' "$probe_out" >&2
+            echo "  Layer E18 FAIL: the shared-memory transport tests list no ignored test the_host_hands_a_group_put_between_two_upstream_members, the group probe"
+            return 1
+        fi
+        if _runci_guarded_test "Layer E18 (the host's group probe)" \
+            cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
+            --test zenoh_transport_shm -- --ignored --exact \
+            the_host_hands_a_group_put_between_two_upstream_members; then
             return 0
         fi
         if [[ "${WZ_E18_MULTICAST_REQUIRE:-0}" == "1" ]]; then
