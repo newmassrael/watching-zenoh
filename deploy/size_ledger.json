@@ -134,7 +134,8 @@
       {"job": "text", "owner": "text_out|address_text|locator_grammar|locator_text|interfaces|endpoint|zid_hex|credential_identity|wz_capi_pico::config|wz_capi_pico::zid|string_array|core::net|session_zid"},
       {"job": "session", "owner": "^wz_capi_port|^wz_capi_coop|^wz_session_control(::|$)"},
       {"job": "multicast", "owner": "^wz_runtime_coop::transport::state$", "name": "\\bopen_group\\b", "places_in": ["pico-api-coop-nostd"]},
-      {"job": "tasks", "owner": "wz_runtime_coop::(faces|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
+      {"job": "tasks", "owner": "wz_runtime_coop::(faces::(wait|idle_wait|seen|links_moved)(::|$)|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
+       {"job": "unicast", "owner": "^wz_runtime_coop::faces(::|$)"},
       {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
       {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission|^wz_link_cause(::|$)"},
       {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|^sce_portable_bytes"},
@@ -192,13 +193,13 @@
     "ceilings": {
       "pico-api-coop-nostd": {
         "date": "2026-12-08",
-        "wz_at_most": {"session": 200476, "tasks": 22934, "unicast": 21321, "multicast": 41288, "links": 24077, "codec": 57281, "doors": 57265, "doors/query-get": 11726, "doors/pubsub": 7503, "doors/payload": 9115, "doors/keyexpr": 4834, "doors/ownership": 514, "doors/session": 9333, "doors/liveliness": 724, "doors/connectivity": 567, "doors/advanced": 5605, "doors/other": 7344, "advanced": 48551, "connectivity": 7689, "scouting": 7804, "keyexpr": 10004, "text": 18202, "system": 18107, "collections": 31574, "heap": 4528, "machines": 1372, "other": 116},
+        "wz_at_most": {"session": 200476, "tasks": 11601, "unicast": 32654, "multicast": 41288, "links": 24077, "codec": 57281, "doors": 57265, "doors/query-get": 11726, "doors/pubsub": 7503, "doors/payload": 9115, "doors/keyexpr": 4834, "doors/ownership": 514, "doors/session": 9333, "doors/liveliness": 724, "doors/connectivity": 567, "doors/advanced": 5605, "doors/other": 7344, "advanced": 48551, "connectivity": 7689, "scouting": 7804, "keyexpr": 10004, "text": 18202, "system": 18107, "collections": 31574, "heap": 4528, "machines": 1372, "other": 116},
         "targets": {"session": 55865, "tasks": 10531, "unicast": 17681, "multicast": 10601, "links": 6712, "codec": 36890, "doors": 39510, "advanced": 29361, "connectivity": 10332, "scouting": 3197, "keyexpr": 14439, "text": 10041, "system": 4399, "collections": 50960, "heap": 1521, "machines": 0, "other": 0, "doors/query-get": 5000, "doors/pubsub": 4100, "doors/payload": 9850, "doors/keyexpr": 1750, "doors/ownership": 3700, "doors/session": 2250, "doors/liveliness": 1000, "doors/connectivity": 800, "doors/advanced": 2400, "doors/other": 948},
         "rebases": [{"date": "2026-12-07", "tip": "0b1a0f10695b8a9348da3f89102784fafce3e6f8", "why": "Against its 2026-11-30 ceilings ten jobs read over; each job's own size lane repays its excess, and the targets (zenoh-pico's bytes) do not move. 2026-11-30 ceilings of those jobs: session 167726, advanced 38504, links 16573, doors 53586, doors/session 4338, doors/other 2985, doors/advanced 4787, connectivity 6958, doors/payload 8883, other 0."}]
       },
       "pico-client-coop-nostd": {
         "date": "2026-11-30",
-        "wz_at_most": {"session": 43728, "tasks": 10690, "unicast": 13843, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": 0, "doors/pubsub": 6380, "doors/payload": 8465, "doors/keyexpr": 4772, "doors/ownership": 1443, "doors/session": 2748, "doors/liveliness": 0, "doors/connectivity": 0, "doors/advanced": 1723, "doors/other": 810, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
+        "wz_at_most": {"session": 43728, "tasks": 6103, "unicast": 18430, "multicast": 561, "links": 8813, "codec": 32328, "doors": 26341, "doors/query-get": 0, "doors/pubsub": 6380, "doors/payload": 8465, "doors/keyexpr": 4772, "doors/ownership": 1443, "doors/session": 2748, "doors/liveliness": 0, "doors/connectivity": 0, "doors/advanced": 1723, "doors/other": 810, "advanced": 56, "connectivity": 0, "scouting": 0, "keyexpr": 9786, "text": 5180, "system": 5599, "collections": 14374, "heap": 5663, "machines": 5163, "other": 0}
       }
     }
   },
