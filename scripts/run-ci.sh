@@ -17050,6 +17050,10 @@ layer_c1st_abi_stamp() {
     _runci_leg build-capi-pico-lib-debug -- _c1st_debug_build
     _runci_leg shipped-names-uninhabited --after shipped-names.selftest,build-capi-pico-lib-debug -- \
         python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so"
+    # And, as every build of a C library a program links, it leaves the program no symbol to define
+    # (`shipped_names.py --imports`); the fixtures' builds are held to it where they are made.
+    _runci_leg shipped-names-imports --after shipped-names.selftest,build-capi-pico-lib-debug -- \
+        python3 scripts/lib/shipped_names.py --imports "$t/$host/debug/libwz_capi_pico.so"
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each

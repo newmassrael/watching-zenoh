@@ -144,7 +144,16 @@ pico_build_coop_reference() {
     read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
     (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
-        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet)
+        $nostd_args --target-dir "$(pico_library_dir reference)" --quiet) || return 1
+    wz_library_leaves_nothing "$(pico_library_dir reference)/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
+}
+
+# wz_library_leaves_nothing <library>: a C library a program links leaves it no symbol to define
+# (`shipped_names.py --imports`): every strong symbol it leaves undefined is one a library it needs
+# defines. A link-time hook of a crate of its graph that no crate implements (`critical-section`'s)
+# would refuse every program that links it, so a build that leaves one is refused where it is made.
+wz_library_leaves_nothing() {
+    python3 scripts/lib/shipped_names.py --imports "$1"
 }
 
 # The directory under the artifact root a form of the pico C library is built into, by the word a
@@ -171,7 +180,8 @@ pico_build_default() {
     nostd_args="$(pico_nostd_args)" || return 1
     target="$(pico_library_dir default)" || return 1
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet)
+    (cd crates && cargo build -p wz-capi-pico-lib $nostd_args --target-dir "$target" --quiet) || return 1
+    wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
 # The directory under the artifact root wz's pico C library of one of zenoh-pico's header arms is
@@ -208,7 +218,8 @@ pico_build_arm() {
     read -ra lib_args <<<"$(pico_lib_args "$features")"
     # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
     (cd crates && env $arm_env cargo build -p wz-capi-pico-lib "${lib_args[@]}" $nostd_args \
-        --target-dir "$target" --quiet)
+        --target-dir "$target" --quiet) || return 1
+    wz_library_leaves_nothing "$target/$(rust_host_triple)/capi-nostd/libwz_capi_pico.so"
 }
 
 # The cargo words that build the pico C library (`wz-capi-pico-lib`) from the words of a build of
@@ -340,18 +351,21 @@ wz_build_capi_c_oracle() {
     echo "  wz-capi-c oracle form: $words"
     # shellcheck disable=SC2086 # the cargo words are words on purpose
     (cd crates && cargo build -p wz-capi-c $words --target-dir "$dir" --quiet) || return 1
+    wz_library_leaves_nothing "$dir/debug/libwz_capi_c.so" || return 1
     wz_capi_c_over_default >"$dir/capabilities-on"
 }
 
 # wz_build_capi_c_default <target dir>: the crate's default features and no other, zenoh-c's own
 # default build, the form a claim about a capability left off is read from.
 wz_build_capi_c_default() {
-    (cd crates && cargo build -p wz-capi-c --target-dir "$1" --quiet)
+    (cd crates && cargo build -p wz-capi-c --target-dir "$1" --quiet) || return 1
+    wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }
 
 # wz_build_capi_c_lifecycle <target dir>: the default with the two doors a lifecycle client calls,
 # both off by default.
 wz_build_capi_c_lifecycle() {
     (cd crates && cargo build -p wz-capi-c --features lifecycle-doors,identity-make \
-        --target-dir "$1" --quiet)
+        --target-dir "$1" --quiet) || return 1
+    wz_library_leaves_nothing "$1/debug/libwz_capi_c.so"
 }
