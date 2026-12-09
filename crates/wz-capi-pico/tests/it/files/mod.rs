@@ -10,6 +10,7 @@ mod advanced_subscriber_faces;
 mod advanced_subscriber_lent_hold_back;
 mod advertised_pico_numbers;
 mod app_transport_doors;
+mod attachment_absent_reads_as_empty;
 mod batch_size_per_session;
 mod blocking_callback_keeps_session;
 mod client_only_dials_a_listener;

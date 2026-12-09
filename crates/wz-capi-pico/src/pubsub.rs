@@ -6424,6 +6424,43 @@ mod tests {
         );
     }
 
+    /// A sample that carried no attachment lends an empty one, as zenoh-pico's sample holds the
+    /// empty bytes by value then and lends their address: a program hands it to the bytes calls
+    /// without a check for NULL, and it converts as empty bytes do. Turned red by an accessor that
+    /// answers NULL for an attachment the sample did not carry (`SampleMarshal::attachment_view`).
+    #[test]
+    fn a_sample_with_no_attachment_lends_an_empty_one() {
+        let sample = SampleRef::new("demo/bare", b"p", SampleKind::Put, Reliability::Reliable);
+        // SAFETY: the marshal is let go before `sample`.
+        let marshal = unsafe { SampleMarshal::lent(&sample, true) };
+        let loaned = marshal.as_loaned();
+        // SAFETY: the views of the live marshal, read while it lives.
+        unsafe {
+            let attachment = z_sample_attachment(loaned);
+            assert!(!attachment.is_null(), "an attachment is lent");
+            assert_eq!(bytes_at(attachment), Some(&b""[..]));
+            assert_eq!(
+                z_sample_attachment(loaned),
+                attachment,
+                "the same view each time"
+            );
+            let mut text: crate::abi::z_owned_string_t = core::mem::zeroed();
+            assert_eq!(
+                crate::bytes::z_bytes_to_string(attachment, &mut text),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                crate::bytes::z_string_len(crate::bytes::z_string_loan(&text)),
+                0
+            );
+            crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut text));
+            assert!(
+                z_sample_attachment(core::ptr::null()).is_null(),
+                "no sample, no attachment"
+            );
+        }
+    }
+
     /// A clone of a kept sample, whose original owns what it holds, is a copy of its own: its key
     /// is its own bytes, every view it hands out reads it and not the original, one it carries no
     /// attachment for reads none, and it reads the same once the original is let go. Turned red by
