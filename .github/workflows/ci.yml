@@ -243,9 +243,10 @@ jobs:
       contents: read
       statuses: write
     outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
-      reuse: ${{ steps.plan.outputs.reuse }}
-      matrices: ${{ steps.plan.outputs.matrices }}
+      # A plan step that wrote no outputs (a planner that did not start) runs every job.
+      jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
+      reuse: ${{ steps.plan.outputs.reuse || '[]' }}
+      matrices: ${{ steps.plan.outputs.matrices || '{}' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -265,10 +266,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WZ_RUN_INPUTS: ${{ toJSON(inputs) }}
-        run: >-
-          python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan
-          --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
-          --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }}
+        # Its exit is read, not raised: a planner that cannot start (an argument, an import, its
+        # syntax) leaves the outputs to their fallback above, and failing this job would skip every
+        # job that needs it. scripts/lib/lane_verdicts.py --check holds the call to the parser.
+        run: |
+          rc=0
+          python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
+            --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }} || rc=$?
+          if [ "$rc" != 0 ]; then
+            echo "::error title=lane reuse plan::the planner exited $rc before it planned: every job runs"
+            echo "lane-verdicts: the planner exited $rc before it planned: every job runs" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Keep the plan for the record
         uses: actions/upload-artifact@v4

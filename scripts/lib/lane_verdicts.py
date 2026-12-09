@@ -859,8 +859,92 @@ def check_guards(docs: dict[str, dict]) -> tuple[list[str], list[str]]:
     return bad, notes
 
 
+#: How a workflow calls this script, and a `${{ }}` expression that picks one of two words.
+CALL = "scripts/lib/lane_verdicts.py"
+EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+CHOICE = re.compile(r".*&&\s*'([^']*)'\s*\|\|\s*'([^']*)'\s*", re.S)
+SHELL_OPS = frozenset({"||", "&&", ";", "|", "&", ">", ">>", "<", "(", ")"})
+#: The plan job's outputs when its plan step wrote none: every job runs, no lane step is reused, and
+#: a dynamic matrix has no row (its job fails, a red rather than a skip).
+OUTPUT_DEFAULT = re.compile(r"^\$\{\{\s*steps\.plan\.outputs\.(\w+)\s*\|\|\s*'(.*)'\s*\}\}$", re.S)
+
+
+def call_argvs(run: str) -> list[list[str]]:
+    """Every argument list a step's shell text can call this script with: the words after its
+    path up to the end of the command, one list per choice of each `${{ c && 'a' || 'b' }}`; any
+    other expression is one word of its own."""
+    import shlex
+
+    at = run.find(CALL)
+    if at < 0:
+        return []
+    text = run[at + len(CALL):].replace("\\\n", " ").split("\n", 1)[0]
+    parts: list[list[str]] = []
+    last = 0
+    for m in EXPR.finditer(text):
+        parts.append([text[last:m.start()]])
+        choice = CHOICE.fullmatch(m.group(1))
+        parts.append([choice.group(1), choice.group(2)] if choice else ["X"])
+        last = m.end()
+    parts.append([text[last:]])
+    out = []
+    for pieces in itertools.product(*parts):
+        lexer = shlex.shlex("".join(pieces), posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = []
+        for word in lexer:
+            if word in SHELL_OPS:
+                break
+            words.append(word)
+        out.append(words)
+    return out
+
+
+def check_calls(docs: dict[str, dict]) -> list[str]:
+    """Findings: a step of any workflow whose call to this script it would refuse; a planned
+    workflow whose plan job does not plan that workflow in its `plan` step, or whose outputs do not
+    fall back to every job when that step wrote none."""
+    bad: list[str] = []
+    for wf, doc in docs.items():
+        jobs = {str(k): v for k, v in ((doc or {}).get("jobs") or {}).items()}
+        for job_id, job in jobs.items():
+            for step in job.get("steps") or []:
+                for argv in call_argvs(str(step.get("run") or "")):
+                    call = parse_call(argv)
+                    if call is None:
+                        bad.append(f"{wf} [{job_id}]: it calls {CALL} with {' '.join(argv)!r}, which it refuses")
+        if wf not in WORKFLOWS or PLAN_JOB not in jobs:
+            continue
+        plan = jobs[PLAN_JOB]
+        step = next((s for s in plan.get("steps") or [] if s.get("id") == "plan"), None)
+        argvs = call_argvs(str((step or {}).get("run") or ""))
+        if not argvs or any((parse_call(a) or ("", {}))[0] != "plan"
+                            or (parse_call(a) or ("", {}))[1].get("--workflow") != wf for a in argvs):
+            bad.append(f"{wf} [{PLAN_JOB}]: its step 'plan' does not plan {wf} with {CALL}")
+        every = sorted(j for j in jobs if j != PLAN_JOB)
+        outputs = plan.get("outputs") or {}
+        for name, want in (("jobs", every), ("reuse", []), ("matrices", {})):
+            m = OUTPUT_DEFAULT.fullmatch(str(outputs.get(name) or "").strip())
+            try:
+                got = json.loads(m.group(2)) if m and m.group(1) == name else None
+            except ValueError:
+                got = None
+            if got != want:
+                bad.append(f"{wf} [{PLAN_JOB}]: its output {name} is not ${{{{ steps.plan.outputs.{name} || "
+                           f"'{json.dumps(want, separators=(',', ':'))}' }}}}")
+    return bad
+
+
 def cmd_check() -> int:
-    bad, notes = check_guards(load_docs(ROOT))
+    import yaml
+
+    docs = load_docs(ROOT)
+    bad, notes = check_guards(docs)
+    callers = dict(docs)
+    for path in sorted((ROOT / WORKFLOW_DIR).glob("*.yml")):
+        if path.name not in callers:
+            callers[path.name] = yaml.safe_load(path.read_text())
+    bad += check_calls(callers)
     for line in notes:
         print(f"  {line}")
     for line in bad:
@@ -1183,53 +1267,115 @@ def selftest() -> int:
     check("a lane step without its guard, a job not needing the plan and one without its guard are named",
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
+    call = ("python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out p --manifest m.json "
+            "--run \"$GITHUB_RUN_ID\" --apply ${{ inputs.night && '--audit' || '' }}")
+    check("a choice of two words is two calls, each read up to the command's end",
+          call_argvs(call + " || rc=$?") == [
+              ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
+               "--apply", "--audit"],
+              ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
+               "--apply"]], call_argvs(call + " || rc=$?"))
+    check("a continued line is one call and a redirection ends it",
+          call_argvs("python3 scripts/lib/lane_verdicts.py --record --run 1 \\\n  --attempt 2 > out.txt\necho")
+          == [["--record", "--run", "1", "--attempt", "2"]])
+    planned_out = {"jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}",
+                   "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
+                   "matrices": "${{ steps.plan.outputs.matrices || '{}' }}"}
+    cdoc = {"jobs": {"plan": {"outputs": planned_out, "steps": [{"id": "plan", "run": call + " || rc=$?"}]},
+                     "a": {}, "b": {}}}
+    rec = {"jobs": {"record": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1 "
+                                                 "--attempt 1 --plan-file f --repo r --out o"}]}}}
+    check("a plan job that plans its workflow and falls back to every job passes, as does a record",
+          check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}) == [],
+          check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}))
+    # Red if the argument the planner of 2026-12-09 refused, at one branch of an expression, passes.
+    unknown = json.loads(json.dumps(cdoc))
+    unknown["jobs"]["plan"]["steps"][0]["run"] = call.replace("'--audit'", "'--nope'")
+    bad = check_calls({"ci.yml": unknown})
+    check("a call the script would refuse is named, and so is the plan step it leaves",
+          len(bad) == 2 and "--nope" in bad[0] and "does not plan" in bad[1], bad)
+    other = json.loads(json.dumps(cdoc))
+    other["jobs"]["plan"]["steps"][0]["run"] = call.replace("ci.yml", "nightly.yml")
+    bad = check_calls({"ci.yml": other})
+    check("a plan step that plans another workflow is named", len(bad) == 1 and "does not plan ci.yml" in bad[0], bad)
+    bare = json.loads(json.dumps(cdoc))
+    bare["jobs"]["plan"]["outputs"]["jobs"] = "${{ steps.plan.outputs.jobs }}"
+    bare["jobs"]["plan"]["outputs"]["matrices"] = "${{ steps.plan.outputs.matrices || '[]' }}"
+    bare["jobs"]["c"] = {}
+    bad = check_calls({"ci.yml": bare})
+    # Red if outputs that leave every job skipped when the planner cannot start pass.
+    check("outputs with no fallback, or one short of a job or of the wrong shape, are named",
+          len(bad) == 2 and "output jobs" in bad[0] and '"c"' in bad[0] and "output matrices" in bad[1], bad)
+    unread = {"jobs": {"x": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1"}]}}}
+    check("a record call short of its options is named",
+          len(check_calls({"lane-verdicts.yml": unread})) == 1)
     print(f"lane-verdicts selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
 
-def main(argv: list[str]) -> int:
+#: The words of a call: flags, and options that take the next word as their value.
+FLAGS = ("--plan", "--record", "--audit", "--apply", "--profile")
+VALUED = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
+          "--simulate")
+
+
+def parse_call(argv: list[str]) -> tuple[str, dict[str, str]] | None:
+    """The command a call names and its options, or None for a call this script refuses (it
+    prints its docstring and exits 2). `check_calls` holds each workflow's call to it."""
     if argv == ["--selftest"]:
-        return selftest()
+        return "selftest", {}
     if argv == ["--check"]:
-        return cmd_check()
-    flags = ("--plan", "--record", "--audit", "--apply", "--profile")
-    valued = ("--workflow", "--out", "--manifest", "--run", "--repo", "--attempt", "--plan-file", "--rev",
-              "--simulate")
+        return "check", {}
     opts: dict[str, str] = {}
     it = iter(argv)
     for word in it:
-        if word in flags:
+        if word in FLAGS:
             opts[word] = ""
-        elif word in valued:
+        elif word in VALUED:
             value = next(it, None)
             if value is None:
-                break
+                return None
             opts[word] = value
         else:
-            break
-    else:
-        if "--simulate" in opts and set(opts) <= {"--simulate", "--rev"}:
-            return cmd_simulate(opts["--simulate"], opts.get("--rev", "HEAD"))
-        if "--plan" in opts and "--out" in opts and opts.get("--workflow") in WORKFLOWS:
-            def plan() -> int:
-                return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
-                                opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"),
-                                "--apply" in opts)
-            if "--profile" not in opts:
-                return plan()
-            import cProfile
-            import pstats
+            return None
+    if "--simulate" in opts and set(opts) <= {"--simulate", "--rev"}:
+        return "simulate", opts
+    if "--plan" in opts and "--out" in opts and opts.get("--workflow") in WORKFLOWS:
+        return "plan", opts
+    if "--record" in opts and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
+        return "record", opts
+    return None
 
-            profile = cProfile.Profile()
-            rc = profile.runcall(plan)
-            pstats.Stats(profile, stream=sys.stdout).sort_stats("cumulative").print_stats(40)
-            return rc
-        if "--record" in opts and all(k in opts for k in ("--run", "--attempt", "--plan-file", "--repo", "--out")):
-            return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
-                              opts.get("--manifest"), Path(opts["--out"]))
-    print(__doc__, file=sys.stderr)
-    return 2
 
+def main(argv: list[str]) -> int:
+    call = parse_call(argv)
+    if call is None:
+        print(__doc__, file=sys.stderr)
+        return 2
+    cmd, opts = call
+    if cmd == "selftest":
+        return selftest()
+    if cmd == "check":
+        return cmd_check()
+    if cmd == "simulate":
+        return cmd_simulate(opts["--simulate"], opts.get("--rev", "HEAD"))
+    if cmd == "record":
+        return cmd_record(opts["--repo"], opts["--run"], int(opts["--attempt"]), Path(opts["--plan-file"]),
+                          opts.get("--manifest"), Path(opts["--out"]))
+
+    def plan() -> int:
+        return cmd_plan(opts["--workflow"], Path(opts["--out"]), opts.get("--manifest"), "--audit" in opts,
+                        opts.get("--rev", "HEAD"), opts.get("--run", ""), opts.get("--repo"),
+                        "--apply" in opts)
+    if "--profile" not in opts:
+        return plan()
+    import cProfile
+    import pstats
+
+    profile = cProfile.Profile()
+    rc = profile.runcall(plan)
+    pstats.Stats(profile, stream=sys.stdout).sort_stats("cumulative").print_stats(40)
+    return rc
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))

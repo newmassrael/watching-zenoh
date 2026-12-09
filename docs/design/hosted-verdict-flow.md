@@ -419,8 +419,16 @@ matrix is the scopes the plan does not reuse. The plan writes its reading as the
 artifact (each unit's K and, when reused, the run and commit it reuses), puts the reused units and
 their runs in the step summary, and sets one commit status on the head (context `lane reuse
 (<workflow>)`). A plan that cannot compute or read reuses nothing and names every job: a failure of
-the plan is a run of everything, never a skip. `lane_verdicts.py --check` holds every job to the
-plan's guard and every lane step to its own. One job does not wait for the plan: ci.yml's
+the plan is a run of everything, never a skip. That holds where the planner cannot start too (an
+argument it refuses, an import, its syntax): on 2026-12-09 CI's plan at bc02d638f3 exited 2 on an
+argument its tree's planner did not know, the plan job failed and its 31 jobs were skipped, so the
+commit got no verdict. So the plan step reads the planner's exit rather than failing the job (an
+error annotation and a summary line say it), and each output of the plan job falls back when the
+step wrote none: `jobs` to every job of the workflow, `reuse` to none, `matrices` to none (a
+dynamic matrix's job then fails, a red and not a skip). `lane_verdicts.py --check` holds every
+job to the plan's guard and every lane step to its own, each output to its fallback, and every
+call a workflow makes to the planner to the planner's own parser (`parse_call`), at each choice
+of an expression in it. One job does not wait for the plan: ci.yml's
 `nightly-verdict` (bookkeeping). The plan keys only the units of the jobs its run's event runs (a
 night's jobs on a dispatched night, the push's on every other run) and analyses only their lanes;
 it prints its seconds by phase, and `--profile` its costliest calls. It stands in front of every
