@@ -28,9 +28,11 @@
 //! co-joiner, which a loopback two-node lane always has). A scouting socket does not bind the
 //! wildcard on unix: it binds its group's address, as upstream's does
 //! (`zenoh/src/net/runtime/orchestrator.rs`, `bind_mcast_port`), so the kernel hands it only
-//! datagrams addressed to its group (`RxBind::Group`, R3126). The wildcard bind, and the leak
-//! with it, belongs to a multicast LINK. The second test asserts the scouting socket's property:
-//! a Scout to another group on a shared port is not heard, while one to its own group is.
+//! datagrams addressed to its group (`RxBind::Group`, R3126). The wildcard bind belongs to a
+//! multicast LINK, and on Linux and Android wz clears `IP_MULTICAST_ALL` on it when it asks for
+//! each datagram's destination (`wz_dgram_dest::ask_destination`), so it too is handed only the
+//! groups it joined. The second test asserts that property of both sockets: a Scout to another
+//! group on a shared port is not heard, while one to its own group is.
 //!
 //! ## The third test — the `#join=` axis
 //!
@@ -160,8 +162,8 @@ async fn foreign_scouter() -> UdpSocket {
 ///
 /// This is the CO-JOINER the module doc names: the node on the other side of the
 /// move. Its only job is to make the host hold that group, which is the
-/// precondition `IP_MULTICAST_ALL` needs. The returned driver must stay ALIVE —
-/// dropping it drops the membership and the leak disappears with it.
+/// precondition of a leak through `IP_MULTICAST_ALL`. The returned driver must stay
+/// ALIVE — dropping it drops the membership, and with it what the arms rule out.
 async fn co_joiner(group: Ipv4Addr, port: u16) -> UdpDriver {
     UdpDriver::bind_multicast(group, port, loopback_on())
         .await
@@ -263,73 +265,41 @@ async fn two_nodes_moved_onto_one_socket_find_each_other_and_a_lone_mover_finds_
     );
 }
 
-/// What a scouting socket hears on a port it shares: its own group, and no other.
+/// What a socket a node reads a group on hears on a port it shares: its own group, and no other.
 ///
 /// This test asserts that a Scout sent to another group on the same port does not reach a
-/// scouting responder, even while another socket of the host holds that group there.
-/// A scouting socket binds the group address on unix (`RxBind::Group`, R3126), so the kernel
-/// hands it only datagrams addressed to its group; the wildcard bind, under which
-/// `IP_MULTICAST_ALL` would hand it every group the host holds, is the multicast LINK's.
+/// responder, while another socket of the host holds that group there, for both sockets wz reads
+/// a group on: the scouting socket, bound to its group's address on unix (`RxBind::Group`,
+/// R3126), and the multicast link's socket, bound to the wildcard, which on Linux and Android
+/// clears `IP_MULTICAST_ALL` (`wz_dgram_dest::ask_destination`).
 ///
-///   ARM 1 — group moved, port SHARED, co-joiner present -> silent.
-///   ARM 2 — the same responder, asked on its own group  -> answers.
-///           The control that the silence of ARM 1 is the bind's and not a responder
-///           that answers nothing.
+///   ARM 1 — scouting socket, group moved, port SHARED -> silent; own group -> answers.
+///   ARM 2 — link socket, the same two Scouts            -> the same.
 ///   ARM 3 — group AND port moved                        -> silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
-async fn a_scouting_socket_hears_its_own_group_and_not_another_on_a_shared_port() {
+async fn a_socket_hears_its_own_group_and_not_another_on_a_shared_port() {
     if enter_network(
         "multicast-loopback",
-        &libtest_name!(a_scouting_socket_hears_its_own_group_and_not_another_on_a_shared_port),
+        &libtest_name!(a_socket_hears_its_own_group_and_not_another_on_a_shared_port),
         &[],
     ) == NetworkRun::RanInChild
     {
         return;
     }
-    // ── ARM 1: the group differs, the port does not. ──
-    // Held in a binding, not `_`: dropping it drops the membership the arm needs the host
-    // to hold.
-    let _mover = co_joiner(MOVED_GROUP, B_SHARED_PORT).await;
-    let mut stranger =
-        ScoutingResponder::new(co_joiner(HOME_GROUP, B_SHARED_PORT).await, wz_identity());
-    let asker = foreign_scouter().await;
-    asker
-        .send_to(
-            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
-            (MOVED_GROUP, B_SHARED_PORT),
-        )
+    // ── ARM 1: the scouting socket. ──
+    let scouting = UdpDriver::bind_scouting_group(HOME_GROUP, B_SHARED_PORT, loopback_on())
         .await
-        .expect("scout the MOVED group");
-    let heard = timeout(Duration::from_secs(2), stranger.answer_next()).await;
-    // On a platform whose scouting socket binds the wildcard (not unix), the property is the
-    // platform's per-socket membership; the assertion is the same.
-    assert!(
-        heard.is_err(),
-        "a scouting responder on {HOME_GROUP}:{B_SHARED_PORT} answered a Scout sent to \
-         {MOVED_GROUP}, a group it never joined, because another socket of the host holds \
-         that group on the port: its socket is not bound to its own group, got {heard:?}"
-    );
+        .expect("bind + join the scouting socket");
+    hears_only_its_own_group(scouting, B_SHARED_PORT, "scouting socket").await;
 
-    // ── ARM 2: the same responder, asked on its own group. ──
-    asker
-        .send_to(
-            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
-            (HOME_GROUP, B_SHARED_PORT),
-        )
-        .await
-        .expect("scout the HOME group");
-    let step = timeout(Duration::from_secs(5), stranger.answer_next()).await;
-    assert!(
-        matches!(step, Ok(ResponderStep::Answered { .. })),
-        "a responder on {HOME_GROUP}:{B_SHARED_PORT} did not answer a Scout sent to its own \
-         group, so ARM 1's silence says nothing, got {step:?}"
-    );
-    assert_eq!(
-        stranger.answered(),
-        1,
-        "the responder must have answered the Scout on its own group and no other"
-    );
+    // ── ARM 2: the link socket, whose wildcard bind the cleared option keeps to its groups. ──
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        const B_LINK_PORT: u16 = 17485;
+        let link = co_joiner(HOME_GROUP, B_LINK_PORT).await;
+        hears_only_its_own_group(link, B_LINK_PORT, "link socket").await;
+    }
 
     // ── ARM 3: the port differs too. ──
     let _mover_b = co_joiner(MOVED_GROUP, B_MOVED_PORT).await;
@@ -354,6 +324,46 @@ async fn a_scouting_socket_hears_its_own_group_and_not_another_on_a_shared_port(
         stranger_b.answered(),
         0,
         "the port-isolated responder must have answered nothing at all"
+    );
+}
+
+/// Answer on `socket`, joined to [`HOME_GROUP`] on `port`, while a co-joiner holds
+/// [`MOVED_GROUP`] on the same port: a Scout to `MOVED_GROUP` must go unheard and one to
+/// `HOME_GROUP` answered, the second being the control that the first silence is the socket's
+/// and not a responder that answers nothing.
+async fn hears_only_its_own_group(socket: UdpDriver, port: u16, which: &str) {
+    // Held in a binding, not `_`: dropping it drops the membership the arm needs the host to hold.
+    let _mover = co_joiner(MOVED_GROUP, port).await;
+    let mut stranger = ScoutingResponder::new(socket, wz_identity());
+    let asker = foreign_scouter().await;
+    asker
+        .send_to(
+            &scout_datagram(WHAT_ROUTER | WHAT_PEER),
+            (MOVED_GROUP, port),
+        )
+        .await
+        .expect("scout the MOVED group");
+    let heard = timeout(Duration::from_secs(2), stranger.answer_next()).await;
+    assert!(
+        heard.is_err(),
+        "a responder's {which} on {HOME_GROUP}:{port} answered a Scout sent to {MOVED_GROUP}, \
+         a group it never joined, because another socket of the host holds that group on the \
+         port: got {heard:?}"
+    );
+    asker
+        .send_to(&scout_datagram(WHAT_ROUTER | WHAT_PEER), (HOME_GROUP, port))
+        .await
+        .expect("scout the HOME group");
+    let step = timeout(Duration::from_secs(5), stranger.answer_next()).await;
+    assert!(
+        matches!(step, Ok(ResponderStep::Answered { .. })),
+        "a responder's {which} on {HOME_GROUP}:{port} did not answer a Scout sent to its own \
+         group, so the silence before says nothing, got {step:?}"
+    );
+    assert_eq!(
+        stranger.answered(),
+        1,
+        "the responder's {which} must have answered the Scout on its own group and no other"
     );
 }
 
