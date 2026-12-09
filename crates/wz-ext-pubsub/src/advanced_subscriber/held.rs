@@ -25,11 +25,11 @@ use wz_session_core::sample::TimestampHint;
 use super::state::sn_follows;
 use super::walked::WalkedSample;
 use crate::advanced_cache::chunks::{
-    lent_table, read_record, ChainRun, Chunks, RecordRuns, Stream, CHUNK_BYTES,
+    lent_table, read_record, write_record, ChainRun, Chunks, RecordRuns, CHUNK_BYTES,
 };
 #[cfg(feature = "advanced-history")]
 use crate::sample_head::Head;
-use crate::sample_head::{write_head, HeadIn, HEAD_BYTES};
+use crate::sample_head::{HeadIn, HEAD_BYTES};
 
 // A record's first chunk, at these offsets.
 /// The record after this one in its source's chain ([`Chain`]), [`NONE`] at its end.
@@ -184,35 +184,30 @@ impl Held {
             let first = chunks.bytes_mut(head);
             set_u32(first, R_NEXT, NONE);
             set_u32(first, R_KEY, word(sample.keyexpr.len()));
-            if let Some(head) = first
-                .get_mut(R_HEAD..)
-                .and_then(<[u8]>::first_chunk_mut::<HEAD_BYTES>)
-            {
-                write_head(
-                    head,
-                    &HeadIn {
-                        kind: sample.kind,
-                        payload: sample.payload.len(),
-                        attachment: sample.attachment.map(|attachment| attachment.len()),
-                        encoding: sample.encoding.map(|(packed_id, _)| packed_id),
-                        schema: sample.schema().map(|schema| schema.len()),
-                        source_info: sample.source_info,
-                        timestamp: sample.timestamp.as_ref(),
-                        qos: sample.qos,
-                        reliability: sample.reliability,
-                        shared: false,
-                    },
-                );
-            }
-            let mut stream = Stream::at(head, RECORD_HEAD_BYTES - LINK_BYTES);
-            for part in [
-                sample.keyexpr,
-                sample.schema().unwrap_or(RunRef::EMPTY),
-                sample.payload,
-                sample.attachment.unwrap_or(RunRef::EMPTY),
-            ] {
-                part.each(&mut |slice| stream.put(chunks, slice));
-            }
+            write_record(
+                chunks,
+                head,
+                R_HEAD,
+                RECORD_HEAD_BYTES - LINK_BYTES,
+                &HeadIn {
+                    kind: sample.kind,
+                    payload: sample.payload.len(),
+                    attachment: sample.attachment.map(|attachment| attachment.len()),
+                    encoding: sample.encoding.map(|(packed_id, _)| packed_id),
+                    schema: sample.schema().map(|schema| schema.len()),
+                    source_info: sample.source_info,
+                    timestamp: sample.timestamp.as_ref(),
+                    qos: sample.qos,
+                    reliability: sample.reliability,
+                    shared: false,
+                },
+                &[
+                    sample.keyexpr,
+                    sample.schema().unwrap_or(RunRef::EMPTY),
+                    sample.payload,
+                    sample.attachment.unwrap_or(RunRef::EMPTY),
+                ],
+            );
         }
         Some(head)
     }

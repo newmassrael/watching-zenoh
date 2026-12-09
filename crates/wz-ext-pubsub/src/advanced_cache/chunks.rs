@@ -499,31 +499,7 @@ fn write_sample(
     timestamp: &TimestampHint,
 ) {
     let schema = body.encoding.and_then(|encoding| encoding.schema);
-    let first = chunk_mut(table, head);
-    set_u32(first, S_NEXT, NONE);
-    if let Some(sample) = first
-        .get_mut(S_SAMPLE..)
-        .and_then(<[u8]>::first_chunk_mut::<OWN_HEAD_BYTES>)
-    {
-        write_head(
-            sample,
-            &HeadIn {
-                kind: body.kind,
-                payload: body.payload.len(),
-                attachment: body.attachment.map(<[u8]>::len),
-                encoding: body.encoding.map(|encoding| encoding.packed_id),
-                schema: schema.map(<[u8]>::len),
-                source_info,
-                timestamp: Some(timestamp),
-                qos: None,
-                reliability: Reliability::Reliable,
-                #[cfg(feature = "transport-shm")]
-                shared: body.shared.is_some(),
-                #[cfg(not(feature = "transport-shm"))]
-                shared: false,
-            },
-        );
-    }
+    set_u32(chunk_mut(table, head), S_NEXT, NONE);
     #[cfg(feature = "transport-shm")]
     if let (Some(shared), Some(at)) = (body.shared.clone(), table.place(head)) {
         // SAFETY: the place lies in the first chunk, which holds the header whole and is laid on
@@ -536,18 +512,70 @@ fn write_sample(
                 .write(shared)
         };
     }
-    let chunks = Chunks::of(table);
-    let mut stream = Stream::at(head, SAMPLE_HEAD_BYTES - LINK_BYTES);
+    let sample = HeadIn {
+        kind: body.kind,
+        payload: body.payload.len(),
+        attachment: body.attachment.map(<[u8]>::len),
+        encoding: body.encoding.map(|encoding| encoding.packed_id),
+        schema: schema.map(<[u8]>::len),
+        source_info,
+        timestamp: Some(timestamp),
+        qos: None,
+        reliability: Reliability::Reliable,
+        #[cfg(feature = "transport-shm")]
+        shared: body.shared.is_some(),
+        #[cfg(not(feature = "transport-shm"))]
+        shared: false,
+    };
+    fn flat(part: Option<&[u8]>) -> RunRef<'_> {
+        part.map_or(RunRef::EMPTY, RunRef::Flat)
+    }
     // SAFETY: the chain was taken for this sample, its stream whole, and the table is borrowed
     // mutably, so nothing else reaches its chunks.
     unsafe {
-        if let Some(schema) = schema {
-            stream.put(chunks, schema);
-        }
-        stream.put(chunks, body.payload);
-        if let Some(attachment) = body.attachment {
-            stream.put(chunks, attachment);
-        }
+        write_record(
+            Chunks::of(table),
+            head,
+            S_SAMPLE,
+            SAMPLE_HEAD_BYTES - LINK_BYTES,
+            &sample,
+            &[
+                flat(schema),
+                RunRef::Flat(body.payload),
+                flat(body.attachment),
+            ],
+        );
+    }
+}
+
+/// Write the record whose chain `id` heads in `chunks`: `head` at `head_at` of its first chunk,
+/// then `parts` one after another as its stream from `stream_at` past that chunk's link.
+///
+/// # Safety
+/// The chain was taken for this record, its stream whole, and nothing else reaches its chunks
+/// during the call.
+// Out of line: a cached sample and a held-back one are written through this one body.
+#[inline(never)]
+pub(crate) unsafe fn write_record(
+    chunks: Chunks<'_>,
+    id: ChunkId,
+    head_at: usize,
+    stream_at: usize,
+    head: &HeadIn<'_>,
+    parts: &[RunRef<'_>],
+) {
+    // SAFETY: the caller's.
+    let first = unsafe { chunks.bytes_mut(id) };
+    if let Some(at) = first
+        .get_mut(head_at..)
+        .and_then(<[u8]>::first_chunk_mut::<OWN_HEAD_BYTES>)
+    {
+        write_head(at, head);
+    }
+    let mut stream = Stream::at(id, stream_at);
+    for part in parts {
+        // SAFETY: the caller's; the header's slice is not used past here.
+        part.each(&mut |slice| unsafe { stream.put(chunks, slice) });
     }
 }
 
