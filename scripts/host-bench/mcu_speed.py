@@ -1152,6 +1152,17 @@ def cmd_selftest() -> int:
     found = readings(_cells([1.0, 1.0, 1.0], [2.0, 2.0, 2.0], workload="rtt"), "m")
     expect("a round-trip cell gives its five held rows", len(found) == len(GATED["rtt"]))
 
+    # The RAM. An image whose session moved from the kernel's heap into its own static storage reads a
+    # heap near nothing and a RAM no smaller: the move is no gain, so the figure held is the RAM.
+    moved = [{"arm": arm, "threads": "st", "workload": "put", "size": 64, "rep": rep, "status": "measured",
+              "figures": {"heap_peak_bytes": heap, "ram_bytes": heap + static}}
+             for arm, heap, static in (("W", 200.0, 87000.0), ("P", 28000.0, 19848.0)) for rep in (1, 2, 3)]
+    found = readings(moved, "m")
+    expect("the heap is read and not held: a reservation moved into static storage wins no row",
+           "m/st/put/64/heap_peak_bytes" not in found)
+    expect("the image's RAM, its statics and its heap, is held and reads the move as no gain",
+           getattr(found.get("m/st/image/worst/ram_bytes"), "verdict", None) == "LOSS")
+
     # The table.
     machine = BOARDS[DEFAULT_BOARD].machine
     expect("the default matrix is two threading arms, each workload at its sizes, and their figures",
