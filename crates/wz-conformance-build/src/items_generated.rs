@@ -1006,6 +1006,24 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["once", "again"],
         "once",
     ),
+    (
+        "declared-key-announce",
+        "WZ_POLICY_DECLARED_KEY_ANNOUNCE",
+        &["at-declare", "at-first-entity"],
+        "at-declare",
+    ),
+    (
+        "declared-key-retire",
+        "WZ_POLICY_DECLARED_KEY_RETIRE",
+        &["at-undeclare", "at-close"],
+        "at-undeclare",
+    ),
+    (
+        "link-refusal",
+        "WZ_POLICY_LINK_REFUSAL",
+        &["close-with-reason", "fin"],
+        "close-with-reason",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -1097,6 +1115,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
         "discard",
     ),
     ("WZ_POLICY_REDECLARED_KEY_ANNOUNCE", "zenoh-pico", "again"),
+    ("WZ_POLICY_LINK_REFUSAL", "zenoh-pico", "fin"),
 ];
 
 /// The variable that forces the rule an allowance the build does not state follows.

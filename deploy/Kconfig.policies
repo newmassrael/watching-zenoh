@@ -2759,4 +2759,123 @@ config WZ_POLICY_REDECLARED_KEY_ANNOUNCE_ALLOWS_AGAIN
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_DECLARED_KEY_ANNOUNCE
+	prompt "declared-key-announce"
+	default WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	help
+	  When a key the program declares goes on the wire. `at-declare` is upstream's
+	  and zenoh-pico's: the declaration is sent as the program declares the key.
+	  `at-first-entity` keeps it in the session until a publisher, subscriber,
+	  queryable, querier, token or liveliness subscriber is declared on it, and sends
+	  it then, before that entity; a put, a delete or a get on a key no entity named
+	  yet sends the key whole. A key no entity ever named is never on the wire, and
+	  its undeclaration sends nothing. What the session receives is read the same
+	  under either value.
+	  Upstream: Sends a key expression's declaration as the program declares it
+	  (`zenoh/src/api/session.rs` @
+	  `body: DeclareBody::DeclareKeyExpr(DeclareKeyExpr {`).
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	bool "at-declare"
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
+	bool "at-first-entity"
+
+endchoice
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_DECLARE
+	bool "declared-key-announce allows at-declare" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_DECLARE
+	default y
+	help
+	  Whether `at-declare` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_ANNOUNCE_ALLOWS_AT_FIRST_ENTITY
+	bool "declared-key-announce allows at-first-entity" if !WZ_POLICY_DECLARED_KEY_ANNOUNCE_AT_FIRST_ENTITY
+	default y
+	help
+	  Whether `at-first-entity` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_DECLARED_KEY_RETIRE
+	prompt "declared-key-retire"
+	default WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	help
+	  What a session sends when the last holder of a key it declared on the wire lets
+	  go of it. `at-undeclare` is upstream's and zenoh-pico's: the key's
+	  undeclaration is sent then. `at-close` sends nothing: the key stays declared to
+	  every peer, under its id, until the session closes, and a later declaration of
+	  the same key takes it back under that id with nothing sent. Such a key keeps its
+	  row; when the table is full, one of them is undeclared on the wire to make
+	  room. A key that never went on the wire sends nothing under either value.
+	  Upstream: Sends a key expression's undeclaration when its last holder lets go
+	  of it (`zenoh/src/api/session.rs` @
+	  `body: DeclareBody::UndeclareKeyExpr(UndeclareKeyExpr { id: expr_id }),`).
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	bool "at-undeclare"
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_AT_CLOSE
+	bool "at-close"
+
+endchoice
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_UNDECLARE
+	bool "declared-key-retire allows at-undeclare" if !WZ_POLICY_DECLARED_KEY_RETIRE_AT_UNDECLARE
+	default y
+	help
+	  Whether `at-undeclare` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_DECLARED_KEY_RETIRE_ALLOWS_AT_CLOSE
+	bool "declared-key-retire allows at-close" if !WZ_POLICY_DECLARED_KEY_RETIRE_AT_CLOSE
+	default y
+	help
+	  Whether `at-close` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_LINK_REFUSAL
+	prompt "link-refusal"
+	default WZ_POLICY_LINK_REFUSAL_FIN
+	help
+	  What a listening session tells a peer whose connection it has no room for:
+	  it holds as many links as max_faces admits, or no place or memory for another.
+	  `close-with-reason` is upstream's: the session reads what the peer sent, writes
+	  a Close of the link with the reason MAX_LINKS, which the peer's handshake reads
+	  in place of its answer, and closes the connection. `fin`, as zenoh-pico's
+	  accept task does, closes the connection unread, and the peer reads the end of
+	  the stream. A connection that arrives while as many handshakes are under way as
+	  accept_pending admits is not refused here (accept-pending-close).
+	  Upstream: Closes a link past the count it holds with a Close that says why
+	  (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+	  `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`).
+
+config WZ_POLICY_LINK_REFUSAL_CLOSE_WITH_REASON
+	bool "close-with-reason"
+
+config WZ_POLICY_LINK_REFUSAL_FIN
+	bool "fin"
+
+endchoice
+
+config WZ_POLICY_LINK_REFUSAL_ALLOWS_CLOSE_WITH_REASON
+	bool "link-refusal allows close-with-reason" if !WZ_POLICY_LINK_REFUSAL_CLOSE_WITH_REASON
+	default y
+	help
+	  Whether `close-with-reason` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LINK_REFUSAL_ALLOWS_FIN
+	bool "link-refusal allows fin" if !WZ_POLICY_LINK_REFUSAL_FIN
+	default y
+	help
+	  Whether `fin` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu
