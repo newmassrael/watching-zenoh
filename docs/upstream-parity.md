@@ -431,7 +431,11 @@ derived from the declaration and never chosen by hand:
      read wz's cooperative client 1.77 percent apart on two hosts on 2026-11-21 while zenoh-pico
      read alike, so the ratio does not cancel what a host does to wz's own build. It narrows when
      every host builds in the image the tree declares. A failure names both toolchains; a row is
-     filled from the hosts that grade it. A reading under the
+     filled from the hosts that grade it. The tolerance is no spread between compilers: a compiler
+     builds zenoh-pico, the denominator (MSVC 19.44 to 19.52 moved it 2.1 percent on x64), so a
+     lane that declares its toolchain (the Windows lane's MSVC toolset and CMake,
+     `pico_windows_package.py` `MSVC_TOOLSET`) holds its rows to that toolchain in `--check`, and
+     a move of the pin reads the rows again in the change that moves it. A reading under the
      ratchet by more than the tolerance passes and prints the tighter row, which the round commits:
      every gain is kept. A ratchet case that reads WIN fails until its row is locked (the gate
      prints the locked row), so a case that reaches WIN is held there from that commit on.
