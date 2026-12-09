@@ -587,6 +587,21 @@ pub(super) fn read_shm_with(
         .set_shm_resolver_shared(alloc::sync::Arc::clone(reader));
 }
 
+/// Let go of what each table of `set` that reads a payload holds of the session's shared memory:
+/// the reader [`read_shm_with`] installed and the handoff a [`ShmStamp`] wrote, which a row
+/// released where it lies keeps otherwise, as its tables are not dropped.
+#[cfg(all(
+    feature = "transport-shm",
+    wz_face_spans,
+    any(feature = "listen", feature = "group")
+))]
+fn let_go_shm(set: &mut FaceRow) {
+    set.peer.subscribers_mut().let_go_shm();
+    #[cfg(feature = "query")]
+    set.replies.let_go_shm();
+    set.peer.queries.let_go_shm();
+}
+
 /// A face's row as its place of the face table holds it ([`FacePlace`]): the row itself, its set
 /// columns written where the place lies as the face is made ([`Sets::make_set`]), its number and life after ([`FaceRow::write_face`]), and released where it lies as
 /// the face goes ([`let_go_set`]).
@@ -632,8 +647,9 @@ impl Drop for RowHold {
 ///
 /// Where faces beside the dial role's come and go and the arena lends the rows' tables (the lent
 /// form with `listen` or `group`), the row's peer is given back (`FaceRow::give_back`), which is
-/// its tables' whole release (`PeerTables::forget_peer`), their rows lying in the place's span for
-/// the next face's row, so no drop glue of the peer's tables is compiled, and its life is dropped.
+/// its tables' whole release (`PeerTables::forget_peer`) with what they hold of the session's shared
+/// memory ([`let_go_shm`]), their rows lying in the place's span for the next face's row, so no drop
+/// glue of the peer's tables is compiled, and its life is dropped.
 /// Otherwise the row is dropped: where the tables take their memory on use its drop gives each
 /// table's allocation back, and a build of the dial role's face alone gives no row back while it
 /// runs.
@@ -645,6 +661,8 @@ impl Drop for RowHold {
 unsafe fn let_go_set(row: &mut RowHold) {
     #[cfg(all(wz_face_spans, any(feature = "listen", feature = "group")))]
     {
+        #[cfg(feature = "transport-shm")]
+        let_go_shm(row);
         row.give_back();
         // SAFETY: the caller's contract: the life, whole, is not read again.
         unsafe { ptr::drop_in_place(&mut row.life) };

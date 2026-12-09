@@ -1182,6 +1182,16 @@ impl ShmReceiveState {
         self.handoff.set(handoff);
     }
 
+    /// Let go of the resolver and the handoff the session installed, and of the capability: a
+    /// face's tables released where they lie are not dropped, their place kept for the next
+    /// face's, so this is what gives the session's shared handles back with the face. The drop
+    /// counts stay, as they do across a peer.
+    pub fn let_go(&mut self) {
+        self.negotiated = false;
+        self.resolver.set(None);
+        self.handoff.set(None);
+    }
+
     /// Whether the un-swap will currently honour a descriptor.
     pub fn negotiated(&self) -> bool {
         self.negotiated
@@ -1884,6 +1894,39 @@ impl ShmAuthDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A state let go of holds nothing of the session's resolver or handoff and honours no
+    /// descriptor, its drop counts kept. The CONTROL is the state while they are installed, which
+    /// holds one of each. Turned red by a release that leaves either handle in place.
+    #[test]
+    fn a_state_let_go_of_holds_nothing_the_session_installed() {
+        struct Resolves;
+        impl ShmResolver for Resolves {
+            fn resolve(&self, _descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        struct Hands;
+        impl ShmHandoff for Hands {
+            fn on_rx(&self, _band: usize) {}
+        }
+        let resolver: alloc::sync::Arc<dyn ShmResolver + Send + Sync> =
+            alloc::sync::Arc::new(Resolves);
+        let handoff: alloc::sync::Arc<dyn ShmHandoff> = alloc::sync::Arc::new(Hands);
+        let mut state = ShmReceiveState::new();
+        state.set_resolver(alloc::sync::Arc::clone(&resolver));
+        state.set_handoff(Some(alloc::sync::Arc::clone(&handoff)));
+        state.set_negotiated(true);
+        assert_eq!(alloc::sync::Arc::strong_count(&resolver), 2, "CONTROL");
+        assert_eq!(alloc::sync::Arc::strong_count(&handoff), 2, "CONTROL");
+
+        state.let_go();
+        assert_eq!(alloc::sync::Arc::strong_count(&resolver), 1);
+        assert_eq!(alloc::sync::Arc::strong_count(&handoff), 1);
+        assert!(!state.has_handoff());
+        assert!(!state.negotiated());
+        assert_eq!(state.unresolved_drops(), 0);
+    }
 
     /// The descriptor round-trips across VLE 1-byte / multi-byte field widths,
     /// including each field at the top of its width.

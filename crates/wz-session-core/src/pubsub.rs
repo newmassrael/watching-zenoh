@@ -3628,6 +3628,12 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         self.parts().0.set_shm_handoff_shared(handoff)
     }
 
+    /// transport-shm -- [`SubscriberPeer::let_go_shm`] through the set's view.
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.parts().0.let_go_shm()
+    }
+
     /// Say which declared peer this session's peer is, once its zid is known:
     /// `PeerAllowance::class_of` of the zid, or `None`
     /// for a peer the image does not declare. A closed image that declares its peers allows a message
@@ -3822,6 +3828,13 @@ impl<P: Storage> SubscriberPeer<P> {
         handoff: Option<alloc::sync::Arc<dyn crate::extshm::ShmHandoff>>,
     ) {
         self.shm.set_handoff(handoff);
+    }
+
+    /// transport-shm -- let go of the resolver and the handoff the session installed, with the
+    /// face whose tables are released where they lie (`ShmReceiveState::let_go`).
+    #[cfg(feature = "transport-shm")]
+    pub fn let_go_shm(&mut self) {
+        self.shm.let_go();
     }
 
     /// R3040 (transport-shm) -- whether a handoff is installed. For tests and
