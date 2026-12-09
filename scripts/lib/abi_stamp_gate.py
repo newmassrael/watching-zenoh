@@ -81,7 +81,9 @@ EXPECTED = {
         "revision": register_revision(),
         "layout": {
             "multi_thread": True,
-            "unstable_api": True,
+            # The default build is zenoh-pico's own, whose config.h leaves Z_FEATURE_UNSTABLE_API
+            # off (deploy/wz-config.toml, the pico ABI's default of each capability).
+            "unstable_api": False,
             "local_subscriber": False,
             "local_queryable": False,
             "admin_space": False,
