@@ -155,11 +155,50 @@ lane that takes more in one area lets another take less.
 
 ## 7. The Windows layer
 
-The same library reads 1.30 on Linux and 1.77 on x64 (2.21 on x86): wz's text is 88,672 larger on
-x64 than on Linux and zenoh-pico's 91,131 smaller. That move is the platform's (its toolchain, its
-runtime, its link), and the Linux listing cannot count it. A size-ledger reading of the Windows DLL
-by function, against zenoh-pico built as the same build, is what the Windows rows need before a
-lane is sized for them; until then the structural rows of section 6 are planned on Linux.
+The same library reads 1.30 on Linux and 1.78 on x64 (2.17 on x86), read on one day against one
+zenoh-pico pin: the Linux row of section 1, and the like-for-like DLLs of the nightly Platform run
+of 2026-12-08 (`host-peer-admin`, wz 766,241 and 720,496 against zenoh-pico 429,598 and 331,555),
+each read by function from its PDB [measured].
+
+**The Linux ratio is the low one, and zenoh-pico's text is why.** zenoh-pico's code is the same
+on both systems: 302,040 function bytes on Linux, a `.text` of 299,718 on x64. Its text beside the
+code is not: 227,777 on Linux against 129,880 on x64 (`.rdata` 102,860, `.pdata` 26,556,
+`.rsrc` 464). Of the move from 1.30 (by the logarithm of the ratio), zenoh-pico's smaller text
+is 66% on x64 and 91% on x86, and wz's larger text 34% and 9%. By function bytes the Linux ratio
+is 2.00 already. Which sections hold zenoh-pico's 98K more on Linux is unread (its section table).
+The verdict of every row stays its own system's D1: this changes no row's criterion, only where
+its distance comes from.
+
+wz's x64 text, +78,716 over Linux [measured]:
+
+| cause | bytes | correction |
+|---|---:|---|
+| unwind tables (`.pdata` 16,212, `.xdata` about 5,660), which the x64 ABI requires; both Linux sides discard theirs, both Windows sides keep them | 21,872 | none: the ABI's, and zenoh-pico pays more of it |
+| code of the Windows host alone (the posted reads, the host layer, `wz-msvc-runtime`), against 8,518 of the POSIX host alone | 36,164 | the three rows below |
+| the performance counter's scaling, inlined at 29 readers of the clock | 9,010 | each clock one body out of line on every host [estimate -8.0K to -8.8K] |
+| core's float reader, where a POSIX host reads with the C library's `strtod` | 4,957 | the system C runtime's `strtod` on Windows [estimate -4.5K to -4.9K] |
+| the AVX2 tier of the memory functions and its detection | 4,868 | none: kept, as the SSE2 path alone is slower (below) |
+| the Win64 ABI's prologues (`xmm6`-`xmm15`, `rsi`, `rdi` saved) | at most 7,615 | none: the ABI's |
+| `int3` between functions (16-byte alignment) | 14,242 | none; Linux aligns too, unread there |
+
+Measured as none or near none: the panic and format machinery, `/GS` (Rust emits none), the stack
+probe (2 calls), the C runtime (none linked), and the build settings (one `capi-nostd` profile on
+both systems: fat LTO, one codegen unit, `opt-level` 3, `panic = "abort"`).
+
+On x86 wz's code shrinks 1.4% from x64 where zenoh-pico's shrinks 14.4%: the spills of eight
+registers (+35.4K of stack moves) and 64-bit values in pairs, with 201 calls of the 64-bit division
+helper, most of them time conversions, which the clock correction takes some of.
+
+The two corrections together are about 13K of the x64 text, 1.784 to about 1.753; the Windows
+rows otherwise close by section 6's structural work, as the Linux one does.
+
+The AVX2 tier stays because removing it was measured before it was applied: the two paths timed in
+turn in one binary, the median of 21 rounds, aligned and misaligned, the SSE2 path alone ran at a
+fraction of the AVX2 path's throughput from 256 B to 2 KiB (copies 0.61 to 0.91 but one misaligned
+256 B copy at 1.10, compares 0.51 to 0.99, fills 0.52 to 0.94) and for compares to 8 KiB (0.61 to
+0.91), and level with it at 4 MiB [measured, Linux host; the Windows reading is pending]. Where the
+SSE2 path is ahead (fills of 4 to 8 KiB, 1.06 to 1.24) is a threshold of the AVX2 path, not its
+existence.
 
 ## 8. The order the table picks
 

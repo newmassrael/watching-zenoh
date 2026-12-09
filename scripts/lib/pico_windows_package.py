@@ -644,9 +644,10 @@ SCN_MEM_DISCARDABLE = 0x02000000
 SCN_MEM_WRITE = 0x80000000
 # The DLLs the C library may import, compared without case as the loader compares them: the
 # system's own, by the names their importers give them (the system calls by DLL name, the C
-# runtime's heap, and the string and stream functions the TLS link's C code calls (wz-tls-mbedtls
-# `build.rs`, `UCRT_IMPORTS`), by the API sets the system exports them through, `advapi32` by the import library
-# the library's build writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
+# runtime's heap and decimal reader (wz-capi-pico `src/os/windows.rs`), and the string and stream
+# functions the TLS link's C code calls (wz-tls-mbedtls `build.rs`, `UCRT_IMPORTS`), by the API
+# sets the system exports them through, `advapi32` by the import library the library's build
+# writes, wz-capi-pico-lib/build.rs). The library's random bytes are the
 # process's generator's (`ProcessPrng` in `bcryptprimitives.dll`, which `RtlGenRandom` draws from
 # too), so `bcrypt.dll`, which a call of `getrandom`'s `BCryptGenRandom` would load into the
 # process, is a finding. Visual Studio's C runtime
@@ -655,8 +656,9 @@ SCN_MEM_WRITE = 0x80000000
 # machine without its redistributable.
 SYSTEM_IMPORTS = frozenset({
     "kernel32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-crt-heap-l1-1-0.dll",
-    "api-ms-win-crt-string-l1-1-0.dll", "api-ms-win-crt-stdio-l1-1-0.dll",
-    "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll", "iphlpapi.dll",
+    "api-ms-win-crt-convert-l1-1-0.dll", "api-ms-win-crt-string-l1-1-0.dll",
+    "api-ms-win-crt-stdio-l1-1-0.dll", "advapi32.dll", "bcryptprimitives.dll", "ws2_32.dll",
+    "iphlpapi.dll",
 })
 # The C runtime's names the library defines for itself and must not export: the memory functions,
 # the heap, the string searches, the floating remainder, the stack probe, the floating-point marker,
@@ -6015,7 +6017,7 @@ def selftest() -> int:
            len(library_findings(pe_with_tables(system, [], delay=("MSVCP140.dll",)))) == 1)
     expect("the C runtime's API sets the library does not import are findings",
            len(library_findings(pe_with_tables(["api-ms-win-crt-runtime-l1-1-0.dll",
-                                                "api-ms-win-crt-convert-l1-1-0.dll"], []))) == 2)
+                                                "api-ms-win-crt-time-l1-1-0.dll"], []))) == 2)
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
