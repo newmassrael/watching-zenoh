@@ -44,6 +44,9 @@
         `argv`, or of a gate run through `WZ_VERIFY` (`path` is the wrapper, and the word
         after it in `argv` the gate); None where this reader cannot say all it reads. `program_record` (same
         arguments) -> dict | None is what it hashes.
+    build_record(root, rev, call, *, argv, runner, channel=None, env_reader=None) -> dict
+        K(b, t), the key of one cargo build (see "The key of one build"): {"schema", "opaque",
+        "spec", "env", "inputs"}; `build_digest` (same arguments) -> str is `digest_of` it.
     stored_output(key) -> str | int | None / store_output(key, argv, got) -> None
         what a program's run printed (or its exit status when it failed), kept by its
         `program_digest` in the clone's plan store (`plan_store.py`).
@@ -124,6 +127,18 @@ to HEAD and are anything `git rev-parse` reads.
   the lane names itself are read whole.
 
 The time, the machine's identity, the commit id and the branch are not in the key.
+
+## The key of one build
+
+A verdict of one cargo build alone (a preflight shape, `preflight_shapes.py`) is keyed as a lane is
+and by less: K(b, t) (`build_record`, schema `BUILD_SCHEMA`) holds, as spec, the command as it runs
+and the blob of the program of the tree that runs it; as env, the toolchain pin and what the
+machine reports of the toolchain the command names (the pin's, or a `+channel` it gives); and as
+inputs, the listing a lane's analysis makes of that call alone: the closure of what it builds with
+the features it asks, a dependency's sources without their test-only items, and what that closure
+names outside its packages (`lane_graph.named_reach`: the generated sources an `include!` names, a
+build script a manifest names), read whole. A call this reader cannot resolve is keyed by the whole
+tree. The machine's identity, the commit and the branch are not in it.
 
 ## The dispatch script
 
@@ -269,6 +284,8 @@ from wz_config import read_decl_toml  # noqa: E402
 from git_tree import Fixture, GitError, GitTree, git, glob_regex, in_scratch, repo_env, scratch_objects  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
+#: The schema word of a build's key (`build_record`), apart from a lane's.
+BUILD_SCHEMA = "wz-build-digest/1"
 RUNCI = "scripts/run-ci.sh"
 PLANNER = "scripts/lib/runci_plan.py"
 #: The one way a lane, a hook or a script runs a gate of tools/wz-verify, and the directory of the
@@ -5073,6 +5090,73 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     }
 
 
+#: The inputs of each build `build_record` made, by commit and call: the shapes of a plan share
+#: their calls and differ in their commands, so a call's closure is listed once.
+_BUILD_INPUTS: dict[tuple[str, Call], tuple[list[str], dict]] = {}
+
+
+def build_record(root: Path, rev: str, call: Call, *, argv: list[str], runner: str,
+                 channel: str | None = None, env_reader: EnvReader | None = None) -> dict:
+    """K(b, t): what the verdict of one cargo build of `rev`'s tree reads, as a record that
+    `digest_of` hashes ("The key of one build"). `call` says what it builds (its packages,
+    manifest, directory and features), `argv` is the command as it runs, `runner` the program of
+    the tree that runs it, and `channel` the toolchain the command names, when not the pin's."""
+    ctx = context(root, rev)
+    tree = ctx.tree
+    key = (tree.commit, call)
+    if key not in _BUILD_INPUTS:
+        _BUILD_INPUTS[key] = _build_inputs(ctx, call)
+    opaque, inputs = _BUILD_INPUTS[key]
+    pinned, tree_env = _tree_env(tree)
+    machine = dict((env_reader or machine_reader)(channel or pinned))
+    machine.pop("machine", None)
+    held = tree.entries.get(runner)
+    return {
+        "schema": BUILD_SCHEMA,
+        "opaque": opaque,
+        "spec": {"argv": list(argv), "runner": [runner, held.oid if held else None]},
+        "env": {"toolchain": tree_env["toolchain"], "channel": channel, "machine": machine},
+        "inputs": inputs,
+    }
+
+
+def _build_inputs(ctx: Ctx, call: Call) -> tuple[list[str], dict]:
+    """(why the build is keyed by the whole tree, or nothing; the listing of what it reads): the
+    closure of what it builds with the features it asks, a dependency's sources without their
+    test-only items, and what that closure names outside its packages, read whole."""
+    tree = ctx.tree
+    pairs, in_links, why = _resolve_call(ctx, call)
+    if why:
+        return [why], _whole_tree(tree)
+    gitlinks = tree.gitlinks()
+    links = {g: gitlinks[g] for g in in_links}
+    builds: dict[str, set[str]] = {}
+    asks: dict[str, dict[str, lane_graph.Ask]] = {}
+    for space, pkg in pairs:
+        builds.setdefault(space, set()).add(pkg)
+        held = asks.setdefault(space, {})
+        held[pkg] = lane_graph.merge_asks(held[pkg], call.ask()) if pkg in held else call.ask()
+    built: set[str] = set()
+    lock: set[str] = set()
+    for space, keys in sorted(builds.items()):
+        paths, space_links, entries = lane_graph.inputs(tree, ctx.spaces[space], keys, asks[space])
+        built |= paths
+        links.update(space_links)
+        lock.update(f"{space}: {e}" for e in entries)
+    dropped, views = lane_graph.test_free(tree, ctx.spaces, builds, built)
+    files = built - dropped
+    named, named_links = lane_graph.named_reach(tree, ctx.spaces, files, views)
+    links.update(named_links)
+    listed = Analysis({}, {}, files | named, links, sorted(lock), [], views)
+    return [], _listing(tree, listed)
+
+
+def build_digest(root: Path, rev: str, call: Call, *, argv: list[str], runner: str,
+                 channel: str | None = None, env_reader: EnvReader | None = None) -> str:
+    return digest_of(build_record(root, rev, call, argv=argv, runner=runner, channel=channel,
+                                  env_reader=env_reader))
+
+
 def _output_file(key: str) -> Path | None:
     if PROGRAMS_STORE is None or not re.fullmatch(r"[0-9a-f]{64}", key):
         return None
@@ -7196,6 +7280,63 @@ def selftest() -> int:
                not fmoved({"feat/imp/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/imp/Cargo.toml"] + "# note\n"}, "F"))
         expect("the workspace's own manifest does",
                fmoved({"feat/Cargo.toml": lane_graph.FEATURE_FIXTURE["feat/Cargo.toml"] + "# note\n"}, "F"))
+    with Fixture() as fx7:
+        core_src = ('pub fn f() {}\nconst G: &str = include_str!("../../../gen/core.txt");\n'
+                    '#[cfg(test)]\nmod t {\n    fn t() {}\n}\n')
+        brevs = [fx7.commit({**FIXTURE, "crates/core/src/lib.rs": core_src, "gen/core.txt": "g\n",
+                             "scripts/lib/runner.py": "print(1)\n"}, lane_graph.FIXTURE_LINKS)]
+        app_call = Call("check", ("app",), None, False, "crates", "", (), True)
+        core_call = Call("check", ("core",), None, False, "crates", "", (), True)
+        lints = ["python3", "scripts/lib/runner.py", "--", "cargo", "clippy", "-p", "app"]
+        plain = ["python3", "scripts/lib/runner.py", "--", "cargo", "check", "-p", "app"]
+
+        def per_channel(channel: str | None) -> dict[str, str]:
+            return {**machine, "rustc": f"rustc of {channel}"}
+
+        def bd(rev: str, call: Call, argv: list[str] = plain, channel: str | None = None) -> str:
+            return build_digest(fx7.root, rev, call, argv=argv, runner="scripts/lib/runner.py", channel=channel,
+                                env_reader=per_channel)
+
+        def bmoved(files: dict[str, str | None], call: Call) -> bool:
+            brevs.append(fx7.commit(files))
+            return bd(brevs[-2], call) != bd(brevs[-1], call)
+
+        b0 = brevs[0]
+        brec = build_record(fx7.root, b0, app_call, argv=plain, runner="scripts/lib/runner.py", env_reader=per_channel)
+        # Red if a build's key is a lane's schema, or its record does not recompute it.
+        expect("a build's record recomputes its key, under a schema word of its own",
+               brec["schema"] == BUILD_SCHEMA and digest_of(brec) == bd(b0, app_call)
+               and re.fullmatch(r"[0-9a-f]{64}", bd(b0, app_call)) is not None, brec.get("schema"))
+        # Red if the key lists files of the tree beyond the build's closure and what it names.
+        bfiles = {row[0] for row in brec["inputs"].get("files", [])}
+        expect("a build's inputs are its closure and what the closure names",
+               {"crates/app/src/main.rs", "crates/core/src/lib.rs", "gen/core.txt", "crates/Cargo.toml"} <= bfiles
+               and not ({"crates/leaf/src/lib.rs", "tool/src/main.rs", "README.md"} & bfiles)
+               and any(e.startswith("crates: core ") for e in brec["inputs"].get("lock", [])), sorted(bfiles))
+        # Red if a build's key holds the machine that plans it.
+        expect("a build's key holds no machine identity", "machine" not in brec["env"].get("machine", {"machine": 1}),
+               brec["env"])
+        # Red if two builds that differ only in their command (a lint, a subcommand) share a key.
+        expect("two commands at one tree have two keys", bd(b0, app_call, lints) != bd(b0, app_call))
+        # Red if a toolchain a shape names is read as the tree's pin: its compiler is not the pin's.
+        expect("a build on another toolchain reads that toolchain",
+               bd(b0, app_call, channel="nightly") != bd(b0, app_call))
+        # Red if `named_reach` is left out: the generated file a dependency includes keeps the key.
+        expect("a file the closure names outside its packages moves the build",
+               bmoved({"gen/core.txt": "g2\n"}, app_call))
+        expect("a package outside the closure does not", not bmoved({"crates/leaf/src/lib.rs": "pub fn g2() {}\n"},
+                                                                  app_call))
+        # Red if a dependency's test-only code is an input of a build that compiles none of it, or
+        # the dependency's own build does not hold it.
+        brevs.append(fx7.commit({"crates/core/src/lib.rs": core_src.replace("fn t() {}", "fn t() { f(); }")}))
+        expect("a dependency's test edit moves its own build and no dependent's",
+               bd(brevs[-2], core_call) != bd(brevs[-1], core_call) and bd(brevs[-2], app_call) == bd(brevs[-1], app_call))
+        expect("the program that runs the build moves it", bmoved({"scripts/lib/runner.py": "print(2)\n"}, app_call))
+        unknown = Call("check", ("nowhere",), None, False, "crates", "", (), True)
+        urec = build_record(fx7.root, brevs[-1], unknown, argv=plain, runner="scripts/lib/runner.py", env_reader=reader)
+        # Red if a build this reader cannot resolve is keyed by less than the whole tree.
+        expect("a build no package of the tree answers is keyed by the whole tree",
+               urec["opaque"] and bmoved({"README.md": "moved\n"}, unknown), urec["opaque"])
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
