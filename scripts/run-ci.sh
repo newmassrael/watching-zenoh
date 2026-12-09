@@ -19039,36 +19039,41 @@ layer_e2_facade_subset_e2e() {
     # The distinction the guards should draw, and now do: SKIP on a FOREIGN binary (the
     # zenoh-pico CLI is genuinely external and a machine may legitimately not have it),
     # never on a wz binary we can just build.
-    (cd crates && cargo build --quiet \
+    _e2_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E2 || return 1
+    _runci_leg e2e-binaries -- _e2_cargo build --quiet \
         -p wz-e2e-pubsub \
         -p wz-e2e-queryable \
         -p wz-e2e-zget \
         -p wz-e2e-liveliness \
         -p wz-e2e-liveliness-token \
-        -p wz-e2e-declare-observer) || return 1
+        -p wz-e2e-declare-observer
     # One run for each file: the merged spelling of a test file is one `--test <target>` and one
     # filter (`wz_test_args`), and cargo takes one filter before `--`. In turn, each stops the
     # lane at its first failure, as the one run of the six did. Written out, one command each, and
     # not as a loop over names, because the lints that ask which lane runs which file
     # (`lane_reach_gate`, `lane_feature_membership_gate`) read the name from the command.
     wz_test_args wz-integration-tests wz_e2e_pubsub_to_zsub
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-pubsub-to-zsub --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_queryable_to_zget
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-queryable-to-zget --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_zget_to_zqueryable
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-zget-to-zqueryable --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_to_zliveliness
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-liveliness-to-zliveliness --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_liveliness_token_to_zget_liveliness
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-liveliness-token-to-zget-liveliness --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
     wz_test_args wz-integration-tests wz_e2e_declare_observer_to_zsub
-    (cd crates && cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
-        --quiet -- --ignored) || return 1
+    _runci_leg wz-e2e-declare-observer-to-zsub --after e2e-binaries -- _e2_cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
+        --quiet -- --ignored
+    _runci_legs_close
 }
 
 # ─── Layer F — codec-footprint catalog truthfulness gate (R311n) ───
