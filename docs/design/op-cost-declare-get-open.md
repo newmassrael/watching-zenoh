@@ -471,3 +471,41 @@ The ring takes its hold four times a frame (`reserve_clear`, `lead_reserved`, `h
 (`take_hold` is 25 a put in all) and a walk of the book (`reserved` 38, `settle` 26, `first` 20).
 Knowing at the reservation that a frame leads would remove one hold and one walk, about 40 a frame:
 under the bar a step is taken for, so it is left until the steps above are measured.
+
+### 13.4 Measured
+
+The same run conditions on one host, base `86fe029b59` against the step, instructions per
+operation of W (P unchanged within half an instruction):
+
+| operation | base | step | change | frames the operation sends |
+|---|---:|---:|---:|---:|
+| put | 3,835.0 | 3,625.5 | -209.5 | 1 |
+| get, the operation's side | 14,881.0 | 14,670.7 | -210.3 | 1 (the request) |
+| get, the peer's answer | 12,968.1 | 12,542.1 | -426.0 | 2 (the reply and its final) |
+| declare-pub | 11,946.0 | 11,517.0 | -429.0 | 2 |
+| declare-qbl | 15,658.2 | 14,802.5 | -855.7 | 4 |
+| declare-sub | 15,503.5 | 14,647.2 | -856.3 | 4 |
+
+The step removes about 210 instructions a frame, near the 240 expected, and an operation saves
+that once for each frame it sends: a declaration of a subscriber or a queryable, with its undeclaration,
+sends four frames, which the call count reads directly (`send_whole` costs 42 of its own a call, 42 a put and 168 a declaration of either kind).
+A publisher's declaration and undeclaration send two. After the step W/P is 1.43 for a put, 1.24
+for a get and 1.23 for its peer's answer, and 1.06, 1.02 and 1.01 for the three declarations.
+
+## 14. What is left of a put's gap, after step 7
+
+A put costs W 3,625.5 against P's 2,540.0 (W/P 1.43), 1,085 more. Read from the inclusive run of
+`58f2a3506b` (step 7 takes 210 off the session core's part of it and nothing elsewhere), per put:
+
+| part | W | of it |
+|---|---:|---|
+| the engine's publish before the link's leg (`publisher_write` down to `put_on_links`, less `send_as`) | about 1,390 | `put_on_links` 313 own, `decide_put` 327 with `LinkRooms::behind` 110, two guards' drops 292, the dues 99, `fan_out_unheld` and `publish_filtered` 107, rows and verdicts 105 |
+| the link's leg (`send_as` own) | 148 | |
+| the session core's send (`dispatch_network_message_in` down to the hand-over), after step 7 | about 1,600 | the push's encoding 293, the room asked 171, the link's hand-over 465 with the ring's holds, the socket's write about 160 |
+
+zenoh-pico's put spends about 300 between its API and its transport's send
+(`_z_publisher_put_impl` 103 own, `_z_send_n_msg` 52, its write filter and the session's lock), and
+about 2,200 in the encoding, the transmit lock, the buffer and the socket's write. The session core's
+send is now within 1.0 to 1.1 of that; the gap left is the engine's publish, about 1,000 more than
+pico's, which is the put's lane (step 12.4.3, the ring's holds, waits for the change the same lane
+makes to the ring and the place, and stays at about 40 a frame).
