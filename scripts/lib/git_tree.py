@@ -32,7 +32,7 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                removed when the scope ends; git reads it before the repository's
                                own objects, so what was written is read inside the scope alone
     Fixture()                  a throwaway repository a selftest commits trees into, every commit
-                               dated FIXTURE_DATES
+                               made with FIXTURE_COMMIT_ENV
 
 `git` drops GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the other variables that locate a
 repository before it runs anything: a hook exports them, and a selftest that commits into its own
@@ -67,10 +67,17 @@ _LOCATING = (
     "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 )
 
-#: The author and committer date of every fixture commit. A commit id hashes its dates, so a fixture
-#: dated by the clock names other commits in every run, and a selftest that prints one is not a
-#: function of its script.
-FIXTURE_DATES = {"GIT_AUTHOR_DATE": "@0 +0000", "GIT_COMMITTER_DATE": "@0 +0000"}
+#: The author, committer and dates of every fixture commit. A commit id hashes all four, so a fixture
+#: dated by the clock names other commits in every run, and one that takes the host's identity
+#: names other commits on each host and fails on a host that has none, as a CI runner has not.
+FIXTURE_COMMIT_ENV = {
+    "GIT_AUTHOR_NAME": "fixture",
+    "GIT_AUTHOR_EMAIL": "fixture@invalid",
+    "GIT_AUTHOR_DATE": "@0 +0000",
+    "GIT_COMMITTER_NAME": "fixture",
+    "GIT_COMMITTER_EMAIL": "fixture@invalid",
+    "GIT_COMMITTER_DATE": "@0 +0000",
+}
 
 
 class GitError(RuntimeError):
@@ -364,12 +371,10 @@ class Fixture:
                 git(self.root, "update-index", "--add", "--cacheinfo", f"160000,{oid},{path}")
         git(
             self.root,
-            "-c", "user.name=fixture",
-            "-c", "user.email=fixture@invalid",
             "-c", "commit.gpgsign=false",
             "-c", "core.hooksPath=/dev/null",
             "commit", "-q", "--allow-empty", "-m", "fixture",
-            env=FIXTURE_DATES,
+            env=FIXTURE_COMMIT_ENV,
         )
         return git(self.root, "rev-parse", "HEAD").decode().strip()
 
@@ -437,7 +442,11 @@ def selftest() -> int:
             # Red if a fixture commit takes the clock's date: its dates are the fixed ones, and the
             # same files and parents in another repository name the same commit.
             dates = git(fx.root, "show", "-s", "--format=%at %ct", first).decode().split()
-            expect("a fixture commit is dated FIXTURE_DATES", dates == ["0", "0"], dates)
+            expect("a fixture commit is dated by FIXTURE_COMMIT_ENV", dates == ["0", "0"], dates)
+            # Red if a fixture commit takes the host's identity, which a CI runner does not have.
+            who = git(fx.root, "show", "-s", "--format=%an %ae %cn %ce", first).decode().split()
+            expect("a fixture commit is made by FIXTURE_COMMIT_ENV's identity",
+                   who == ["fixture", "fixture@invalid"] * 2, who)
             with Fixture() as again:
                 same = again.commit({"a/one.txt": "1\n", "b.txt": "b\n"}, {"vendor/sub": "1" * 40})
             expect("a fixture commit is named by its files and parents alone", same == first, (same, first))
@@ -450,7 +459,7 @@ def selftest() -> int:
             with scratch_objects(fx.root):
                 with scratch_objects(fx.root):
                     written = git(fx.root, "commit-tree", git(fx.root, "write-tree").decode().strip(), "-p", first,
-                                  "-m", "scratch", env=FIXTURE_DATES).decode().strip()
+                                  "-m", "scratch", env=FIXTURE_COMMIT_ENV).decode().strip()
                 (fx.root / "scratch.txt").write_text("scratch\n", encoding="utf-8")
                 blob = git(fx.root, "hash-object", "-w", "scratch.txt").decode().strip()
                 (fx.root / "scratch.txt").unlink()
