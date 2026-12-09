@@ -7909,16 +7909,19 @@ layer_c1v_cargo_test_ws() {
 # closure). A unix socket loopback needs no kernel module -> pure cargo,
 # hostable.
 layer_c1aa_cargo_test_unixsock() {
-    _runci_guarded_test "C1aa locator" cargo test -p wz-session-core --features alloc --lib locator --quiet \
-        || return 1
-    _runci_guarded_test "C1aa unixsock_pipeline" cargo test -p wz-runtime-tokio --features transport-link-unixsock --lib unixsock_pipeline --quiet \
-        || return 1
+    _c1aa_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1aa || return 1
+    _runci_leg locator -- _runci_guarded_test "C1aa locator" cargo test -p wz-session-core --features alloc --lib locator --quiet
+    _runci_leg unixsock-pipeline -- _runci_guarded_test "C1aa unixsock_pipeline" cargo test -p wz-runtime-tokio --features transport-link-unixsock --lib unixsock_pipeline --quiet
     wz_test_args wz-runtime-tokio unixsock_e2e
-    _runci_guarded_test "C1aa unixsock_e2e" cargo test -p wz-runtime-tokio --features transport-link-unixsock "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixsock --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-unixsock --quiet -- -D warnings)
+    _runci_leg unixsock-e2e -- _runci_guarded_test "C1aa unixsock_e2e" cargo test -p wz-runtime-tokio --features transport-link-unixsock "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-link-unixsock -- \
+        _c1aa_cargo clippy -p wz-runtime-tokio --all-targets --features transport-link-unixsock --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault.transport-link-unixsock -- \
+        _c1aa_cargo clippy -p wz-runtime-tokio --no-default-features --features transport-link-unixsock --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ab — VSOCK link: locator parse + wz-runtime-tokio backend ─
