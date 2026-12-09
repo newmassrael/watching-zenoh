@@ -14527,6 +14527,74 @@
         "P2b and P2c move the remaining push-tier lanes onto ledger legs.",
         "The size closure table for C01 is in progress."
       ]
+    },
+    "Round 4991": {
+      "decision_summary": "The pico size rows are locked again from the hosted compiler.\nThey had been locked from a build host's compiler that the lane never grades.",
+      "changes_bullets": [
+        "c1cs-relock-1209: fourteen pico_host_ceiling rows take the night run's readings.",
+        "c1cs-relock-1209: eleven size_ledger area rows take the same run's readings."
+      ],
+      "verification_bullets": [
+        "Every row is the value night run 48068881535 printed for its moved compiler.",
+        "Each of those rows was a WIN in that run.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The other C1cs reds of that night run are attributed before m2b."
+      ]
+    },
+    "Round 4992": {
+      "decision_summary": "C4 and C4b build each preset and each subset as its own ledger leg.\nA preset that fails to build no longer stops the presets after it.",
+      "changes_bullets": [
+        "legs-push-b-1209: C4 runs one leg per preset, C4b one per consumer subset.",
+        "legs-push-b-1209: runci_leg_ledger_gate leaves a loop leg's name to run time.",
+        "legs-push-b-1209: two selftest arms added for loop legs, 30 to 32."
+      ],
+      "verification_bullets": [
+        "legs-push-b-1209: wz-verify runci_leg_ledger tests 6 passed.",
+        "legs-push-b-1209: the gate run over this repository passed, 1 test.",
+        "legs-push-b-1209: clippy of wz-verify, shellcheck and fifteen static gates pass.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "P2c and P3 follow: fixture legs, then the no-fail-fast census with its 88 calls."
+      ]
+    },
+    "Round 4993": {
+      "decision_summary": "Three lane branches land as one batch on main.\nTargets without atomic read-modify-write build the counters on critical sections.\nThe Zephyr TLS loopback names its listener, so the board build compiles.\nA dial claims its receive and transmit buffers in one body.\nC0b runs each of its six arms as a ledger leg.",
+      "changes_bullets": [
+        "nightbuild-1209: Counter and Gauge use portable atomics without atomic ptr.",
+        "nightbuild-1209: the coop TLS stream flag uses the crate atomic alias.",
+        "nightbuild-1209: SteppingDial declares Listener as NoListen of its socket.",
+        "r2claim-1209: LinkShape::claim is the one body every dial and link claims through.",
+        "legs-c0b-1209: the six C0b arms are legs; each passes its stamp as a pipe."
+      ],
+      "verification_bullets": [
+        "nightbuild-1209: thumbv6m check of session-core and runtime-zephyr pass.",
+        "nightbuild-1209: clippy of session-core, runtime-coop and the thumbv7m loopback pass.",
+        "r2claim-1209: four wz-runtime-coop claim tests passed; clippy and check pass.",
+        "legs-c0b-1209: the leg ledger gate over this repository passed.",
+        "Static gates and merge_keeps_parents_gate run on the merged tree.",
+        "The pre-push hook of the queue integrator judges the batch."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The Zephyr QEMU boot of Layer Qz runs in the night tier.",
+        "The size reading of the claim change is taken after landing."
+      ]
     }
   },
   "inventory_entries": {
