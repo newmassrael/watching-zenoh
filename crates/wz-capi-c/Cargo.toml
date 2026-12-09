@@ -909,7 +909,7 @@ wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }
 wz-router-core = { path = "../wz-router-core", optional = true }
 # The identity door's read-back of the files it made (`identity-make`): the identity a `tls/` link
 # presents, which refuses a key that is not the certificate's, and the zid it names.
-wz-tls-rustls = { path = "../wz-tls-rustls", optional = true }
+wz-tls-rustls = { path = "../wz-tls-rustls", optional = true, default-features = false }
 # The identity door's key and self-signed certificate (`identity-make`), written as PEM; `ring`,
 # the provider every rustls config of the tree uses.
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"], optional = true }
