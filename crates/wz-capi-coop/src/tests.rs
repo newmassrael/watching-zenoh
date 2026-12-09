@@ -306,7 +306,9 @@ enum Command {
     PushAliasThenUndeclare(wz_session_core::wire_id::ExprId, &'static [u8]),
     /// As zenoh-pico's `z_put` example sends them, each in a batch of its own and nothing between
     /// them: declare the key `.1` under id `.0` of the sender's space, push `.2` naming that id
-    /// with no suffix, undeclare the id, then close the session and stop.
+    /// with no suffix, undeclare the id, then close the session and stop. Sent only by the tests of
+    /// a client's declared put (`tests::declared_put`), and compiled where they are.
+    #[cfg(feature = "listen")]
     DeclaredPutThenClose(
         wz_session_core::wire_id::ExprId,
         &'static str,
@@ -1515,6 +1517,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.batch_stop();
             }
+            #[cfg(feature = "listen")]
             Command::DeclaredPutThenClose(id, key, value) => {
                 let declare = wz_session_core::declare_build::build_declare_kexpr(
                     wz_session_core::policy::DeclareQosExt::Stamped,
