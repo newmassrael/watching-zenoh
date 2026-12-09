@@ -118,7 +118,7 @@ const WZ_AGGREGATED_NEEDLE: &str = "link AGGREGATED to zid";
 /// The name carries the `zenohd` family token even though this is a helper, not
 /// a test: Layer C0's scanner binds a test attribute on any preceding line to
 /// the next `fn`, so a token-carrying name is immune to that by construction.
-fn zenohd_admin_report(port: u16) -> String {
+pub(super) fn zenohd_admin_report(port: u16) -> String {
     const REPLY_NEEDLE: &str = "REPLY RECEIVED";
     let demo = wz_ap_demo_binary();
     let stderr = tempfile::tempfile().expect("tempfile for admin querier stderr");

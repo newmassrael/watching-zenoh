@@ -23853,6 +23853,13 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)"
     wz_test_args wz-integration-tests wz_own_adminspace_reports_aggregated_links
     _runci_leg wz-own-adminspace-reports-aggregated-links --after demo.full-rebuilt -- _runci_guarded_test "Z wz_own_adminspace_reports_aggregated_links" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
+    # Two nodes that each listen and dial the other: two zenohd keep both links in one session
+    # and close neither (the reference, asserted first); two wz peers keep one and close the
+    # other with MAX_LINKS, the zenoh preset's declared difference for crossed dials. Links are
+    # read off each node's adminspace, the Close off two counting relays on the wire.
+    wz_test_args wz-integration-tests wz_crossed_dials_zenohd_interop
+    _runci_leg wz-crossed-dials-zenohd-interop --after demo.full-rebuilt -- _runci_guarded_test "Z wz_crossed_dials_zenohd_interop" env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
     # R311y399 — wz UDP-DEMUX ACCEPTOR cross-impl (transport-link-udp zenohd->wz):
     # the DATAGRAM sibling of the ws/tls/unixsock acceptor legs above, and the first
     # cross-impl proof of a structurally-datagram wz acceptor. A real zenohd DIALS
