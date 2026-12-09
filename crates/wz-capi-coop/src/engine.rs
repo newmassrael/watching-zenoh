@@ -9363,8 +9363,10 @@ fn leg_outcome(result: Result<(), SendWireError>) -> Result<usize, FanoutError> 
 /// (`Session::plan_shm_uses`), as the legs themselves read it (`Session::on_face_legs`).
 #[cfg(all(wz_face_places, feature = "transport-shm"))]
 fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> bool {
-    let _ = up;
-    reached.contains(at)
+    // A set that names its places was read off the faces found up (`Session::faces_reached`); one
+    // that stands for every face sends a leg to each face whose link is up, so that face's link is
+    // asked, and only then.
+    reached.contains(at) && (!reached.is_every() || up())
 }
 
 /// The bytes of each link's driver's cell a session lays out: the one part of a link a cell
@@ -17989,10 +17991,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Tell a buffer of shared memory the put sends how many references its legs take, under the
-    /// take that decided the put (`Self::put_on_faces`): one for each face it reached (`faces`,
-    /// `None` for a put sent to its groups alone) whose leg sends the descriptor, one for each
-    /// group the session joined, and one for the session's own subscribers when one of them
-    /// matches the put's key now. A face sent the bytes is not counted: its stamp says so by the
+    /// take that decided the put (`Self::put_on_faces`): one for each face its legs go to
+    /// (`faces`, `None` for a put sent to its groups alone, read by [`leg_goes_to`]) whose leg
+    /// sends the descriptor, one for each group its group legs go to (`groups`) whose leg sends
+    /// it, and one for the session's own subscribers when one of them matches the put's key now. A face sent the bytes is not counted: its stamp says so by the
     /// rule its leg chooses by, so no reference is planned that no receiver is handed, and the last
     /// receiver holds the buffer alone however the faces are made up. A count no leg exceeds, so a
     /// buffer its owner gave up hands the owner's reference on to the last receiver with every

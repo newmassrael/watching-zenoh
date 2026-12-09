@@ -145,8 +145,11 @@ caller gave the buffer up (`IssuedBuffer::into_send_handle` of the owner's last 
 it: the owner's reference is moved into a frame rather than copied beside it.
 
 - Under the take that decides the put, the engine counts the references the put's legs may take:
-  each face it reached, each group the session joined, and one for the session's own subscribers
-  when one of them matches the key then (`Session::plan_shm_uses`). A face is counted only when
+  each face its legs go to, each group its group legs go to, and one for the session's own
+  subscribers when one of them matches the key then (`Session::plan_shm_uses`). A face is read by
+  the rule the legs walk the faces by (`leg_goes_to`): a set of the faces reached that names a
+  place it has no word for stands for every face, and then the legs, and so the count, go to each
+  face whose link is up, and to no face whose link is not. A face is counted only when
   its leg sends the descriptor: the face's tables are stamped with what its link negotiated and
   the protocols its peer's reader resolves, and the count reads them by the rule the leg reads
   its link by (`extshm::admits_protocol`), so a face sent the bytes holds back no reference and
