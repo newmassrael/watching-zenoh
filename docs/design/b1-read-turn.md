@@ -97,3 +97,49 @@ one, but in this order:
 3. **Annotations** only where the profile does not reach, each with the measurement that
    decided it. B1a's four are read again under the chosen profile: one the profile reaches goes,
    one it does not keeps its measured reason.
+
+## 7. What the steps measured
+
+Each against the one before it, on pc5 with one compiler, bytes of wz's functions by body
+(`size_ledger_gate.py --explain <case> --bodies .`).
+
+**B1a, the four out of line everywhere** (peer -332, api -647, client +323, client on use +349).
+Read by body, each function's own body against what its callers lost:
+
+| function | peer | client | copies in the base: peer / client |
+|---|---:|---:|---|
+| a row's making (`DirectFace::init_at`) | +272 -282 -258 = -268 | +264 -196 +69 = +137 | `make_row`, `face_slots` / `engine_of` alone |
+| the open's `from` | +128 -118 -264 = -254 | +128 -118 = +10 | `open_links` (twice, `open_ports`), `walk_ended` / `walk_ended` alone |
+| a stream's ends (`learn_ends`) | +240 -162 +98 +54 = +230 | +240 -162 +98 = +176 | accept, dial, connected stream / dial, connected stream |
+| a window's making (`ScoutWindow::new`) | +110 -70 -47 -33 = -40 | not linked | `z_scout`, the look, `window_of` |
+
+- A body made by one caller loses its call: the client image makes its one row and its one
+  refusal by a single caller each, and the call and its frame cost what no second copy pays back.
+  So the two that win are out of line only in the builds whose callers are two
+  (`cfg_attr(any(listen, group))` for the row, `cfg_attr(listen)` for `from`).
+- `learn_ends` loses in both: its inlined copies (183-186 B each) are smaller than its own body
+  (240 B), and two of its callers grew where they call it (+98, +54): out of line it pays a frame
+  and an error path of its own and saves its callers less than that. It stays inlined.
+- With `learn_ends` and `from` both inlined again, peer read 260,693 (-308) and client equal to
+  the base (206,759): the 24 B between -332 and -308 were `from`'s, which the next commit keeps
+  under listen.
+
+**B1b first attempt, the window's loop shared by its two hosts** (peer +296, api +303, client 0;
+reverted). `ScoutWindow::run` was split into `start` and `round`, and the lookup drove its window
+by them through an adapter of its sockets (`PortIo` as `ScoutIo`). By body, peer:
+`datagram` -293 (inlined now), `HelloRecord::stage` for the first-Hello record +176 and `commit`
++16 (out of line now), `round`'s datagram closure +126 and its `dyn FnMut` shim +126 (the same
+body twice), the adapter's counting closure +23 and its shim +23, the look +114 and +40. Three
+causes, each a rule for the next attempt:
+
+1. **A helper the inliner copies shares nothing.** `z_scout`'s body did not change: `round` was
+   inlined into both hosts, so the lookup kept its own copy of the loop and gained the adapter.
+   Sharing has to be across one body the image holds once, a driver the two call (the step as
+   section 4 states it: the lookup one call of `z_scout`'s driver), not a helper both inline.
+2. **A shared body behind `dyn` loses what each concrete host had.** The look stepped a concrete
+   `FirstHello`, so the window's record calls were direct and inlined; through `round`'s
+   `&mut dyn HelloRecord` they became calls of out-of-line bodies, and the window's datagram
+   closure, now a `dyn FnMut` argument, was emitted twice (closure and shim).
+3. **An adapter's own glue is not free.** `LookupSockets::drain` says nothing of whether it read,
+   so the adapter wrapped the callback to count: one more closure and its shim. The ports' calls
+   should answer what the window reads (`ScoutIo`'s shape) rather than be adapted to it.
