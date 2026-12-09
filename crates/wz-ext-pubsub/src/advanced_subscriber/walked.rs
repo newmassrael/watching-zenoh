@@ -145,17 +145,13 @@ impl<'a> WalkedSample<'a> {
     // body.
     #[inline(never)]
     pub fn copy_whole<'s>(&'s self, into: &'s mut [u8]) -> SampleRef<'s> {
-        let parts = self.parts();
-        let mut at = 0usize;
-        for part in &parts {
-            at = at.saturating_add(part.copy_into(into.get_mut(at..).unwrap_or_default()));
-        }
-        let into: &'s [u8] = into;
-        let mut at = 0usize;
-        let [keyexpr, payload, attachment, schema] = parts.map(|part| {
-            let start = at.min(into.len());
-            at = at.saturating_add(part.len());
-            into.get(start..at.min(into.len())).unwrap_or_default()
+        let mut rest = into;
+        let [keyexpr, payload, attachment, schema] = self.parts().map(|part| {
+            let room = core::mem::take(&mut rest);
+            let (here, after) = room.split_at_mut(part.len().min(room.len()));
+            part.copy_into(here);
+            rest = after;
+            &*here
         });
         self.view_over(keyexpr, payload, attachment, schema)
     }
