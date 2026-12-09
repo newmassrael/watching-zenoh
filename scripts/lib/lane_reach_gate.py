@@ -220,7 +220,7 @@ def check(root):
                 stem, ", ".join(fns)))
         print("    Layer E's sweep skips {}".format(", ".join(tokens)))
         print("    Fix: register the file in the lane that provisions its")
-        print("    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),")
+        print("    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,")
         print("    so a dropped #[ignore] cannot select zero tests and pass.")
         return 1
     print("  lane-reach: {} fixture(s) with tests, all reached by a lane".format(

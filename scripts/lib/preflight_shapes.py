@@ -3841,8 +3841,8 @@ cd "$repo_root" || exit 2
 source scripts/lib/test_target.sh
 # run_layer X layer_in_a_comment || overall=1
 _runci_guarded_test() {
-    local label="$1" expect="$2"
-    shift 2
+    local label="$1"
+    shift
     if ! out="$( (cd crates && "$@") 2>&1 | tee /dev/stderr )"; then
         echo "  ${label} FAIL" >&2
         return 1
@@ -3863,12 +3863,12 @@ layer_a() {
     for f in a b; do
         (cd crates && cargo build -p wz-a --features "$f" --quiet) || return 1
     done
-    _runci_guarded_test A 1 cargo test -p wz-a --features "$feats" --lib --quiet -- some_filter || return 1
+    _runci_guarded_test A cargo test -p wz-a --features "$feats" --lib --quiet -- some_filter || return 1
     cat <<'EOF'
 cargo build -p not-a-call (a heredoc body)
 EOF
     cargo clippy --manifest-path deploy/d/Cargo.toml --target thumbv7m-none-eabi -- -D warnings
-    WZ_LIMIT_X=2 _runci_guarded_test A 1 cargo test -p wz-a "${WZ_TEST_ARGS[@]}" --quiet
+    WZ_LIMIT_X=2 _runci_guarded_test A cargo test -p wz-a "${WZ_TEST_ARGS[@]}" --quiet
 }
 layer_b() {
     local nostd_args
@@ -3882,7 +3882,7 @@ layer_b() {
     }
     _b_each
     wz_test_args wz-a merged_file
-    _runci_guarded_test B 1 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-a "${WZ_TEST_ARGS[@]}" \
+    _runci_guarded_test B env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-a "${WZ_TEST_ARGS[@]}" \
         --features q --quiet || return 1
     case "${mode:-x}" in
         x) bash scripts/lib/x.sh --all ;;

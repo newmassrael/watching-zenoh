@@ -27,6 +27,9 @@
 #
 # Install via `git config core.hooksPath .githooks` (one-time per clone).
 set -euo pipefail
+# Its floor is bash 4.0: it reads the message with `mapfile`.
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
 msg_file="$1"
 

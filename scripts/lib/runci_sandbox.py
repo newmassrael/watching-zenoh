@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R2167 (no register item) — what a count guard's command IS, once the shell has
-assembled it. Answers for open-debt item 787, which lives in the agent-memory
-register and has no store id for `gate_provenance_lint.py` to resolve; the gate
-it serves cites R2167 the same way.
+"""R2167 (no register item) — what a lane's commands ARE, once the shell has assembled
+them.
 
-`guarded_count_gate.py` runs the count guards a push can move. A guard whose
-command the shell assembles (`--features "$ML_DEPLOY_FEATURES"`, `--exact
-"$leg"` inside a `for`, `env WZ_ZENOHD_BIN="$zenohd"`) was DEFERRED: 51 of 435
-at the time of writing, and "only the hosted lane measures these" is exactly
-the hole the gate exists to close. The first answer to it (R2650) was to
-substitute the variables that are assigned ONE literal. That is a reader of the
-shell's text, and it stops at the first loop or the first concatenation.
-
-This module asks the shell itself. It builds a copy of `run-ci.sh` that keeps
-only the function definitions (same line numbers, every other line blank), runs
-the lane function that holds a guard in a bash whose external commands are all
-absent, and records what `_runci_guarded_test` (and a bare `cargo`) was CALLED
-WITH. Bash expands the variables, runs the loops and joins the strings; this
-file only reads the result back.
+A command in `scripts/run-ci.sh` is often assembled by the shell (`--features "$feats"`,
+`--exact "$leg"` inside a `for`, `env WZ_ZENOHD_BIN="$zenohd"`), so a reader of the script's
+text cannot say what it runs, and substituting the variables assigned one literal stops at the
+first loop or concatenation. This module asks the shell itself. It builds a copy of `run-ci.sh`
+that keeps only the function definitions (same line numbers, every other line blank), runs a
+lane function in a bash whose external commands are all absent, and records what
+`_runci_guarded_test` (and a bare `cargo`) was CALLED WITH. Bash expands the variables, runs
+the loops and joins the strings; this file only reads the result back. Its reader is
+`test_sets.py --bootstrap`, which lists the tests of each command a layer guards without
+running the layer.
 
 ## What makes that safe to believe
 
@@ -166,14 +160,19 @@ def functions_only_source(text, fns, neutralise):
 # the process. Every command that is not a builtin or a function is absent
 # (PATH points nowhere) and `command_not_found_handle` makes its absence a
 # silent success, which is what lets a lane keep running.
+# `dirname` and `basename` are programs, absent here, and a function the script sources computes
+# a path with them (`wz_test_args`): they are given as the string operations they are. A library
+# the dispatch script sources (`LIB_FILES`) is sourced after every program is gone, with
+# `repo_root` set to the checkout, so its functions read the tree's files and run nothing; the
+# recorders are defined after the libraries, so a library that defines the helper itself
+# (`guarded-test.sh`) does not replace them.
 HARNESS = r"""
 exec 9>"$REC_FILE"
 exec </dev/null
 source "$FUNCS_FILE"
-__rec() { printf '%s\0' "$@" >&9; }
-_runci_guarded_test() { __rec helper "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
-cargo() { __rec cargo "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 command_not_found_handle() { return 0; }
+dirname() { local p="${1%/}"; if [[ "$p" == */* ]]; then printf '%s\n' "${p%/*}"; else printf '.\n'; fi; }
+basename() { local p="${1%/}"; printf '%s\n' "${p##*/}"; }
 cd() { return 0; }
 pushd() { return 0; }
 popd() { return 0; }
@@ -181,6 +180,10 @@ set() { return 0; }
 exec() { return 0; }
 source() { return 0; }
 PATH=/nonexistent
+for __lib in $LIB_FILES; do builtin source "$__lib"; done
+__rec() { printf '%s\0' "$@" >&9; }
+_runci_guarded_test() { __rec helper "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
+cargo() { __rec cargo "${BASH_LINENO[0]}" "$#" "$@"; return 0; }
 "$LANE_FN"
 """
 
@@ -219,11 +222,13 @@ def parse_records(blob):
     return calls
 
 
-def record_lane(text, fns, lane, bash="/bin/bash"):
+def record_lane(text, fns, lane, bash="/bin/bash", libraries=(), repo_root=""):
     """Every call the lane function `lane` makes to the helper or to cargo, as
-    bash expanded them. `None` when the sandbox itself could not start."""
+    bash expanded them. `None` when the sandbox itself could not start.
+    `libraries` are the paths of the scripts the dispatch script sources, and
+    `repo_root` the checkout they read."""
     src = functions_only_source(text, fns, {lane})
-    with tempfile.TemporaryDirectory(prefix="wz-guard-shell-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="wz-runci-sandbox-") as tmp:
         funcs = Path(tmp) / "funcs.sh"
         rec = Path(tmp) / "rec.bin"
         harness = Path(tmp) / "harness.sh"
@@ -236,6 +241,8 @@ def record_lane(text, fns, lane, bash="/bin/bash"):
             "REC_FILE": str(rec),
             "FUNCS_FILE": str(funcs),
             "LANE_FN": lane,
+            "LIB_FILES": " ".join(str(p) for p in libraries),
+            "repo_root": str(repo_root),
         }
         try:
             subprocess.run(
@@ -298,25 +305,44 @@ def template_regex(word):
     return re.compile("^" + rx + "$", re.S)
 
 
+# A word that is nothing but an array's expansion, `"${NAME[@]}"`: any number of words.
+ARRAY_WORD_RE = re.compile(r'^"?\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}"?$')
+
+
+def _word_matches(word, got):
+    """`(True, "")` when one static word produced `got`, else `(False, reason)`."""
+    if not re.search(r"[$`\"']", word):
+        return (True, "") if word == got else (False, f"`{word}` came out as `{got}`")
+    rx = template_regex(word)
+    if rx is None:
+        return False, f"`{word}` is built from a command substitution"
+    if not rx.match(got):
+        return False, (
+            f"`{word}` came out as `{got}`, which a variable that expanded "
+            "to nothing explains"
+        )
+    return True, ""
+
+
 def match_call(static_words, argv):
     """`(True, "")` when `argv` is what the static words produce, else
-    `(False, reason)`."""
-    if len(static_words) != len(argv):
+    `(False, reason)`. An array's expansion stands for any number of words."""
+    if not static_words:
+        return (True, "") if not argv else (
+            False, f"the shell produced {len(argv)} word(s) the line does not spell")
+    word = static_words[0]
+    if ARRAY_WORD_RE.match(word):
+        why = ""
+        for take in range(len(argv) + 1):
+            ok, why = match_call(static_words[1:], argv[take:])
+            if ok:
+                return True, ""
+        return False, why
+    if not argv:
         return False, (
-            f"the shell produced {len(argv)} word(s) where the line spells "
-            f"{len(static_words)}"
+            f"the shell produced fewer words than the line spells (`{word}` and after)"
         )
-    for word, got in zip(static_words, argv):
-        if not re.search(r"[$`\"']", word):
-            if word != got:
-                return False, f"`{word}` came out as `{got}`"
-            continue
-        rx = template_regex(word)
-        if rx is None:
-            return False, f"`{word}` is built from a command substitution"
-        if not rx.match(got):
-            return False, (
-                f"`{word}` came out as `{got}`, which a variable that expanded "
-                "to nothing explains"
-            )
-    return True, ""
+    ok, why = _word_matches(word, argv[0])
+    if not ok:
+        return False, why
+    return match_call(static_words[1:], argv[1:])

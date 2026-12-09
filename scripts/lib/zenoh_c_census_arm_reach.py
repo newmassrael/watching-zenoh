@@ -218,7 +218,7 @@ def _runci_fixture(lanes: list[tuple[str, str, bool]]) -> str:
     for fn, prefix, runs in lanes:
         out.append(f"{fn}() {{\n"
                    f'    local p="${{WZ_ZENOH_C_PREFIX:-{prefix}}}"\n'
-                   f'    _runci_guarded_test "{fn[6:].upper()} leg" 1 \\\n'
+                   f'    _runci_guarded_test "{fn[6:].upper()} leg" \\\n'
                    + (f"        cargo test {CENSUS_TEST} -- --ignored\n"
                       if runs else "        cargo test --test other -- --ignored\n")
                    + "}\n")
