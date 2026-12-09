@@ -256,6 +256,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/look_up/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/open_plan.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
+| `crates/wz-capi-coop/src/program_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/quic.rs` | S7 | |
 | `crates/wz-capi-coop/src/quic/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/region.rs` | S7 | |
