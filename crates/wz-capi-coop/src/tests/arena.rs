@@ -76,7 +76,7 @@ fn open_dialling(
 /// The count of a link row of a pool of `pool` for `links` links: the pool's, at most the links,
 /// in a build that listens; one for each link in a build that only dials, whose links keep buffers
 /// of their own. Read where the plan lays the links' rows out.
-#[cfg(any(feature = "listen", not(wz_on_use)))]
+#[cfg(all(any(feature = "listen", not(wz_on_use)), not(wz_link_pipeline)))]
 fn pooled(pool: usize, links: usize) -> usize {
     if cfg!(feature = "listen") {
         pool.min(links)
@@ -89,7 +89,7 @@ fn pooled(pool: usize, links: usize) -> usize {
 /// that lays the links' tables out is also its row of transmit rings.
 #[cfg(feature = "listen")]
 fn link_places(plan: &ArenaPlan) -> usize {
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     assert_eq!(
         laid_link_places(plan),
         plan.links(),
@@ -99,13 +99,13 @@ fn link_places(plan: &ArenaPlan) -> usize {
 }
 
 /// How many links `plan` holds in a build that only dials, which counts them by its rows alone.
-#[cfg(all(not(feature = "listen"), not(wz_on_use)))]
+#[cfg(all(not(feature = "listen"), wz_links_lent))]
 fn link_places(plan: &ArenaPlan) -> usize {
     laid_link_places(plan)
 }
 
 /// The places laid out for `plan`'s links: its transmit rows, a ring for each link.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 fn laid_link_places(plan: &ArenaPlan) -> usize {
     row(plan, "link transmit slots").count
 }
@@ -114,11 +114,11 @@ fn laid_link_places(plan: &ArenaPlan) -> usize {
 /// where the tables take their memory on use and each link holds its own, one for each link.
 #[cfg(feature = "listen")]
 fn link_receive_buffers(plan: &ArenaPlan) -> usize {
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     {
         row(plan, "link receive buffers").count
     }
-    #[cfg(wz_on_use)]
+    #[cfg(not(wz_links_lent))]
     {
         plan.links()
     }
@@ -408,7 +408,7 @@ fn the_links_batch_is_held_to_the_snapshots() {
     )
     .expect("a batch the snapshot holds lays an arena out");
     assert_eq!(fits.link_bytes(), 512);
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     assert_eq!(row(&fits, "link receive buffers").entry_bytes, 512);
     assert_eq!(
         ArenaPlan::of(
@@ -450,7 +450,7 @@ fn a_batch_under_the_handshakes_room_holds_its_buffers_at_the_room() {
     )
     .expect("a batch under the room lays an arena out");
     assert_eq!(small.link_bytes(), LINK_HANDSHAKE_BYTES);
-    #[cfg(not(wz_on_use))]
+    #[cfg(wz_links_lent)]
     assert!(row(&small, "link receive buffers").entry_bytes >= LINK_HANDSHAKE_BYTES);
     assert_eq!(
         link_buffers(1, 64, true, &limits).map(|buffers| buffers.bytes),
@@ -764,6 +764,7 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     let mut session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
+    #[cfg(wz_links_lent)]
     let _links = listening.transport().links_from(&mut lend);
     let ports = listening.transport().ports_from(&mut lend);
     lend.finish().expect("the plan lays the links out");
@@ -796,6 +797,7 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     let mut session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
+    #[cfg(wz_links_lent)]
     let _links = dialling.transport().links_from(&mut lend);
     let ports = dialling.transport().ports_from(&mut lend);
     lend.finish().expect("the plan lays the links out");
@@ -924,7 +926,32 @@ fn a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one(
 /// `RX_POOL_BUFFERS`; otherwise one for each link. Turned red by a plan that lays its link rows
 /// out by another reckoning than the one a report reads, or a report that counts a buffer for
 /// each link of a pooled build.
-#[cfg(not(wz_on_use))]
+/// A build whose links take their buffers of their pipeline lays out no row of the links'
+/// buffers: each link takes its own of the heap as it opens, shaped as its session's config states
+/// once the session is established, and the plan still sizes them by the batch. Turned red by a
+/// plan that lays the links' rows out whatever their supply (`ArenaPlan::lay_out`).
+#[cfg(wz_link_pipeline)]
+#[test]
+fn a_pipelined_build_lays_out_no_row_of_its_links_buffers() {
+    let config = client_config();
+    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let buffers: Vec<_> = plan
+        .rows()
+        .filter(|row| {
+            row.part().starts_with("link receive") || row.part().starts_with("link transmit")
+        })
+        .collect();
+    assert!(
+        buffers.is_empty(),
+        "no row of the links' buffers: {buffers:?}"
+    );
+    assert!(
+        plan.link_bytes() >= usize::from(config.batch_size),
+        "a link's buffers still hold the session's batch"
+    );
+}
+
+#[cfg(wz_links_lent)]
 #[test]
 fn the_link_buffers_a_report_reads_are_the_plans_rows() {
     use crate::arena::{link_buffers, links_of, PlanShape, LINKS_SHARE_POOLS};
@@ -997,7 +1024,7 @@ fn a_list_of_endpoints_counts_its_udp_ones() {
 
 /// The parts of an arena that only a session that listens lays out: the slots its udp ports read
 /// their datagrams into, and the ports' books of their peers and of the datagrams waiting.
-#[cfg(feature = "listen")]
+#[cfg(any(feature = "udp-listen", all(feature = "listen", not(wz_link_pipeline))))]
 const PORT_PARTS: [&str; 4] = [
     "link port datagram record",
     "link port datagram slots",
@@ -1033,6 +1060,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
+    #[cfg(wz_links_lent)]
     let _links = plan.transport().links_from(&mut lend);
     let groups = plan.transport().group_rx_from(&mut lend);
     lend.finish().expect("the plan lays the links out");
@@ -1048,6 +1076,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let mut session =
         SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
+    #[cfg(wz_links_lent)]
     let _links = none.transport().links_from(&mut lend);
     let groups = none.transport().group_rx_from(&mut lend);
     lend.finish().expect("the plan lays the links out");
@@ -1591,7 +1620,7 @@ fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
 /// faces: `HANDED_LEG_BYTES` cut into places of its links' batch, with their flags, under the
 /// build's `held-faces` value of `held-publish-drop`, and none under `every-face`. Turned red
 /// by places sized by anything but the links' batch, or reserved when the policy keeps none.
-#[cfg(all(feature = "listen", wz_one_lock, not(wz_on_use)))]
+#[cfg(all(feature = "listen", wz_one_lock, wz_links_lent))]
 #[test]
 fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
     use wz_session_core::policy::HeldPublishDrop;
@@ -2272,7 +2301,7 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
 /// The links' rows are what the open lends first: their tables take exactly the rows' spans, a
 /// receive buffer of the batch and a ring of [`LINK_TX_SLOTS`] buffers of it for each link the config admits,
 /// and the rest of the plan fills the arena to its size, so the reservation is still the plan.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 #[test]
 fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     use crate::arena::LINK_TX_SLOTS;
@@ -2340,7 +2369,7 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
 /// number of heads, and the links' rows' spans are what their lend takes for any batch. Turned red
 /// by a buffers' row that counts the head into the batch, by no row of the heads, or by rows whose
 /// spans leave out the bytes that align a head.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 #[test]
 fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take() {
     use wz_session_core::byte_cells::CELL_HEAD;
@@ -2723,7 +2752,7 @@ fn a_session_held_to_two_liveliness_subscribers_holds_an_advanced_subscribers_tw
 
 /// The parts of an arena held once for each face: the tables of what its peer writes and is owed,
 /// its table of pending gets, and the ends of their legs and their callbacks.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 const FACE_PARTS: [&str; 4] = ["peer tables", "pending gets", "ended legs", "leg callbacks"];
 
 /// The parts of an arena held once for the session whose size follows its faces: the pools of what
@@ -2740,12 +2769,12 @@ const POOL_PARTS: [&str; 3] = [
 const KEPT_PARTS: [&str; 2] = ["kept request record", "kept requests"];
 
 /// The parts of an arena held once for each link: its transmit ring.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 const LINK_PARTS: [&str; 1] = ["link transmit slots"];
 
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 const RX_PARTS: [&str; 2] = ["link receive buffers", "link receive heads"];
 
 /// The pico preset holds a session's faces to zenoh-pico's own bounds: ten peers on a listener
@@ -2756,7 +2785,7 @@ const RX_PARTS: [&str; 2] = ["link receive buffers", "link receive heads"];
 /// `docs/c-abi-no-heap-pools.md` (section 9.6) states. Where the tables take their memory on use
 /// the arena lays out neither the links' rows nor the faces', and the counts are the sum. The peer
 /// listens, so a build without `listen` refuses its faces.
-#[cfg(feature = "listen")]
+#[cfg(all(feature = "listen", not(wz_link_pipeline)))]
 #[test]
 fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     use crate::arena::{admitted_faces, admitted_handshakes};

@@ -216,7 +216,7 @@ fn selecting(mut limits: SessionLimits, id: &str, value: usize) -> Option<Sessio
 /// its pages are made resident only as the session writes them.
 #[cfg(all(
     feature = "listen",
-    not(wz_on_use),
+    wz_links_lent,
     any(target_os = "linux", target_os = "android")
 ))]
 mod resident {

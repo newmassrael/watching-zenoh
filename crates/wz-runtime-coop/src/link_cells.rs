@@ -438,10 +438,10 @@ impl<N: CountKind> CountKind for OnLent<N> {
 /// batches are blocks of the heap in the shape of upstream's transmission pipeline and its receive
 /// pool, whatever `M` says of where its tables lie (`docs/design/link-buffer-supply.md` section 3).
 /// The buffer source is an axis apart from the table policy, so it wraps the kind of either.
-#[cfg(feature = "link-pipeline")]
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 pub struct Piped<M: CountKind>(PhantomData<fn() -> M>);
 
-#[cfg(feature = "link-pipeline")]
+#[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
 impl<M: CountKind> CountKind for Piped<M> {
     type Flag = M::Flag;
     type Shared = M::Shared;

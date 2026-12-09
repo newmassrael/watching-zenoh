@@ -1367,6 +1367,13 @@ runtime-plan = []
 # made on use, and which lends its tables at the open until then (`--all-features` is that form).
 # Off, every table takes its memory at the open and none after (docs/upstream-parity.md, D12).
 tables-on-use = []
+# A session's links take their buffers of the heap as zenoh's pipeline shapes a link's, whatever the
+# tables' policy (`build.rs`, `LinkSupply`; docs/design/link-buffer-supply.md): the batches of
+# each priority's queue, made at the open or on traffic as `transport/link/tx/queue/allocation/mode`
+# says, and as many receive buffers as `transport/link/rx/buffer_size` holds batches. Off, the
+# links' buffers are rows of the session's arena, or of the heap where the tables take their memory
+# on use, a buffer of the batch each as zenoh-pico keeps one.
+link-pipeline = ["wz-runtime-coop/link-pipeline"]
 # A clock the program moves (a time base it supplies, `wz-capi-pico`'s `time-base`): the word that
 # tells a read the clock moved on (`CoopConfig::clock_moves`), which ends the read's wait beside
 # its links, and the session's clock and word over `wz-node-time`'s time base (`time_base`), which

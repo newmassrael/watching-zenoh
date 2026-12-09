@@ -331,6 +331,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 /// link shares a pool. Turned red by a transport lent tables on use, by a source of another size
 /// than the plan's batch (`TransportRows::counted`), or by a report that reads a receive pool a
 /// session on use holds none of (`LINKS_SHARE_POOLS`).
+#[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
     use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_TX_SLOTS};
@@ -359,6 +360,31 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         (report.receive, report.transmit, report.bytes),
         (links, links, batch),
         "a buffer of the batch and a transmit ring for each link"
+    );
+}
+
+/// A session whose links take their buffers of their pipeline lends them a source sized to the
+/// session's batch whatever the tables' policy: each link's receive buffer and its records before
+/// the session is established hold that batch. Turned red by a source of another size than the
+/// plan's batch (`TransportRows::counted`).
+#[cfg(wz_link_pipeline)]
+#[test]
+fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
+    use crate::arena::ArenaPlan;
+    use wz_runtime_coop::link_storage::PipelineBuffers;
+
+    let config = crate::CoopConfig {
+        endpoints: vec!["tcp/127.0.0.1:7447".to_owned()],
+        ..super::client_config()
+    };
+    let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
+    let transport = plan
+        .transport()
+        .counted()
+        .expect("the allocator has the count");
+    assert_eq!(
+        transport.links,
+        PipelineBuffers::sized(usize::from(config.batch_size)),
     );
 }
 

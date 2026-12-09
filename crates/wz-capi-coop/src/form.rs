@@ -366,15 +366,23 @@ unsafe impl ConfinedOwner for UnderFaceLocks {
 /// The lock kind the form chooses ([`LockForm::SessionLock`]), made here once for the engine.
 pub(crate) type FormLock = <CoopForm as LockForm>::SessionLock;
 
-/// How the session's runtime holds what it lends a link's session: the form's lock kind, each part
-/// of a link made of the tables the open lent and of nothing else: the open lends them before any
-/// link opens.
+/// The form's lock kind, each part of a link made of the tables the open lent and of nothing else:
+/// the open lends them before any link opens.
 #[cfg(not(wz_on_use))]
-pub(crate) type SessionLock = wz_runtime_coop::sync::LinksLent<FormLock>;
+type TablesLock = wz_runtime_coop::sync::LinksLent<FormLock>;
 /// The form's lock kind, each part of a link made on the heap as the link opens: a session whose
 /// tables take their memory on use lends its links no table of cells.
 #[cfg(wz_on_use)]
-pub(crate) type SessionLock = wz_runtime_coop::sync::LinksOnHeap<FormLock>;
+type TablesLock = wz_runtime_coop::sync::LinksOnHeap<FormLock>;
+
+/// How the session's runtime holds what it lends a link's session: the form's lock kind, each part
+/// of a link where the tables' policy puts it (`TablesLock`).
+#[cfg(not(wz_link_pipeline))]
+pub(crate) type SessionLock = TablesLock;
+/// The form's lock kind, each part of a link where the tables' policy puts it (`TablesLock`) but
+/// its buffers, which are its pipeline's, of the heap (`build.rs`, `LinkSupply::Pipeline`).
+#[cfg(wz_link_pipeline)]
+pub(crate) type SessionLock = wz_runtime_coop::sync::LinksPiped<TablesLock>;
 
 /// How the handles on the parts of one link are counted under [`SessionLock`]: the stacks the
 /// engine opens its links over serve sessions counted so. Named by the crate's concrete kind

@@ -1055,6 +1055,103 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     }
 }
 
+/// `K`, each link's buffers its pipeline's ([`Piped`](crate::link_cells::Piped)): the kind of a
+/// session whose links take the batches of each priority's queue and their pool of receive buffers
+/// of the heap, as zenoh's pipeline shapes a link's, whatever `K` says of where the rest of a
+/// link's parts lie (`docs/design/link-buffer-supply.md` section 3). Every other item is `K`'s.
+#[cfg(all(
+    feature = "runtime",
+    feature = "link-pipeline",
+    not(feature = "session-slot")
+))]
+pub struct LinksPiped<K: LockKind>(PhantomData<fn() -> K>);
+
+#[cfg(all(
+    feature = "runtime",
+    feature = "link-pipeline",
+    not(feature = "session-slot")
+))]
+impl<K: LockKind> LockKind for LinksPiped<K> {
+    type Mutex<T>
+        = K::Mutex<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn wrap<T: Send + 'static>(value: T) -> Self::Mutex<T> {
+        K::wrap(value)
+    }
+
+    #[inline]
+    fn with<T: Send + 'static, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with(mutex, f)
+    }
+
+    #[inline]
+    fn try_with<T: Send + 'static, U>(
+        mutex: &Self::Mutex<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with(mutex, f)
+    }
+
+    type PlaceLock = K::PlaceLock;
+
+    type OwnLock<T>
+        = K::OwnLock<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn own_lock<T: Send + 'static>(value: T) -> Self::OwnLock<T> {
+        K::own_lock(value)
+    }
+
+    #[inline]
+    fn with_own<T: Send + 'static, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        K::with_own(lock, f)
+    }
+
+    #[inline]
+    fn try_with_own<T: Send + 'static, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        K::try_with_own(lock, f)
+    }
+    type LinkCount = crate::link_cells::Piped<K::LinkCount>;
+    type SharedCount = K::SharedCount;
+
+    #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
+    #[inline]
+    fn hold_entropy<S: wz_session_core::entropy::EntropySource + Send + 'static>(
+        source: S,
+    ) -> Result<EntropyCell<Self::SharedCount>, usize> {
+        K::hold_entropy(source)
+    }
+    type Halves = K::Halves;
+    type Flag = K::Flag;
+    type Word = K::Word;
+    type Count = K::Count;
+    type Local<T>
+        = K::Local<T>
+    where
+        T: Send + 'static;
+
+    #[inline]
+    fn new_local<T: Send + 'static>(value: T) -> Self::Local<T> {
+        K::new_local(value)
+    }
+
+    #[inline]
+    fn with_local<T: Send + 'static, U>(
+        local: &Self::Local<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Result<U, wz_session_core::link::LocalHeld> {
+        K::with_local(local, f)
+    }
+}
+
 /// A value of a session reached only under the lock of the engine `O` that owns the session, and
 /// so taking no lock of its own: [`Self::with`] is the closure called on the value.
 ///

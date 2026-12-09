@@ -320,19 +320,28 @@ mod dep_statements;
 /// lends them before any link opens, so no stack of the engine names the heap for a link's cell or
 /// buffers.
 #[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
-pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
+type LinkCells = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
 #[cfg(all(not(all(feature = "threads", not(wz_one_lock))), not(wz_on_use)))]
-pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
+type LinkCells = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
 #[cfg(all(feature = "threads", not(wz_one_lock), wz_on_use))]
-pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
+type LinkCells = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
 /// One task's, each part made on the heap as its link opens.
 #[cfg(all(not(all(feature = "threads", not(wz_one_lock))), wz_on_use))]
-pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
+type LinkCells = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
+/// How the handles on the parts of one link of the engine's sessions are counted, and where its
+/// buffers are taken: as `LinkCells` says, of the tables the open lent or of the heap.
+#[cfg(not(wz_link_pipeline))]
+pub type LinkCount = LinkCells;
+/// How the handles on the parts of one link of the engine's sessions are counted (`LinkCells`),
+/// each link's buffers its pipeline's, of the heap (`build.rs`, `LinkSupply::Pipeline`): the
+/// batches of each priority's queue and the pool of receive buffers the session's config states.
+#[cfg(wz_link_pipeline)]
+pub type LinkCount = wz_runtime_coop::link_cells::Piped<LinkCells>;
 #[cfg(feature = "group-host")]
 pub mod host_group;
 #[cfg(feature = "serial-host")]

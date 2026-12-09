@@ -187,6 +187,13 @@ fn main() {
     if matches!(policy, TablePolicy::OnUse) {
         println!("cargo:rustc-cfg=wz_on_use");
     }
+    println!("cargo:rustc-check-cfg=cfg(wz_links_lent)");
+    println!("cargo:rustc-check-cfg=cfg(wz_link_pipeline)");
+    match link_supply(&policy) {
+        LinkSupply::Lent => println!("cargo:rustc-cfg=wz_links_lent"),
+        LinkSupply::OnUse => {}
+        LinkSupply::Pipeline => println!("cargo:rustc-cfg=wz_link_pipeline"),
+    }
     // Where the faces' sets lie: lent their rows from spans of the session's arena, and what each
     // peer writes from the session's pools, wherever the faces come and go (the region's head holds
     // their sets' headers, the arena their rows); a region of the dial role's face alone keeps its
@@ -384,6 +391,35 @@ fn table_policy() -> TablePolicy {
         TablePolicy::OnUse
     } else {
         TablePolicy::Region
+    }
+}
+
+/// Where the session's links take their buffers (docs/design/link-buffer-supply.md section 3), an
+/// axis apart from the tables' policy: the build picks it when it is compiled, so a build of one
+/// supply links nothing of the others. `src/lib.rs` names the links' kind by its cfg.
+enum LinkSupply {
+    /// Rows of the session's arena, laid out at the open (`wz_links_lent`): a receive buffer and
+    /// one record of the batch for each link, as zenoh-pico keeps one buffer of each.
+    Lent,
+    /// The allocator, each link a buffer and a record of the batch as it opens, where the tables
+    /// take their memory on use.
+    OnUse,
+    /// The allocator, shaped as zenoh's pipeline shapes a link's (`wz_link_pipeline`): the batches of
+    /// each priority's queue, made at the open or on traffic as the session's
+    /// `transport/link/tx/queue/allocation/mode` says, and a pool of receive buffers as many as its
+    /// `transport/link/rx/buffer_size` holds batches.
+    Pipeline,
+}
+
+/// The supply this build's features choose: the pipeline's where `link-pipeline` is named,
+/// whatever the tables' policy; else the supply that policy lends its tables by.
+fn link_supply(policy: &TablePolicy) -> LinkSupply {
+    if set("CARGO_FEATURE_LINK_PIPELINE") {
+        LinkSupply::Pipeline
+    } else if matches!(policy, TablePolicy::OnUse) {
+        LinkSupply::OnUse
+    } else {
+        LinkSupply::Lent
     }
 }
 

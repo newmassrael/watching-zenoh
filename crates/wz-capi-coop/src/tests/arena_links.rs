@@ -21,7 +21,7 @@ use crate::CoopConfig;
 /// A link over the buffers its session's arena lent reads a datagram where the arena holds its
 /// receive buffer, and nowhere else; once the link goes, the buffers are back. The link is the
 /// engine's datagram link over a socket of the world, sent its datagram by another.
-#[cfg(not(wz_on_use))]
+#[cfg(wz_links_lent)]
 #[test]
 fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
     use std::net::SocketAddr;
