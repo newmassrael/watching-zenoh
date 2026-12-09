@@ -10,10 +10,6 @@ with a session engine of its own behind it, and extension doors of its own (`zex
 written for zenoh-pico compiles against the headers of this package and links this library in
 place of zenoh-pico's.
 
-**Open `manual.html`**, the manual of this package: how a program is built, run, threaded and
-configured, what each door of the library does, and the reference of every declaration of its
-headers, made from the headers themselves. It is one file that needs no network, in English and in
-Korean (the button at its top right switches).
 <!-- arm: multi-threaded -->
 
 This package is the multi-threaded arm (`host-peer-ext-admin`): its `config.h` defines
@@ -29,7 +25,6 @@ This package is the single-threaded arm (`host-peer-ext-admin-st`): its `config.
 
 | Path | What it is |
 |---|---|
-| `manual.html` | the manual of the library |
 | `release/bin/<!-- library: dll -->` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |

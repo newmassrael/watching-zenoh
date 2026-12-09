@@ -464,10 +464,10 @@ The other criteria of the release are read off the release form's lanes.
 | C08 | hostile bytes from a peer into the engine, under AddressSanitizer | the cooperative engine's fuzz target on Linux with std | L17 | unproven | W10 |
 
 The manual a product ships with the library and its translation are the product's: the maker of
-the package gives the manual (`pico_windows_package.py --build --manual DIR`) and judges it and its
-translation, against the reference facts this tree exports (`capi_manual.py --export`) at the
-commit it pins. A package that carries a manual is still kept off a release while that manual
-shows a translation pending.
+the package makes the manual in its own repository from the reference facts this tree exports
+(`capi_manual.py --export`) at the commit it pins, adds it to the package and judges its
+translation in its own release. The core's packager carries no manual, and no text it stages says
+what a revision of the ABI says (`revision_history_findings` of `pico_windows_package.py`).
 
 ## 8. Criterion (c): the doors zenoh-pico does not have
 

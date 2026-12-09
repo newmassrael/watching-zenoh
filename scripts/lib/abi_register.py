@@ -154,11 +154,9 @@ For each family:
    follow the base's last ones, and the released majors start with the base's.
 
    The merge base's corrections are the first rows of the register's, as its revisions are;
-8. for each family a package ships (SHIPPED_ABI_FAMILIES of pico_windows_package.py), what every
-   revision says to a reader, its pending records numbered and corrections applied, holds no name
-   of the core by the package's own judge of a shipped text (shipped_core_names). A translation of
-   that history is the manual's, which the package's maker keeps: it is keyed by the hash of what each
-   revision says (capi_manual.py --export), and nothing of it is filed here.
+   What a revision says reaches no package: a manual carries no revision history (owner,
+   2026-12-09), and capi_manual.py --export hands it to the manual's maker as data, keyed by the
+   hash of what each revision says. So the words are not judged as a shipped text is.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
@@ -814,28 +812,6 @@ def growth_findings(base: dict, now: dict, family: Family | None = None) -> list
     return out
 
 
-def shipped_judge() -> tuple[tuple[str, ...], Callable[[str], list[str]]]:
-    """The families a package ships the revision history of and the judge of a text it ships, both
-    the package script's (`SHIPPED_ABI_FAMILIES`, `shipped_core_names`): one list and one rule
-    for the package and this check. Imported here alone, as only --check reads them."""
-    import pico_windows_package
-
-    return pico_windows_package.SHIPPED_ABI_FAMILIES, pico_windows_package.shipped_core_names
-
-
-def core_name_findings(register: dict, family: Family, judge: Callable[[str], list[str]]) -> list[str]:
-    """The revisions of 'register' whose words to a reader (`shown_summary`) hold a name of the
-    core by 'judge': the register of a family a package ships, its pending records numbered."""
-    out = []
-    for row in register["revisions"]:
-        names = judge(shown_summary(register, row["revision"]))
-        if names:
-            out.append(f"{family.register}: revision {row['revision']} says {', '.join(map(repr, names))} to "
-                       "a reader, a name of the core no package ships: a pending record of change = "
-                       '"correction" corrects a filed one, and a pending one is written without it')
-    return out
-
-
 def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
     """Each family's register text, register and catalog by its name, read with 'read'."""
     trees = {}
@@ -872,13 +848,10 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 
 def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str, str | None],
-          families: tuple[Family, ...] = FAMILIES,
-          shipped: tuple[tuple[str, ...], Callable[[str], list[str]]] | None = None) -> list[str]:
+          families: tuple[Family, ...] = FAMILIES) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'tokens' are the files of each family that hold the token and 'bases' the merge base's register
-    of each family, by its name; 'shipped' the families a package ships and the judge of its texts
-    (`shipped_judge` when None)."""
-    shipped_families, judge = shipped if shipped is not None else shipped_judge()
+    of each family, by its name."""
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
@@ -910,8 +883,6 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
         if not [record for record in mine if record["change"] != CORRECTION]:
             findings += [f"{path}: holds {TOKEN} and no pending record of {family.name} numbers it"
                          for path in tokens.get(family.name, [])]
-        if family.name in shipped_families:
-            findings += core_name_findings(assign(register, mine, family), family, judge)
         base_text = bases.get(family.name)
         if base_text is not None:
             try:
@@ -1275,6 +1246,10 @@ def selftest() -> int:
         "/* No capability id has been retired. */\n" in none_retired[REVISION_H]
         and "retired_capabilities! {}\n" in none_retired[CAPABILITIES_RS]
         and "= &[1];\n" in none_retired[REVISION_RS])
+    told = dict(base, revisions=[dict(row, summary="Said to a reader of revision {}.\n".format(row["revision"]))
+                                 for row in base["revisions"]])
+    arm("generate: no generated file carries what a revision says, which no package ships",
+        not any("Said to a reader" in content for content in generated(told).values()), generated(told))
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1520,9 +1495,6 @@ def correction_arms(arm, base: dict, text: str) -> None:
     arm("correction: a filed correction rewritten is refused",
         any("never changes" in f for f in growth_findings(fixed, rewritten)), growth_findings(fixed, rewritten))
 
-    def judge(words: str) -> list[str]:
-        return ["core"] if "core" in words else []
-
     named = dict(base, revisions=[dict(base["revisions"][0], summary="The core's doors.\n"), base["revisions"][1]])
     named_text = render_register(named)
     catalog_text = CATALOG_FIXTURE.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []') \
@@ -1542,15 +1514,13 @@ def correction_arms(arm, base: dict, text: str) -> None:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(content, encoding="utf-8")
 
-        def findings(shipped: tuple[str, ...] = (PICO.name,)) -> list[str]:
-            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
-                         (shipped, judge))
+        def findings() -> list[str]:
+            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,))
 
         lay(named_text)
         found = findings()
-        arm("correction: check refuses a shipped family's revision that names the core to a reader",
-            len(found) == 1 and "revision 1 says 'core'" in found[0], found)
-        arm("correction: a family no package ships is not judged", findings(()) == [], findings(()))
+        arm("correction: what a revision says is no shipped text, so naming the core is no finding",
+            found == [], found)
         lay(named_text, ("fix", fix()))
         arm("correction: a pending correction of it passes", findings() == [], findings())
         told = corrected_register(root)
@@ -1562,8 +1532,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
         lay(text, ("lane", record_text(adds=["delta"]).replace("What it does.", "Adds the core's door.")),
             catalog=CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
         found = findings()
-        arm("correction: a pending record whose words name the core is refused before it is filed",
-            len(found) == 1 and "revision 3 says 'core'" in found[0], found)
+        arm("correction: a pending record whose words name the core is no finding either", found == [], found)
 
         lay(named_text, ("fix", fix()), token=True)
         held = generated(base)
@@ -1577,10 +1546,6 @@ def correction_arms(arm, base: dict, text: str) -> None:
             and TOKEN in (root / "crates/wz-capi-pico/src/door.rs").read_text(encoding="utf-8"), rows)
         found = growth_findings(named, filed)
         arm("file: the filed correction is growth of the register before it", found == [], found)
-    real_families, real_judge = shipped_judge()
-    arm("correction: the families judged and the judge are the package script's",
-        PICO.name in real_families and real_judge("with wz's doors") == ["wz"]
-        and real_judge("the library's own doors") == [])
 
 
 def landing_arms(arm, base: dict, text: str) -> None:

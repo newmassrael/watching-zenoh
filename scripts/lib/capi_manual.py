@@ -34,7 +34,8 @@ A manual is its maker's, given as a directory ('--manual DIR'): its 'manual.toml
 pages, one Markdown file a page and a language under 'en/' and 'ko/', the Korean of the reference
 under 'ko/reference/' (a catalog a header, '<page>.toml', whose entries are keyed by the declaration
 and carry the hash of the English they translate), and its assets ('style.css', 'manual.js'). The
-reference pages are made from the facts above. '--build' renders one HTML file that opens with no
+reference pages are made from the facts above, all but the revision history: a manual carries none
+(owner, 2026-12-09), so what a revision says reaches the export alone. '--build' renders one HTML file that opens with no
 network: a table of contents, a search, a light and a dark theme, and English and Korean behind one
 switch (English by default).
 
@@ -116,8 +117,9 @@ LANGS = ("en", "ko")
 ARMS = {"multi": "multi-threaded", "single": "single-threaded"}
 ASSETS = ("style.css", "manual.js")
 PAGE_ID = re.compile(r"[a-z0-9][a-z0-9-]*")
-# The ids the generated pages take; a page of a directory may not take one.
-GENERATED = ("capabilities", "revisions")
+# The ids the generated pages take; a page of a directory may not take one. The revisions of the
+# register are no page: a manual carries no revision history.
+GENERATED = ("capabilities",)
 REF_PREFIX = "ref-"
 SOURCE_MARK = re.compile(r"<!--\s*source-sha256:\s*([0-9a-f]{64})\s*-->")
 ARM_MARK = re.compile(r"^<!-- arm: (multi-threaded|single-threaded|end) -->$")
@@ -142,12 +144,10 @@ UI = {
            "capability": "Capability", "switch": "zenoh-pico switch", "family": "handle family of",
            "pointer": "the pointer type of",
            "copy": "Copy", "copied": "Copied", "theme": "Light or dark", "other_lang": "한국어",
-           "capabilities": "Capabilities", "revisions": "Revision history", "revision": "Revision",
-           "major": "major", "id": "Id", "name": "Name", "macro": "Macro", "decls": "Declarations",
+           "capabilities": "Capabilities", "id": "Id", "name": "Name", "macro": "Macro", "decls": "Declarations",
            "retired": "retired at revision", "no_results": "No results",
            "cap_lead": "Every capability of the library by its stable id, with the declarations a "
                        "build without it leaves out.",
-           "rev_lead": "Each revision of the library's ABI, newest first, with what it changed.",
            "ref_lead": "The declarations of this header, with their comments."},
     "ko": {"search": "검색", "contents": "목차", "on_this_page": "이 페이지의 내용",
            "prev": "이전", "next": "다음", "pending": "번역 대기",
@@ -155,12 +155,10 @@ UI = {
            "capability": "기능", "switch": "zenoh-pico 스위치", "family": "다음 핸들 묶음에 속합니다:",
            "pointer": "다음 함수의 포인터 형식입니다:",
            "copy": "복사", "copied": "복사됨", "theme": "밝게 또는 어둡게", "other_lang": "English",
-           "capabilities": "기능 목록", "revisions": "리비전 이력", "revision": "리비전",
-           "major": "메이저", "id": "ID", "name": "이름", "macro": "매크로", "decls": "선언",
+           "capabilities": "기능 목록", "id": "ID", "name": "이름", "macro": "매크로", "decls": "선언",
            "retired": "폐기된 리비전", "no_results": "결과가 없습니다",
            "cap_lead": "라이브러리의 모든 기능을 고정 ID 순으로 보여 줍니다. 각 기능이 빠진 빌드에서 "
                        "선언되지 않는 항목도 함께 표시합니다.",
-           "rev_lead": "라이브러리 ABI 의 리비전을 최신 순으로 보여 주고, 각 리비전에서 바뀐 내용을 설명합니다.",
            "ref_lead": "이 헤더의 선언과 그 설명입니다."},
 }
 
@@ -684,7 +682,6 @@ class Manual:
     pages: dict
     headers: list
     capabilities: list
-    revisions: list
     catalogs: dict
     catalog_files: dict
     public: dict
@@ -884,12 +881,7 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
     known.update(public)
     for path in sorted((root / EXAMPLES).glob("*.[ch]")) if (root / EXAMPLES).is_dir() else []:
         known.update(re.findall(r"\b(?:zext|ZEXT)_[A-Za-z0-9_]*", path.read_text(encoding="utf-8")))
-    capabilities: list[dict] = []
-    revisions: list[dict] = []
-    if register is not None:
-        capabilities = register["rows"]
-        revisions = [dict(row, summary=abi_register.shown_summary(register, row["revision"]))
-                     for row in register["revisions"]]
+    capabilities: list[dict] = [] if register is None else register["rows"]
     pages: dict[str, Source] = {}
     for section in sections:
         if section.generate:
@@ -920,8 +912,8 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
     catalogs: dict[str, dict] = {}
     catalog_files: dict[str, str] = {}
     reference = directory / "ko" / "reference"
-    for page in [h.page for h in headers] + ["revisions"]:
-        name = page[len(REF_PREFIX):] if page.startswith(REF_PREFIX) else page
+    for page in [h.page for h in headers]:
+        name = page[len(REF_PREFIX):]
         path = reference / f"{name}.toml"
         shown = f"{shown_dir(root, directory)}/ko/reference/{name}.toml"
         catalog_files[page] = shown
@@ -938,7 +930,7 @@ def load(root: Path, directory: Path, extras: list[Path] | tuple = ()) -> Manual
         else:
             findings.append(f"{shown_dir(root, directory)}/{asset}: missing")
             assets[asset] = ""
-    return Manual(root, title, sections, pages, headers, capabilities, revisions, catalogs, catalog_files,
+    return Manual(root, title, sections, pages, headers, capabilities, catalogs, catalog_files,
                   public, sorted(known), pico, assets, findings, directory)
 
 
@@ -1362,7 +1354,6 @@ def reference_anchors(manual: Manual) -> dict[str, set]:
                 names.add(section_anchor(unit.uid))
         out[header.page] = names
     out["capabilities"] = {f"cap-{row.get('name')}" for row in manual.capabilities}
-    out["revisions"] = {f"revision-{row.get('revision')}" for row in manual.revisions}
     return out
 
 
@@ -1435,14 +1426,6 @@ def has_prose(unit: Unit) -> bool:
     return bool(unit.doc.strip() or (unit.kind == "section" and unit.title.strip()))
 
 
-def revision_units(manual: Manual) -> list[Unit]:
-    out = []
-    for row in manual.revisions:
-        summary = str(row.get("summary", "")).strip("\n")
-        out.append(Unit("revision", f"revision-{row.get('revision')}", 0, doc=summary))
-    return out
-
-
 def catalog_findings(manual: Manual, page: str, units: list[Unit], shown_of: str) -> list[str]:
     out = []
     catalog = manual.catalogs.get(page, {})
@@ -1487,7 +1470,6 @@ def translation_findings(manual: Manual) -> list[str]:
                 out.append(f"{shown_dir(manual.root, directory)}/ko/{path.name}: translates no page")
     for header in manual.headers:
         out += catalog_findings(manual, header.page, header.units, f"{INCLUDE.as_posix()}/{header.shown}")
-    out += catalog_findings(manual, "revisions", revision_units(manual), REGISTER.as_posix())
     reference = manual.directory / "ko" / "reference"
     known_files = set(manual.catalog_files.values())
     for path in sorted(reference.glob("*.toml")) if reference.is_dir() else []:
@@ -1647,23 +1629,6 @@ def render_capabilities(manual: Manual, lang: str) -> str:
             f'<th>{ui["decls"]}</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
 
 
-def render_revisions(manual: Manual, lang: str) -> tuple[str, list]:
-    parts, heads = [], []
-    md = Markdown(lang, "revisions", REGISTER.as_posix(), manual.public, None)
-    for unit, row in sorted(zip(revision_units(manual), manual.revisions),
-                            key=lambda pair: -(pair[1].get("revision") or 0)):
-        _, text, pending = reference_text(manual, "revisions", unit, lang)
-        title = f'{UI[lang]["revision"]} {row.get("revision")}'
-        heads.append((2, unit.uid, title))
-        parts.append(heading(2, lang, "revisions", unit.uid, html.escape(title)))
-        parts.append(f'<p class="meta">{UI[lang]["major"]} {row.get("major")}</p>')
-        paras = [md.inline(" ".join(l.strip() for l in p.split("\n")), 0)
-                 for p in re.split(r"\n\s*\n", text) if p.strip()]
-        parts.append(f'<div class="prose">{pending_mark(lang) if pending else ""}'
-                     + "".join(f"<p>{p}</p>" for p in paras) + "</div>")
-    return "".join(parts), heads
-
-
 def toc(lang: str, page: str, heads: list) -> str:
     if not heads:
         return ""
@@ -1723,11 +1688,8 @@ def render_site(manual: Manual, arm: str) -> str:
             elif pid in headers:
                 body, heads = render_reference(manual, headers[pid], lang)
                 summary = ui["ref_lead"]
-            elif pid == "capabilities":
-                body, heads, summary = render_capabilities(manual, lang), [], ui["cap_lead"]
             else:
-                body, heads = render_revisions(manual, lang)
-                summary = ui["rev_lead"]
+                body, heads, summary = render_capabilities(manual, lang), [], ui["cap_lead"]
             pager = []
             if k > 0:
                 pager.append(f'<a class="prev" href="#{order[k - 1]}"><span>{ui["prev"]}</span>'
@@ -1806,13 +1768,10 @@ def write_atomically(path: Path, text: str) -> None:
 
 def skeleton(manual: Manual, page: str) -> str:
     """The catalog entries a page of the reference still needs, with the English to translate."""
-    if page == "revisions":
-        units = revision_units(manual)
-    else:
-        header = next((h for h in manual.headers if h.page == page), None)
-        if header is None:
-            raise Refusal(f"{page} is no page of the reference ({', '.join(h.page for h in manual.headers)}, revisions)")
-        units = header.units
+    header = next((h for h in manual.headers if h.page == page), None)
+    if header is None:
+        raise Refusal(f"{page} is no page of the reference ({', '.join(h.page for h in manual.headers)})")
+    units = header.units
     catalog = manual.catalogs.get(page, {})
     out = []
     for unit in units:
@@ -2341,17 +2300,14 @@ def translate_fixture(root: Path) -> None:
         english_text = (manual / "en" / f"{pid}.md").read_text(encoding="utf-8")
         put(manual / "ko" / f"{pid}.md", f"<!-- source-sha256: {sha256(english_text)} -->\n{text}")
     loaded = load(root, manual)
-    for page in [h.page for h in loaded.headers] + ["revisions"]:
-        units = (revision_units(loaded) if page == "revisions"
-                 else next(h for h in loaded.headers if h.page == page).units)
-        rows = []
-        for unit in units:
+    for header in loaded.headers:
+        page, rows = header.page, []
+        for unit in header.units:
             if has_prose(unit):
                 rows.append(f'[[entry]]\nid = "{unit.uid}"\nsource = "{unit.source}"\n'
                             + (f"title = '''제목 {unit.uid}'''\n" if unit.kind == "section" else "")
                             + f"text = '''\n번역 {unit.uid}\n'''\n")
-        name = page[len(REF_PREFIX):] if page.startswith(REF_PREFIX) else page
-        put(manual / "ko" / "reference" / f"{name}.toml", "\n".join(rows))
+        put(manual / "ko" / "reference" / f"{page[len(REF_PREFIX):]}.toml", "\n".join(rows))
 
 
 def selftest() -> int:
@@ -2414,10 +2370,12 @@ def selftest() -> int:
         expect("the reference links a name to its declaration and shows its capability and family",
                'href="#ref-a/zext_thing_open"' in multi and "#capabilities/cap-thing" in multi
                and "handle family of" in multi and 'id="en--capabilities--cap-thing"' in multi)
-        expect("the revision history is newest first",
-               multi.index('id="en--revisions--revision-2"') < multi.index('id="en--revisions--revision-1"'))
-        expect("a revision says what its correction says, not its filed words",
-               "The second, as corrected." in multi and "The second.<" not in multi)
+        for arm, site in (("multi", multi), ("single", single)):
+            expect(f"the {arm}-threaded manual carries no revision history: no page of it, and neither "
+                   "what a revision filed nor what its correction says",
+                   'data-page="revisions"' not in site and "#revisions" not in site
+                   and "The first revision, with" not in site and "The second." not in site
+                   and "The second, as corrected." not in site)
         for name in (EXT_HEADER, "zext_pico", "wz_capi_pico"):
             attributes = re.findall(r'\s[a-z-]+="([^"]*)"', multi)
             scripts = re.findall(r"<script>(.*?)</script>", multi, re.S)
@@ -2499,6 +2457,11 @@ def selftest() -> int:
                "of a site counts as one",
                pending_marks(stale_site) == whole + 1 and pending_marks(site) == whole + 1,
                (whole, pending_marks(stale_site), pending_marks(site)))
+        found = findings_with(book / "ko" / "reference" / "revisions.toml",
+                              '[[entry]]\nid = "revision-1"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
+                              korean_too=True)
+        expect("a catalog of the revision history translates no page",
+               has(found, "ko/reference/revisions.toml", "translates no page"), found)
         catalog = book / "ko" / "reference" / "a.toml"
         found = findings_with(catalog, catalog.read_text(encoding="utf-8")
                               + '\n[[entry]]\nid = "zext_gone"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
