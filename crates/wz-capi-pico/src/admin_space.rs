@@ -397,6 +397,8 @@ trait FaceRows {
 struct EngineRows<'a>(&'a crate::session::Engine);
 
 impl FaceRows for EngineRows<'_> {
+    // Out of line: the answer's walk and its documents read each face through this one body.
+    #[inline(never)]
     fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
         wz_capi_port::SessionApi::face_link_at(self.0, at).map(|(row, _)| row)
     }
