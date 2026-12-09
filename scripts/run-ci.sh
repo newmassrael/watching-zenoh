@@ -17195,7 +17195,7 @@ layer_c1bt_capture_no_default_features() {
     }
     _c1bt_default_set() {
         local listing
-        listing="$(_c1bt_cargo test -p wz-capture --no-default-features -- --list 2>/dev/null)" \
+        listing="$(_c1bt_cargo test -p wz-capture --no-default-features --no-fail-fast -- --list 2>/dev/null)" \
             || { echo "  C1bt FAIL: --list did not run"; return 1; }
         _c1bt_pinned "$listing" "from the --no-default-features build" \
             ws::tests::the_ws_chain_discriminator_refuses_noise \
@@ -17277,7 +17277,7 @@ layer_c1bt_capture_no_default_features() {
     _c1bt_network_set() {
         local listing
         listing="$(_c1bt_cargo test -p wz-capture --no-default-features \
-            --features network-codecs -- --list 2>/dev/null)" \
+            --features network-codecs --no-fail-fast -- --list 2>/dev/null)" \
             || { echo "  C1bt FAIL: the network-codecs --list did not run"; return 1; }
         _c1bt_pinned "$listing" "from the network-codecs build" \
             datagram_tests::every_network_mid_inside_a_frame_is_named_rather_than_unknown \
@@ -17357,7 +17357,7 @@ layer_c1bt_capture_no_default_features() {
     _c1bt_wildcards_set() {
         local listing
         listing="$(_c1bt_cargo test -p wz-capture --no-default-features \
-            --features network-codecs,filter-wildcards -- --list 2>/dev/null)" \
+            --features network-codecs,filter-wildcards --no-fail-fast -- --list 2>/dev/null)" \
             || { echo "  C1bt FAIL: the filter-wildcards --list did not run"; return 1; }
         _c1bt_pinned "$listing" "from the filter-wildcards build" \
             agg::tests::a_selector_narrows_the_table_and_says_what_it_left_out \
