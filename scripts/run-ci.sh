@@ -7685,16 +7685,22 @@ layer_c1b_cargo_test_alloc() {
 # 2 tests under `declare-subscriber` and 6 with `declare-undeclare`, and the liveliness twin is
 # a token unregistered before the Interest.
 layer_c1c_cargo_test_codec_declare() {
-    (cd crates && cargo test -p wz-session-core --features codec-declare --quiet) || return 1
-    _runci_guarded_test "C1c sub_interest_reply_tests" \
+    _c1c_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1c || return 1
+    _runci_leg test-session-core.codec-declare -- \
+        _c1c_cargo test -p wz-session-core --features codec-declare --no-fail-fast --quiet
+    _runci_leg sub-interest-reply-tests -- _runci_guarded_test "C1c sub_interest_reply_tests" \
         cargo test -p wz-session-core --features declare-subscriber,session-unicast \
-        --lib sub_interest_reply_tests --quiet || return 1
-    _runci_guarded_test "C1c sub_interest_reply_tests +declare-undeclare" \
+        --lib sub_interest_reply_tests --quiet
+    _runci_leg sub-interest-reply-tests-declare-undeclare -- _runci_guarded_test "C1c sub_interest_reply_tests +declare-undeclare" \
         cargo test -p wz-session-core --features declare-subscriber,declare-undeclare,session-unicast \
-        --lib sub_interest_reply_tests --quiet || return 1
-    _runci_guarded_test "C1c a_token_unregistered_before_the_interest_is_not_announced" \
+        --lib sub_interest_reply_tests --quiet
+    _runci_leg a-token-unregistered-before-the-interest-is-not-announced -- _runci_guarded_test "C1c a_token_unregistered_before_the_interest_is_not_announced" \
         cargo test -p wz-session-core --features liveliness-token \
         --lib a_token_unregistered_before_the_interest_is_not_announced --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1t — SERIAL link: wz-session-core logic + wz-runtime-tokio tty ─

@@ -125,8 +125,8 @@ pub struct Ratchet {
 
 /// What the script holds today. Lowered with every lane that leaves either count; never raised.
 pub const RATCHET: Ratchet = Ratchet {
-    stop_lanes: 67,
-    fail_fast: 65,
+    stop_lanes: 66,
+    fail_fast: 64,
 };
 
 /// A numbered line.
