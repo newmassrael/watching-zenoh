@@ -116,3 +116,25 @@ hunk lies in.
 
 No lane changes `link_life.rs`, `faces.rs`, `DirectFace::next_input`, `LinkTurn::look` or the
 loss functions, so S1-1, S1-2 and S1-3 are clear of them; S1-4 follows opcost.
+
+## 5. Before code: what S1-1 and S1-2 would remove
+
+The look's body (`LinkTurn::look` with what is inlined into it, 3,022 B in this image) was read
+by the function each line is of, before writing S1-1:
+
+- the lookup's stepping, inlined into every look though only the dial role's face runs it:
+  `Lookup::step` 353, `Lookup::write_rows` 344, `step_look` 220, `Lookup::end` 56,
+  `Lookup::until_us` 38 and the scout's window and hello about 120: about 1,130 B;
+- the look's own lines, 555 B, and the reads of the link (`read_link`, `EndFlags::over`,
+  `read_dial_node`, `next_input`): about 220 B;
+- the reaches of the face's place (`FacePlaces::place`, `face`, `face_mut`, `place_mut`,
+  `TablePlace::get`, `face_and_row_mut`, `DirectFace::at`, `UnicastLink::phase`): 251 B.
+
+S1-1 moves the reads into the core's look as one call of the face's I/O: the reads are the same
+code in another body, so what it can remove is the reaches it makes once rather than again, at
+most the 251 B, against a call it adds; `b1-read-turn.md` section 7 measured that such a move
+alone grows the image. S1-2 folds `StateLook` into `carry`, a body the image holds once (418 B).
+Neither is a structure that removes a copy, so neither is done as a step of its own: their
+estimates in section 3 are withdrawn, and S1's estimate is the 300 to 700 B of S1-3 and S1-4.
+The look's largest part is the lookup's stepping, which is `b1-read-turn.md` section 8's (a
+stepped scout), not S1's.
