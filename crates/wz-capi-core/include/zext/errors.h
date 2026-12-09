@@ -108,10 +108,10 @@
 
 /* ---- -17 to -24: a session's open, scout, drive and step ---------------- */
 
-#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* z_scout, or a z_open that scouts,
-                                           asked from inside a scout's
-                                           callback on the cooperative engine:
-                                           refused at once, nothing was sent */
+#define ZEXT_ERR_SCOUT_REENTERED (-17)  /* answered by no door: each scout's
+                                           window lies in storage lent for its
+                                           call; kept so a program naming it
+                                           builds */
 #define ZEXT_ERR_READ_TASK_RUNS (-18)   /* zext_session_step: the session's
                                            read task runs and steps it:
                                            nothing was read */
