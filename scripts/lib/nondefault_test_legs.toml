@@ -5659,6 +5659,16 @@
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
+# The messages a batch its send place gave up held, and the one message a chain of fragments
+# carried, counted lost once (`link-loss-count`, `transport-fragmentation` for the chain), in the
+# build of the session's own count below.
+"wz-session-core:send_place::tests:::03ef4860" = "wz-session-core|hook|send_place::tests::|"
+"wz-session-core:send_place::tests:::03ef4860 codec-push" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-loss-count" = ""
+"wz-session-core:send_place::tests:::03ef4860 link-settings" = ""
+"wz-session-core:send_place::tests:::03ef4860 session-unicast" = ""
+"wz-session-core:send_place::tests:::03ef4860 transport-fragmentation" = ""
+
 # `serialize-quota` over the codec: a value past the quota refused whole and counted. The
 # format's storage under the same build is the leg below; the two modules are the whole of it.
 "wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
@@ -5993,6 +6003,17 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
+
+# The session's count of the messages its link lost in its life (`link-loss-count`): one in a
+# frame the driver dropped and one answered as sent with no room, started again where a reconnect
+# places the next link. The bundle's tests need `session-unicast` and a handshake body, which
+# `link-settings` turns on.
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860" = "wz-session-core|hook|session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life|"
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::lost_messages_the_link_did_not_carry_are_counted_for_its_life:03ef4860 transport-fragmentation" = ""
 
 # The window a session's own senders write (`paced-window`): past the quiet floor a sender
 # writes it for a turn of a conversation, or once the batching time limit has passed.

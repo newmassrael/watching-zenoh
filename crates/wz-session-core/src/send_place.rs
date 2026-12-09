@@ -4245,7 +4245,7 @@ mod tests {
     /// when it left, or a count carried into the next batch.
     #[cfg(feature = "link-loss-count")]
     #[test]
-    fn a_batch_given_up_counts_each_message_it_held_once() {
+    fn lost_messages_of_a_batch_given_up_are_each_counted_once() {
         let mut loss = super::BatchLoss::default();
         loss.opened();
         loss.joined();
@@ -4283,7 +4283,7 @@ mod tests {
     /// chain whose last fragment left counted whole.
     #[cfg(all(feature = "link-loss-count", feature = "transport-fragmentation"))]
     #[test]
-    fn a_chain_lost_in_part_counts_its_message_once() {
+    fn lost_messages_of_a_chain_lost_in_part_are_one() {
         const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let chain = |fail: &[usize]| {
             let socket = Socket::with_room(16);

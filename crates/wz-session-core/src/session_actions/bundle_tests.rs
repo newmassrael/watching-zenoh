@@ -731,7 +731,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     not(feature = "transport-batching")
 ))]
 #[test]
-fn a_message_the_link_did_not_carry_is_counted_lost_for_its_life() {
+fn lost_messages_the_link_did_not_carry_are_counted_for_its_life() {
     let (actions, link) = bundle();
     actions.open_without_handshake();
     assert_eq!(actions.send_push_literal("a/b", b"x", true), Ok(()));
