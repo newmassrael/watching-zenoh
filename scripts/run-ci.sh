@@ -26104,11 +26104,16 @@ layer_e6u_peer_unixpipe_forward() {
 # `--skip wz_router` leaves them to this lane. They hold up to 2048 local sessions
 # and run about three minutes, which is why they are `#[ignore]`d and their own lane.
 layer_e7s_router_hat_data_plane_scaling() {
-    (cd crates && cargo build --release -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router --quiet) || return 1
+    _e7s_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7s || return 1
+    _runci_leg demo -- _e7s_cargo build --release -p wz-ap-demo --no-default-features --features preset-ap-client,router-hat-router --quiet
     wz_test_args wz-integration-tests wz_router_hat_data_plane_scaling
-    _runci_guarded_test "E7s router data-plane scaling" \
+    _runci_leg data-plane-scaling --after demo -- _runci_guarded_test "E7s router data-plane scaling" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E7m — the wz client of SCE Mesh's Zenoh binding, held to SCE's conformance kit ───
