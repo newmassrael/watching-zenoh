@@ -64,8 +64,8 @@ Two kinds of difference are in it:
 |---|---|---|---:|
 | B1a | one body for each piece of the read turn and the open compiled in two or more bodies: a row's making, a stream's ends, a scouting window's making, the open's `from` | the second and third copies | -600 to -900 |
 | B1b | the lookup one call of the scouting driver `z_scout` uses (B6), made by the open and by the walk that looks its node up again, not a step of the look | the lookup's own window walk and its steps in the look | -1,000 to -1,500 |
-| B1c | the accept a turn of its own over the ports' rows (`ListenRows`), as zenoh-pico's accept task, so the session's turn carries no accept | the accept inlined in `session_turn` | read after B1a |
-| B1d | the dues one walk of one table of deadlines (the session's and each row's), as the lease task reads its own | `dues`, `walk_dues` and the row timers read apart | read after B1c |
+| B1c (folded: section 9, +382 B against zenoh-pico's accept closure, work zenoh-pico does not do) | the accept a turn of its own over the ports' rows (`ListenRows`), as zenoh-pico's accept task, so the session's turn carries no accept | the accept inlined in `session_turn` | read after B1a |
+| B1d (folded: section 9, +75 B against the lease and keep-alive closure) | the dues one walk of one table of deadlines (the session's and each row's), as the lease task reads its own | `dues`, `walk_dues` and the row timers read apart | read after B1c |
 
 Each step is one commit, measured alone against the one before it on one host and compiler, and
 reverted if the peer image does not fall. B1b changes when the lookup runs (a step of the look
