@@ -18,12 +18,15 @@
 //!   tokio engine as many batches as the queue sizes the snapshot states, one size for each
 //!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine each link's transmit ring, which
 //!   its arena lends it and its frames are encoded into and written from with no queue behind, of
-//!   `LINK_TX_SLOTS` batches;
+//!   `LINK_TX_SLOTS` batches, each slot the batch or the room of the widest handshake message where
+//!   that is wider (`wz_capi_coop::arena::LINK_HANDSHAKE_BYTES`), as the handshake is sent before
+//!   any batch is negotiated;
 //! - the links' receive buffers: on the tokio engine each link's read storage the open states
 //!   (upstream's default, one buffer of the widest batch, `RX_BUFFER_SIZE`); on the cooperative
 //!   engine buffers of the advertised batch, which no batch the two sides of a link agree on
-//!   outgrows, as zenoh-pico reads into a buffer of its `BATCH_UNICAST_SIZE`: a pool the links
-//!   share in a build that listens (`RX_POOL_BUFFERS`), a buffer each otherwise;
+//!   outgrows, as zenoh-pico reads into a buffer of its `BATCH_UNICAST_SIZE`, or of the handshake's
+//!   room where that is wider: a pool the links share in a build that listens
+//!   (`RX_POOL_BUFFERS`), a buffer each otherwise;
 //! - the links' reassembly, each buffer a message of at most `PICO_FRAG_MAX_BYTES`: on the tokio
 //!   engine one for each of the two reliabilities a link rejoins apart, as upstream keeps one
 //!   buffer for each; on the cooperative engine the session's one pool, which its faces share,
@@ -159,7 +162,7 @@ impl MemoryBasis {
     /// The basis of a session as [`Self::of`] states it on the cooperative engine, whose open
     /// reserves its links' buffers in its arena: the receive buffers and the slots its plan lends
     /// them, each of the advertised batch, which no batch the two sides of a link agree on is
-    /// larger than, and the reassembly buffers of the session's one pool
+    /// larger than, or of the handshake's room where that is wider, and the reassembly buffers of the session's one pool
     /// (`wz_capi_coop::arena::link_buffers`, the plan's own reckoning), whatever its faces. The
     /// engine queues no batch and reads no stream into a buffer of `rx`'s size, and the pool is the
     /// same whether the session dials, so none of these is read.

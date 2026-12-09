@@ -61,6 +61,7 @@ use rsa::{BigUint, Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
 use sce_forge_runtime::codec::SceCursor;
 
 use wz_session_core::auth_dispatch::{id, AuthError, AuthIdentity, AuthMethod, AuthSubExt};
+use wz_session_core::handshake_bound::{auth_zbuf_bytes, slice_bytes, AuthChains, AUTH_UNIT_BYTES};
 use wz_session_core::vle::{read_zbuf, write_zbuf};
 
 mod store;
@@ -85,6 +86,34 @@ pub use rsa;
 pub fn generate_keypair(bits: usize) -> Result<RsaPrivateKey, AuthError> {
     RsaPrivateKey::new(&mut OsRng, bits)
         .map_err(|_| AuthError::Rejected("pubkey: key generation failed"))
+}
+
+/// The bytes of the widest modulus of a peer's key this method reads: a longer one is refused
+/// where it is read (`read_pubkey`, `RsaPublicKey::new`).
+const PEER_MODULUS_BYTES: usize = RsaPublicKey::MAX_SIZE.div_ceil(8);
+
+/// The bytes of the widest exponent of a peer's key this method reads, refused past it as the
+/// modulus is.
+const PEER_EXPONENT_BYTES: usize =
+    (u64::BITS - RsaPublicKey::MAX_PUB_EXPONENT.leading_zeros()).div_ceil(8) as usize;
+
+/// The bytes pubkey's sub-extension takes in the authentication extension of each handshake
+/// message of a link of a session whose identity is `key`, on either side: a public key on the
+/// InitSyn, a public key and a challenge encrypted with the initiator's on the InitAck, the
+/// challenge encrypted with the responder's on the OpenSyn and a unit on the OpenAck. A key is
+/// the session's own or a peer's, the widest this method reads, and a ciphertext is as long as
+/// the modulus it was encrypted with.
+pub fn handshake_chains(key: &RsaPrivateKey) -> AuthChains {
+    let modulus = key.size().max(PEER_MODULUS_BYTES);
+    let exponent = key.e().to_bytes_le().len().max(PEER_EXPONENT_BYTES);
+    let public = slice_bytes(modulus).saturating_add(slice_bytes(exponent));
+    let ciphertext = slice_bytes(modulus);
+    AuthChains {
+        init_syn: auth_zbuf_bytes(public),
+        init_ack: auth_zbuf_bytes(public.saturating_add(ciphertext)),
+        open_syn: auth_zbuf_bytes(ciphertext),
+        open_ack: AUTH_UNIT_BYTES,
+    }
 }
 
 /// Encode an RSA public key as zenoh's `ZPublicKey`: two `ZBuf`s, the modulus
@@ -557,6 +586,64 @@ mod tests {
         let open_ack = accept.accept_open_ack()?;
         open.open_recv_open_ack(&into_exts(open_ack))?;
         Ok(())
+    }
+
+    /// The bytes of the chain of the authentication extension `ext` carries, `0` for none.
+    fn chain_bytes(ext: &Option<ExtEntryOwned>) -> usize {
+        use wz_session_core::transport_profile::ExtEntryOwnedVariant;
+        match ext.as_ref().map(|ext| &ext.body) {
+            None => 0,
+            Some(ExtEntryOwnedVariant::CodecZenohExtZbuf(chain)) => chain.value.as_slice().len(),
+            Some(other) => panic!("the authentication extension is a body: {other:?}"),
+        }
+    }
+
+    /// A session's chains hold the widest key a peer's may be, whatever its own: a key of 512
+    /// bits on each side carries no chain past them, and the chains are those of a modulus of
+    /// 4096 bits and an exponent of 33. Turned red by a bound read off the session's own key
+    /// alone, which a peer's wider key overruns, or one that leaves out the ciphertext of the
+    /// InitAck.
+    #[test]
+    fn a_handshake_carries_no_chain_past_the_widest_key_a_peer_holds() {
+        let init = keypair();
+        let bound = handshake_chains(&init);
+        assert_eq!(
+            bound,
+            AuthChains {
+                init_syn: 1 + 2 + (2 + 512) + (1 + 5),
+                init_ack: 1 + 2 + (2 + 512) + (1 + 5) + (2 + 512),
+                open_syn: 1 + 2 + (2 + 512),
+                open_ack: 1,
+            }
+        );
+        let mut open = AuthDispatch::new(vec![Box::new(PubKeyMethod::initiator(init)) as _]);
+        let mut accept =
+            AuthDispatch::new(vec![Box::new(PubKeyMethod::responder(keypair(), None)) as _]);
+        accept.set_drawn_challenges(&[Some(u64::MAX)]);
+        let mut carried = AuthChains::NONE;
+        let init_syn = open.open_init_syn().expect("the initiator's key");
+        carried.init_syn = chain_bytes(&init_syn);
+        accept
+            .accept_recv_init_syn(&into_exts(init_syn))
+            .expect("the key read");
+        let init_ack = accept.accept_init_ack().expect("the challenge");
+        carried.init_ack = chain_bytes(&init_ack);
+        open.open_recv_init_ack(&into_exts(init_ack))
+            .expect("the challenge read");
+        let open_syn = open.open_open_syn().expect("the challenge returned");
+        carried.open_syn = chain_bytes(&open_syn);
+        accept
+            .accept_recv_open_syn(&into_exts(open_syn))
+            .expect("the challenge checked");
+        carried.open_ack = chain_bytes(&accept.accept_open_ack().expect("the acceptance"));
+        assert!(carried.init_syn > 0 && carried.open_ack == 1, "{carried:?}");
+        assert!(
+            carried.init_syn <= bound.init_syn
+                && carried.init_ack <= bound.init_ack
+                && carried.open_syn <= bound.open_syn
+                && carried.open_ack <= bound.open_ack,
+            "{carried:?} past {bound:?}"
+        );
     }
 
     #[test]
