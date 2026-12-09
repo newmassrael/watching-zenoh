@@ -63,7 +63,8 @@ const TURN_BOUND_MS: u32 = 1_000;
 
 /// How long of its time the world passes at rest with nothing carried before it is settled: past
 /// the timers that carry what a session was asked for (its batching window, its router's tick),
-/// and short of its keep-alives, which would carry something again.
+/// and short of the keep-alives of upstream's lease, which would carry something again. A world of
+/// a shorter lease never settles.
 const QUIET_MS: u64 = 1_000;
 
 /// The world's time when it is made, in nanoseconds: an epoch of its own, apart from zero.
@@ -697,8 +698,10 @@ mod tests {
             "the dialler opens",
         );
         let peers = || dialling.info().peers_zid().wait().count();
-        world.turns_to_rest();
-        assert_eq!(peers(), 1, "the dialler holds the listener as its peer");
+        // Its keep-alives carry something more often than the world's quiet, so it never settles.
+        world.turns_until("the dialler to hold the listener as its peer", || {
+            peers() == 1
+        });
         world.fall_silent();
         let still = world.now_ns();
         for _ in 0..TURNS {
