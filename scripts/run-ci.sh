@@ -12037,15 +12037,17 @@ layer_c1h_arbitrary_subset_matrix() {
 # stops compiling its tests, or a `#[cfg]` that elides a module, shows up as a
 # smaller total among thousands and nothing else.
 layer_c1sb_switchboard_crates() {
-    _runci_guarded_test "C1sb wz-switchboard-codegen" \
-        cargo test -p wz-switchboard-codegen --lib --quiet || return 1
-    _runci_guarded_test "C1sb wz-switchboard-example" \
-        cargo test -p wz-switchboard-example --lib --quiet || return 1
-    _runci_guarded_test "C1sb wz-ap-demo-app lib" \
-        cargo test -p wz-ap-demo-app --lib --quiet || return 1
+    _runci_legs_open C1sb || return 1
+    _runci_leg wz-switchboard-codegen -- _runci_guarded_test "C1sb wz-switchboard-codegen" \
+        cargo test -p wz-switchboard-codegen --lib --quiet
+    _runci_leg wz-switchboard-example -- _runci_guarded_test "C1sb wz-switchboard-example" \
+        cargo test -p wz-switchboard-example --lib --quiet
+    _runci_leg wz-ap-demo-app-lib -- _runci_guarded_test "C1sb wz-ap-demo-app lib" \
+        cargo test -p wz-ap-demo-app --lib --quiet
     wz_test_args wz-ap-demo-app fan_out_value_path
-    _runci_guarded_test "C1sb wz-ap-demo-app fan_out_value_path" \
-        cargo test -p wz-ap-demo-app "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg wz-ap-demo-app-fan-out-value-path -- _runci_guarded_test "C1sb wz-ap-demo-app fan_out_value_path" \
+        cargo test -p wz-ap-demo-app "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1i — cargo test -p wz-runtime-tokio --features scouting-active ─
