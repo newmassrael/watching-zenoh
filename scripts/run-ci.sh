@@ -8383,28 +8383,32 @@ layer_c1ae_cargo_test_compression() {
 #      face alone, what it routes between two faces keeping the keys they named
 #      (`tests::router_role::routed_namespace`).
 layer_c1ax_cargo_test_routing_namespace() {
-    _runci_guarded_test "C1AX namespace" \
-        cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
+    _c1ax_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ax || return 1
+    _runci_leg namespace -- _runci_guarded_test "C1AX namespace" \
+        cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet
     wz_test_args wz-runtime-tokio namespace_e2e
-    _runci_guarded_test "C1AX namespace_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg namespace-e2e -- _runci_guarded_test "C1AX namespace_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_query_e2e
-    _runci_guarded_test "C1AX namespace_query_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg namespace-query-e2e -- _runci_guarded_test "C1AX namespace_query_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_matching_e2e
-    _runci_guarded_test "C1AX namespace_matching_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg namespace-matching-e2e -- _runci_guarded_test "C1AX namespace_matching_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_alias_e2e
-    _runci_guarded_test "C1AX namespace_alias_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg namespace-alias-e2e -- _runci_guarded_test "C1AX namespace_alias_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_reassembly_e2e
-    _runci_guarded_test "C1AX namespace_reassembly_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg namespace-reassembly-e2e -- _runci_guarded_test "C1AX namespace_reassembly_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio namespace_reconnect_e2e
-    _runci_guarded_test "C1AX namespace_reconnect_e2e" \
-        cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1AX session-multicast" \
-        cargo test -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --lib namespace --quiet || return 1
+    _runci_leg namespace-reconnect-e2e -- _runci_guarded_test "C1AX namespace_reconnect_e2e" \
+        cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg session-multicast -- _runci_guarded_test "C1AX session-multicast" \
+        cargo test -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --lib namespace --quiet
     # So the prescription is restated as a MECHANICAL one rather than an
     # exhortation, because the exhortation demonstrably does not survive
     # contact: `grep -n 'lib multicast_glue' scripts/run-ci.sh` returns four
@@ -8413,32 +8417,42 @@ layer_c1ax_cargo_test_routing_namespace() {
     # says "remember to check" has now failed twice; a command that prints the
     # call sites has not been tried.
     #
-    _runci_guarded_test "C1AX multicast_glue" \
-        cargo test -p wz-runtime-tokio --features transport-multicast,routing-namespace --lib multicast_glue --quiet || return 1
+    _runci_leg multicast-glue -- _runci_guarded_test "C1AX multicast_glue" \
+        cargo test -p wz-runtime-tokio --features transport-multicast,routing-namespace --lib multicast_glue --quiet
     # Item 900 follow-up — the `--sessions` group session's RE-JOIN loop, which
     # shares the router face's schedule and wait above. The demo compiles it
     # only under `transport-multicast`, which no other lane tests the demo
     # with: a group lost three times re-joins on the 1000 / 2000 / 4000 ms
     # schedule and re-admits its member, a stop while down closes at the
     # signal, and the endpoint split.
-    _runci_guarded_test "C1AX sessions_run group" \
-        cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet || return 1
-    _runci_guarded_test "C1AX coop namespace" \
-        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet || return 1
-    _runci_guarded_test "C1AX coop routed namespace" \
-        cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-unicast,codec-push --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,session-reconnect,declare-keyexpr,declare-subscriber,declare-queryable,declare-token,declare-interest --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,declare-keyexpr --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace,transport-fragmentation --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace,session-reconnect --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-multicast,routing-namespace --quiet -- -D warnings \
-        && cargo build -p wz --features routing-namespace --quiet)
+    _runci_leg sessions-run-group -- _runci_guarded_test "C1AX sessions_run group" \
+        cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet
+    _runci_leg coop-namespace -- _runci_guarded_test "C1AX coop namespace" \
+        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet
+    _runci_leg coop-routed-namespace -- _runci_guarded_test "C1AX coop routed namespace" \
+        cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet
+    _runci_leg clippy-session-core-alltargets.routing-namespace.session-unicast..codec-declare.reassembly -- \
+        _c1ax_cargo clippy -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault.routing-namespace.session-unicast.codec-push -- \
+        _c1ax_cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-unicast,codec-push --quiet -- -D warnings
+    _runci_leg clippy-session-core-alltargets.routing-namespace.session-unicast..declare-token.declare-interest -- \
+        _c1ax_cargo clippy -p wz-session-core --features routing-namespace,session-unicast,session-reconnect,declare-keyexpr,declare-subscriber,declare-queryable,declare-token,declare-interest --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-core-alltargets.routing-namespace.session-unicast.declare-keyexpr -- \
+        _c1ax_cargo clippy -p wz-session-core --features routing-namespace,session-unicast,declare-keyexpr --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-namespace -- \
+        _c1ax_cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-namespace.transport-fragmentation -- \
+        _c1ax_cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace,transport-fragmentation --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.routing-namespace.session-reconnect -- \
+        _c1ax_cargo clippy -p wz-runtime-tokio --all-targets --features routing-namespace,session-reconnect --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-alltargets.routing-namespace.session-multicast..reassembly.pubsub-put -- \
+        _c1ax_cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --all-targets --quiet -- -D warnings
+    _runci_leg clippy-session-core-nodefault-alltargets.alloc.session-multicast..reassembly.pubsub-put -- \
+        _c1ax_cargo clippy -p wz-session-core --no-default-features --features alloc,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.transport-multicast.routing-namespace -- \
+        _c1ax_cargo clippy -p wz-runtime-tokio --all-targets --features transport-multicast,routing-namespace --quiet -- -D warnings
+    _runci_leg build-wz.routing-namespace -- _c1ax_cargo build -p wz --features routing-namespace --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1ay — router-hat: STATE + INGEST + COMPUTE C1-C4 unit + clippy ─
