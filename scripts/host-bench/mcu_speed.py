@@ -14,6 +14,7 @@ deploy/pico_perf_ceiling_mcu.json.
                      [--threads st,mt] [--workloads put,sub,rtt,frag-rel,frag-be] [--puts 2000] [--window-ms 2000]
                      [--warmup-ms 500] [--offer-rate 1000] [--offer-bytes 128000] [--round-trips 500]
                      [--warmup-round-trips 50] [--timeout-ms 200] [--router-log FILTER] [--zephyr-tree TEXT]
+                     [--zephyr-modules FILE]
         the matrix; DIR (--images) holds <arm>-<threads>.elf for each arm and threading arm asked, --peer the
         host probe (scripts/host-bench/perf_probe.c built against zenoh-pico on the host), --pacer the host
         publisher that offers a stated rate (scripts/host-bench/paced_pub.c, built the same way), --zenohd the
@@ -21,7 +22,9 @@ deploy/pico_perf_ceiling_mcu.json.
         hands the router a log filter (its RUST_LOG), by default ROUTER_LOG_DEFAULT, which says when it
         ended a session whose lease ran out; a wider one reads what it was sent and what it answered.
         --zephyr-tree is what the images were built from against the pinned Zephyr tree and its patch
-        queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`.
+        queue (scripts/lib/zephyr_patch_queue.py --describe), kept in the record as `zephyr`; --zephyr-modules
+        names the file of the workspace modules the images were built with, one path a line, kept as
+        `zephyr_modules` with the digest that compares two runs' sets.
     mcu_speed.py --gate RESULT [--table TABLE]
         the gate over a run's mcu-speed.json: every cell of W over P held to its row of TABLE (by default the
         committed deploy/pico_perf_ceiling_mcu.json). Exit 0 every row held, 1 a row failed, 2 an input
@@ -89,6 +92,7 @@ run on another machine or at another -icount shift is refused against it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -888,6 +892,16 @@ def start_router(zenohd: str, udp: int, tcp: int, log: pathlib.Path, log_filter:
     raise Lost(f"the router did not listen in {ROUTER_S:.0f} s; see {log}")
 
 
+def modules_record(listing: pathlib.Path | None) -> dict | str:
+    """The workspace modules the images were built with (scripts/mcu-speed.sh keeps them, one path a
+    line), and the digest that says whether two runs, of two Zephyr trees, built with the same set."""
+    if listing is None or not listing.is_file():
+        return "not recorded"
+    paths = sorted(line for line in listing.read_text(encoding="utf-8").splitlines() if line)
+    digest = hashlib.sha256("\n".join(paths).encode("utf-8")).hexdigest()[:16]
+    return {"digest": digest, "count": len(paths), "paths": paths}
+
+
 def first_line(argv: list[str]) -> str:
     try:
         done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
@@ -1002,6 +1016,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "round_trips": args.round_trips, "warmup_round_trips": args.warmup_round_trips,
         "timeout_ms": args.timeout_ms, "start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "zephyr": args.zephyr_tree,
+        "zephyr_modules": modules_record(args.zephyr_modules),
     }
     try:
         router = start_router(args.zenohd, udp, tcp, run / "zenohd.log", args.router_log)
@@ -1421,6 +1436,16 @@ def cmd_selftest() -> int:
            delivered_of(put_probe) == 800
            and delivered_of("perf_probe sub total=805 last_growth_ns=1 peers=1\n") is None
            and delivered_of("perf_probe sub end pub_sent=1000 received_before_end=x\n") is None)
+    with tempfile.TemporaryDirectory() as listed:
+        one, two = pathlib.Path(listed) / "one", pathlib.Path(listed) / "two"
+        one.write_text("/ws/modules/b\n/ws/modules/a\n", encoding="utf-8")
+        two.write_text("/ws/modules/a\n/ws/modules/b\n\n", encoding="utf-8")
+        expect("two runs built with one module set have one digest, whatever the order",
+               modules_record(one) == modules_record(two) and modules_record(one)["count"] == 2)
+        two.write_text("/ws/modules/a\n", encoding="utf-8")
+        expect("and another set another digest; no listing is not recorded",
+               modules_record(one)["digest"] != modules_record(two)["digest"]
+               and modules_record(None) == "not recorded" and modules_record(one.with_name("x")) == "not recorded")
     layers = layers_of("put", put, put_probe, None, 0, None, None, None)
     expect("a put cell's layers run from the image's puts to the probe's count, unread layers unknown",
            layers["puts"] == 1000 and layers["probe_received"] == 800 and layers["probe_total"] == 805
@@ -1674,6 +1699,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--warmup-round-trips", type=int, default=50)
     parser.add_argument("--timeout-ms", type=int, default=200)
     parser.add_argument("--zephyr-tree", default="not recorded")
+    parser.add_argument("--zephyr-modules", type=pathlib.Path, default=None)
     return cmd_run(parser.parse_args(argv[2:]))
 
 
