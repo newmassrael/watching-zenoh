@@ -2426,8 +2426,9 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// entity named by it: a put on it goes with the key whole, and the subscriber declared on it is
 /// told after the key it names. Upstream's `at-declare` sends the key as it is declared, and the
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
-/// `told`), a put that names a held-back declaration (`sent_wire` in `Session::key_of`), or an
-/// entity told before its key (`EngineState::tell_named_key` in `name_key`).
+/// `told`), a put that names a held-back declaration (the told filter of
+/// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
+/// (`EngineState::tell_named_key` in `name_key`).
 #[test]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
     use wz_session_core::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
