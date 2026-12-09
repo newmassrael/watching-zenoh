@@ -9092,21 +9092,21 @@ layer_c1af_cargo_test_shm() {
 #      composed data paths + the shared establish_capability_pair helper compile
 #      together).
 layer_c1ag_cargo_test_transport_compose() {
-    _runci_guarded_test "C1ag unit_ext" cargo test -p wz-session-core --features transport-lowlatency,session-extcompression,session-extshm --lib unit_ext --quiet \
-        || return 1
-    _runci_guarded_test "C1ag shm_put_with_no_resolver" cargo test -p wz-session-core --features transport-shm,codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --lib shm_put_with_no_resolver --quiet \
-        || return 1
+    _c1ag_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1ag || return 1
+    _runci_leg unit-ext -- _runci_guarded_test "C1ag unit_ext" cargo test -p wz-session-core --features transport-lowlatency,session-extcompression,session-extshm --lib unit_ext --quiet
+    _runci_leg shm-put-with-no-resolver -- _runci_guarded_test "C1ag shm_put_with_no_resolver" cargo test -p wz-session-core --features transport-shm,codec-push,codec-declare,codec-response-final,pubsub-put,pubsub-delete,pubsub-attachment,pubsub-timestamp --lib shm_put_with_no_resolver --quiet
     wz_test_args wz-runtime-tokio transport_compose_e2e
-    _runci_guarded_test "C1ag transport_compose_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
+    _runci_leg transport-compose-e2e -- _runci_guarded_test "C1ag transport_compose_e2e" cargo test -p wz-runtime-tokio --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio transport_mode_pairs_e2e
-    _runci_guarded_test "C1ag transport_mode_pairs_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings) \
-        || return 1
-    (cd crates \
-        && cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp --quiet -- -D warnings)
+    _runci_leg transport-mode-pairs-e2e -- _runci_guarded_test "C1ag transport_mode_pairs_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.transport-lowlatency.session-extcompression..transport-unicast.transport-link-tcp -- \
+        _c1ag_cargo clippy -p wz-runtime-tokio --all-targets --features transport-lowlatency,session-extcompression,session-extshm,transport-unicast,transport-link-tcp --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-alltargets.transport-qos.transport-lowlatency..transport-unicast.transport-link-tcp -- \
+        _c1ag_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos,transport-lowlatency,session-extcompression,transport-batching,transport-unicast,transport-link-tcp --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ah — time-hlc: §5.18 HLC timestamp source + storage seam ─
