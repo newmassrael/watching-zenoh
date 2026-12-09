@@ -339,3 +339,23 @@ fn a_looks_dials_are_held_to_the_runtime_limits_static_connect() {
         1.min(caps::SCOUT_HELLO_LOCATORS)
     );
 }
+
+/// A lookup keeps the record of the Hello it took and the bytes each look reads into in its place,
+/// after its sockets, and not in itself: a session keeps of a lookup it may never begin a few
+/// words and the look under way, and the open that makes it moves no buffer through its frame.
+/// Turned red by a lookup that holds the record or the buffer inline (its size past one Hello's
+/// bytes), or a place laid out for the sockets alone.
+#[test]
+fn a_lookups_record_and_buffer_lie_in_its_place() {
+    assert!(
+        core::mem::size_of::<Lookup>() < FIRST_HELLO_BYTES,
+        "the lookup holds no buffer of a Hello's bytes"
+    );
+    assert!(
+        PORT.layout().size()
+            >= core::mem::size_of::<Option<Held>>()
+                + core::mem::size_of::<FirstHello>()
+                + FIRST_HELLO_BYTES,
+        "the place holds the sockets, the record and the buffer"
+    );
+}
