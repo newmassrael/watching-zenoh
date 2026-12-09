@@ -9261,7 +9261,7 @@ mod tests {
                 let mut guard = ChildGuard::wrap("probe child", child)
                     .holding(held)
                     .keeping_in(&kept_root);
-                guard.child_mut().wait().expect("wait for sh");
+                guard.child_mut().wait_bounded().expect("wait for sh");
                 let mut read_first = String::new();
                 capture
                     .read_to_string(&mut read_first)
@@ -9302,7 +9302,7 @@ mod tests {
         let mut guard = ChildGuard::wrap("probe child", child)
             .holding(capture)
             .keeping_in(root.path());
-        guard.child_mut().wait().expect("wait for sh");
+        guard.child_mut().wait_bounded().expect("wait for sh");
         drop(guard);
         let left: Vec<_> = std::fs::read_dir(root.path())
             .expect("read the root")
