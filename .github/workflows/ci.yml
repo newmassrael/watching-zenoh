@@ -6730,12 +6730,23 @@ jobs:
   # reads what the other four cost. The setup is `analyzer-crates`' copy, for the reason
   # its steps state; C1bz documents every workspace member, so it keeps that job's rows in
   # the apt census and the cache classes.
+  #
+  # THREE SHARDS, by night 48197397628: cut at 1800s with ~45 of 123 members left (161s
+  # selftest, 956s to the third member, then ~75 in 421s). Each shard documents every
+  # third member and prints `C1bz cost:` lines. `shard` lists [0 .. WZ_C1BZ_SHARDS-1].
   analyzer-docs:
-    name: analyzer-crate docs (Layer C1bz)
+    name: analyzer-crate docs (Layer C1bz, shard ${{ matrix.shard }}/3)
     needs: plan
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'analyzer-docs') && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      WZ_C1BZ_SHARDS: "3"
+      WZ_C1BZ_SHARD: ${{ matrix.shard }}
     steps:
       - name: Free runner disk space (headroom for the documented feature sets)
         run: |
@@ -6807,7 +6818,7 @@ jobs:
           exit 1
 
       - name: Layer C1bz — the analyzer crates' docs resolve (R311y710)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), 'analyzer-docs/C1bz') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.outputs.reuse), format('analyzer-docs/C1bz/{0}', matrix.shard)) }}
         run: bash scripts/run-ci.sh --layer C1bz
 
   capi-c-arms:
