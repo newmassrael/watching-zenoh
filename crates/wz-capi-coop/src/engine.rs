@@ -6249,6 +6249,51 @@ type LinkStage = OwnStage;
 struct SendHeld<'a> {
     _guard: wz_host_sync::in_place::MutexGuard<'a, ()>,
     _rank: RankHeld,
+    #[cfg(all(debug_assertions, feature = "std"))]
+    _here: SendHere,
+}
+
+/// A debug build's mark of a send lock the calling thread holds, by the lock's address: a take of
+/// it again on that thread would wait for itself for ever, so it fails at once by name instead,
+/// whatever path reached it. The rank's check passes such a take, as the lock's rank is the one
+/// held, and a wait on a face's place under it is the form's order.
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+struct SendHere(usize);
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+std::thread_local! {
+    static SENDS_HERE: core::cell::RefCell<std::vec::Vec<usize>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
+}
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+impl SendHere {
+    /// The mark of the lock at `lock`, checked before its take waits.
+    #[track_caller]
+    fn enter<T>(lock: &T) -> Self {
+        let at = core::ptr::from_ref(lock) as usize;
+        SENDS_HERE.with(|here| {
+            let mut here = here.borrow_mut();
+            assert!(
+                !here.contains(&at),
+                "the session's send lock is taken again on the thread that holds it"
+            );
+            here.push(at);
+        });
+        Self(at)
+    }
+}
+
+#[cfg(all(wz_send_lock, debug_assertions, feature = "std"))]
+impl Drop for SendHere {
+    fn drop(&mut self) {
+        SENDS_HERE.with(|here| {
+            let mut here = here.borrow_mut();
+            if let Some(found) = here.iter().rposition(|&at| at == self.0) {
+                here.remove(found);
+            }
+        });
+    }
 }
 
 /// The session's state, held: what [`Session::live`] hands a caller that may act on it.
@@ -15655,11 +15700,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's send lock, waited for: taken before the session's lock and before any wait
     /// on a face's or a group's send place, at the rank of those places.
     #[cfg(wz_send_lock)]
+    #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
     fn send_held(&self) -> SendHeld<'_> {
+        #[cfg(all(debug_assertions, feature = "std"))]
+        let here = SendHere::enter(&self.send_lock);
         let rank = crate::form::rank_waited(HoldRank::SendPlace).naming(&self.send_lock);
         SendHeld {
             _guard: self.send_lock.lock(),
             _rank: rank,
+            #[cfg(all(debug_assertions, feature = "std"))]
+            _here: here,
         }
     }
 
@@ -15670,6 +15720,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(SendHeld {
             _guard: guard,
             _rank: crate::form::rank_tried(HoldRank::SendPlace).naming(&self.send_lock),
+            #[cfg(all(debug_assertions, feature = "std"))]
+            _here: SendHere::enter(&self.send_lock),
         })
     }
 
