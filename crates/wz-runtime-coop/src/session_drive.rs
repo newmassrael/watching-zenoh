@@ -2369,7 +2369,7 @@ pub trait LinkListener<
     /// for that work as it ends for their input. The provided form keeps nothing: a port whose
     /// work every wait on its input finds, or whose links tell of it, as a `udp/` port's do: a
     /// link that read a new source off the socket they share waits as a link waits for a buffer
-    /// ([`SessionDatagramLink::waits_for_buffer`]), and the port names no wait and is asked at
+    /// (`SessionDatagramLink::waits_for_buffer`), and the port names no wait and is asked at
     /// every step while the source waits for it ([`Self::asked_when_ready`]).
     fn wake_on_progress(&self, waker: &core::task::Waker) {
         let _ = waker;
