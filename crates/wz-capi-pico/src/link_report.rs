@@ -242,14 +242,17 @@ mod tests {
             Some(crate::result::Z_EINVAL)
         );
         report.struct_size += 1;
+        // A 64-bit target has no reserved byte to set.
         if let Some(byte) = report.reserved_size.first_mut() {
             *byte = 1;
+        }
+        if report.reserved_size.iter().any(|byte| *byte != 0) {
             // SAFETY: as above.
             assert_eq!(
                 unsafe { ReportOut::of(&mut report) }.err(),
                 Some(crate::result::ZEXT_ERR_UNSUPPORTED)
             );
-            *byte = 0;
+            report.reserved_size = [0; 8 - core::mem::size_of::<usize>()];
         }
         // SAFETY: as above.
         let out = unsafe { ReportOut::of(&mut report) }.expect("CONTROL: no room, no array");
