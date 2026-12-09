@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 42,
+ "revision": 45,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2084,8 +2084,8 @@
   "struct <zext_link_cause_t>": "struct <zext_link_cause_t> size=16 {struct_size@0:size_t; kind@8:zext_link_cause_kind_t; reserved@9:uint8_t[3]; native@12:int32_t}",
   "struct <zext_link_facts_t>": "struct <zext_link_facts_t> size=24 {struct_size@0:size_t; role@8:zext_link_role_t; declarations_synced@9:_Bool; reserved@10:uint8_t[6]; lost_frames@16:uint64_t}",
   "struct <zext_link_set_t>": "struct <zext_link_set_t> size=8 {slots@0:uint64_t}",
-  "struct <zext_link_settings_t>": "struct <zext_link_settings_t> size=24 {struct_size@0:size_t; sn_resolution@8:zext_sn_resolution_t; carrier@9:zext_link_carrier_t; initial_sn_stated@10:_Bool; reserved@11:uint8_t[5]; initial_sn@16:uint64_t}",
-  "struct <zext_liveliness_get_options_t>": "struct <zext_liveliness_get_options_t> size=32 {struct_size@0:size_t; ended@8:zext_get_end_fn *; destination@16:const z_id_t *; fallback@24:uint8_t; reserved@25:uint8_t[7]}",
+  "struct <zext_link_settings_t>": "struct <zext_link_settings_t> size=56 {struct_size@0:size_t; sn_resolution@8:zext_sn_resolution_t; carrier@9:zext_link_carrier_t; initial_sn_stated@10:_Bool; reserved@11:uint8_t[5]; initial_sn@16:uint64_t; batch_size@24:uint16_t; reserved_pace@26:uint8_t[2]; keep_alive@28:uint32_t; lease_ms@32:uint64_t; join_interval_ms@40:uint64_t; max_members@48:uint32_t; reserved_group@52:uint32_t}",
+  "struct <zext_liveliness_get_options_t>": "struct <zext_liveliness_get_options_t> size=40 {struct_size@0:size_t; ended@8:zext_get_end_fn *; destination@16:const z_id_t *; fallback@24:uint8_t; reserved@25:uint8_t[7]; links@32:zext_link_set_t}",
   "struct <zext_liveliness_subscriber_options_t>": "struct <zext_liveliness_subscriber_options_t> size=16 {struct_size@0:size_t; links@8:zext_link_set_t}",
   "struct <zext_liveliness_token_options_t>": "struct <zext_liveliness_token_options_t> size=16 {struct_size@0:size_t; links@8:zext_link_set_t}",
   "struct <zext_liveliness_token_state_t>": "struct <zext_liveliness_token_state_t> size=32 {struct_size@0:size_t; phase@8:zext_token_phase_t; reserved@9:uint8_t[7]; told@16:zext_link_set_t; told_unnamed@24:_Bool; last_error@25:z_result_t; reserved_tail@26:uint8_t[6]}",
@@ -3097,7 +3097,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 42",
+  "ZEXT_ABI_REVISION": "= 45",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

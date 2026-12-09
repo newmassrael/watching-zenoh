@@ -32,9 +32,12 @@ could not. Then:
 
 R is made as `git merge` makes it, so a merge driver `.gitattributes` names (`merge=wz-derived`,
 `wz-row-table`, `wz-ratchet-table`) does in R what it did in M: the re-merge runs with a git
-directory of its own whose HEAD is P1 (objects, refs and config are the clone's, through
-`GIT_COMMON_DIR`), the attributes of P1's tree (`--attr-source`), and `GITHEAD_<P2>` in its
-environment, which is how a driver learns the one commit merged.
+directory of its own whose HEAD is P1 (refs and config are the clone's, through `GIT_COMMON_DIR`),
+the attributes of P1's tree (`--attr-source`), and `GITHEAD_<P2>` in its environment, which is how
+a driver learns the one commit merged. It reads the clone's objects and writes its own (R, the
+tree of the attributes, what a driver writes) to a directory of this process's
+(`git_tree.scratch_objects`), removed when the verdict is made: the gate runs on every merge a
+push carries, and a tree nothing names would stay in the clone until a prune.
 
 R is the same in every clone, the landing queue's integrator's among them, so a range that passes
 here passes where the queue judges it. What else of a clone shapes a merge is pinned:
@@ -93,7 +96,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from git_tree import FIXTURE_DATES, Fixture, GitError, clean_env, git  # noqa: E402
+from git_tree import FIXTURE_DATES, Fixture, GitError, git, repo_env, scratch_objects  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
@@ -161,6 +164,7 @@ class Finding:
 class Verdict:
     merge: str
     parents: list[str]
+    #: the re-merge's tree, whose objects last as long as the `scratch_objects` scope it was made in
     remerge: str | None = None
     findings: list[Finding] = field(default_factory=list)
     #: why the merge was not judged, when it was not
@@ -229,12 +233,12 @@ def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dic
     holding only a HEAD at `p1`, whose objects, refs and config are the clone's (`GIT_COMMON_DIR`),
     the work tree of this checkout, where the drivers' programs are, and `GITHEAD_<p2>`; under the
     configuration every clone re-merges with (pinned_config). The checkout's own HEAD, index and
-    files are not touched."""
+    files are not touched, and the objects it writes go to the scope's directory (scratch_objects)."""
     top = _out(root, "rev-parse", "--show-toplevel").strip()
     common = _out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    with tempfile.TemporaryDirectory(prefix="wz-remerge-") as gitdir:
+    with scratch_objects(root), tempfile.TemporaryDirectory(prefix="wz-remerge-") as gitdir:
         Path(gitdir, "HEAD").write_text(p1 + "\n", encoding="ascii")
-        yield pinned_config({**clean_env(), "GIT_DIR": gitdir, "GIT_COMMON_DIR": common,
+        yield pinned_config({**repo_env(root), "GIT_DIR": gitdir, "GIT_COMMON_DIR": common,
                              "GIT_WORK_TREE": top, f"GITHEAD_{p2}": p2}, land)
 
 
@@ -450,39 +454,42 @@ def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic,
     if land is None:
         land = checkout_land_merges(root)
     bases = _out(root, "merge-base", "--all", *parents).split()
-    with as_git_merge(root, *parents, land) as env:
-        attrs = attr_source(env, parents[0], land)
-        tree, conflicted, verdict.said = remerge(env, attrs, *parents)
-        paths = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
-        textual = undriven(env, attrs, paths)
-    verdict.remerge = tree
-    for path in paths:
-        theirs, ours = _blob(root, tree, path), _blob(root, merge, path)
-        if path in conflicted:
-            if theirs is None or ours is None or not regions(theirs):
-                continue
-            dropped, added = lost_blocks(theirs, ours)
-            if not dropped and not added:
-                continue
-            finding = Finding(path, "conflicted")
-            outside = [(0, 0, dropped, added)]
-        elif theirs is None or ours is None:
-            kind = "added" if theirs is None else "removed"
-            finding = Finding(path, kind)
-            outside = [(1, 0, (theirs or "").split("\n"), [])] if theirs is not None else []
-        else:
-            finding = Finding(path, "clean")
-            outside = hunks(root, tree, merge, path)
-            if not outside:
-                # A mode, not the lines.
-                finding.added.append("(the file's mode)")
-        for _, _, minus, plus in outside:
-            finding.dropped += minus
-            finding.added += plus
-        if finding.dropped:
-            finding.commits = _bringers(root, parents, bases, path, set(finding.dropped))
-        finding.undriven = textual.get(path)
-        verdict.findings.append(finding)
+    # The re-merge's objects are read until the verdict is made and are gone after it, unless the
+    # caller holds a scope of its own: a re-merge is made to be compared, and nothing names it.
+    with scratch_objects(root):
+        with as_git_merge(root, *parents, land) as env:
+            attrs = attr_source(env, parents[0], land)
+            tree, conflicted, verdict.said = remerge(env, attrs, *parents)
+            paths = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
+            textual = undriven(env, attrs, paths)
+        verdict.remerge = tree
+        for path in paths:
+            theirs, ours = _blob(root, tree, path), _blob(root, merge, path)
+            if path in conflicted:
+                if theirs is None or ours is None or not regions(theirs):
+                    continue
+                dropped, added = lost_blocks(theirs, ours)
+                if not dropped and not added:
+                    continue
+                finding = Finding(path, "conflicted")
+                outside = [(0, 0, dropped, added)]
+            elif theirs is None or ours is None:
+                kind = "added" if theirs is None else "removed"
+                finding = Finding(path, kind)
+                outside = [(1, 0, (theirs or "").split("\n"), [])] if theirs is not None else []
+            else:
+                finding = Finding(path, "clean")
+                outside = hunks(root, tree, merge, path)
+                if not outside:
+                    # A mode, not the lines.
+                    finding.added.append("(the file's mode)")
+            for _, _, minus, plus in outside:
+                finding.dropped += minus
+                finding.added += plus
+            if finding.dropped:
+                finding.commits = _bringers(root, parents, bases, path, set(finding.dropped))
+            finding.undriven = textual.get(path)
+            verdict.findings.append(finding)
     verdict.seconds = clock() - started
     return verdict
 
@@ -661,6 +668,26 @@ def selftest() -> int:
                [(f.path, f.kind, f.dropped) for f in v.findings] == [("c.txt", "conflicted", ["item too"])],
                refusal_lines(v))
 
+        # Red when a re-merge leaves its objects in the clone: this one writes a blob with conflict
+        # markers and a tree no commit holds, and the gate re-merges every merge a push carries.
+        def present(oid: str) -> bool:
+            try:
+                git(root, "cat-file", "-e", oid)
+            except GitError:
+                return False
+            return True
+
+        lossy_merge = merge_of(lossy, p2, i2)
+        held = git(root, "count-objects").split()[0]
+        v = judge(root, lossy_merge, still)
+        expect("a re-merge leaves no object in the clone",
+               git(root, "count-objects").split()[0] == held and v.remerge is not None
+               and not present(v.remerge), (held, git(root, "count-objects"), v.remerge))
+        with scratch_objects(root):
+            v = judge(root, lossy_merge, still)
+            kept = present(str(v.remerge)) and regions(_blob(root, str(v.remerge), "c.txt") or "") != []
+        expect("CONTROL: in a scope its caller holds, the re-merge is read after the verdict", kept, v.remerge)
+
         # Red when a conflict that is not of lines is not left to its resolution.
         at(base)
         p3 = fx.commit({"a.txt": edit(body, 5, "main")})
@@ -736,11 +763,12 @@ def selftest() -> int:
 
         # Red when the re-merge runs no driver, or one without GITHEAD_<P2>, HEAD at P1 or P1's
         # attributes: each leaves gen.txt git's stale text merge, which the merge does not hold.
-        v = judge(root, good, still)
+        with scratch_objects(root):
+            v = judge(root, good, still)
+            derivation = _blob(root, str(v.remerge), "gen.txt")
         expect("a merge that carries what the driver derives from the merged tree passes",
                v.findings == [] and v.unjudged is None, refusal_lines(v))
-        expect("the re-merge's gen.txt is the driver's derivation",
-               _blob(root, str(v.remerge), "gen.txt") == gen(merged), _blob(root, str(v.remerge), "gen.txt"))
+        expect("the re-merge's gen.txt is the driver's derivation", derivation == gen(merged), derivation)
         head = git(root, "rev-parse", "HEAD").decode().strip()
         expect("the checkout's HEAD is left where it was", head == dbase, head)
 
@@ -816,10 +844,11 @@ def selftest() -> int:
         at(m1)
         beside = merge_of(fx.commit({"t.toml": rows_text("both", "a fix")}), m1, m2)
         at(tbase)
-        v = judge(root, inside, still)
+        with scratch_objects(root):
+            v = judge(root, inside, still)
+            remerged = _blob(root, str(v.remerge), "t.toml") or ""
         expect("a resolution inside the region a row driver left over two merge bases passes",
                v.findings == [] and v.unjudged is None, refusal_lines(v))
-        remerged = _blob(root, str(v.remerge), "t.toml") or ""
         widths = sorted({len(m.group(1)) for m in re.finditer(r"^(<{7,}|>{7,})", remerged, re.M)})
         expect("the re-merge shows no ancestor part, though the clone merges in the diff3 style",
                widths == [7], widths)
@@ -886,7 +915,11 @@ def selftest() -> int:
         v = judge(root, fixed, still, {})
         expect("CONTROL: with no declaration the edit is inside git's text conflict and passes",
                v.findings == [], refusal_lines(v))
+        held = git(root, "count-objects").split()[0]
         v = judge(root, fixed, still, land)
+        # Red when the tree of the attributes the declaration adds to P1's stays in the clone.
+        expect("the tree of the declared attributes leaves no object in the clone",
+               git(root, "count-objects").split()[0] == held, (held, git(root, "count-objects")))
         expect("with the landing queue's driver the same edit is outside every conflict and refused",
                [(f.path, f.kind, f.dropped, f.added) for f in v.findings]
                == [("t.txt", "clean", ["theirs 4"], ["a fix"])], refusal_lines(v))

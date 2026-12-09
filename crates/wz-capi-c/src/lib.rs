@@ -126,6 +126,11 @@ compile_error!(
     "wz-capi-c: `app-transport` opens sessions over the program's transport on the cooperative \
      engine (`os-host`) alone; the tokio engine (`engine-tokio`) does not carry it"
 );
+#[cfg(all(feature = "reassembly-router", feature = "engine-tokio"))]
+compile_error!(
+    "wz-capi-c: `reassembly-router` chooses the cooperative engine's (`os-host`) reassembly stage; \
+     the tokio engine (`engine-tokio`) rejoins its links' messages in a Router of its own"
+);
 #[cfg(all(feature = "config-drive", feature = "engine-tokio"))]
 compile_error!(
     "wz-capi-c: `config-drive` lets the application drive a session on the cooperative engine \
@@ -238,6 +243,11 @@ pub mod keyexpr;
 // observation plane is (`lifecycle-doors`): a build that names it pays for it, and no other does.
 #[cfg(feature = "lifecycle-doors")]
 pub mod lifecycle;
+// The layout report: this build's footprint of each zenoh-c type it lays out, with its name, for the
+// gates that hold the types to upstream's. A wz-own door upstream has no counterpart of, so it is a
+// capability that is off by default, as `lifecycle-doors` is (`layout-doors`).
+#[cfg(feature = "layout-doors")]
+pub mod layout;
 // The SENDING side of a declared segment profile: one message cut into the pieces the profile's
 // header describes, put on a publisher or handed to a callback. A wz-own door upstream has no
 // counterpart of, so it is a capability that is off by default, as `lifecycle-doors` is.

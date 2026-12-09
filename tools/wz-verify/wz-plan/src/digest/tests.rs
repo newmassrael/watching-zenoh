@@ -384,10 +384,9 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     let w = dg
         .record(&first, "W", Some(reader), None)
         .expect("a record");
-    assert_eq!(
-        env_machine(&w).get("machine").and_then(J::as_str),
-        Some("m1"),
-        "an E lane's key holds it"
+    assert!(
+        env_machine(&w).get("machine").is_none(),
+        "nor does an E lane's: the planning machine is not the one that runs it"
     );
     let defs: Vec<String> = match runci_of(&rec).get("defs") {
         Some(J::List(items)) => items
@@ -492,7 +491,11 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &globbed, "G") && !moved(&mut dg, &globbed, "C"),
         "a file a lane declares moves it"
     );
-    let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
+    let helper_read = format!("{}print(X)\n", lookup(&fixture, "scripts/lib/helper.py"));
+    let imported = h.step(
+        &[("scripts/lib/helper.py", Some(helper_read.as_str()))],
+        &[],
+    );
     // Red if python imports leave the script closure.
     assert!(
         moved(&mut dg, &imported, "G") && !moved(&mut dg, &imported, "C"),
@@ -774,17 +777,109 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "the machine's compiler moves every lane"
     );
     set("rustc", "rustc 1.0.0 (fixture)");
-    let before_m = d(&mut dg, &cls.1, "G");
+    let before_m = (d(&mut dg, &cls.1, "G"), d(&mut dg, &cls.1, "W"));
     set("machine", "m2");
-    let w2 = dg
-        .record(&cls.1, "W", Some(reader), None)
-        .expect("a record");
-    assert!(
-        d(&mut dg, &cls.1, "G") == before_m
-            && env_machine(&w2).get("machine").and_then(J::as_str) == Some("m2"),
-        "another machine moves an E lane and not a D lane"
+    let other_machine = |c: Option<&str>| reading(c);
+    let after_m = (
+        dg.digest(&cls.1, "G", Some(&other_machine), None)
+            .expect("a digest"),
+        dg.digest(&cls.1, "W", Some(&other_machine), None)
+            .expect("a digest"),
+    );
+    assert_eq!(
+        after_m, before_m,
+        "another planning machine moves no lane, an E lane included"
     );
     set("machine", "m1");
+
+    // The tools of bx.toml a lane's key holds are the ones it asks: C by `--layer C`, G by the
+    // script it runs (`gate.py`), W none.
+    let bx_text = "[tools.alpha]\nversion_file = \"deploy/alpha.pin\"\nversion_pattern = '^ALPHA=([0-9.]+)'\n\
+                   needed_by = [\"--layer C\"]\n\n\
+                   [tools.beta]\nversion_file = \"deploy/beta.pin\"\nversion_pattern = '^BETA=([0-9.]+)'\n\
+                   needed_by = [\"gate.py\"]\n";
+    h.step(
+        &[
+            ("deploy/alpha.pin", Some("x\nALPHA=1.0\n")),
+            ("deploy/beta.pin", Some("BETA=2.0\n")),
+        ],
+        &[],
+    );
+    let tooled = h.step(&[(BX_TOML, Some(bx_text))], &[]);
+    let tools_of = |dg: &mut Digester, rev: &str, lane: &str| {
+        dg.record(rev, lane, Some(reader), None)
+            .expect("a record")
+            .get("env")
+            .and_then(|e| e.get("tools"))
+            .cloned()
+            .unwrap_or(J::Null)
+    };
+    // Red if a lane's key holds every tool table (the whole of `[tools.*]` hashed for each).
+    assert!(
+        moved(&mut dg, &tooled, "C")
+            && moved(&mut dg, &tooled, "G")
+            && !moved(&mut dg, &tooled, "W"),
+        "a tool table moves the lanes that ask it and no other"
+    );
+    let c_tools = tools_of(&mut dg, &tooled.1, "C");
+    assert_eq!(
+        c_tools.get("alpha").and_then(|t| t.get("version")).cloned(),
+        Some(J::strs(["1.0"])),
+        "a lane's key names the tools it asks and the version each holds"
+    );
+    assert!(
+        c_tools.get("beta").is_none() && tools_of(&mut dg, &tooled.1, "W") == J::Dict(vec![]),
+        "and no other tool"
+    );
+    let bumped = h.step(&[("deploy/alpha.pin", Some("x\nALPHA=1.1\n"))], &[]);
+    // Red if the version a tool's file holds leaves the key: a bump would reuse the old tool's pass.
+    assert!(
+        moved(&mut dg, &bumped, "C")
+            && !moved(&mut dg, &bumped, "G")
+            && !moved(&mut dg, &bumped, "W"),
+        "a tool's version moves the lanes that ask it alone"
+    );
+    let checked = bx_text.replace(
+        "needed_by = [\"gate.py\"]",
+        "needed_by = [\"gate.py\"]\ncheck = \"b\"",
+    );
+    let retold = h.step(&[(BX_TOML, Some(checked.as_str()))], &[]);
+    assert!(
+        moved(&mut dg, &retold, "G")
+            && !moved(&mut dg, &retold, "C")
+            && !moved(&mut dg, &retold, "W"),
+        "another tool's table moves only the lanes that ask it"
+    );
+    let noted_text = format!(
+        "# what the tools are\n{}",
+        checked.replace("[tools.beta]", "# beta\n[tools.beta]")
+    );
+    let noted_bx = h.step(&[(BX_TOML, Some(noted_text.as_str()))], &[]);
+    // Red if a comment in bx.toml is read as part of the table above it.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| !moved(&mut dg, &noted_bx, lane)),
+        "a comment in bx.toml moves no lane"
+    );
+    let refused_text = format!("{bx_text}\nodd = 1.5\n");
+    let refused_bx = h.step(&[(BX_TOML, Some(refused_text.as_str()))], &[]);
+    // Red if a bx.toml the reader refuses keys a lane by no tool: a tool change would then move none.
+    assert!(
+        ["C", "G", "W"]
+            .iter()
+            .all(|lane| moved(&mut dg, &refused_bx, lane))
+            && tools_of(&mut dg, &refused_bx.1, "W").get("*").is_some(),
+        "a bx.toml the reader refuses keys every lane by all its tables"
+    );
+    h.step(
+        &[
+            (BX_TOML, None),
+            ("deploy/alpha.pin", None),
+            ("deploy/beta.pin", None),
+        ],
+        &[],
+    );
 
     let text = dg
         .explain(&dep.0, &dep.1, "C", Some(reader))
@@ -1231,6 +1326,23 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
     );
     let read_one = plan_lib.replace("open(path).read()", "open(path).read(1)");
     let reached = fx.commit(&[("scripts/lib/plan_lib.py", Some(read_one.as_str()))], &[]);
+    let aside_lib = format!(
+        "def added():\n    return 2\n\n\n{}",
+        read_one.replace("return plan_census.ROWS", "return plan_census.ROWS + 1")
+    );
+    let aside_planner = planner.replace("return plan_cases.CASES", "return plan_cases.CASES + 1");
+    let aside = fx.commit(
+        &[
+            ("scripts/lib/plan_lib.py", Some(aside_lib.as_str())),
+            (PLANNER, Some(aside_planner.as_str())),
+        ],
+        &[],
+    );
+    let signed_lib = aside_lib.replace("def hosted(path):", "def hosted(path, n=1):");
+    let signed = fx.commit(
+        &[("scripts/lib/plan_lib.py", Some(signed_lib.as_str()))],
+        &[],
+    );
     let mut dg = Digester::new(fx.root());
     let transparent = ["A", "B", "C", "G", "K", "R", "W"];
     let mut movers = |before: &str, after: &str| -> Vec<&'static str> {
@@ -1246,11 +1358,13 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
             })
             .collect()
     };
-    let (by_platform, by_ci, by_unreached, by_reached) = (
+    let (by_platform, by_ci, by_unreached, by_reached, by_aside, by_signed) = (
         movers(&first, &other_workflow),
         movers(&other_workflow, &same_env),
         movers(&same_env, &unreached),
         movers(&unreached, &reached),
+        movers(&reached, &aside),
+        movers(&aside, &signed),
     );
     assert_eq!(
         by_platform,
@@ -1271,6 +1385,18 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
     assert_eq!(
         by_reached, transparent,
         "the planner's code a unit runs moves every lane"
+    );
+    // Red if a module the planner reaches is keyed by its blob again: every edit of it, a
+    // definition no unit calls included, would move every lane.
+    assert_eq!(
+        by_aside,
+        Vec::<&str>::new(),
+        "an edit of a definition no unit reaches, in a module or the planner it reaches, moves no lane"
+    );
+    // Red if a reached definition's signature leaves the key: what it takes is what it does.
+    assert_eq!(
+        by_signed, transparent,
+        "the signature of a definition a unit reaches moves every lane"
     );
     let mut dg = Digester::new(fx.root());
     let held = dg
@@ -1298,6 +1424,44 @@ fn digest_a_workflow_or_the_planners_unreached_code_moves_no_lane_that_does_not_
                 .any(|p| p == "scripts/lib/plan_cases.py" || p == "scripts/lib/plan_census.py"),
         "a lane's key holds the planner's code its unit reaches and no other: {scripts:?}"
     );
+}
+
+/// Turned red by a reader that reads a message naming a script as running it (every lane of a
+/// function that says which module it needs would read that module's inputs), or by one that
+/// stops naming a path a command reads, runs or prints to what may run it.
+#[test]
+fn digest_a_path_an_echo_only_prints_is_no_name_and_one_a_command_takes_is() {
+    let printed = [
+        r#"echo "Layer X FAIL: python3 not on PATH (needed by scripts/lib/x.py)" >&2"#,
+        r#"if ! ok; then echo "see scripts/lib/x.py"; fi"#,
+        r"true && printf '%s\n' scripts/lib/x.py",
+        "(cd crates && echo scripts/lib/x.py)",
+    ];
+    for text in printed {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            crate::pyrefs::said(text)[at],
+            "a path an echo or a printf only prints is no name: {text}"
+        );
+    }
+    let taken = [
+        "cat scripts/lib/x.txt",
+        r#"grep -q y "scripts/lib/x.txt""#,
+        "echo scripts/lib/x.sh | bash",
+        r#"bash "$(echo scripts/lib/x.sh)""#,
+        "printf -v run %s scripts/lib/x.sh",
+        "echo y > scripts/lib/x.txt",
+        "x=\"$(\n  echo scripts/lib/x.sh\n)\"",
+        "echo `echo scripts/lib/x.sh`",
+        "python3 scripts/lib/x.py --echo",
+    ];
+    for text in taken {
+        let at = text.find("scripts/").expect("the name");
+        assert!(
+            !crate::pyrefs::said(text)[at],
+            "a path a command reads, runs or prints to what may run it is a name: {text}"
+        );
+    }
 }
 
 #[test]
@@ -1712,6 +1876,16 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
     let tree_of =
         |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
     let paths = vec!["docs/notes/a.md".to_string()];
+    // Made before the scope: a fixture commit made inside it would be the scope's.
+    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let loose = || git_line(fx.root(), &["count-objects"]).expect("count-objects");
+    let held = loose();
+    // Red if a changed commit is made where no scope keeps it out of the repository.
+    match dg.paths_commit(&first, &paths, None) {
+        Err(Error::Uncaught(m)) => assert!(m.contains("scratch_objects scope"), "{m}"),
+        other => panic!("a changed commit was made outside a scope: {other:?}"),
+    }
+    let scope = ScratchObjects::open(fx.root()).expect("a scope");
     let (base, changed) = dg
         .paths_commit(&first, &paths, None)
         .expect("a changed commit");
@@ -1720,12 +1894,16 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
         dg.paths_commit(&first, &paths, None).expect("again").1,
         changed
     );
-    let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
     // Red if the change is not a line added to the path alone, or is made on another commit.
     assert_eq!(
         (base.as_str(), tree_of(&changed)),
         (first.as_str(), tree_of(&noted))
     );
+    drop(scope);
+    let gone = git(fx.root(), &["cat-file", "-e", &changed]);
+    // Red if the changed commit outlives its scope or reached the repository's objects.
+    assert!(gone.is_err(), "{changed} is still in the repository");
+    assert_eq!(loose(), held);
     let one = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
             .iter()
@@ -1736,6 +1914,8 @@ fn digest_plan_for_paths_adds_a_line_and_selects_as_select_does() {
     let (moved, total) = dg
         .plan_for_paths(&first, &paths, None, &tables)
         .expect("a plan");
+    // Red if the plan leaves the commit it made in the repository.
+    assert_eq!(loose(), held);
     // Red if the plan is not `select` over the same two trees, or counts another tree's units.
     assert_eq!(
         moved,
@@ -1790,12 +1970,13 @@ fn digest_plan_for_paths_takes_a_source_and_refuses_a_bare_submodule() {
     let tree_of =
         |c: &str| git_line(fx.root(), &["rev-parse", &format!("{c}^{{tree}}")]).expect("a tree");
     let noted = fx.commit(&[("docs/notes/a.md", Some("a\n\n"))], &[]);
+    let removed = fx.commit(&[("docs/other.md", None)], &[]);
+    let _scope = ScratchObjects::open(fx.root()).expect("a scope");
     let restored = dg
         .paths_commit(&noted, &["docs/notes/a.md".to_string()], Some(&first))
         .expect("a commit");
     // Red if a path does not take its content at the source.
     assert_eq!(tree_of(&restored.1), tree_of(&first));
-    let removed = fx.commit(&[("docs/other.md", None)], &[]);
     let gone = dg
         .paths_commit(&noted, &["docs/other.md".to_string()], Some(&removed))
         .expect("a commit");
@@ -2008,7 +2189,7 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
         lookup(&files, "tool/Cargo.toml")
     );
     let manifest = fx.commit(&[("tool/Cargo.toml", Some(manifest_text.as_str()))], &[]);
-    let code_text = format!("{prog}X = 1\n");
+    let code_text = format!("{prog}print(1)\n");
     let code = fx.commit(&[("scripts/lib/q.py", Some(code_text.as_str()))], &[]);
     let keys: Vec<Option<String>> = [&source, &notes, &manifest, &code]
         .iter()

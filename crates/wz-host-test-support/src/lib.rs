@@ -12,6 +12,9 @@
 
 use std::sync::Mutex;
 
+// A relay that keeps both byte streams of the connection it carries.
+pub mod stream_relay;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(target_os = "linux")]
 pub mod socket_buffers;

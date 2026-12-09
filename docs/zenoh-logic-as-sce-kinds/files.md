@@ -144,6 +144,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/handlers.rs` | S8 | |
 | `crates/wz-capi-c/src/identity.rs` | S8 | |
 | `crates/wz-capi-c/src/keyexpr.rs` | S8 | |
+| `crates/wz-capi-c/src/layout.rs` | S8 | |
 | `crates/wz-capi-c/src/lib.rs` | S8 | |
 | `crates/wz-capi-c/src/lifecycle.rs` | S8 | |
 | `crates/wz-capi-c/src/limits.rs` | S8 | |
@@ -779,6 +780,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/linkstate_interest.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_pending.rs` | S4 | |
 | `crates/wz-router-core/src/linkstate_routes.rs` | S4 | |
+| `crates/wz-router-core/src/local_face.rs` | S4 | |
 | `crates/wz-router-core/src/net_handle.rs` | S4 | |
 | `crates/wz-router-core/src/persistent_map.rs` | S5 | |
 | `crates/wz-router-core/src/route_cache.rs` | S4 | |

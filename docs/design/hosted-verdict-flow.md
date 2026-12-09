@@ -383,7 +383,7 @@ Item 7's other rules stay: an opaque lane is never reused, an S lane never, a re
   tree and the actions it uses). An E lane's machine identity is the runner image's, since a hosted
   runner has none of its own to keep.
 
-A job that runs no lane step (Platform's jobs, ci.yml's `portability` and `pico-dll-windows`) is a
+A job that runs no lane step (Platform's jobs, nightly.yml's `portability`, ci.yml's `pico-dll-windows`) is a
 unit of its own, one per matrix value, whose verdict is its job's conclusion and whose
 `D` is every tracked path of the tree but the ledger (`docs/.atomic/`, `docs/rounds/`, which no
 build or test reads): it runs again whenever anything else moved, and never on a pass of another
@@ -450,6 +450,37 @@ plan with an empty plan store 63 to 166 s, and 8 s with a warm one. The warm sto
 the cache budget has no room for, so a hosted plan is a cold one. The manifest of schema 1, written
 while observing, is read as empty: the first run of each workflow runs everything and lays the
 first passes.
+
+**Measured reuse, 2026-12-09.** The records of `lane-verdicts.yml` that day (runs 48219683401,
+48224880259 and 48230523633, each a night's plan) keyed 234 of 240 lane steps and reused none; the
+plan took 414, 136 and 126 s. CI's plan at 38ed7c45b7 keyed 30 of 32 units, reused none and took
+75 s, 70.5 of them reading the lanes. No key held from one landing to the next: of 234 keyed
+steps, the same `D` at consecutive landings 0 times. Read back at 38ed7c45b7 and its next landing
+764beb29cb (189 paths), 0 of 467 units kept `D` for four reasons, each a key wider than what the
+lane reads:
+
+- every lane held every `[tools.*]` table of `bx.toml` and the planning machine;
+- every lane held the planner's modules whole, `scripts/lib/git_tree.py` among them, so any edit
+  of one moved all 467;
+- every part of C0 read the crates: a message outside its legs (`echo "... needed by
+  scripts/lib/crossimpl_corpus.py"`) was read as running that module, whose glob names the
+  integration tests;
+- before ae589e97e7, `guarded-test.sh` ran `test_legs.py` through a variable interpreter, so its
+  selftest's `cargo test --workspace` fixture put every crate in every lane.
+
+With a lane keyed by the tools it asks, a python text by what its runs reach and a printed path
+read as no name, the same pair keeps `D` for 82 of 467 units (69 C0 parts, and Bc, FM, C0b, C0g,
+C1h, D, L, E2, E3, E4, E6b, E6e, E6i, E6j, E7). About 250 of the rest build crates, and a landing
+that touches any crate moves all of them; the next narrowing keys a Rust lane by the dependency
+closure of what it builds.
+
+**Judging the narrower keys.** Reading what a python text's runs reach costs the plan time, and a
+plan that grows by more than reuse saves gains nothing. The judgement is the first run of `main`
+after the narrowing lands, on a hosted runner (a time on a loaded workstation or build host is
+not one): its plan job's `the plan took N s` and `seconds by phase` against 75 s (ci.yml's plan at
+38ed7c45b7), and the job-minutes of the lane steps that run reused. The narrowing stays when the
+plan's increase is less than the lane time reuse saved; otherwise one commit takes back the reach
+keys (`_reached_code` and its Rust port) and keeps the tools key and the printed-path reading.
 
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A

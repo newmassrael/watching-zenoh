@@ -6,7 +6,7 @@
 #
 # The `platform-macos` and `platform-windows` inventory atoms claim that wz RUNS
 # on those hosts, and the only evidence for that is a hosted runner of the
-# host's own kind. `ci.yml` carries it in its `portability` job, behind every
+# host's own kind. `nightly.yml` carries it in its `portability` job, behind every
 # other job's queue: a run in flight is never cancelled there (owner decision,
 # 2026-10-01), so one question about a macOS test costs a full CI wait. This
 # lane asks only that question.
@@ -16,7 +16,7 @@
 # the pin serves there, built once under their union feature set and run one at
 # a time on their own deadline. It is the SAME gate as the `portability` job's
 # last step, not a second definition of the leg, so the two cannot disagree
-# about what a host owes. `ci.yml` stays the proof lane; this one is where a
+# about what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
 # (the gate samples the stalled process before it kills it).
 #
@@ -195,7 +195,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           # The SAVER of class `rust-host-workspace` in .github/cache-classes.json.
-          # `portability` (ci.yml) and `capi` (below) build the same workspace on
+          # `portability` (nightly.yml) and `capi` (below) build the same workspace on
           # the same hosts and only READ this key; the three used to keep three
           # copies of it.
           shared-key: host-workspace
@@ -1772,23 +1772,25 @@ jobs:
           arm: single-thread
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-single-single-thread
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The single-threaded library against zenoh-pico built as the same build in that arm, held to
@@ -1841,13 +1843,14 @@ jobs:
           preset: zenoh-pico
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The preset with `udp-listen`: arm W's udp cells of the performance matrix on Windows run on it, since
@@ -1884,13 +1887,14 @@ jobs:
           with: udp-listen
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-preset-zenoh-pico-with-udp-listen-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
   # The release profile's package under another library's name, built from the pinning repository
@@ -1933,13 +1937,14 @@ jobs:
           library: pinned_pico,wz-example-pinned-library,examples/pinned-library/Cargo.toml
 
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-pinned-library-x64
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # After the upload, as in `package-windows`, so a size red never keeps the package from it.
@@ -2016,6 +2021,7 @@ jobs:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
           minutes: "300"
+          save: ${{ !inputs.sha }}
 
   # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
   # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
@@ -2064,3 +2070,4 @@ jobs:
           arch: ${{ matrix.arch }}
           package: ${{ runner.temp }}/pico-package
           minutes: "120"
+          save: ${{ !inputs.sha }}

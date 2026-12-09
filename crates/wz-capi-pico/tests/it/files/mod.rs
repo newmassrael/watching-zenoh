@@ -60,6 +60,7 @@ mod publisher_declared_options_roundtrip;
 mod pubsub_roundtrip;
 mod put_source_info_roundtrip;
 mod querier_declared_encoding_roundtrip;
+mod querier_get_moved_parts;
 mod queryable_roundtrip;
 mod quic_listen_cert;
 mod raweth_door;

@@ -241,12 +241,15 @@ check_arm() {
         --arm "$label"
 }
 
-check_arm unstable      "default (unstable, no shm)"        || rc=1
+# Each arm with the layout report (`layout-doors`), the doors this comparison reads, which a
+# build that names nothing leaves out as zenoh-c has none.
+check_arm unstable      "default (unstable, no shm)"        \
+    --features layout-doors                                 || rc=1
 check_arm nounstable    "no-unstable"                       \
-    --features zenoh-c-no-unstable-api                      || rc=1
+    --features layout-doors,zenoh-c-no-unstable-api         || rc=1
 check_arm unstable-shm  "unstable + shared-memory"          \
-    --features zenoh-c-shared-memory                        || rc=1
+    --features layout-doors,zenoh-c-shared-memory           || rc=1
 check_arm nounstable-shm "no-unstable + shared-memory"      \
-    --features zenoh-c-no-unstable-api,zenoh-c-shared-memory || rc=1
+    --features layout-doors,zenoh-c-no-unstable-api,zenoh-c-shared-memory || rc=1
 
 exit $rc

@@ -1569,9 +1569,10 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
     let _ = ask;
     let bits = declared.row;
     let (kind, id, key, complete, origin) = match declared.table {
+        // A declaration the session holds back until its first entity is told no peer.
         DeclaredTable::Keyexprs => {
             let row = tables.keyexpr(Handle::from_bits(bits)?)?;
-            return Some(Delta::Keyexpr(row.id(), row.key()));
+            return row.told().then(|| Delta::Keyexpr(row.id(), row.key()));
         }
         // An aggregate's row lies in the one table of entities, read as its other rows are.
         #[cfg(feature = "open-plan")]

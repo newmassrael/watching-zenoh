@@ -281,7 +281,16 @@ zext_config_set_entity_links(z_loaned_config_t *config,
  * number: the origin its OpenSyn or OpenAck announces, projected onto the
  * negotiated ring as zenoh projects the one it derives (initial_sn & ring),
  * and where every conduit of a group starts. carrier names the stack the link
- * rides. */
+ * rides.
+ *
+ * Since revision 45, the pace of the link, each 0 for the
+ * session's: batch_size is the batch the link's InitSyn or InitAck, or the
+ * group's Join, offers, at most the session's (a group's: its own);
+ * lease_ms the lease its OpenSyn or OpenAck, or the Join, advertises;
+ * keep_alive the keepalives a link sends in one lease. join_interval_ms is
+ * how often the session beacons on a group, and max_members how many members
+ * it holds there, at most the group's own cap: a group's alone. A program
+ * built before them hands a struct that ends at initial_sn. */
 typedef struct zext_link_settings_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -292,6 +301,13 @@ typedef struct zext_link_settings_t {
   bool initial_sn_stated; /* true: initial_sn is the link's first number */
   uint8_t reserved[5];    /* zero */
   uint64_t initial_sn;
+  uint16_t batch_size;      /* 0: the session's */
+  uint8_t reserved_pace[2]; /* zero */
+  uint32_t keep_alive;      /* 0: the session's; a link's alone */
+  uint64_t lease_ms;        /* 0: the session's */
+  uint64_t join_interval_ms; /* 0: the group's; a group's alone */
+  uint32_t max_members;     /* 0: the group's; a group's alone */
+  uint32_t reserved_group;  /* zero */
 } zext_link_settings_t;
 
 /* Fill in the default statement, no further than its struct_size: the
@@ -318,11 +334,13 @@ zext_link_settings_default(zext_link_settings_t *settings);
  *
  * z_open then refuses, before anything is bound or dialled, with
  * ZEXT_ERR_CONFIG_INVALID_VALUE a statement whose endpoint the config neither
- * dials nor listens on, an origin past the ring of the session's width when
- * the statement leaves the width to the session, and the program's transport
- * stated for a link of a config handed none; a link a statement moves to the
- * system's sockets or to the program's transport is judged as the same
- * locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
+ * dials nor listens on, an origin past the ring of the session's width (a
+ * group's: its own) when the statement leaves the width to it, a batch past
+ * the session's (a group's: its own), a member cap past the group's, a
+ * keep_alive stated for a group or a join_interval_ms or max_members for a
+ * link, and the program's transport stated for a link of a config handed
+ * none; a link a statement moves to the system's sockets or to the program's
+ * transport is judged as the same locator over that stack is. ZEXT_ERR_UNSUPPORTED from z_open on the tokio
  * engine for any statement. The cooperative engine opens a session whose
  * links ride both stacks over both, each link on the stack it states.
  * Requires: link-settings. Experimental. */

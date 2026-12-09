@@ -45,6 +45,7 @@ use wz_session_core::address_text::{read_socket_addr_v4, read_socket_addr_v6};
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 #[cfg(feature = "quic")]
 use wz_session_core::locator::{QuicCarriage, QuicStreams};
+use wz_session_core::locator_grammar::split_byte;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{read_serial_locator, SerialAddress, SerialTextError};
 #[cfg(feature = "unixpipe")]
@@ -557,9 +558,13 @@ fn tell_passed_over(key: &str) -> bool {
 
 /// Whether a `key=value;...` span is one upstream reads: some pair, and a key before the `=` of
 /// each, an empty pair being none (`commons/zenoh-protocol/src/core/parameters.rs` @
-/// `pub fn is_well_formed(s: &str) -> bool {`).
+/// `pub fn is_well_formed(s: &str) -> bool {`). The span is cut at the `;` byte
+/// ([`split_byte`]): a cut at the character searches the text through `core`'s char searcher,
+/// whose slicing keeps a panic in the image.
 fn pairs_well_formed(span: &str) -> bool {
-    let mut pairs = span.split(';').filter(|pair| !pair.is_empty()).peekable();
+    let mut pairs = split_byte(span, b';')
+        .filter(|pair| !pair.is_empty())
+        .peekable();
     pairs.peek().is_some() && pairs.all(|pair| !pair.starts_with('='))
 }
 
@@ -812,6 +817,42 @@ mod tests {
     extern crate std;
 
     use super::*;
+
+    /// A `?metadata` span is read as upstream's `is_well_formed` reads it, cut at each `;` as the
+    /// character cut does: some pair that is not empty, and none whose key is empty. Each span
+    /// below answers as the character cut answers it: the empty span, separators alone, an empty
+    /// pair at either end and between two, a pair with no key, and characters of several bytes.
+    /// Turned red by a cut that drops a piece or makes one up.
+    #[test]
+    fn a_metadata_span_is_well_formed_by_its_pairs_cut_at_each_separator() {
+        let by_char = |span: &str| {
+            let mut pairs = span.split(';').filter(|pair| !pair.is_empty()).peekable();
+            pairs.peek().is_some() && pairs.all(|pair| !pair.starts_with('='))
+        };
+        for (span, formed) in [
+            ("", false),
+            (";", false),
+            (";;", false),
+            ("=", false),
+            ("=1", false),
+            ("a", true),
+            ("a=1", true),
+            ("a=1;", true),
+            (";a=1", true),
+            ("a=1;;b=2", true),
+            ("a=1;=2", false),
+            ("=2;a=1", false),
+            ("\u{e9}=\u{fc};\u{df}", true),
+            ("\u{e9};=\u{fc}", false),
+        ] {
+            assert_eq!(
+                by_char(span),
+                formed,
+                "CONTROL: the character cut, {span:?}"
+            );
+            assert_eq!(pairs_well_formed(span), formed, "{span:?}");
+        }
+    }
 
     /// Every reader of an IP scheme's text reads it through the grammar's one reader of an
     /// endpoint and answers as it did: a `?` or `#` part, empty or not, refused as one no link

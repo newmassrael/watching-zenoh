@@ -1,0 +1,877 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The session as its router's local face: the rows the router fills for the session it speaks
+//! for, kept with the router whose answers they are. The router hands a subscriber it hosts for
+//! the session a sample, a queryable it hosts a query, and tells the session the replies and ends
+//! of its gets and the tokens of other nodes, all under its tables' guard; [`LocalFace`] keeps each
+//! until the engine's own entry hands it out with neither the router's tables nor the session's
+//! lock held. [`MatchAnswers`] keeps what the router last answered for the keys the session's
+//! write filters count, which the filters read in the faces' stead once the router speaks for the
+//! session. An engine that runs the router for its session holds one of each and drives them; the
+//! hand-out itself, and what a hosted entity is to the session, are the engine's.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use wz_host_sync::{Mutex, MutexGuard};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::reply::ReplyReceive;
+use wz_session_core::sample::Sample;
+use wz_session_core::session_tables::DeclaredRow;
+use wz_session_core::session_zid::SessionZid;
+use wz_session_core::wire_id::RequestId;
+
+use crate::router_forward::{LocalFaceEvent, MatchPlane};
+
+pub use tokens::{HeardTokens, RoutedTokens, TokenSample};
+
+/// How a query the router handed a hosted queryable is answered: each call writes one reply into
+/// a responder built as the router's handler's was, and the last drop of it lets the router send
+/// the query's Final.
+pub type RoutedReply = Arc<dyn Fn(&mut dyn FnMut(&mut dyn ReplyOut)) + Send + Sync>;
+
+/// The session as the router's local face. `H` is what the engine hosts an entity of the session
+/// as, kept by the row's word (`DeclaredRow::to_bits`) so the engine can let go of it by its row.
+pub struct LocalFace<H> {
+    /// Each sample the router handed a subscriber it hosts for the session, with that
+    /// subscriber's row, oldest first.
+    owed: Mutex<VecDeque<(DeclaredRow, Sample)>>,
+    hosted: Mutex<Vec<(u64, H)>>,
+    /// Each query the router handed a queryable it hosts for the session, oldest first.
+    queries: Mutex<VecDeque<RoutedQuery>>,
+    /// The queries handed to a queryable's callback that a callback runs on or the program keeps.
+    answering: Mutex<Vec<RoutedAnswer>>,
+    /// The request id the next query the router hands is answered under.
+    next_rid: AtomicU32,
+    /// What the router told the session of its gets and of the tokens of other nodes, oldest
+    /// first.
+    told: Mutex<VecDeque<LocalFaceEvent>>,
+    /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
+    /// told it: empty in a build whose session keeps no tokens.
+    tokens: Mutex<RoutedTokens>,
+    /// The id the next interest the session asks the router for tokens under takes: one numbering
+    /// for its liveliness subscribers and its liveliness gets, apart from the entities' ids.
+    next_interest: std::sync::atomic::AtomicU64,
+    /// How a reply the router routed to the session is read, as a face's are.
+    replies: Mutex<ReplyReceive>,
+}
+
+impl<H> Default for LocalFace<H> {
+    fn default() -> Self {
+        Self {
+            owed: Mutex::new(VecDeque::new()),
+            hosted: Mutex::new(Vec::new()),
+            queries: Mutex::new(VecDeque::new()),
+            answering: Mutex::new(Vec::new()),
+            next_rid: AtomicU32::new(0),
+            told: Mutex::new(VecDeque::new()),
+            tokens: Mutex::new(RoutedTokens::default()),
+            next_interest: std::sync::atomic::AtomicU64::new(0),
+            replies: Mutex::new(ReplyReceive::default()),
+        }
+    }
+}
+
+/// What [`LocalFace::keep_answer`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerKeep {
+    /// One hold and one keep more of the query.
+    Kept,
+    /// No query the router handed is answered under the id.
+    NotAnswering,
+    /// The query's holds or keeps are at their count's end: nothing was kept.
+    CountFull,
+}
+
+/// What [`LocalFace::release_answer`] lets go of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerRelease {
+    /// The hold of the callback that ran on the query.
+    Hold,
+    /// One keep of the program's, with its hold; nothing when the query has no keep left.
+    Keep,
+}
+
+impl<H> LocalFace<H> {
+    /// Keep `sample`, which the router handed the subscriber of `row`.
+    pub fn owe(&self, row: DeclaredRow, sample: Sample) {
+        self.owed.lock().push_back((row, sample));
+    }
+
+    /// The oldest sample kept for a subscriber, taken.
+    pub fn next_owed(&self) -> Option<(DeclaredRow, Sample)> {
+        self.owed.lock().pop_front()
+    }
+
+    /// Host the row whose word is `word` as what `make` returns, `make` called under the hold of
+    /// the hosted rows so no other host of the same row runs beside it. Whether it was hosted:
+    /// `false`, and `make` not called, for a row hosted already.
+    pub fn host(&self, word: u64, make: impl FnOnce() -> H) -> bool {
+        let mut hosted = self.hosted.lock();
+        if hosted.iter().any(|(at, _)| *at == word) {
+            return false;
+        }
+        let made = make();
+        hosted.push((word, made));
+        true
+    }
+
+    /// Let go of the row whose word is `word`: what it was hosted as, `None` for a row not hosted.
+    pub fn unhost(&self, word: u64) -> Option<H> {
+        let mut hosted = self.hosted.lock();
+        let at = hosted.iter().position(|(at, _)| *at == word)?;
+        Some(hosted.swap_remove(at).1)
+    }
+
+    /// How many hosted rows `which` admits.
+    pub fn hosted_where(&self, which: impl Fn(&H) -> bool) -> usize {
+        self.hosted
+            .lock()
+            .iter()
+            .filter(|(_, hosted)| which(hosted))
+            .count()
+    }
+
+    /// The request id the next query the router hands is answered under.
+    pub fn next_rid(&self) -> RequestId {
+        self.next_rid.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Keep `query`, which the router handed a queryable it hosts.
+    pub fn hand_query(&self, query: RoutedQuery) {
+        self.queries.lock().push_back(query);
+    }
+
+    /// The oldest query kept for a queryable, taken.
+    pub fn next_query(&self) -> Option<RoutedQuery> {
+        self.queries.lock().pop_front()
+    }
+
+    /// A query answered under `rid` through `reply` is handed to its queryable's callback, which
+    /// holds it until it returns.
+    pub fn begin_answer(&self, rid: RequestId, reply: RoutedReply) {
+        self.answering.lock().push(RoutedAnswer {
+            rid,
+            reply,
+            holds: 1,
+            kept: 0,
+        });
+    }
+
+    /// One keep more of the query answered under `rid`, by the program, with a hold of its own.
+    pub fn keep_answer(&self, rid: RequestId) -> AnswerKeep {
+        let mut answering = self.answering.lock();
+        let Some(answer) = answering.iter_mut().find(|answer| answer.rid == rid) else {
+            return AnswerKeep::NotAnswering;
+        };
+        let (Some(holds), Some(kept)) = (answer.holds.checked_add(1), answer.kept.checked_add(1))
+        else {
+            return AnswerKeep::CountFull;
+        };
+        answer.holds = holds;
+        answer.kept = kept;
+        AnswerKeep::Kept
+    }
+
+    /// What answers the query answered under `rid`, `None` for a query neither a callback runs on
+    /// nor the program keeps. Called outside the hold of the answers, as a reply is routed under
+    /// the router's tables.
+    pub fn answer_reply(&self, rid: RequestId) -> Option<RoutedReply> {
+        self.answering
+            .lock()
+            .iter()
+            .find(|answer| answer.rid == rid)
+            .map(|answer| Arc::clone(&answer.reply))
+    }
+
+    /// Let go of what `release` names of the query answered under `rid`. The last let go of
+    /// returns what answers it, for the caller to drop outside the hold of the answers, which lets
+    /// the router send the query's Final; `None` while anything holds it, for a keep given back
+    /// twice, and for a query not answered.
+    pub fn release_answer(&self, rid: RequestId, release: AnswerRelease) -> Option<RoutedReply> {
+        let mut answering = self.answering.lock();
+        let at = answering.iter().position(|answer| answer.rid == rid)?;
+        let answer = answering.get_mut(at)?;
+        match release {
+            AnswerRelease::Hold => {}
+            AnswerRelease::Keep if answer.kept > 0 => answer.kept -= 1,
+            AnswerRelease::Keep => return None,
+        }
+        answer.holds = answer.holds.saturating_sub(1);
+        let gone = answer.holds == 0;
+        gone.then(|| answering.swap_remove(at).reply)
+    }
+
+    /// Let go of every query kept and answered, each hold of the router's dropped outside the
+    /// holds of the face: what an engine does as it lets go of the router, since the router keeps
+    /// the handlers that keep the face.
+    pub fn let_go_of_queries(&self) {
+        let queries = core::mem::take(&mut *self.queries.lock());
+        let answering = core::mem::take(&mut *self.answering.lock());
+        drop((queries, answering));
+    }
+
+    /// Keep `event`, which the router told the session.
+    pub fn tell(&self, event: LocalFaceEvent) {
+        self.told.lock().push_back(event);
+    }
+
+    /// The oldest of what the router told the session, taken.
+    pub fn next_told(&self) -> Option<LocalFaceEvent> {
+        self.told.lock().pop_front()
+    }
+
+    /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
+    /// told it.
+    pub fn tokens(&self) -> MutexGuard<'_, RoutedTokens> {
+        self.tokens.lock()
+    }
+
+    /// The id of an interest the session asks the router for tokens under: never zero.
+    pub fn interest(&self) -> u64 {
+        self.next_interest
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1)
+    }
+
+    /// How a reply the router routed to the session is read.
+    pub fn replies(&self) -> MutexGuard<'_, ReplyReceive> {
+        self.replies.lock()
+    }
+}
+
+/// A query the router handed a queryable it hosts for the session, copied out of the router's
+/// call for the engine's own entry to hand to the queryable's row.
+pub struct RoutedQuery {
+    row: DeclaredRow,
+    rid: RequestId,
+    keyexpr: String,
+    parameters: Option<Vec<u8>>,
+    /// The value: the buffer the router lent where it went through shared memory, which the
+    /// queryable is handed as such (`QueryRef::payload_shared`), and a copy of the bytes the
+    /// query carried otherwise.
+    payload: Option<wz_session_core::link::RxBytes>,
+    /// Whether `payload` is the buffer the router lent.
+    payload_lent: bool,
+    encoding: Option<(u32, Option<Vec<u8>>)>,
+    attachment: Option<Vec<u8>>,
+    source_info: Option<wz_session_core::sample::SourceInfo>,
+    qos: wz_session_core::sample::QosLevel,
+    requester: Option<[u8; 16]>,
+    reply: RoutedReply,
+}
+
+impl RoutedQuery {
+    /// `query`, as the router handed it to the queryable of `row`, answered under `rid` through
+    /// `reply`.
+    pub fn of(row: DeclaredRow, rid: RequestId, query: &QueryRef<'_>, reply: RoutedReply) -> Self {
+        // Kept as the router lent it, a reference of its own, so the queryable reads the buffer
+        // and not a copy, as a link's query in shared memory is handed.
+        let (payload, payload_lent) = match query.payload_shared {
+            Some(lent) => (Some(lent.clone()), true),
+            None => (
+                query
+                    .payload
+                    .map(|bytes| wz_session_core::link::RxBytes::from(bytes.to_vec())),
+                false,
+            ),
+        };
+        Self {
+            row,
+            rid,
+            keyexpr: query.keyexpr.to_owned(),
+            parameters: query.parameters.map(<[u8]>::to_vec),
+            payload,
+            payload_lent,
+            encoding: query
+                .encoding
+                .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
+            attachment: query.attachment.map(<[u8]>::to_vec),
+            source_info: query.source_info.cloned(),
+            qos: query.qos,
+            requester: query.requester,
+            reply,
+        }
+    }
+
+    /// The row of the queryable the router handed it to.
+    pub fn row(&self) -> DeclaredRow {
+        self.row
+    }
+
+    /// The request id it is answered under.
+    pub fn rid(&self) -> RequestId {
+        self.rid
+    }
+
+    /// What answers it.
+    pub fn reply(&self) -> &RoutedReply {
+        &self.reply
+    }
+
+    /// The query as the queryable is shown it.
+    pub fn record(&self) -> QueryRef<'_> {
+        QueryRef {
+            parameters: self.parameters.as_deref(),
+            payload: self
+                .payload
+                .as_ref()
+                .map(wz_session_core::link::RxBytes::as_slice),
+            payload_shared: self.payload.as_ref().filter(|_| self.payload_lent),
+            encoding: self
+                .encoding
+                .as_ref()
+                .map(|(id, schema)| (*id, schema.as_deref())),
+            attachment: self.attachment.as_deref(),
+            source_info: self.source_info.as_ref(),
+            requester: self.requester,
+            ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
+        }
+    }
+}
+
+/// A query the router handed that a queryable's callback runs on or the program keeps: how many
+/// of the two hold it, and how many of those are keeps. The last let go of drops the router's
+/// hold, which sends the query's Final.
+struct RoutedAnswer {
+    rid: RequestId,
+    reply: RoutedReply,
+    holds: u32,
+    kept: u32,
+}
+
+/// One answer of the router's that [`MatchAnswers`] keeps.
+#[derive(Clone, PartialEq)]
+pub struct MatchAnswer {
+    pub plane: MatchPlane,
+    pub key: String,
+    /// The one node it was asked of (`FaceRouter::matching_to`), `None` for the other nodes
+    /// together (`FaceRouter::matching`).
+    pub node: Option<SessionZid>,
+    /// Whether the router declared a match.
+    pub declared: bool,
+}
+
+/// What the router last answered for each key the session's write filters count, as the engine
+/// asked it outside every lock of the session.
+pub struct MatchAnswers(Mutex<Vec<MatchAnswer>>);
+
+impl Default for MatchAnswers {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl MatchAnswers {
+    /// The router's answer for `plane` on `key`, asked of the one node `node` names or of the
+    /// other nodes together: `None` for a question not asked yet.
+    pub fn answered(&self, plane: MatchPlane, key: &str, node: Option<&[u8]>) -> Option<bool> {
+        self.0
+            .lock()
+            .iter()
+            .find(|answer| {
+                answer.plane == plane
+                    && answer.key == key
+                    && answer.node.as_ref().map(SessionZid::as_slice) == node
+            })
+            .map(|answer| answer.declared)
+    }
+
+    /// Keep `answers` in place of the last: whether any answer moved.
+    pub fn keep(&self, answers: Vec<MatchAnswer>) -> bool {
+        let mut held = self.0.lock();
+        let moved = *held != answers;
+        *held = answers;
+        moved
+    }
+}
+
+mod tokens {
+    use std::collections::{HashMap, HashSet};
+
+    use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
+    use wz_session_core::session_tables::{DeclaredRow, PendingGetHandle};
+
+    /// A sample owed a liveliness subscriber's row: its kind, its key and the id it is told under.
+    pub type TokenSample = (DeclaredRow, LivelinessSampleKind, String, u64);
+
+    /// Each key a liveliness subscriber was told alive before the router was made, by the id it
+    /// was told it under: the router's first token on such a key is counted and not told again.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct HeardTokens(HashMap<String, u64>);
+
+    impl HeardTokens {
+        /// The subscriber was told `key` alive under `token`; the first id it was told a key
+        /// under is the one kept.
+        pub fn hear(&mut self, key: &str, token: u64) {
+            self.0.entry(key.to_owned()).or_insert(token);
+        }
+
+        fn take(&mut self, key: &str) -> Option<u64> {
+            self.0.remove(key)
+        }
+    }
+
+    /// What the session knows of the tokens of other nodes the router told it
+    /// (`LocalFaceEvent::TokenUp` and `LocalFaceEvent::TokenDown`), for its liveliness
+    /// subscribers and liveliness gets: a subscriber is told a key when the first token it counts
+    /// on it comes alive and when the last goes, under the id it was told the key under, as a
+    /// session's table of remote tokens tells it.
+    #[derive(Default)]
+    pub struct RoutedTokens {
+        /// The key of each token the router told, by the id it numbers it: the key a retraction by
+        /// id is about.
+        remote: HashMap<u64, String>,
+        subscribers: Vec<RoutedLiveliness>,
+        /// The liveliness gets a router above this one has not ended, by the interest they asked
+        /// under.
+        gets: Vec<RoutedTokensGet>,
+    }
+
+    /// A liveliness subscriber of the session, as the router's tokens reach it.
+    struct RoutedLiveliness {
+        /// The interest it asked the router under.
+        interest: u64,
+        row: DeclaredRow,
+        pattern: String,
+        history: bool,
+        /// Each key it counts alive: the id it was told the key under, and the tokens it counts
+        /// on it.
+        alive: HashMap<String, (u64, HashSet<u64>)>,
+        heard: HeardTokens,
+    }
+
+    /// A liveliness get of the session the router asks a router above it for: the keys it was
+    /// handed.
+    struct RoutedTokensGet {
+        interest: u64,
+        get: PendingGetHandle,
+        told: Vec<String>,
+    }
+
+    impl RoutedLiveliness {
+        /// `token` is alive on `key`, which the subscriber meets: counted, and told when it is
+        /// the first the subscriber counts on the key and `tell` is set.
+        fn learn(&mut self, token: u64, key: &str, tell: bool, owed: &mut Vec<TokenSample>) {
+            let heard = self.heard.take(key);
+            let held = self
+                .alive
+                .entry(key.to_owned())
+                .or_insert_with(|| (heard.unwrap_or(token), HashSet::new()));
+            let first = held.1.is_empty();
+            if held.1.insert(token) && first && tell && heard.is_none() {
+                owed.push((self.row, LivelinessSampleKind::Put, key.to_owned(), held.0));
+            }
+        }
+
+        /// `gone` are no longer alive on `key`: told the key is gone when it counts no token on
+        /// it any more, under the id it was told it under, and under `fallback` when it was never
+        /// told it, as upstream's retraction of a token a session was never told reaches it.
+        fn forget(&mut self, gone: &[u64], key: &str, fallback: u64, owed: &mut Vec<TokenSample>) {
+            let told = match self.alive.get_mut(key) {
+                Some(held) => {
+                    for token in gone {
+                        held.1.remove(token);
+                    }
+                    if !held.1.is_empty() {
+                        return;
+                    }
+                    let told = held.0;
+                    self.alive.remove(key);
+                    told
+                }
+                None => self.heard.take(key).unwrap_or(fallback),
+            };
+            owed.push((self.row, LivelinessSampleKind::Delete, key.to_owned(), told));
+        }
+    }
+
+    impl RoutedTokens {
+        /// A liveliness subscriber of `row` on `pattern` asked the router under `interest`,
+        /// told the tokens alive as it asks when `history`, but for the keys `heard` names.
+        pub fn subscribe(
+            &mut self,
+            interest: u64,
+            row: DeclaredRow,
+            pattern: &str,
+            history: bool,
+            heard: HeardTokens,
+        ) {
+            self.subscribers.push(RoutedLiveliness {
+                interest,
+                row,
+                pattern: pattern.to_owned(),
+                history,
+                alive: HashMap::new(),
+                heard,
+            });
+        }
+
+        /// The subscriber that asked under `interest` is gone.
+        pub fn unsubscribe(&mut self, interest: u64) {
+            self.subscribers.retain(|sub| sub.interest != interest);
+        }
+
+        /// The router told token `id` alive on `key`: pushed to every subscriber that meets the
+        /// key, or, as the answer to the interest `interest`, to that subscriber alone, told only
+        /// if it asked for history. The first announcement of an id wins.
+        pub fn up(
+            &mut self,
+            id: u64,
+            key: String,
+            interest: Option<u64>,
+            owed: &mut Vec<TokenSample>,
+        ) {
+            if *self.remote.entry(id).or_insert_with(|| key.clone()) != key {
+                return;
+            }
+            for sub in &mut self.subscribers {
+                if !wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
+                    continue;
+                }
+                match interest {
+                    None => sub.learn(id, &key, true, owed),
+                    Some(asked) if asked == sub.interest => {
+                        let history = sub.history;
+                        sub.learn(id, &key, history, owed);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        /// The router told token `id` gone, or, naming `key` and no id it numbered, every token
+        /// of the other nodes on that key.
+        pub fn down(&mut self, id: u64, key: Option<String>, owed: &mut Vec<TokenSample>) {
+            let (gone, key) = match (self.remote.remove(&id), key) {
+                (Some(held), _) => (vec![id], held),
+                (None, Some(key)) => {
+                    let gone: Vec<u64> = self
+                        .remote
+                        .iter()
+                        .filter(|(_, held)| **held == key)
+                        .map(|(id, _)| *id)
+                        .collect();
+                    for id in &gone {
+                        self.remote.remove(id);
+                    }
+                    (gone, key)
+                }
+                (None, None) => return,
+            };
+            for sub in &mut self.subscribers {
+                if wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
+                    sub.forget(&gone, &key, id, owed);
+                }
+            }
+        }
+
+        /// The liveliness get `get` asked a router above under `interest`, handed `told`
+        /// already.
+        pub fn ask(&mut self, interest: u64, get: PendingGetHandle, told: Vec<String>) {
+            self.gets.push(RoutedTokensGet {
+                interest,
+                get,
+                told,
+            });
+        }
+
+        /// The router answered the get that asked under `interest` with a token on `key`: that
+        /// get, and whether the key is new to it (then counted as told); `None` for an interest
+        /// no get asked under.
+        pub fn answer_get(&mut self, interest: u64, key: &str) -> Option<(PendingGetHandle, bool)> {
+            let get = self.gets.iter_mut().find(|get| get.interest == interest)?;
+            let new = !get.told.iter().any(|told| told == key);
+            if new {
+                get.told.push(key.to_owned());
+            }
+            Some((get.get, new))
+        }
+
+        /// The get that asked under `interest` is answered whole: taken, `None` for an interest
+        /// no get asked under.
+        pub fn end_get(&mut self, interest: u64) -> Option<PendingGetHandle> {
+            let at = self.gets.iter().position(|get| get.interest == interest)?;
+            Some(self.gets.swap_remove(at).get)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use wz_session_core::session_tables::DeclaredTable;
+
+        fn row() -> DeclaredRow {
+            DeclaredRow {
+                table: DeclaredTable::LivelinessSubscribers,
+                row: core::num::NonZeroU32::MIN,
+            }
+        }
+
+        fn subscriber(history: bool, heard: &[(&str, u64)]) -> RoutedLiveliness {
+            let mut known = HeardTokens::default();
+            for (key, id) in heard {
+                known.hear(key, *id);
+            }
+            RoutedLiveliness {
+                interest: 1,
+                row: row(),
+                pattern: "demo/**".to_owned(),
+                history,
+                alive: HashMap::new(),
+                heard: known,
+            }
+        }
+
+        fn told(owed: &[TokenSample]) -> Vec<(bool, &str, u64)> {
+            owed.iter()
+                .map(|(_, kind, key, id)| (*kind == LivelinessSampleKind::Put, key.as_str(), *id))
+                .collect()
+        }
+
+        fn get(bits: u32) -> PendingGetHandle {
+            core::num::NonZeroU32::new(bits)
+                .and_then(PendingGetHandle::from_bits)
+                .expect("a handle of nonzero bits")
+        }
+
+        /// A key a subscriber was told before the router was made is not told again when the
+        /// router answers its history, and its retraction is told under the id it was told it
+        /// under; a key it was not told is. Turned red by a count that does not read
+        /// `RoutedLiveliness::heard` (the heard key told twice, its retraction under the
+        /// router's id).
+        #[test]
+        fn a_key_heard_before_the_router_is_not_told_again() {
+            let mut sub = subscriber(true, &[("demo/a", 7)]);
+            let mut owed = Vec::new();
+            sub.learn(40, "demo/a", true, &mut owed);
+            sub.learn(41, "demo/b", true, &mut owed);
+            assert_eq!(
+                told(&owed),
+                [(true, "demo/b", 41)],
+                "the heard key is counted, not told"
+            );
+            owed.clear();
+            sub.forget(&[40], "demo/a", 40, &mut owed);
+            assert_eq!(
+                told(&owed),
+                [(false, "demo/a", 7)],
+                "gone under the id it was told"
+            );
+        }
+
+        /// The control: with nothing heard before, the router's history is told, and a key a
+        /// subscriber with no history counts is not told until a token on it comes alive after.
+        #[test]
+        fn a_key_heard_of_no_face_is_told_as_the_router_tells_it() {
+            let mut sub = subscriber(true, &[]);
+            let mut owed = Vec::new();
+            sub.learn(40, "demo/a", true, &mut owed);
+            assert_eq!(told(&owed), [(true, "demo/a", 40)]);
+            let mut quiet = subscriber(false, &[]);
+            owed.clear();
+            quiet.learn(40, "demo/a", false, &mut owed);
+            assert!(
+                owed.is_empty(),
+                "a history it did not ask for is counted alone"
+            );
+            quiet.forget(&[40], "demo/a", 40, &mut owed);
+            assert_eq!(told(&owed), [(false, "demo/a", 40)]);
+        }
+
+        /// The first id a key is heard under is the one kept. Turned red by `HeardTokens::hear`
+        /// writing over the id it holds.
+        #[test]
+        fn heard_tokens_keep_the_first_id_of_a_key() {
+            let mut heard = HeardTokens::default();
+            heard.hear("demo/a", 7);
+            heard.hear("demo/a", 9);
+            assert_eq!(heard.take("demo/a"), Some(7));
+            assert_eq!(heard.take("demo/a"), None, "taken once");
+        }
+
+        /// A subscriber is told the tokens the router pushes on keys it meets, and nothing once it
+        /// is gone; a token on a key it does not meet is not told. Turned red by
+        /// `RoutedTokens::unsubscribe` keeping the subscriber, or `RoutedTokens::up` telling a
+        /// subscriber whose pattern the key does not meet.
+        #[test]
+        fn a_subscriber_is_told_its_keys_until_it_unsubscribes() {
+            let mut tokens = RoutedTokens::default();
+            tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
+            let mut owed = Vec::new();
+            tokens.up(40, "demo/a".to_owned(), None, &mut owed);
+            tokens.up(41, "other/a".to_owned(), None, &mut owed);
+            assert_eq!(told(&owed), [(true, "demo/a", 40)]);
+            owed.clear();
+            tokens.down(40, None, &mut owed);
+            assert_eq!(told(&owed), [(false, "demo/a", 40)]);
+            tokens.unsubscribe(3);
+            owed.clear();
+            tokens.up(42, "demo/b".to_owned(), None, &mut owed);
+            assert!(owed.is_empty(), "a subscriber gone is told nothing");
+        }
+
+        /// A get is handed each key once, and ends once; an interest no get asked under answers
+        /// nothing. Turned red by `RoutedTokens::answer_get` not counting a key it handed, or
+        /// `RoutedTokens::end_get` keeping the get it ends.
+        #[test]
+        fn a_get_is_handed_each_key_once_and_ends_once() {
+            let mut tokens = RoutedTokens::default();
+            tokens.ask(5, get(9), vec!["demo/a".to_owned()]);
+            assert_eq!(tokens.answer_get(5, "demo/a"), Some((get(9), false)));
+            assert_eq!(tokens.answer_get(5, "demo/b"), Some((get(9), true)));
+            assert_eq!(tokens.answer_get(5, "demo/b"), Some((get(9), false)));
+            assert_eq!(tokens.answer_get(6, "demo/b"), None, "no get asked under 6");
+            assert_eq!(tokens.end_get(5), Some(get(9)));
+            assert_eq!(tokens.end_get(5), None, "ended once");
+            assert_eq!(
+                tokens.answer_get(5, "demo/c"),
+                None,
+                "an ended get is handed nothing"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn finals(count: &Arc<AtomicUsize>) -> RoutedReply {
+        struct Final(Arc<AtomicUsize>);
+        impl Drop for Final {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let held = Final(Arc::clone(count));
+        Arc::new(move |_: &mut dyn FnMut(&mut dyn ReplyOut)| {
+            let _ = &held;
+        })
+    }
+
+    /// A row is hosted once: a second host of it makes nothing, and unhosting it gives back what
+    /// it was hosted as, once. Turned red by `LocalFace::host` not reading the rows it hosts, or
+    /// `LocalFace::unhost` keeping the row.
+    #[test]
+    fn a_row_is_hosted_once_and_let_go_of_once() {
+        let face = LocalFace::<u8>::default();
+        assert!(face.host(11, || 1));
+        assert!(!face.host(11, || unreachable!("a hosted row is not made again")));
+        assert!(face.host(12, || 2));
+        assert_eq!(face.hosted_where(|hosted| *hosted == 1), 1);
+        assert_eq!(face.unhost(11), Some(1));
+        assert_eq!(face.unhost(11), None, "let go of once");
+        assert_eq!(face.hosted_where(|_| true), 1);
+    }
+
+    /// A query is held by its callback and by each keep: the Final waits for the last, a keep
+    /// given back twice lets go of nothing more, and an id no query is answered under keeps
+    /// nothing. Turned red by `LocalFace::release_answer` letting a keep go without one held, or
+    /// returning the answer before its last hold.
+    #[test]
+    fn a_query_is_answered_until_its_last_hold_goes() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        face.begin_answer(4, finals(&count));
+        assert_eq!(face.keep_answer(5), AnswerKeep::NotAnswering);
+        assert_eq!(face.keep_answer(4), AnswerKeep::Kept);
+        assert!(face.answer_reply(4).is_some());
+        assert!(
+            face.release_answer(4, AnswerRelease::Hold).is_none(),
+            "kept still"
+        );
+        assert!(
+            face.release_answer(4, AnswerRelease::Keep).is_some(),
+            "the last hold"
+        );
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            1,
+            "the Final once the last hold goes"
+        );
+        assert!(face.answer_reply(4).is_none(), "answered no more");
+        face.begin_answer(6, finals(&count));
+        assert!(
+            face.release_answer(6, AnswerRelease::Keep).is_none(),
+            "no keep to give back"
+        );
+        assert!(face.release_answer(6, AnswerRelease::Hold).is_some());
+    }
+
+    /// A keep past its count's end is refused and keeps nothing. Turned red by
+    /// `LocalFace::keep_answer` wrapping its counts.
+    #[test]
+    fn a_keep_past_its_count_is_refused() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        face.begin_answer(4, finals(&count));
+        if let Some(answer) = face.answering.lock().first_mut() {
+            answer.kept = u32::MAX;
+        }
+        assert_eq!(face.keep_answer(4), AnswerKeep::CountFull);
+        assert_eq!(
+            face.answering.lock().first().map(|answer| answer.holds),
+            Some(1)
+        );
+    }
+
+    /// Letting go of the queries drops every hold of the router's. Turned red by
+    /// `LocalFace::let_go_of_queries` keeping the answers.
+    #[test]
+    fn letting_go_of_the_queries_sends_each_final() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        face.begin_answer(1, finals(&count));
+        face.begin_answer(2, finals(&count));
+        face.let_go_of_queries();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+    }
+
+    /// An answer is read by its plane, its key and its node; a question not asked reads as none,
+    /// and keeping the same answers again moves nothing. Turned red by `MatchAnswers::answered`
+    /// not reading the node, or `MatchAnswers::keep` reading every keep as a move.
+    #[test]
+    fn match_answers_are_read_by_plane_key_and_node() {
+        let answers = MatchAnswers::default();
+        let node = SessionZid::new(&[1, 2]).ok();
+        let kept = vec![
+            MatchAnswer {
+                plane: MatchPlane::Subscribers,
+                key: "demo/a".to_owned(),
+                node: None,
+                declared: true,
+            },
+            MatchAnswer {
+                plane: MatchPlane::Subscribers,
+                key: "demo/a".to_owned(),
+                node,
+                declared: false,
+            },
+        ];
+        assert!(answers.keep(kept.clone()));
+        assert!(!answers.keep(kept), "the same answers move nothing");
+        assert_eq!(
+            answers.answered(MatchPlane::Subscribers, "demo/a", None),
+            Some(true)
+        );
+        assert_eq!(
+            answers.answered(MatchPlane::Subscribers, "demo/a", Some([1u8, 2].as_slice())),
+            Some(false)
+        );
+        assert_eq!(
+            answers.answered(
+                MatchPlane::Queryables {
+                    complete_required: false
+                },
+                "demo/a",
+                None
+            ),
+            None,
+            "a plane not asked"
+        );
+    }
+}
