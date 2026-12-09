@@ -16,21 +16,32 @@
 //   declare-qbl  a queryable declared and undeclared;
 //   open         a configuration made, a session opened to ENDPOINT and closed;
 //   none         nothing: the loop alone, whose cost the others carry too;
+//   declare-recv no loop: the declarations the session is told, COUNT of them (see below);
 //   queryable    no count: a queryable on KEY that answers each query with SIZE bytes, for -d SECONDS.
-// Every OP but open and queryable opens one session first and waits -w SECONDS (1) for the peer's
-// declarations before the count; a key is KEY (thr, which count_sub listens on).
+// Every OP but open opens one session first and waits -w SECONDS (1) for the peer's
+// declarations before the count (declare-recv and queryable do not wait); a key is KEY (thr, which count_sub
+// listens on).
 //
 // A get begins its count only once the queryable's declaration has reached the session: a querier on KEY
 // is declared beside the gets, and the count waits until its matching status (the write filter both
 // libraries keep for a querier) says that a queryable matches, told by a listener and not polled, up to
 // -r SECONDS (60). Without that fact a get could be asked of a session that knows no queryable yet. The
 // querier asks nothing and is undeclared once it has told it, before the count, which it takes no part in.
-// With -a -, every other OP but open is ready only once the peer's subscriber on KEY has reached the session
+// With -a -, every other OP but open and declare-recv is ready only once the peer's subscriber on KEY has reached the session
 // in the same way: a put's own publisher, or for the others a publisher declared for the purpose and
 // undeclared after, waits for its matching status (bench_api.h, bench_wait_matching) up to -r SECONDS, so
 // no declaration of the peer lands in the count and no put goes to a session that knows no subscriber. On a
 // multicast group, whose members the default build's write filter never learns, it waits for a member's
 // JOIN heard instead.
+//
+// declare-recv measures what a session does with a declaration it is told, the side of a declaration the others
+// do not reach: its peer (count_sub -N 0 -D COUNT) declares COUNT subscribers on KEY at START, each undeclared at
+// once, and then one on KEY/done that it keeps (count_sub.c). The program is ready once a publisher on KEY/done is
+// declared with a matching listener and no subscriber matches it yet; from START it waits, up to SECONDS, for the
+// listener's call, which comes once the session has read the last declaration and so every one before it on the
+// link, and then sleeps to the end of SECONDS as the paced operations do, so that two runs of different counts
+// take the same time. done= is COUNT once the call came (0 and failed=COUNT when it did not), and read_ms= how
+// long after START it came. It needs -a.
 //
 // The count is spread over -t SECONDS (10): operation i starts at i * SECONDS / COUNT, and after the last
 // the program sleeps to the end of SECONDS, so two runs of different counts take the same time and what a
@@ -119,6 +130,7 @@ enum phase {
     PHASE_HOLDING,
     PHASE_SERVING,
     PHASE_AWAITING_END_LINE,
+    PHASE_RECEIVING,
 };
 static const char *const PHASE_TEXT[] = {
     "opening the session",
@@ -130,6 +142,7 @@ static const char *const PHASE_TEXT[] = {
     "keeping the session past the span",
     "answering queries",
     "waiting for its end line on standard input",
+    "waiting for the last declaration of the peer's burst",
 };
 static volatile sig_atomic_t phase = PHASE_OPENING;
 static _Atomic unsigned long begun;
@@ -443,6 +456,78 @@ static int serve(unsigned listen_s, uint64_t start_ns, int start_on_input, unsig
     return 0;
 }
 
+// declare-recv (see the header): ready once the publisher on KEY/done and its matching listener are declared and
+// nothing matches it, then the wait from START for the declaration that ends the peer's burst.
+static int receive(unsigned long count, uint64_t start_ns, int start_on_input, unsigned seconds, unsigned margin_ms,
+                   uint64_t begin_ns) {
+    char last[256];
+    z_view_keyexpr_t last_key;
+    if (snprintf(last, sizeof last, "%s/done", keyexpr) >= (int)sizeof last ||
+        z_view_keyexpr_from_str(&last_key, last) < 0) {
+        printf("op_probe: %s/done is not a key expression of at most %zu bytes\n", keyexpr, sizeof last - 1);
+        return 1;
+    }
+    z_publisher_options_t options;
+    z_publisher_options_default(&options);
+    z_result_t rc = z_declare_publisher(z_loan(session), &publisher, z_loan(last_key), &options);
+    if (rc < 0) {
+        printf("op_probe: unable to declare the publisher on %s (%d)\n", last, (int)rc);
+        return 1;
+    }
+    z_owned_closure_matching_status_t callback;
+    z_closure_matching_status(&callback, on_matching, NULL, NULL);
+    rc = z_publisher_declare_background_matching_listener(z_loan(publisher),
+                                                          z_closure_matching_status_move(&callback));
+    if (rc < 0) {
+        printf("op_probe: unable to declare the matching listener of the publisher on %s (%d)\n", last, (int)rc);
+        return 1;
+    }
+    z_matching_status_t status;
+    rc = z_publisher_get_matching_status(z_loan(publisher), &status);
+    if (rc < 0) {
+        printf("op_probe: unable to read the matching status of the publisher on %s (%d)\n", last, (int)rc);
+        return 1;
+    }
+    pthread_mutex_lock(&lock);
+    const int early = matched || status.matching;
+    pthread_mutex_unlock(&lock);
+    if (early) {
+        printf("op_probe: a subscriber on %s matched before the start, so the burst it ends is not the one counted\n",
+               last);
+        return 1;
+    }
+    if (start_on_input) {
+        phase = PHASE_AWAITING_START;
+        start_ns = bench_await_start("op_probe", begin_ns);
+        if (start_ns == 0) return 1;
+    }
+    const uint64_t ready = bench_now_ns();
+    if (ready >= start_ns) {
+        printf("op_probe: ready %llu ms after the start instant, %llu ms after the start of the program\n",
+               (unsigned long long)((ready - start_ns) / 1000000ULL), (unsigned long long)ms_since(begin_ns));
+        return 1;
+    }
+    bench_sleep_until_ns(start_ns);
+    phase = PHASE_RECEIVING;
+    const uint64_t end_ns = start_ns + (uint64_t)seconds * 1000000000ULL;
+    const struct timespec deadline = {(time_t)(end_ns / 1000000000ULL), (long)(end_ns % 1000000000ULL)};
+    pthread_mutex_lock(&lock);
+    int waited = 0;
+    while (!matched && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&match_seen, &lock, &deadline);
+    const int seen = matched;
+    pthread_mutex_unlock(&lock);
+    const uint64_t seen_ns = bench_now_ns();
+    bench_sleep_until_ns(end_ns);
+    phase = PHASE_HOLDING;
+    printf("op_probe op=declare-recv done=%lu failed=%lu late=0 replies=0 read_ms=%llu\n", seen ? count : 0UL,
+           seen ? 0UL : count, seen ? (unsigned long long)((seen_ns - start_ns) / 1000000ULL) : 0ULL);
+    fflush(stdout);
+    bench_sleep_until_ns(end_ns + (uint64_t)margin_ms * 1000000ULL);
+    z_drop(z_move(publisher));
+    z_drop(z_move(session));
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const uint64_t begin_ns = bench_now_ns();
     const char *op = NULL;
@@ -511,7 +596,9 @@ int main(int argc, char **argv) {
         if (strcmp(op, OPS[i].name) == 0) run = OPS[i].run;
     }
     const int serves = strcmp(op, "queryable") == 0;
-    if (run == NULL && !serves) return usage();
+    const int receives = strcmp(op, "declare-recv") == 0;
+    if (run == NULL && !serves && !receives) return usage();
+    if (receives && start_ns == 0 && !start_on_input) return usage();
     if (z_view_keyexpr_from_str(&key, keyexpr) < 0) {
         printf("op_probe: %s is not a key expression\n", keyexpr);
         return 1;
@@ -546,6 +633,10 @@ int main(int argc, char **argv) {
         opened_ns = bench_now_ns();
     }
     if (serves) return serve(listen_s, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+    if (receives) {
+        phase = PHASE_DECLARING;
+        return receive(count, start_ns, start_on_input, seconds, margin_ms, begin_ns);
+    }
     // Without an instant the peer's declarations get -w SECONDS; with one, the time until START.
     if (!opens && start_ns == 0 && !start_on_input) sleep(settle);
     phase = PHASE_DECLARING;
