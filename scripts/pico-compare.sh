@@ -3005,11 +3005,9 @@ perf_probe_build() {
 
 # perf_build <dir>: the arms of the perf matrix built into <dir> (reference.json, lib-<arm>, include-<arm>, bin/),
 # or with PICO_CMP_NO_BUILD=1 the ones an earlier build left there, an engine or a standard library other than its
-# record's refused; then the line that names the engine and the standard library arm W was built with, and whether
-# the run-text list lays out arm W's build (perf_matrix.py run-text-check): the library text a PERF_SMAPS=1 run
-# reads is that layout's, and a list made from the trace of an older build places less of this one.
+# record's refused; then the line that names the engine and the standard library arm W was built with.
 perf_build() {
-    local dir="$1" held=0
+    local dir="$1"
     if [ "${PICO_CMP_NO_BUILD:-0}" != 1 ]; then
         rm -rf "${dir:?}/bin" "$dir/tree-digest"
         mkdir -p "$dir/bin"
@@ -3037,11 +3035,19 @@ perf_build() {
         stamped_stdlib "$(recorded_stdlib "$dir/reference.json")"
     fi
     echo "pico-compare: arm W on the $(recorded_engine "$dir/reference.json") engine, $(recorded_stdlib "$dir/reference.json")"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
-        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
-    if [ "$held" -eq 1 ]; then
-        echo "pico-compare: arm W's text is read under a stale run-text list (bash scripts/pico-compare.sh run-text)"
-    fi
+}
+
+# run_text_verdict <exit>: what an exit of perf_matrix.py run-text-check says of the run-text list against arm W's
+# build: held (0), stale (1: a list made from the trace of an older build, which places less of this one), refused
+# (2: an input was refused, and nothing tells whether it holds) or unlaid (3: a build the list does not lay out,
+# as one with the standard library, or an empty list).
+run_text_verdict() {
+    case "$1" in
+        0) echo held ;;
+        1) echo stale ;;
+        3) echo unlaid ;;
+        *) echo refused ;;
+    esac
 }
 
 # perf_matrix [reps] [sizes]: build the arms (unless PICO_CMP_NO_BUILD=1), run the matrix and judge the run. The
@@ -3055,8 +3061,16 @@ perf_build() {
 # finish exits as before, 2 when it measured nothing.
 perf_matrix() {
     local reps="${1:-3}" sizes="${2:-8,64,1024}" dir="$out/perf" run rc
-    local external_args=() gate_args=()
+    local external_args=() gate_args=() held=0
     bench_build_locked perf_build "$dir"
+    # Every cell's rss, and the resident text of a PERF_SMAPS=1 run, read arm W's text as the list laid it out: a
+    # list made from the trace of an older build leaves this one's run spread over the text, so it is not measured.
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" run-text-check "$dir/lib-W/libwz_capi_pico.so" \
+        "$root/crates/wz-capi-pico/link/run-text.ld" || held=$?
+    case "$(run_text_verdict "$held")" in
+        stale) perf_fail "arm W is laid out by a stale run-text list; make it again (bash scripts/pico-compare.sh run-text) and commit it" ;;
+        refused) perf_fail "whether the run-text list lays out arm W's build was not read (perf_matrix.py run-text-check said why)" ;;
+    esac
     if [ -f "$dir/external.json" ]; then
         external_args=(--external-record "$dir/external.json")
     fi
@@ -3521,6 +3535,9 @@ time.sleep(30)' "$port" &
     else
         echo "  skip rtt_tool_end: pkill or pgrep is not on PATH"
     fi
+    selftest_check "run_text_verdict: a check's exits 0 to 3 read as held, stale, refused and unlaid; another refused" \
+        "$(run_text_verdict 0)/$(run_text_verdict 1)/$(run_text_verdict 2)/$(run_text_verdict 3)/$(run_text_verdict 127)" \
+        held/stale/refused/unlaid/refused
     rm -rf "$dir"
     if [ "$selftest_failed" = 0 ]; then
         echo "pico-compare: selftest passed"
