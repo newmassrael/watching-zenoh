@@ -361,6 +361,8 @@ needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "c
 # because bx reads a version from a file of this repository and the toolchain is the submodule's;
 # `sce_pin_copies.py --check` (Layer C0) holds the copy to it. The install is that module's
 # `--store`, which fetches the release the pin names and admits it by its digest.
+# `needed_by` names the runs that judge the traces: the checker, the lane, and the hold of the
+# lane's gate by its test name, never the gate's name alone, which its unit tests carry too.
 [tools.jre]
 version_file    = "scripts/formal-tools.json"
 version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
@@ -368,7 +370,7 @@ path            = "~/.local/jre/{version}/bin/java"
 prefix_link     = "~/.local/jre/{version}"
 install         = "python3 scripts/lib/formal_tools.py --store java --prefix {prefix}"
 install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
-needed_by       = ["api_trace_check.py", "python_selftest_determinism"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [tools.tlc]
 version_file    = "scripts/formal-tools.json"
@@ -378,7 +380,7 @@ check           = "tlc {version}"
 prefix_link     = "~/.local/tlc/{version}"
 install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {prefix}"
 install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
-needed_by       = ["api_trace_check.py", "python_selftest_determinism"]
+needed_by       = ["api_trace_check.py", "--layer C0det", "over_this_repository::python_selftest_determinism"]
 
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
