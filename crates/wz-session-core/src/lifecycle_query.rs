@@ -778,7 +778,7 @@ mod tests {
     use super::*;
     use crate::lifecycle_monitor::Grant;
     use crate::peer_connection::PeerConnectionState;
-    use crate::query_sink::{AnswerParts, ErrParts, PartsBody};
+    use crate::query_sink::{AnswerParts, ErrParts};
     use crate::sample::{EncodingHint, QosLevel};
     use crate::zid_hex::zenoh_hex_to_zid;
     use alloc::vec;
@@ -801,7 +801,7 @@ mod tests {
     impl ReplyOut for Recorder {
         fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
             // Every lifecycle answer is a Put under the key it is about.
-            let (Some(keyexpr), PartsBody::Put(payload)) = (parts.key, parts.body) else {
+            let (Some(keyexpr), Some(payload)) = (parts.key, parts.body.bytes()) else {
                 return Ok(());
             };
             let packed_id = parts

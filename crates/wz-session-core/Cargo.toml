@@ -1858,6 +1858,12 @@ held-slab = ["alloc", "dep:wz-platform"]
 # cooperative engine runs its jobs in its own turn and holds none.
 held-tick = ["alloc", "dep:wz-platform"]
 
+# A byte string that goes on along a chain of fixed chunks past its first slice
+# (`byte_run::RunRef::chained`): what an advanced publisher's cache, which keeps a sample in a chain of fixed chunks, answers a
+# get out of. `wz-ext-pubsub` turns it on wherever it builds that cache; a build without it lends
+# every byte string in one slice, and its readers read one slice.
+advanced-cache = []
+
 # R311y22b — no [build-dependencies]: the statechart codegen moved to the
 # committed out/wz-session-core/*_sm.rs via the `xtask` codegen SSOT, so its
 # build script (build.rs, which states the cfgs its features decide) generates
