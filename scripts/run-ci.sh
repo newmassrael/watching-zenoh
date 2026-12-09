@@ -13165,25 +13165,32 @@ layer_c1i_cargo_test_scouting() {
 # (wz-runtime-coop scouting-static = the facade -> runtime -> core funnel,
 # no-alloc + alloc). The thumb cross-compile of the same is Layer G.5.
 layer_c1k_cargo_test_scouting_static() {
-    _runci_guarded_test "C1k scout_static" \
-        cargo test -p wz-session-core --features scouting-static --lib scout_static --quiet || return 1
+    _c1k_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1k || return 1
+    _runci_leg scout-static -- _runci_guarded_test "C1k scout_static" \
+        cargo test -p wz-session-core --features scouting-static --lib scout_static --quiet
     wz_test_args wz-runtime-tokio static_scout_open
-    _runci_guarded_test "C1k static_scout_open" \
-        cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet || return 1
+    _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
+        cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
     # `routing-peer`, so neither of the two legs above can reach it: the module
     # and its test file are both `#[cfg]`'d out at `--features scouting-static`
     # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
     # guard counts are what make that visible rather than green.
-    _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet || return 1
+    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
+        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
     wz_test_args wz-runtime-tokio static_peer_faces
-    _runci_guarded_test "C1k static_peer_faces" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    (cd crates \
-        && cargo build -p wz-session-core --no-default-features --features scouting-static --quiet \
-        && cargo build -p wz-runtime-coop --features scouting-static --quiet \
-        && cargo build -p wz-runtime-coop --features alloc,scouting-static --quiet)
+    _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
+        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet
+    _runci_leg build-session-core-nodefault.scouting-static -- \
+        _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
+    _runci_leg build-runtime-coop.scouting-static -- \
+        _c1k_cargo build -p wz-runtime-coop --features scouting-static --quiet
+    _runci_leg build-runtime-coop.alloc.scouting-static -- \
+        _c1k_cargo build -p wz-runtime-coop --features alloc,scouting-static --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1o — keyexpr matching composition gating BEHAVIOUR ───────
