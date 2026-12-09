@@ -6244,11 +6244,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// compile-time `Z_BATCH_UNICAST_SIZE` and sizes its receive buffer to the
     /// same constant. wz configures the two separately, so the cap is what
     /// keeps them one number on the wire.
+    ///
+    /// A link over a TCP connection is capped as well by the MTU the session's
+    /// rule gives the connection ([`crate::session_init_params::TcpLinkMtu`]),
+    /// which zenoh's TCP and TLS links take as their MTU when they are made:
+    /// the link answers the connection, and the ABI the rule.
     pub fn own_batch_advertisement(&self) -> u16 {
-        let rx = self.link.tx.facts().rx_capacity();
+        let facts = self.link.tx.facts();
+        let rx = facts.rx_capacity();
+        let link = facts.tcp_connection().map_or(rx, |connection| {
+            rx.min(
+                self.params
+                    .link_rx
+                    .tcp_mtu
+                    .mtu(connection.v6, connection.mss),
+            )
+        });
         self.params
             .effective_batch_size()
-            .min(u16::try_from(rx).unwrap_or(u16::MAX))
+            .min(u16::try_from(link).unwrap_or(u16::MAX))
     }
 
     /// Declare the largest message this profile can reassemble, in bytes —

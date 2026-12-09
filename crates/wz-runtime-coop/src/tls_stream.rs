@@ -506,6 +506,12 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.interfaces_of(address, each)
     }
 
+    // The channel's link is sized by the connection under it, as upstream's TLS link reads the
+    // MSS of its TCP socket.
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        self.socket.tcp_connection()
+    }
+
     // The peer is named once the handshake has made it known, by its end certificate.
     fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
         if self.opening != Opening::Open {

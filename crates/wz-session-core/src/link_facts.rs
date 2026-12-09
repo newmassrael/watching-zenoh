@@ -9,7 +9,7 @@
 //! handed to a session (a stream is placed once it is made and its channel's handshake is over).
 //! So the session holds them as its own ([`PlacedFacts`]), written by the placement and again by
 //! the placement of the link a reconnect dials, and none is borrowed from the driver: the facts are
-//! there whether or not the link they came from can still be reached. Each lies in one of five
+//! there whether or not the link they came from can still be reached. Each lies in one of six
 //! words a send reads with a load ([`FactWords`]), and a placement writes each word straight from
 //! the driver's answers ([`FactWords::place`]), with no copy of the facts between the driver and
 //! the words.
@@ -25,6 +25,7 @@ use crate::credential_identity::CREDENTIAL_ZID_BYTES;
 use crate::link::{BoxedLinkDriver, LinkKind, SessionRuntime};
 use crate::reliability::Reliability;
 use crate::runtime_cell::WordCell;
+use crate::session_init_params::{TcpConnection, TcpMss};
 
 /// The facts a session holds of the link placed under it, as words ([`FactWords`]), written by
 /// the placement from the link in the session's place.
@@ -81,19 +82,21 @@ const _: () = assert!(LinkKind::ALL.len() < u8::MAX as usize);
 /// The bytes of the credential's zid one word holds: a word's.
 const ZID_HALF: usize = core::mem::size_of::<u64>();
 
-/// A link's facts as five words of the runtime's (an atomic where threads hold the link, a cell
+/// A link's facts as six words of the runtime's (an atomic where threads hold the link, a cell
 /// where one task does), so a send reads one with a load and takes no lock. Written by a
 /// placement, which runs while no frame is being sent on the link: the first before the link's
 /// half exists, a reconnect's while its send gate is closed.
 ///
 /// Each class's MTU, which every send reads, is a word of its own, so its read is the load alone.
 /// `link` holds the flags' byte, then the kind's, and the receive bound in its high half, a half
-/// word. The zid takes the other two.
+/// word. The zid takes two more, and the TCP connection the link runs over the last
+/// ([`tcp_word`]).
 pub struct FactWords<W: WordCell> {
     reliable_mtu: W,
     best_effort_mtu: W,
     link: W,
     zid: [W; 2],
+    tcp: W,
 }
 
 /// `value` as a word; a bound past a word's reads as the word's largest, which bounds nothing.
@@ -139,6 +142,46 @@ const fn bit(set: bool, bit: u64) -> u64 {
     }
 }
 
+/// The TCP connection word's bits above the MSS it read, which its low half holds: that there is
+/// a connection, that it is IPv6, and whether the MSS was read or the read failed (neither is a
+/// platform that reads none).
+const TCP_HELD: u64 = 1 << 32;
+const TCP_V6: u64 = 1 << 33;
+const MSS_READ: u64 = 1 << 34;
+const MSS_FAILED: u64 = 1 << 35;
+
+/// `connection` as its word, `0` for none.
+fn tcp_word(connection: Option<TcpConnection>) -> u64 {
+    let Some(connection) = connection else {
+        return 0;
+    };
+    TCP_HELD
+        | bit(connection.v6, TCP_V6)
+        | match connection.mss {
+            TcpMss::Read(mss) => MSS_READ | u64::from(mss),
+            TcpMss::Failed => MSS_FAILED,
+            TcpMss::Unread => 0,
+        }
+}
+
+/// The connection a word holds ([`tcp_word`]).
+fn word_tcp(word: u64) -> Option<TcpConnection> {
+    if word & TCP_HELD == 0 {
+        return None;
+    }
+    let mss = if word & MSS_READ != 0 {
+        TcpMss::Read(u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX))
+    } else if word & MSS_FAILED != 0 {
+        TcpMss::Failed
+    } else {
+        TcpMss::Unread
+    };
+    Some(TcpConnection {
+        v6: word & TCP_V6 != 0,
+        mss,
+    })
+}
+
 /// The zid's bytes as two words, little-endian.
 fn zid_words(zid: [u8; CREDENTIAL_ZID_BYTES]) -> [u64; 2] {
     let mut words = [0u64; 2];
@@ -157,6 +200,7 @@ impl<W: WordCell> FactWords<W> {
             best_effort_mtu: W::new(0),
             link: W::new(0),
             zid: [W::new(0), W::new(0)],
+            tcp: W::new(0),
         }
     }
 
@@ -199,6 +243,8 @@ impl<W: WordCell> FactWords<W> {
             Ordering::Release,
         );
         self.write_zid(zid_words(zid.unwrap_or_default()));
+        self.tcp
+            .store(tcp_word(driver.tcp_connection()), Ordering::Release);
         self.link.store(
             flags
                 | (kind_word(kind) << KIND_SHIFT)
@@ -213,6 +259,7 @@ impl<W: WordCell> FactWords<W> {
         self.reliable_mtu.store(0, Ordering::Release);
         self.best_effort_mtu.store(0, Ordering::Release);
         self.write_zid([0; 2]);
+        self.tcp.store(0, Ordering::Release);
         self.link.store(0, Ordering::Release);
     }
 
@@ -244,6 +291,13 @@ impl<W: WordCell> FactWords<W> {
     #[inline]
     pub fn rx_capacity(&self) -> usize {
         half_size(self.link.load(Ordering::Acquire) >> HIGH_HALF)
+    }
+
+    /// The TCP connection the link runs over ([`BoxedLinkDriver::tcp_connection`]), `None` for
+    /// a link over none.
+    #[inline]
+    pub fn tcp_connection(&self) -> Option<TcpConnection> {
+        word_tcp(self.tcp.load(Ordering::Acquire))
     }
 
     /// Whether the link writes each batch of `class` behind its length
@@ -363,6 +417,12 @@ mod tests {
         fn link_ends(&self) -> Option<LinkEnds<'_>> {
             Some(LinkEnds::named(LinkKind::UnixsockStream, LOCAL, PEER))
         }
+        fn tcp_connection(&self) -> Option<TcpConnection> {
+            Some(TcpConnection {
+                v6: true,
+                mss: TcpMss::Read(65_483),
+            })
+        }
     }
 
     /// A link that answers nothing of its own: every fact the trait's default.
@@ -412,6 +472,7 @@ mod tests {
         #[cfg(feature = "link-wire-reports")]
         assert_eq!(words.reports_wire_writes(), driver.reports_wire_writes());
         assert_eq!(words.peer_credential_zid(), driver.peer_credential_zid());
+        assert_eq!(words.tcp_connection(), driver.tcp_connection());
         #[cfg(feature = "alloc")]
         assert_eq!(
             words.kind(),
@@ -508,8 +569,8 @@ mod tests {
         );
         assert_eq!(
             core::mem::size_of::<FactWords<Cell<u64>>>(),
-            5 * core::mem::size_of::<u64>(),
-            "five words"
+            6 * core::mem::size_of::<u64>(),
+            "six words"
         );
     }
 
@@ -634,6 +695,7 @@ mod tests {
         apart: [Cell<usize>; 2],
         zid: Cell<usize>,
         subject: Cell<usize>,
+        tcp: Cell<usize>,
     }
 
     /// One more ask of the fact `cell` counts.
@@ -687,6 +749,10 @@ mod tests {
             ask(&self.subject);
             None
         }
+        fn tcp_connection(&self) -> Option<TcpConnection> {
+            ask(&self.tcp);
+            None
+        }
     }
 
     /// A placement asks the driver each fact once and writes each word once, straight from the
@@ -708,6 +774,7 @@ mod tests {
             ("link facts", &words.link),
             ("zid low", zid_low),
             ("zid high", zid_high),
+            ("tcp connection", &words.tcp),
         ] {
             assert_eq!(word.writes.get(), 1, "{name} written once");
         }
@@ -729,6 +796,7 @@ mod tests {
         assert_eq!(link.rx.get(), 1, "rx capacity");
         assert_eq!(link.wire_writes.get(), wire_reports, "wire reports");
         assert_eq!(link.zid.get(), 1, "key");
+        assert_eq!(link.tcp.get(), 1, "tcp connection");
         assert_eq!(
             link.subject.get(),
             usize::from(cfg!(feature = "alloc")),
@@ -776,6 +844,28 @@ mod tests {
             assert!(!words.reports_wire_writes());
             assert_eq!(words.peer_credential_zid(), None);
             assert_eq!(words.kind(), None);
+            assert_eq!(words.tcp_connection(), None);
+        }
+    }
+
+    /// Every TCP connection a link answers is held by its word and read back as it was answered,
+    /// the MSS of a read at its bounds among them, and none is the word of no connection. Turned
+    /// red by a word whose MSS spills into its flags, or that reads a failed read or a platform
+    /// that reads none as another.
+    #[test]
+    fn every_tcp_connection_round_trips_through_its_word() {
+        assert_eq!(word_tcp(tcp_word(None)), None);
+        for v6 in [false, true] {
+            for mss in [
+                TcpMss::Read(0),
+                TcpMss::Read(32_768),
+                TcpMss::Read(u32::MAX),
+                TcpMss::Failed,
+                TcpMss::Unread,
+            ] {
+                let connection = Some(TcpConnection { v6, mss });
+                assert_eq!(word_tcp(tcp_word(connection)), connection, "{connection:?}");
+            }
         }
     }
 }

@@ -574,6 +574,33 @@ impl StreamSocket for PosixTcpSocket {
         Ok(Some(got as usize))
     }
 
+    // The MSS read off the socket as upstream's TCP link reads it on unix
+    // (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`),
+    // a failed read answered as the failure the rule reads it as.
+    fn tcp_connection(&self) -> Option<wz_session_core::session_init_params::TcpConnection> {
+        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
+        let mut mss: c_int = 0;
+        let mut len = core::mem::size_of::<c_int>() as libc::socklen_t;
+        // SAFETY: `mss` and `len` are live and writable, and `len` is `mss`'s size.
+        let rc = unsafe {
+            libc::getsockopt(
+                self.fd,
+                libc::IPPROTO_TCP,
+                libc::TCP_MAXSEG,
+                (&mut mss as *mut c_int).cast(),
+                &mut len,
+            )
+        };
+        let mss = match u32::try_from(mss) {
+            Ok(mss) if rc == 0 => TcpMss::Read(mss),
+            _ => TcpMss::Failed,
+        };
+        Some(TcpConnection {
+            v6: self.local.is_ipv6(),
+            mss,
+        })
+    }
+
     // The sending half alone: the peer reads what was sent, then the FIN, and what it still sends
     // is taken until the socket is let go of, as upstream's TCP link shuts its stream's writing
     // half (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @

@@ -364,7 +364,8 @@ pub trait StreamSocket: Sized {
     /// secure channel over a TCP connection answers its connection's, as upstream's TLS link reads
     /// the MSS of its TCP socket (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
     /// `let mss = socket.mss().unwrap_or(mtu as u32) / 2;`). `None`, the provided form, for a
-    /// stream that is no TCP connection.
+    /// stream that is no TCP connection, and for one whose stack leaves its link's batch to the
+    /// receive buffer alone (an MCU stack's, whose sessions follow zenoh-pico's rule).
     fn tcp_connection(&self) -> Option<TcpConnection> {
         None
     }
@@ -3090,6 +3091,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     pub(crate) fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         self.socket.peer_credential_zid()
+    }
+
+    // A link that frames its batches as zenoh frames a TCP stream's answers the connection its
+    // stream is; a link of a framing of its own (a WebSocket's) is sized by that framing and not
+    // by the connection under it, as upstream's WebSocket link answers its own MTU
+    // (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @ `*WS_DEFAULT_MTU`).
+    pub(crate) fn tcp_connection(&self) -> Option<TcpConnection> {
+        if matches!(self.framing, StreamFraming::LengthPrefix) {
+            self.socket.tcp_connection()
+        } else {
+            None
+        }
     }
 
     pub(crate) fn batch_length_prefixed(&self) -> bool {
