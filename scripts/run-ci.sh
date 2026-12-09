@@ -16772,7 +16772,8 @@ layer_c1bn_passive_dissection_features() {
         (cd crates && cargo clippy "$@" --all-targets --quiet -- -D warnings)
     }
     _runci_leg capture-clippy -- _c1bn_clippy -p wz-capture
-    _runci_leg capture-tests -- _runci_guarded_test "C1bn wz-capture" cargo test -p wz-capture --quiet
+    _runci_leg capture-tests -- _runci_guarded_test "C1bn wz-capture" \
+        cargo test --no-fail-fast -p wz-capture --quiet
 
     # R2107 (open-debt item 527) — the DECODE-COST instrument, both arms.
     #
@@ -16991,7 +16992,7 @@ layer_c1bn_passive_dissection_features() {
     # what R311y636 showed to be a gate in its own right.
     _runci_leg dissect-clippy -- _c1bn_clippy -p wz-capture --features dissect
     _runci_leg dissect-fields-json -- _runci_guarded_test "C1bn dissect fields_json" \
-        cargo test -p wz-capture --features dissect fields_json --quiet
+        cargo test --no-fail-fast -p wz-capture --features dissect fields_json --quiet
     _c1bn_dissect_list() {
         local listing name
         listing="$(cd crates && cargo test --no-fail-fast -p wz-capture --features dissect \
@@ -17033,7 +17034,7 @@ layer_c1bn_passive_dissection_features() {
     _runci_leg dissect-list -- _c1bn_dissect_list
 
     _runci_leg session-core-dissect -- _runci_guarded_test "C1bn dissect" \
-        cargo test -p wz-session-core --features dissect-serde dissect:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features dissect-serde dissect:: --quiet
 
     # R311y898 — the two SWEEPS of the extension-body axes, pinned BY NAME
     # rather than left to the count above. Each one is the gate that decides a
@@ -17128,10 +17129,12 @@ layer_c1bn_passive_dissection_features() {
     # multicast peer announcement as `Unknown { mid: 7 }` — a SUCCESSFUL parse,
     # which is why no coarse assertion anywhere noticed.
     _runci_leg join-tests -- _runci_guarded_test "C1bn join_tests" \
-        cargo test -p wz-session-core --features dissect,session-unicast inbound::join_tests:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features dissect,session-unicast \
+        inbound::join_tests:: --quiet
 
     _runci_leg raweth-link -- _runci_guarded_test "C1bn raweth_link" \
-        cargo test -p wz-session-core --features transport-link-raweth raweth_link:: --quiet
+        cargo test --no-fail-fast -p wz-session-core --features transport-link-raweth \
+        raweth_link:: --quiet
 
     # Round 2002 — the crate MOVED (Round 1998, item 470) and this lane did not.
     # Its own carry named the hazard: a lane locates tests by crate, so a split
@@ -17140,7 +17143,7 @@ layer_c1bn_passive_dissection_features() {
     # exactly what it is for -- a filter that matches no test is a FAIL here,
     # so the miss surfaced as a red rather than as a green that meant nothing.
     _runci_leg raweth-socket -- _runci_guarded_test "C1bn raweth_socket" \
-        cargo test -p wz-packet-socket raweth_socket:: --quiet
+        cargo test --no-fail-fast -p wz-packet-socket raweth_socket:: --quiet
 
     # R2153 (unregistered open-debt item 542) — this leg MOVED into
     # `scripts/lib/nondefault-tests-gate.sh`, which pre-push gate 2h also calls.
@@ -27189,7 +27192,7 @@ layer_c1bv_dynamic_volume_loading() {
     # ABI needs a volume built against a different contract. It checks TWO layout
     # fingerprints (vtable AND StoredEntry), unlike the plugin ABI, because this
     # one passes a struct BY POINTER.
-    _runci_leg volume-abi-tests -- _c1bv_cargo test -p wz-volume-abi --quiet
+    _runci_leg volume-abi-tests -- _c1bv_cargo test --no-fail-fast -p wz-volume-abi --quiet
     # The host: dlopen, the gate, the mirror rebuild, put/delete/entries across the
     # boundary, and the out-of-band counters that establish the host really called
     # THROUGH the vtable. Drives the REAL `.so` built above.
