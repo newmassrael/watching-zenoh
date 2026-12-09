@@ -146,6 +146,11 @@ group-destinations = ["host-multicast", "dep:wz-dgram-dest"]
 # asker, and asks itself when no interface could be asked on. Without it a window has its ask
 # sockets alone. Read only with `host-multicast`, which holds the window.
 scout-group-socket = []
+# The host's interface list read on Linux from the kernel's routing socket into a buffer of the
+# walk's own (`interfaces::netlink`), so a link made after a session opens takes nothing from any
+# heap. Without it the walk reads `getifaddrs`' list, which the C library takes from its heap, as
+# zenoh-pico's link reads it. Other hosts read their own lists either way.
+interface-list-no-heap = []
 # The host's serial lines as the lines of the cooperative engine's `serial/` links (`serial`:
 # `PosixSerialLine`, a tty set as zenoh-pico's POSIX tty sets one, on Linux, Android and macOS;
 # `windows::serial::WindowsSerialLine`, a COM port set the same way, on Windows). The heap

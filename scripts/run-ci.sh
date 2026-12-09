@@ -13129,7 +13129,8 @@ layer_c1nh_no_heap_after_open() {
     # (`link-accessors`): each accept the listener counts asks the host's interface table for
     # 127.0.0.1, a row of the table as a NIC's address is, so a link made after the open is held to
     # no heap on Linux as the package test holds it on Windows. A profile that turns them off would
-    # leave that path unread, and fails here by name.
+    # leave that path unread, and fails here by name; so does one without `interface-list-no-heap`,
+    # whose walk would read `getifaddrs`' list from the C library's heap on Linux.
     local all_st_resolved all_mt_resolved
     local -a all_st=() all_mt=()
     all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
@@ -13145,6 +13146,14 @@ layer_c1nh_no_heap_after_open() {
             *)
                 echo "  C1nh FAIL: an every-capability profile resolved without link-accessors:" \
                     "$all_features" >&2
+                return 1
+                ;;
+        esac
+        case ",$all_features," in
+            *,interface-list-no-heap,*) ;;
+            *)
+                echo "  C1nh FAIL: an every-capability profile resolved without" \
+                    "interface-list-no-heap: $all_features" >&2
                 return 1
                 ;;
         esac

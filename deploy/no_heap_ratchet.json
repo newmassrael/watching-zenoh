@@ -718,6 +718,11 @@
         "behaviours-subscriber-declare"
       ]
     },
+    "interface-list-no-heap": {
+      "families": [
+        "nostd-mt-subscriber"
+      ]
+    },
     "key-set-closed": {
       "families": [
         "key-set-closed"

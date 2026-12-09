@@ -1,0 +1,9 @@
+summary = '''
+The host's interface list read without the heap (the interface-list-no-heap capability): on Linux
+the interface walk reads the kernel's routing socket into a buffer of its own, so a link made after
+a session opens takes nothing from any heap. Off, as in the zenoh-pico preset, the walk reads
+getifaddrs' list from the C library's heap, as zenoh-pico's link does. No door and no layout
+changes; the release profiles turn it on.
+'''
+change = "addition"
+adds = ["interface-list-no-heap"]

@@ -4379,6 +4379,13 @@
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
 
+# The host's interface walk read from Linux's routing socket (`interface-list-no-heap`): the
+# walk and the `getifaddrs` table read the same entries in the same order, and each question
+# of the host's list answers as the table's, so the two readings are held to each other.
+"wz-runtime-posix:interfaces::tests::posix:::5290b278" = "wz-runtime-posix|hook|interfaces::tests::posix::|"
+"wz-runtime-posix:interfaces::tests::posix:::5290b278 host-multicast" = ""
+"wz-runtime-posix:interfaces::tests::posix:::5290b278 interface-list-no-heap" = ""
+
 # Each group link's datagrams read with where they were sent (`group-destinations`), which a
 # build that lets groups share a port turns on: a link keeps its own group's datagram and
 # counts the one it drops, over unicast datagrams on the loopback address. The others of the

@@ -12,11 +12,12 @@
 //! host's list, since the table's rows are the same walk's input, and the host's answer copies no
 //! row of the list and makes no list of its own. The list is read live each time: an interface that
 //! comes up after the process started is in the next answer, where upstream answers from a snapshot
-//! taken at its first lookup. On Linux the walk reads the kernel's routing socket into a buffer of
-//! its own (`netlink`), so a question takes nothing from any heap: a link made after a session
-//! opens asks one. Elsewhere it walks `getifaddrs`' list, which the C library takes from its own
-//! heap and is given back before the reading returns; on those hosts a link made after the open
-//! allocates there, the no-heap contract's open cell of each.
+//! taken at its first lookup. With `interface-list-no-heap` the walk on Linux reads the kernel's
+//! routing socket into a buffer of its own (`netlink`), so a question takes nothing from any heap:
+//! a link made after a session opens asks one. Otherwise it walks `getifaddrs`' list, which the C
+//! library takes from its own heap and is given back before the reading returns, as zenoh-pico's
+//! link reads it; there a link made after the open allocates in the C library, the no-heap
+//! contract's open cell, which every host but Linux with the switch keeps.
 //!
 //! The rules are those of the tokio runtime's host crate (`wz-host-net`'s `link_interfaces`),
 //! which reads the same table for the same questions: an interface that can carry multicast is up,
@@ -29,7 +30,7 @@
 //! others answer that they could not be read, which leaves a socket on the system's own choice of
 //! interface, as the host crate answers them there.
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 mod netlink;
 
 #[cfg(feature = "host-multicast")]
@@ -469,7 +470,7 @@ fn multicast_interfaces_in(source: Source<'_>, out: &mut [MulticastInterface]) -
 /// The one walk of the host's interfaces on Linux: every entry `getifaddrs` would list, read from
 /// the kernel's routing socket into the walk's own buffer and handed to `visit` in that list's
 /// order. `false` when the list could not be read whole.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "interface-list-no-heap"))]
 #[inline(never)]
 fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     netlink::each_entry(visit)
@@ -478,7 +479,10 @@ fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
 /// The one walk of the host's interfaces: every entry of `getifaddrs`' list that names its
 /// interface, read where the system holds it and handed to `visit` in the list's order. `false`,
 /// `visit` not called, when the list could not be read.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(
+    unix,
+    not(all(target_os = "linux", feature = "interface-list-no-heap"))
+))]
 #[inline(never)]
 fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
     let Some(list) = HostList::read() else {
@@ -491,13 +495,25 @@ fn each_interface(visit: &mut dyn FnMut(Entry<'_>)) -> bool {
 }
 
 /// The system's list as `getifaddrs` gives it, held until it is dropped, which gives it back: the
-/// walk of a host without a routing socket of Linux's, and the table's reading everywhere.
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+/// walk of a build that does not read Linux's routing socket, and the table's reading everywhere.
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 struct HostList {
     head: *mut libc::ifaddrs,
 }
 
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl HostList {
     /// The host's list now, or `None` when `getifaddrs` could not read it.
     fn read() -> Option<Self> {
@@ -519,7 +535,13 @@ impl HostList {
     }
 }
 
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl Drop for HostList {
     fn drop(&mut self) {
         // SAFETY: `head` is the list a successful `getifaddrs` returned, given back once; no
@@ -529,14 +551,26 @@ impl Drop for HostList {
 }
 
 /// A walk of a [`HostList`]'s entries.
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 #[derive(Clone)]
 struct HostEntries<'a> {
     at: *mut libc::ifaddrs,
     _list: core::marker::PhantomData<&'a HostList>,
 }
 
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 impl<'a> Iterator for HostEntries<'a> {
     type Item = Entry<'a>;
 
@@ -680,7 +714,13 @@ impl InterfaceTable {
 
 /// The IP address a `sockaddr` of the table carries, or `None` for a null pointer or a family
 /// other than the two (the link-layer entries the table also lists).
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 fn sockaddr_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
     if sa.is_null() {
         return None;
@@ -705,7 +745,13 @@ fn sockaddr_ip(sa: *const libc::sockaddr) -> Option<IpAddr> {
 }
 
 /// The family field of a socket address as the kernel's family numbers are typed.
-#[cfg(all(unix, any(not(target_os = "linux"), feature = "host-multicast")))]
+#[cfg(all(
+    unix,
+    any(
+        not(all(target_os = "linux", feature = "interface-list-no-heap")),
+        feature = "host-multicast"
+    )
+))]
 fn c_int_of(family: libc::sa_family_t) -> libc::c_int {
     libc::c_int::from(family)
 }
@@ -1692,8 +1738,8 @@ mod tests {
 
         /// The walk of the host's list, its iterator and the table read from it list the same
         /// entries in the same order, and each entry's index is the one its name finds. On Linux
-        /// the walk reads the routing socket and the table `getifaddrs`, so this holds the one to
-        /// the other. Turned red by a walk that skips an entry or reads a field otherwise than the
+        /// with `interface-list-no-heap` the walk reads the routing socket and the table
+        /// `getifaddrs`, so this holds the one to the other. Turned red by a walk that skips an entry or reads a field otherwise than the
         /// table, or an index asked by a name cut short.
         #[test]
         fn the_walk_and_the_table_read_the_same_entries() {
