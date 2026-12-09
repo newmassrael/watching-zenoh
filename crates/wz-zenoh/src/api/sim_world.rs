@@ -67,6 +67,8 @@ struct Turned {
     driver: SessionDriver,
     run: DrivenRun,
     again: bool,
+    /// What its last turn asked to wait, in milliseconds.
+    waited_ms: u32,
 }
 
 #[derive(Default)]
@@ -188,6 +190,7 @@ impl World {
             driver,
             run,
             again: true,
+            waited_ms: 0,
         });
         Ok(Node {
             world: Arc::clone(self),
@@ -317,6 +320,7 @@ impl World {
                 DrivenTurn::Wait { ms } => {
                     if let Some(turned) = state.turned.iter_mut().find(|turned| turned.key == key) {
                         turned.again = ms == 0;
+                        turned.waited_ms = ms;
                     }
                 }
                 DrivenTurn::Stopped => state.stopped = true,
@@ -384,11 +388,16 @@ impl World {
         let again = state.turned.iter().filter(|turned| turned.again).count();
         format!(
             "{} listeners, {} streams, {owing} of {} transports owing, {again} sessions to be \
-             turned again at once, dials refused {:?}",
+             turned again at once, dials refused {:?}, waits {:?} ms",
             state.listeners.len(),
             state.streams.len(),
             state.transports.len(),
             state.refused_dials,
+            state
+                .turned
+                .iter()
+                .map(|turned| turned.waited_ms)
+                .collect::<Vec<_>>(),
         )
     }
 }
