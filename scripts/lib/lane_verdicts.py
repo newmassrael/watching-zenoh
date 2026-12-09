@@ -795,6 +795,32 @@ def on_event(job: dict, context: dict) -> bool:
     return True
 
 
+class PlanError(Exception):
+    """A plan that cannot be made: the run runs every job, and says why (`cmd_plan`)."""
+
+
+def cargo_loads(root: Path, rev: str, run: Callable = subprocess.run) -> str:
+    """Why cargo cannot load a workspace of the checkout at `rev`, or "". A lane's key holds the
+    manifests of its closure and not every member's (`lane_graph.workspace_files`); a member's
+    manifest that does not parse fails every call of its workspace, which this asks once of each
+    tracked workspace (`cargo metadata --no-deps`, which reads the members and resolves nothing).
+    A tree that is not the checkout cannot be asked."""
+    if git(root, "rev-parse", rev).strip() != git(root, "rev-parse", "HEAD").strip():
+        return f"{rev} is not the checkout, so cargo cannot load its workspaces"
+    locks = [p for p in git(root, "ls-files", "-z", "--", "*Cargo.lock").split("\0") if p]
+    tracked = set(git(root, "ls-files", "-z", "--", "*Cargo.toml").split("\0"))
+    for lock in sorted(locks):
+        manifest = str(Path(lock).parent / "Cargo.toml") if "/" in lock else "Cargo.toml"
+        if manifest not in tracked:
+            continue
+        proc = run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path",
+                    str(root / manifest)], cwd=root, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            said = [line for line in (proc.stderr or "").splitlines() if line.strip()]
+            return f"cargo cannot load {manifest}: {said[0] if said else f'exit {proc.returncode}'}"
+    return ""
+
+
 def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | None, rev: str,
               images: dict[str, dict], context: dict, uses: dict[str, str] | None = None,
               table_file: Path | None = None) -> tuple[list[Planned], list[str], dict, dict]:
@@ -802,6 +828,10 @@ def make_plan(workflow: str, doc: dict, manifest: Manifest, audit_day: str | Non
     lanes analysed, or read from the commit's table at `table_file` (`table_for`)."""
     idle = frozenset(str(j) for j, v in (doc.get("jobs") or {}).items()
                      if str(j) != PLAN_JOB and not on_event(v or {}, context))
+    with _phase("cargo"):
+        cannot = cargo_loads(ROOT, rev)
+    if cannot:
+        raise PlanError(cannot)
     with _phase("table"):
         table = table_for(ROOT, rev, table_file)
     with _phase("units"):
@@ -1494,6 +1524,21 @@ def selftest() -> int:
         finally:
             globals()["make_table"] = made_by
         check("no table asked is no table", table_for(ROOT, "HEAD", None) is None)
+    asked: list[list[str]] = []
+
+    def fake(code: int):
+        def run(argv, **_kw):
+            asked.append(argv)
+            return subprocess.CompletedProcess(argv, code, "", "error: failed to parse manifest at x\n")
+        return run
+    check("cargo loads every workspace of a checkout that parses", cargo_loads(ROOT, "HEAD", fake(0)) == ""
+          and asked and all(a[:3] == ["cargo", "metadata", "--no-deps"] for a in asked), asked[:2])
+    # Red if a manifest cargo cannot load lets the plan reuse: every build of its workspace fails.
+    check("a workspace cargo cannot load is named, which runs every job",
+          cargo_loads(ROOT, "HEAD", fake(101)).startswith("cargo cannot load ")
+          and "failed to parse manifest" in cargo_loads(ROOT, "HEAD", fake(101)))
+    check("a tree that is not the checkout cannot be asked",
+          "not the checkout" in cargo_loads(ROOT, git(ROOT, "rev-parse", "HEAD~1").strip(), fake(0)))
     check("the table's calls are the planner's own",
           parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
           and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
