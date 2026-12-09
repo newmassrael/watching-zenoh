@@ -49,6 +49,12 @@
 //! that must refuse a missing file then passes. A lane's files go under the directory
 //! `run_layer` removes after it (`_runci_lane_mktemp`).
 //!
+//! No line prints a decline itself: an `echo` or `printf` whose words say `SKIP` is written as
+//! `_runci_skip`, which prints it and marks the leg running as one that ran nothing
+//! (`_runci_leg_declines`), so a ledger whose every leg declined closes on a decline and not on an
+//! OK line. The `_*_unavailable` helpers, whose SKIP lines the decline reading audits, print their
+//! own, and each of them calls `_runci_leg_declines`.
+//!
 //! # Differences from the script
 //!
 //! 1. `scripts/run-ci.sh` is read from the corpus, not the disk. A tree the corpus cannot be read
@@ -113,6 +119,15 @@ static RETURN_TRAP: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// A column-0 function definition.
+static TOP_FUNCTION: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", pyre::NONE));
+/// A `_*_unavailable` helper's name: the family the decline reading audits.
+static DECLINE_HELPER: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^_[a-z0-9_]+_unavailable$", pyre::NONE));
+static SKIP_WORD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bSKIP\b", pyre::NONE));
+/// What marks the leg running as one that declined.
+const DECLINES: &str = "_runci_leg_declines";
 static SETTLE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"_runci_legs_settle\s+"\$name""#, pyre::NONE));
 
@@ -679,6 +694,75 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
     (out, declared.len())
 }
 
+/// The column-0 function each line is in, `None` outside every one.
+fn owners(lines: &[&str]) -> Vec<Option<String>> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut current: Option<String> = None;
+    for line in lines {
+        if let Some(m) = TOP_FUNCTION.match_(line) {
+            current = Some(m.g(1).to_string());
+        }
+        out.push(current.clone());
+        if CLOSING_BRACE.match_(line).is_some() {
+            current = None;
+        }
+    }
+    out
+}
+
+fn in_decline_helper(owner: &[Option<String>], n: usize) -> bool {
+    owner[n - 1]
+        .as_deref()
+        .is_some_and(|f| DECLINE_HELPER.is_match(f))
+}
+
+/// The lines that print a decline themselves, an `echo` or `printf` with `SKIP` among its words,
+/// outside a `_*_unavailable` helper: a decline no leg is told of.
+fn own_declines(lines: &[&str]) -> Numbered {
+    let owner = owners(lines);
+    let numbered: Numbered = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i + 1, l.to_string()))
+        .collect();
+    logical(&numbered)
+        .into_iter()
+        .filter(|(n, line)| {
+            !in_decline_helper(&owner, *n)
+                && simple_commands(line).iter().any(|words| {
+                    let words = command_words(words);
+                    matches!(words.first().map(String::as_str), Some("echo" | "printf"))
+                        && words[1..].iter().any(|w| SKIP_WORD.is_match(w))
+                })
+        })
+        .collect()
+}
+
+/// The `_*_unavailable` helpers that never call `_runci_leg_declines`: a leg one of them declines
+/// counts as a leg that ran.
+fn unmarked_helpers(lines: &[&str]) -> Vec<String> {
+    let owner = owners(lines);
+    let mut marks: BTreeMap<String, bool> = BTreeMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        let Some(helper) = owner[i].as_deref().filter(|f| DECLINE_HELPER.is_match(f)) else {
+            continue;
+        };
+        let marked = marks.entry(helper.to_string()).or_insert(false);
+        if !py::lstrip(line).starts_with('#')
+            && simple_commands(line)
+                .iter()
+                .any(|w| command_words(w).first().map(String::as_str) == Some(DECLINES))
+        {
+            *marked = true;
+        }
+    }
+    marks
+        .into_iter()
+        .filter(|(_, marked)| !marked)
+        .map(|(helper, _)| helper)
+        .collect()
+}
+
 /// The findings and the summary for one run-ci.sh text.
 pub fn grade(text: &str) -> (Vec<String>, String) {
     let mut findings = Vec::new();
@@ -700,6 +784,8 @@ pub fn grade(text: &str) -> (Vec<String>, String) {
         "_runci_leg",
         "_runci_legs_close",
         "_runci_legs_settle",
+        "_runci_skip",
+        DECLINES,
     ] {
         let defined = Re::new(&format!(r"^{}\(\)\s*\{{", pyre::escape(func)), pyre::M);
         if !defined.is_match(text) {
@@ -730,6 +816,19 @@ pub fn grade(text: &str) -> (Vec<String>, String) {
                  removes after the lane"
             ));
         }
+    }
+    for (n, l) in own_declines(&lines) {
+        findings.push(format!(
+            "line {n}: prints its own decline (`{}`); print it with `_runci_skip`, which marks \
+             the leg running as one that ran nothing",
+            first_chars(py::strip(&l), 60)
+        ));
+    }
+    for helper in unmarked_helpers(&lines) {
+        findings.push(format!(
+            "`{helper}` prints a decline and never calls `{DECLINES}`, so a leg it declines \
+             counts as a leg that ran"
+        ));
     }
     let (mut ledger_lanes, mut legs) = (0, 0);
     let mut by_lane: Vec<&(String, String)> = table.iter().collect();
@@ -826,6 +925,8 @@ const RUNTIME: &str = concat!(
     "_runci_leg() {\n    :\n}\n",
     "_runci_legs_close() {\n    :\n}\n",
     "_runci_legs_settle() {\n    :\n}\n",
+    "_runci_skip() {\n    :\n}\n",
+    "_runci_leg_declines() {\n    :\n}\n",
     "run_layer() {\n",
     "    if \"$@\"; then\n",
     "        _runci_legs_settle \"$name\" 0 || return 1\n",
@@ -1112,6 +1213,33 @@ fn arms() -> Vec<Arm> {
             None,
         ),
         arm(
+            "a lane that prints its own SKIP line",
+            in_b("echo \"Layer B SKIP (no tool)\""),
+            Some("prints its own decline"),
+        ),
+        arm(
+            "a decline printed through _runci_skip",
+            in_b("_runci_skip \"Layer B SKIP (no tool)\""),
+            None,
+        ),
+        arm(
+            "an echo piped into a grep for SKIP prints no decline",
+            in_b("echo \"$out\" | grep -q SKIP"),
+            None,
+        ),
+        arm(
+            "a decline helper that marks no leg",
+            format!("_b_unavailable() {{\n    echo \"  B SKIP ($1)\"\n    return 0\n}}\n{clean}"),
+            Some("never calls `_runci_leg_declines`"),
+        ),
+        arm(
+            "a decline helper that marks the leg",
+            format!(
+                "_b_unavailable() {{\n    echo \"  B SKIP ($1)\"\n    _runci_leg_declines\n    return 0\n}}\n{clean}"
+            ),
+            None,
+        ),
+        arm(
             "a cargo test through the lane's wrapper",
             in_b("_b_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n    _b_cargo test --workspace"),
             Some(FAST),
@@ -1324,7 +1452,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 51);
+        assert_eq!(all.len(), 56);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1333,7 +1461,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 51/51 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 56/56 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
