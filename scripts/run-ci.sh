@@ -25763,7 +25763,7 @@ layer_c1cc_api_compat_c() {
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
     wz_test_args wz-integration-tests zenoh_c_abi_capability_doors a_wz_capi_c_library_
     WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
-        "C1cc capability doors" 15 \
+        "C1cc capability doors" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
     (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
