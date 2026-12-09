@@ -9783,29 +9783,38 @@ layer_c1am_cargo_test_adminspace() {
 #      test-module dead-code (R311y38 re-gated them to their codec-response-final
 #      consumers), both of which only surface WITHOUT the full default codec set.
 layer_c1an_cargo_test_adminspace_nodefault() {
+    _c1an_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open C1an || return 1
     # R2859 — both +2, as the C1AM guards (see there).
-    _runci_guarded_test "C1AN adminspace core" \
-        cargo test -p wz-admin --no-default-features --features adminspace-core --lib adminspace --quiet || return 1
+    _runci_leg adminspace-core -- _runci_guarded_test "C1AN adminspace core" \
+        cargo test -p wz-admin --no-default-features --features adminspace-core --lib adminspace --quiet
     # The one more `adminspace` test the lib gained is in each of these four commands (C1AM 51
     # and 59 above, C1AN 46 and 51), re-derived on the build host.
-    _runci_guarded_test "C1AN adminspace linkstate" \
-        cargo test -p wz-admin --no-default-features --features adminspace-router-linkstate --lib adminspace --quiet || return 1
+    _runci_leg adminspace-linkstate -- _runci_guarded_test "C1AN adminspace linkstate" \
+        cargo test -p wz-admin --no-default-features --features adminspace-router-linkstate --lib adminspace --quiet
     # The other of C1AM's two (its queryable announced on the wire) needs `declare-queryable`, which
     # none of these builds selects. `local-queryable` puts `on` in the domain of its policy: without
     # it a session the tests open as zenoh's asks none of its own queryables, the admin space's
     # among them, as zenoh-pico's default build does, which no leg here is about.
-    _runci_guarded_test "C1AN declare_adminspace core" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AN declare_adminspace metrics" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AN declare_adminspace read" \
-        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
-    (cd crates \
-        && cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-admin --no-default-features --features adminspace-router-linkstate --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings \
-        && cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings)
+    _runci_leg declare-adminspace-core -- _runci_guarded_test "C1AN declare_adminspace core" \
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet
+    _runci_leg declare-adminspace-metrics -- _runci_guarded_test "C1AN declare_adminspace metrics" \
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet
+    _runci_leg declare-adminspace-read -- _runci_guarded_test "C1AN declare_adminspace read" \
+        cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet
+    _runci_leg clippy-admin-nodefault-alltargets.adminspace-core -- \
+        _c1an_cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings
+    _runci_leg clippy-admin-nodefault-alltargets.adminspace-router-linkstate -- \
+        _c1an_cargo clippy -p wz-admin --no-default-features --features adminspace-router-linkstate --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.adminspace-core.query-get.local-queryable -- \
+        _c1an_cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.adminspace-metrics.query-get.local-queryable -- \
+        _c1an_cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings
+    _runci_leg clippy-runtime-tokio-nodefault-alltargets.adminspace-read.adminspace-metrics.query-get.local-queryable -- \
+        _c1an_cargo clippy -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --all-targets --quiet -- -D warnings
+    _runci_legs_close
 }
 
 # ─── Layer C1ao — §5.23 config-mutate-runtime: typed WzConfig live reconfigure ─
