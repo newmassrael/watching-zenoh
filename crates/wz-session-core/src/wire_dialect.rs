@@ -83,6 +83,18 @@ impl WireDialect {
         matches!(self, Self::Zenoh)
     }
 
+    /// Whether the Final that ends a query's replies is sent as a message that may not be dropped,
+    /// whatever QoS it carries. zenoh-pico sends it BLOCK
+    /// (`vendor/zenoh-pico/src/net/query.c` @
+    /// `z_result_t ret = _z_send_n_msg(session, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL);`),
+    /// though it writes no QoS into it ([`Self::finals_carry_qos`]), so the default its peer reads
+    /// would mark it droppable; zenoh sends it with the congestion control its QoS names
+    /// (`commons/zenoh-protocol/src/network/mod.rs` @
+    /// `NetworkBodyRef::ResponseFinal(msg) => msg.ext_qos.get_congestion_control(),`).
+    pub const fn finals_block(self) -> bool {
+        matches!(self, Self::Pico)
+    }
+
     /// The QoS the Final of a query of `qos` is written with: the query's where the Final carries
     /// it ([`Self::finals_carry_qos`]), else the default, which the wire leaves out.
     #[cfg(feature = "storage-profile")]

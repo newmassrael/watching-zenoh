@@ -9222,6 +9222,51 @@ mod room_ask {
         );
     }
 
+    /// A Final its link has no room for, on a session that waits, written with the default QoS,
+    /// which names the congestion control that drops: zenoh's dialect waits for room as a
+    /// droppable message does (CONTROL), and zenoh-pico's as a blocking put does
+    /// (`WireDialect::finals_block`), so its Final is never the congestion drop of a message
+    /// that may be dropped. With room, the two dialects write the same bytes: the class a Final
+    /// is sent in is not written. Turned red by a Final sent in the class of the QoS it carries in
+    /// zenoh-pico's dialect, or by that class written into it.
+    #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
+    #[test]
+    fn a_final_of_zenoh_picos_dialect_waits_for_room_as_a_blocking_message() {
+        use crate::wire_dialect::WireDialect;
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let blocking = {
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            let block = qos.with_congestion(crate::qos::CongestionControl::Block);
+            let _ = actions.send_plain_put_qos(key(), &[0x5a; 8], Some(block), SEND);
+            link.asked()
+        };
+        assert!(
+            !blocking.is_empty() && blocking != [drop_wait_us()],
+            "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
+        );
+        for (dialect, waited) in [
+            (WireDialect::Zenoh, alloc::vec![drop_wait_us()]),
+            (WireDialect::Pico, blocking),
+        ] {
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            actions.send_finals_in(dialect);
+            actions.send_response_final(7, qos);
+            assert_eq!(link.asked(), waited, "the wait of the Final ({dialect:?})");
+            assert!(link.sent().is_empty(), "nothing left ({dialect:?})");
+        }
+        let written = [WireDialect::Zenoh, WireDialect::Pico].map(|dialect| {
+            let link = RoomLink::new(true);
+            let actions = session(&link);
+            actions.send_finals_in(dialect);
+            actions.send_response_final(7, qos);
+            link.sent()
+        });
+        assert_eq!(written[0].len(), 1, "the Final left once there was room");
+        assert_eq!(written[0], written[1], "the same bytes in both dialects");
+    }
+
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
     /// no room for as its own `Probed::NoRoom`, though its second send is the caller's own, which
     /// the session's way refuses. Turned red by the second send's `NoRoom` refusal handed to the
