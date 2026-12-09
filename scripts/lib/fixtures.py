@@ -219,6 +219,9 @@ def load(decl: Path = DECL) -> dict[str, Fixture]:
 
 #: The program that builds a declared network, and the prefix of the function that builds each.
 NETWORK_PROGRAM = "scripts/lib/netns-topology.sh"
+# Set in a process that runs inside a network fixture (`netns_fixture_exec`); the Rust door's
+# `NET_FIXTURE_ENV` names the same variable.
+NET_FIXTURE_ENV = "WZ_NET_FIXTURE"
 NETWORK_SETUP_PREFIX = "netns_net_"
 #: How a test names the network it runs in (`wz_codegen_build::enter_network`).
 NETWORK_USE = re.compile(r'enter_network\(\s*"([^"]*)"')
@@ -542,6 +545,10 @@ def ensure_in_tree(fx: Fixture, checkout: Path, environ: dict[str, str], log, ou
     caller's whole environment, as a direct call would; that store keys what in it decides the
     product."""
     env = {**environ, "WZ_FIXTURE_RECIPE": fx.name}
+    # Inside a network fixture nothing outside the stack is reached, so cargo is told so and says
+    # which crate it would have fetched, rather than timing out on the registry.
+    if environ.get(NET_FIXTURE_ENV):
+        env["CARGO_NET_OFFLINE"] = "true"
     # A recipe that replaces its products in the tree (removes, then copies) must not run twice at
     # once over the same paths, so its runs over one artifact root take turns.
     lock = artifact_root.artifact(f"target/fixture-locks/{fx.name}.lock", environ, checkout)
@@ -612,6 +619,13 @@ def _ensure_one(fx: Fixture, checkout: Path, environ: dict[str, str], log, out,
     with locked(base / f"{key}.lock", log):
         if _read(entry / COMPLETE) == key:
             log(f"fixtures: {fx.name} (key {key}) is in the store at {entry}")
+        elif environ.get(NET_FIXTURE_ENV):
+            raise FixtureError(
+                f"{fx.name} (key {key}) is not in the store, and this process runs in the "
+                f"{environ[NET_FIXTURE_ENV]} network, which reaches nothing a recipe fetches: name "
+                f"{fx.name} among the fixtures of the test's enter_network call, which makes them "
+                "before the network is built"
+            )
         else:
             build(fx, checkout, environ, entry, manifest, key, log, sys.stderr if out is None else out,
                   fixtures)
@@ -786,6 +800,19 @@ def selftest() -> int:
         go(env)
         expect(made.is_symlink(), "a directory left in the tree was not replaced by the link")
 
+        # Inside a network fixture a hit is served as anywhere, and a miss is refused with the call
+        # that makes the fixture before the network: the network reaches nothing a recipe fetches.
+        in_net = {**env, NET_FIXTURE_ENV: "multicast-loopback"}
+        expect(go(in_net) == entry and n_runs() == 1, "a hit inside a network fixture was not served")
+        (tree / "recipe-input.txt").write_text("net\n")
+        try:
+            go(in_net)
+            expect(False, "a miss inside a network fixture was built there")
+        except FixtureError as e:
+            expect("enter_network" in str(e) and "multicast-loopback" in str(e),
+                   f"a miss inside a network does not name the network and the door's fixtures: {e}")
+        expect(n_runs() == 1, "a miss inside a network fixture ran the recipe")
+
         # Each input moves the key: a tracked input, the submodule's state, a declared variable.
         (tree / "recipe-input.txt").write_text("two\n")
         second = go(env)
@@ -840,6 +867,7 @@ def selftest() -> int:
             'echo run >>"$FX_RUNS"\n[[ -n "${FX_SKIP_PRODUCT:-}" ]] && exit 0\n'
             'r="${WZ_ARTIFACT_ROOT:-.}"\nmkdir -p "$r/target/or"\n'
             'echo "$WZ_FIXTURE_RECIPE" >"$r/target/or/bin"\n'
+            'echo "${CARGO_NET_OFFLINE:-}" >"$r/target/or/offline"\n'
         )
         odecl = tree / "oracle.toml"
         odecl.write_text('schema = "wz-fixtures/1"\n\n[[fixture]]\nname = "or"\nstore = "oracle"\n'
@@ -851,6 +879,12 @@ def selftest() -> int:
                "an oracle-store fixture's recipe did not run in the tree with its name")
         ensure("or", tree, env, odecl, log=messages.append, out=quiet)
         expect(n_runs() == before + 2, "an oracle-store fixture's recipe was not run on each ensure")
+        offline = tree / "target" / "or" / "offline"
+        expect(offline.read_text() == "\n", "a recipe outside any network was told to stay offline")
+        ensure("or", tree, {**env, NET_FIXTURE_ENV: "multicast-loopback"}, odecl, log=messages.append,
+               out=quiet)
+        expect(offline.read_text() == "true\n",
+               "a self-kept recipe inside a network fixture was not told to keep cargo offline")
         (tree / "target" / "or" / "bin").unlink()
         try:
             ensure("or", tree, {**env, "FX_SKIP_PRODUCT": "1"}, odecl, log=messages.append, out=quiet)
