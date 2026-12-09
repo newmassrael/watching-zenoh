@@ -7,7 +7,7 @@
 # rows of each crate's first day are every module of it that reached a source then (the gate's
 # --rows), and a row is added after that only for a module whose subject is the host.
 path	kind	sources	reason
-crates/wz-ap-demo-app/tests/switchboard_on_session.rs	pending	clock,socket	sessions of the zenoh API on the cooperative engine over the host loopback, the application machine driven by their subscribers, each peer on a port the test finds free by binding it; waits on or reads the wall clock; binds host sockets itself
+crates/wz-ap-demo-app/tests/switchboard_on_session.rs	pending	clock	sessions of the zenoh API on the cooperative engine over the host loopback, the application machine driven by their subscribers, each peer on a port the shared picker hands; waits on or reads the wall clock
 crates/wz-ap-demo/tests/it/files/coop_single_session_advanced_binary.rs	system	clock,thread,process	the demo program run with the cooperative engine and its advanced flags, a listener and a late client each a process of its own over the host loopback: the program's command line and the lines it prints are its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
 crates/wz-ap-demo/tests/it/files/sessions_driver_coop_binary.rs	pending	clock,thread,process	the demo program run with the cooperative engine on a sessions document, as a process of its own whose sessions meet over the host loopback; waits on or reads the wall clock; runs threads of its own; runs a process of its own
 crates/wz-capi-c/src/session/coop_engine/tests/admin_space.rs	pending	clock	a peer's admin space through the C doors on the cooperative engine, over the host loopback; waits on or reads the wall clock
@@ -152,7 +152,7 @@ crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/allocation_faults.rs	system	clock,thread,process	what one process allocates when memory runs out, each case in a child process of the test binary: the process allocator is its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
-crates/wz-capi-pico/tests/client_publisher_reaches_a_peer.rs	pending	clock,socket,thread	a client's declared publisher heard at the peer it dials, through the C doors over the host loopback; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
+crates/wz-capi-pico/tests/client_publisher_reaches_a_peer.rs	pending	clock,thread	a client's declared publisher heard at the peer it dials, through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/client_put_heap.rs	pending	clock	what a client's put through the C doors allocates once its session opened, over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/accept_timeout.rs	system	clock,socket	the accept timeout of a listening session against a raw host stream that never speaks: the host accept and its wall clock are its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/admin_space_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
@@ -239,7 +239,6 @@ crates/wz-capi-pico/tests/stability.rs	system	clock,thread	worker threads under 
 crates/wz-capi-pico/tests/supervision_doors.rs	pending	clock	the supervisor through the C doors; waits on or reads the wall clock
 crates/wz-capi-pico/tests/support/pipe_pair.rs	pending	clock,thread	two sessions over the program transport, driven by threads of its own; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/tls_handshake_drop_event.rs	system	clock,socket	a TLS listener against raw host streams whose handshake it drops: the host TLS stream is its subject; waits on or reads the wall clock; binds or dials host sockets itself
-crates/wz-mesh-client/src/tests.rs	pending	socket	a node of this process on a loopback port the test finds free by binding it, which a client dials to watch its session's end; binds host sockets itself
 crates/wz-router-core/src/router_forward/egress_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/face_watch_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
@@ -255,6 +254,7 @@ crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs	system	clock,thread	a teardown made on one thread against a get's call or a reply's delivery running on another, met at barriers, and a call that must return run on a thread of its own: the host's threads meeting at the subscriber's machine and its teardown's wait are its subject; the clock is read by the sleeps of its polls for what another thread does (a retraction, a callback let go)
 crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-ext-pubsub/src/advanced_publisher/host/tests.rs	pending	clock	an advanced publisher's host on the scripted engine, its beacon a job on a timer; waits on or reads the wall clock
 crates/wz-host-interop-tests/tests/zenohd_handshake.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-interop-tests/tests/zenohd_link_handshakes.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-host-net/src/multicast/tests.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
@@ -292,24 +292,24 @@ crates/wz-integration-tests/tests/it/files/pico_nofrag_patch_answer.rs	system	cl
 crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs	system	socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_option_defaults_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_peer_multicast_on_wz_capi.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/pico_pub_attachment_to_wz_sub.rs	system	socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_pub_attachment_to_wz_sub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_put_options_and_delete_twice_and_diff.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_raweth_on_wz_capi.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_read_task_twice_and_diff.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/pico_serial_link_to_wz_acceptor.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pico_serial_link_to_wz_acceptor.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_source_info_remaining_planes_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_source_info_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_string_array_alias_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/pico_wire_dissection.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/proto_door_protoc_oracle.rs	system	process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/pubkey_zenohd_interop.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/pubkey_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/query_consolidation_wire_byte_divergence.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/r300_outbound_keyexpr_gate.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/raweth_framing_pico_layout.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/reply_keyexpr_contract_zenoh_zget.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/reply_qos_zenohd_differential.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/usrpwd_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/usrpwd_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_adminspace_query_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_advanced_pubsub_zenoh_ext_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_advertised_locator_zenohd_dial.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -317,15 +317,16 @@ crates/wz-integration-tests/tests/it/files/wz_ap_demo_group_rejoin_netns.rs	syst
 crates/wz-integration-tests/tests/it/files/wz_ap_demo_inert_flags.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_ap_demo_query_timeout.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_ap_demo_query_timeout_from_a_config_file.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_ap_demo_sessions_client_and_group_zenohd.rs	system	clock,socket,thread,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_attachment_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_ap_demo_sessions_client_and_group_zenohd.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_attachment_to_pico_zsub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_batched_frame_to_pico_zsub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_chain_drop_zenohd_interop.rs	system	clock,socket	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_channel_reassembly_zenohd_interop.rs	system	clock,socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_chain_drop_zenohd_interop.rs	system	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_channel_reassembly_zenohd_interop.rs	system	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_client_adminspace_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_client_and_multicast_peer_sessions_in_one_process_zenohd.rs	system	clock,socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_client_and_multicast_peer_sessions_in_one_process_zenohd.rs	system	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_compose_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_compression_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_datagram_carrier_loss_netns.rs	system	clock,socket	a datagram link over a device of a network namespace the test removes: the host's interface going away is its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_interop.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_target_matrix.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_declared_group_pico_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
@@ -334,17 +335,17 @@ crates/wz-integration-tests/tests/it/files/wz_declared_publisher_zenohd_interop.
 crates/wz-integration-tests/tests/it/files/wz_declared_querier_zenohd_interop.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_declared_server_zenohd_interop.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_declared_token_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_del_source_info_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_del_source_info_to_pico_zsub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_declare_observer_to_zsub.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_liveliness_to_zliveliness.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_liveliness_token_to_zget_liveliness.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_pubsub_to_zsub.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_queryable_to_zget.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_e2e_zget_to_zqueryable.rs	system	process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_encoding_table_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_encoding_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_encoding_table_to_pico_zsub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_encoding_to_pico_zsub.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_fixed_memory_tls_zenohd_interop.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/wz_fragment_rx_zenohd_interop.rs	system	clock,socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_fragment_rx_zenohd_interop.rs	system	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_fragment_tx_to_pico_zsub.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_fragment_tx_zenohd_interop.rs	system	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_fs_backend_shares_a_directory_with_upstream.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -455,6 +456,7 @@ crates/wz-integration-tests/tests/it/files/wz_router_stats_filters_match_zenohd.
 crates/wz-integration-tests/tests/it/files/wz_router_subregion_two_gateways_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_router_terminates_a_pico_liveliness_get.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_router_unixpipe_forward.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/wz_scout_fanout_netns.rs	system	clock,socket	a scout asked over every interface of a network namespace, one of them off the default route: the host's interfaces and routes are its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-integration-tests/tests/it/files/wz_scout_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_sealed_commander_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_shm_establishment_zenohd_interop.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
@@ -495,6 +497,7 @@ crates/wz-integration-tests/tests/it/files/wz_vsock_acceptor_zenohd_interop.rs	s
 crates/wz-integration-tests/tests/it/files/wz_ws_acceptor_zenohd_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_zenohd_storage_replication.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_auth_body_foreign_witness.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/zenoh_c_abi_capability_doors.rs	system	process	the C library of the zenoh-c ABI built with a capability and without it, each a program the test links and runs: the library a build makes is its subject; runs a process of its own
 crates/wz-integration-tests/tests/it/files/zenoh_c_advanced_publisher_declare_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_bytes_to_string_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_cancellation_token_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -545,7 +548,10 @@ crates/wz-integration-tests/tests/it/files/zenohd_scouts_wz_router_interop.rs	sy
 crates/wz-integration-tests/tests/it/files/zenohd_wire_dissection.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_wz_capi_pico/files/close_frame_on_teardown.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_wz_capi_pico/files/wz_matching_purge_on_pico_vanish.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_ext_chain_outbound.rs	pending	socket,thread	a session of the cooperative engine and the test over a loopback TCP link the test frames by hand, the Init held to zenoh-pico's encoder in this process; binds or dials host sockets itself; runs threads of its own
+crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_inbound_init.rs	pending	socket,thread	an InitAck zenoh-pico encodes read by a session of the cooperative engine over a loopback TCP link the test frames by hand; binds or dials host sockets itself; runs threads of its own
 crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_keyexpr_canon.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/wz_storage_complete_flag_pico_codec.rs	pending	clock	a storage of a coop session whose declaration zenoh-pico's decoder reads in this process; waits on or reads the wall clock
 crates/wz-link-lwip/tests/link_storage_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-link-quic/src/wire/tests.rs	system	clock,socket	a QUIC dial and listener over two UDP sockets of the host on loopback, driven in turn by the calls a link makes: the host datagram sockets are its subject; waits on or reads the wall clock as the stall guard of an event it awaits and for the handshake's timer to fall due
 crates/wz-replay/tests/binary.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
@@ -635,7 +641,6 @@ crates/wz-session-core/src/byte_cells.rs::tests	system	thread	a cell claimed on 
 crates/wz-session-core/src/event_ring.rs::tests	system	thread	a producer writing while three readers read, each on a thread of its own: reads racing the writes on the host's schedule are its subject; the seeded interleavings are the other tests'
 crates/wz-session-core/src/held_tick.rs::tests	system	thread	a stop made on one thread while the job runs on another, and one made inside a delivery while it runs: the rendezvous of the stop with a run on another thread is its subject; the stop is seen waiting by its count, not by the clock
 crates/wz-session-core/src/interval_meter.rs::tests	system	thread	four threads observing one meter at once: messages stored behind the latest by the host's schedule are its subject
-crates/wz-session-core/src/keyexpr_match.rs::tests	system	clock	the generated key relations timed against the hand-written ones they replaced: their speed on the host's clock is its subject
 crates/wz-session-core/src/linkstate_oam.rs::tests	system	thread	each codec call runs on a thread built with the stack it is bounded by and joined at once: the stack a thread is given is its subject, and no two threads run together
 crates/wz-session-core/src/multicast_rx.rs::held_table_tests	system	thread	a second thread reading the table under the lock the walk lets go of while it hands an event out: the read from another thread during a hand-out is its subject
 crates/wz-session-core/src/query_plane/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
@@ -647,6 +652,9 @@ crates/wz-session-core/src/sn.rs::tests	system	thread	two judges of one channel 
 crates/wz-session-core/src/transport_compose/tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/key_set_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-session-core/benches/serde_numbers_cost.rs	system	clock	the cost of the serialization format per number, timed: the time the host takes is its subject; waits on or reads the wall clock
+crates/wz-session-core/src/counter.rs::tests	system	thread	counts raised from several threads at once and read from another: the threads sharing a count are its subject; runs threads of its own
+crates/wz-session-core/src/tx_ring.rs::tests	system	thread	a transmit ring written by a session's thread and drained by its link's: the two threads sharing the ring are its subject; runs threads of its own
 crates/wz-session-lwip/tests/tx_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/src/tests.rs	system	thread	two threads filling one identity slot at once, started together at a barrier: one fill made across threads is its subject; the other tests run on the test's thread over an in-memory pipe
 crates/wz-tls-mbedtls/tests/arena_exhaustion.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
@@ -667,3 +675,14 @@ crates/wz-zenoh/src/api/session/coop_engine/tests/multilink.rs	pending	clock	mor
 crates/wz-zenoh/src/api/session/tests/admin_bytes.rs	pending	clock	a router of the zenoh API answering its own admin space, its client over the host loopback; waits on or reads the wall clock
 crates/wz-zenoh/tests/liveliness_history.rs	pending	clock	a router and two clients of the zenoh API over the host loopback, a late history subscriber told a token and its retraction; waits on or reads the wall clock
 crates/wz-zenoh/tests/liveliness_two_holders.rs	pending	clock	a peer and two clients of the zenoh API over the host loopback, two holding a token on one key and the peer hearing it; waits on or reads the wall clock
+crates/wz-storage-host/src/aligner/tests.rs	pending	clock,thread	two sessions of the host plane over the host loopback aligning their storages by digest and pull; waits on or reads the wall clock; runs threads of its own
+crates/wz-storage-host/src/manager/tests.rs	pending	clock	a storage manager declaring its storages on a session of the host plane; waits on or reads the wall clock
+crates/wz-storage-host/src/plugin/tests.rs	pending	clock	a peer opened with the storage manager's document and a peer dialling it over the host loopback; waits on or reads the wall clock
+crates/wz-storage-host/src/replication/tests.rs	pending	clock	a replication publishing its digest on a timer, its storages stamped by a session's clock; waits on or reads the wall clock
+crates/wz-storage-host/src/tests.rs	pending	clock	peers of this process over the host loopback holding storages; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/advanced_publisher.rs	pending	clock	an advanced publisher of zenoh-ext against a second session over a loopback link; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/advanced_subscriber.rs	pending	clock	an advanced subscriber of zenoh-ext against a second session over a loopback link; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/group.rs	pending	clock	the group of zenoh-ext between two peers over a loopback link, a leave told as its lease runs out; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/liveliness.rs	pending	clock	liveliness of zenoh-ext between two sessions over a loopback link; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/publication_cache.rs	pending	clock	a publication cache of zenoh-ext asked by a second session over a loopback link; waits on or reads the wall clock
+crates/wz-zenoh-ext/tests/querying_subscriber.rs	pending	clock	the querying and fetching subscribers of zenoh-ext against a second session's cache over a loopback link; waits on or reads the wall clock
