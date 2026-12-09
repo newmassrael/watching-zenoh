@@ -28241,11 +28241,13 @@ layer_e16_fs_backend_shares_a_directory_with_upstream() {
 # In the `interop` job for the same reason as E8t and E16: the oracle links the
 # pinned zenoh and only that job caches `oracles/target` (R2625).
 layer_e17_stats_registry_writes_upstreams_document() {
-    python3 scripts/lib/zenoh_stats_golden.py --check || return 1
-    _runci_guarded_test "Layer E17 (wz writes the golden)" \
+    _runci_legs_open E17 || return 1
+    _runci_leg zenoh_stats_golden -- python3 scripts/lib/zenoh_stats_golden.py --check
+    _runci_leg wz-writes-the-golden -- _runci_guarded_test "Layer E17 (wz writes the golden)" \
         cargo test -p wz-session-core --lib --quiet \
         stats_registry::tests::every_golden_scenario_is_written_as_the_pin_writes_it \
-        -- --exact || return 1
+        -- --exact
+    _runci_legs_close
 }
 
 # ─── Layer E18 — the zenoh family's crates, against upstream's ───
