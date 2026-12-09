@@ -167,7 +167,11 @@ limit and binds the name the code uses to the generated value.
      feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
      and a new line naming that engine is what `tokio_exit_ratchet.py` refuses. So an ABI's
      feature of a capability whose core feature implies nothing with code, however far down
-     (`core_hands_nothing`), does not forward to the core at all.
+     (`core_hands_nothing`), does not forward to the core at all. Nor does the feature of a
+     capability an ABI carries on its cooperative engine alone (`coop_only_abis`, the zenoh-c ABI's
+     doors the tokio engine is not given, docs/design/tokio-engine-exit.md A8): a forward would hand
+     the tokio engine a capability its build refuses, and is a finding; the crate's root refuses a
+     build of it on the tokio engine by name (`coop_only_findings`).
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -931,6 +935,43 @@ def core_hands_nothing(names_only: set[str], core_feats: dict) -> set[str]:
         out -= handing
 
 
+#: The ABIs whose library is built on one of two engines, the cooperative one or the tokio one
+#: (`C_ENGINE_FEATURES`): the ones a capability can be carried by on the cooperative engine alone.
+COOP_ONLY_ABIS = ("c",)
+
+#: A `compile_error!` of a crate's root and the `cfg` it stands under.
+REFUSAL_CFG_RE = re.compile(r"#\[cfg\(([^#]*?)\)\]\s*compile_error!")
+
+
+def tokio_build_refused(source: str, cid: str) -> bool:
+    """Whether the crate root `source` refuses, by a `compile_error!`, a build that names the
+    feature `cid` and the tokio engine's feature together."""
+    tokio = f'feature = "{C_ENGINE_FEATURES["tokio"]}"'
+    for match in REFUSAL_CFG_RE.finditer(source):
+        cond = match.group(1)
+        if (cond.startswith("all(") and f'feature = "{cid}"' in cond and tokio in cond
+                and f"not({tokio})" not in cond):
+            return True
+    return False
+
+
+def coop_only_findings(cap: dict, sources: dict[str, str]) -> list[str]:
+    """What is wrong with a capability's `coop_only_abis`: an ABI named that is not one of two
+    engines (`COOP_ONLY_ABIS`) or does not export the capability, and an ABI whose crate root
+    (`sources`, by ABI) does not refuse by name a build of the capability on the tokio engine,
+    which would otherwise build the doors over an engine that carries none of them."""
+    out: list[str] = []
+    for abi in cap.get("coop_only_abis", []):
+        if abi not in COOP_ONLY_ABIS or abi not in cap["abis"]:
+            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, which is not an ABI of two "
+                       "engines that exports the capability")
+        elif not tokio_build_refused(sources.get(abi, ""), cap["id"]):
+            out.append(f"{cap['id']}: coop_only_abis names `{abi}`, and its crate's root refuses no "
+                       f"build of `{cap['id']}` on the tokio engine "
+                       f"(`{C_ENGINE_FEATURES['tokio']}`) by name")
+    return out
+
+
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
     """The lib.rs of each ABI crate of `abis`, by ABI, as the tree holds it."""
     out = {}
@@ -1010,6 +1051,8 @@ def validate_caps(data: dict, sources: dict[str, str] | None = None) -> list[str
             out += provider_findings(c, caps)
         if "rides_on_any" in c:
             out += rider_findings(c, caps, abi_lib_sources(c["abis"]) if sources is None else sources)
+        if "coop_only_abis" in c:
+            out += coop_only_findings(c, abi_lib_sources(c["abis"]) if sources is None else sources)
         if c.get("default_off_abis") and c.get("default", "on") == "off":
             out.append(f"{c['id']}: default_off_abis is stated for a capability that is off by "
                        "default everywhere")
@@ -7141,9 +7184,14 @@ def check_manifest(decl: dict, abi: str, feats: dict,
         # to the core, weakly (`wz-capi-core?/<cid>`) or not; the pico ABI's engine is its own and
         # hands nothing to the core. One the core carries only the name of has nothing to hand on.
         forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
+        coop_only = abi in caps[cid].get("coop_only_abis", [])
         if (abi != "core" and statement_engine(abi) == "tokio" and cid not in names_only
-                and not forwards):
+                and not coop_only and not forwards):
             out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
+        if coop_only and forwards:
+            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, and the capability is carried "
+                       "on the cooperative engine alone (coop_only_abis): the forward hands the tokio "
+                       "engine a capability its build refuses")
         # The converse: a forward of what the core carries only the name of is a line that names
         # the tokio engine and hands it nothing, which the engine's exit removes.
         if abi != "core" and cid in hands_nothing and forwards:
@@ -9500,6 +9548,39 @@ def cmd_selftest() -> int:
            check_manifest(decl, "c", c_good, names_only) == []
            and check_manifest(decl, "c", nofwd, names_only)
            == ["c: `query` does not forward wz-capi-core/query"])
+    # A capability the zenoh-c ABI carries on its cooperative engine alone (`coop_only_abis`).
+    lone = {"id": "lone", "abis": ["core", "c"], "implies": [], "default": "off",
+            "coop_only_abis": ["c"]}
+    lone_decl = {"caps": {"lone": lone}, "base": {"c": ["engine-tokio"]}}
+    lone_feats = {"default": ["engine-tokio"], "lone": ["wz-capi-coop?/lone"]}
+    expect("a capability carried on the cooperative engine alone needs no forward to the core, and "
+           "CONTROL: one that is not needs it",
+           check_manifest(lone_decl, "c", lone_feats) == []
+           and check_manifest({"caps": {"lone": {**lone, "coop_only_abis": []}},
+                               "base": {"c": ["engine-tokio"]}}, "c", lone_feats)
+           == ["c: `lone` does not forward wz-capi-core/lone"])
+    expect("a capability carried on the cooperative engine alone that forwards to the core is refused",
+           check_manifest(lone_decl, "c",
+                          {**lone_feats, "lone": ["wz-capi-coop?/lone", "wz-capi-core?/lone"]})
+           == ["c: `lone` forwards wz-capi-core?/lone, and the capability is carried on the "
+               "cooperative engine alone (coop_only_abis): the forward hands the tokio engine a "
+               "capability its build refuses"])
+    refusing = ('#[cfg(all(feature = "lone", feature = "engine-tokio"))]\n'
+                'compile_error!("wz-capi-c: `lone` is the cooperative engine\'s");\n')
+    expect("a capability carried on the cooperative engine alone whose crate refuses it on the tokio "
+           "engine by name passes",
+           coop_only_findings(lone, {"c": refusing}) == [])
+    expect("a capability carried on the cooperative engine alone whose crate does not refuse it on the "
+           "tokio engine by name is refused, and so is a refusal of the other engine",
+           coop_only_findings(lone, {"c": ""}) == [
+               "lone: coop_only_abis names `c`, and its crate's root refuses no build of `lone` on "
+               "the tokio engine (`engine-tokio`) by name"]
+           and coop_only_findings(lone, {"c": refusing.replace(
+               'feature = "engine-tokio"', 'not(feature = "engine-tokio")')}) != [])
+    expect("coop_only_abis naming an ABI of one engine, or one that does not export the capability, "
+           "is refused",
+           coop_only_findings({**lone, "coop_only_abis": ["pico"]}, {}) != []
+           and coop_only_findings({**lone, "abis": ["core", "pico"]}, {"c": refusing}) != [])
     toy = {"default": ["engine-tokio", "a", "b", "c"], "engine-tokio": [], "os-host": [],
            "a": [], "b": ["engine-tokio"], "c": ["b"], "d": ["dep:x", "x?/engine-tokio"]}
     expect("a feature that turns the tokio engine on, itself or through another, is tokio's alone, and "

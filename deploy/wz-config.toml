@@ -42,8 +42,12 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. A build of the pico ABI that names nothing is zenoh-pico's own default build, and
-# one of the zenoh-c ABI zenoh-c's: a capability is on there exactly where `upstream_on` names that
+# capability off. `coop_only_abis` names the ABIs of two engines (the zenoh-c ABI's) that carry the
+# capability on their cooperative engine alone: their feature of it hands the tokio engine nothing,
+# and their crate refuses a build of it on that engine by name (docs/design/tokio-engine-exit.md A8:
+# no door is ported onto the engine that is leaving). A build of the pico ABI that names nothing
+# is zenoh-pico's own default build, and one of the zenoh-c ABI zenoh-c's: a capability is on
+# there exactly where `upstream_on` names that
 # original, so no extension of wz's is on until a build or a document turns it on (owner,
 # 2026-12-07), and `wz_config.py` refuses a `default` that departs from it
 # (`upstream_default_findings`). Core, the model under the ABIs,
