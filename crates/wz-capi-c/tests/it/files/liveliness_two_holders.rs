@@ -55,16 +55,15 @@ unsafe extern "C" fn on_liveliness(sample: *const z_loaned_sample_t, ctx: *mut c
     let kind = z_sample_kind(sample);
     let mut text = String::new();
     let mut view: z_view_string_t = std::mem::zeroed();
-    if z_keyexpr_as_view_string(z_sample_keyexpr(sample), &mut view) == Z_OK {
-        let loaned = z_view_string_loan(&view);
-        let data = z_string_data(loaned);
-        if !data.is_null() {
-            text = String::from_utf8_lossy(std::slice::from_raw_parts(
-                data as *const u8,
-                z_string_len(loaned),
-            ))
-            .into_owned();
-        }
+    z_keyexpr_as_view_string(z_sample_keyexpr(sample), &mut view);
+    let loaned = z_view_string_loan(&view);
+    let data = z_string_data(loaned);
+    if !data.is_null() {
+        text = String::from_utf8_lossy(std::slice::from_raw_parts(
+            data as *const u8,
+            z_string_len(loaned),
+        ))
+        .into_owned();
     }
     heard.lock().unwrap().push((kind, text));
 }
@@ -185,7 +184,7 @@ fn two_holders(two_ids: bool) -> [Vec<z_sample_kind_t>; 3] {
         let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
         assert_eq!(
             z_liveliness_declare_subscriber(
-                z_session_loan(&listener),
+                z_session_loan(&*listener),
                 &mut subscriber,
                 z_view_keyexpr_loan(&view),
                 (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
