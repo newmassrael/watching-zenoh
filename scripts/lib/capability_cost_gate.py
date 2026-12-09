@@ -3511,13 +3511,13 @@ def show_held(held: tuple[tuple[str | bytes | None, str | bytes | None], ...]) -
 
 
 class Builds:
-    """The builds of a run, started on `pool` (`cmd_check`'s: `width` threads, each waiting on
-    its cargo or CMake process), read back in the order the gate grades them. Leaving it cancels
-    the builds not yet started and waits for the ones running, so a failure that ends the run waits
-    for no build queued after it."""
+    """The builds of a run, `width` at a time, each on a thread that waits on its cargo or CMake
+    process, read back in the order the gate grades them. Leaving it cancels the builds not yet
+    started and waits for the ones running, so a failure that ends the run waits for no build
+    queued after it."""
 
-    def __init__(self, pool: concurrent.futures.Executor) -> None:
-        self._pool = pool
+    def __init__(self, width: int) -> None:
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=width)
         self._runs: dict[str, concurrent.futures.Future] = {}
 
     def __enter__(self) -> Builds:
@@ -3610,7 +3610,7 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     measured_rows: dict[str, dict] = {}
     ceilinged = 0
-    with Builds(concurrent.futures.ThreadPoolExecutor(max_workers=width)) as builds:
+    with Builds(width) as builds:
         starts: dict[str, Callable[[], SizeRun | StatementRun]] = {
             case.id: functools.partial(run_case, case, env, prefixes, limits_of[case.id], jobs)
             for case in sized}
@@ -5042,20 +5042,21 @@ def cmd_selftest() -> int:
            and "WZ_JOBS" in granted({"WZ_JOBS": "4", "BX_GRANT_CORES": "2"}, 6, None)[2]
            and "BX_GRANT_CORES" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2]
            and "the memory unknown" in granted({"BX_GRANT_CORES": "2"}, 6, None)[2])
-    started = ["a", "c", "b"]
+    paces = {"a": 0.05, "b": 0.0, "c": 0.02}
 
-    def ended(key: str) -> types.SimpleNamespace:
+    def paced(key: str, pace: float) -> types.SimpleNamespace:
+        time.sleep(pace)
         return types.SimpleNamespace(held=(), key=key)
 
     graded = []
-    for reverse in (False, True):
-        with Builds(wz_jobs.InOrder(reverse)) as builds:
-            for key in started:
-                builds.start(key, functools.partial(ended, key))
-            graded.append([builds.result(key).key for key in sorted(started)])
+    for width in (1, 3):
+        with Builds(width) as builds:
+            for key, pace in paces.items():
+                builds.start(key, functools.partial(paced, key, pace))
+            graded.append([builds.result(key).key for key in sorted(paces)])
     # Red if a build is graded by the order the builds end in, which depends on how many run at once.
-    expect("builds are read back in the order they are graded, in any order they end in",
-           graded == [sorted(started)] * 2)
+    expect("builds are read back in the order they are graded, for any number at once",
+           graded == [sorted(paces)] * 2)
     with tempfile.TemporaryDirectory() as tmp:
         meminfo = pathlib.Path(tmp) / "meminfo"
         meminfo.write_text("MemTotal:       65536000 kB\nMemAvailable:   32768000 kB\n",
