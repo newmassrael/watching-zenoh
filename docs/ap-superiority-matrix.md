@@ -71,8 +71,14 @@ and 20,000 timed queries,
 the client, server and router sides derived from the host's topology by the one rule of
 `scripts/host-bench/cpu_layout.py` (plan `routed`: whole physical cores a side, the core of CPU 0 left to
 the system and the runner, docs/design/measurement-cpu-layout.md) unless a flag names them; the run
-states the layout in its record (`layout`). Readings made before the record ran on CPUs 4-7, 8-11 and
-12-19 unless they say otherwise, and are read as LEGACY.
+states the layout in its record (`layout`). A `fanout` cell gives its subscribers' (server) side CPUs in
+proportion to its subscribers (`cpu_layout.fanout_floor`, section 8 of that note) and runs on a layout
+of its own, stated under `cell_layouts`; a host that cannot hold it refuses the cell before anything
+is built, its reason under `not_measured`, and its rows read NOT-MEASURED with that reason, never a
+pass. `ap_matrix.py plan --cells ...` prints the same derivation without running. Each stream
+repetition keeps every side's share of its CPUs (`sides`), the evidence the proportion is read from.
+Readings made before the record ran on CPUs 4-7, 8-11 and 12-19 unless they say otherwise, and are read
+as LEGACY.
 
 ## 4. The verdict and the noise rule
 

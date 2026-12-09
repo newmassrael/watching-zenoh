@@ -93,7 +93,8 @@ avoid every core a given role touches.
 
 The rule refuses, before anything is built or run, a host on which no tier fits, naming the cores it
 had and the fewest the plan needs. A runner that measures nothing (the AP matrix's static rows) asks
-for no layout.
+for no layout. A measurement that asks a floor (section 8) is refused alone, the same way, and the rest
+of the run goes on.
 
 ## 5. The record
 
@@ -114,7 +115,10 @@ Every reading carries the layout it ran on, `record.layout` in `reading.json` (A
               "packages": 1, "nodes": 1, "llc_groups": 1, "classes": {"uniform": 8}, "model": "..."}}
 ```
 
-The flag strings the runners recorded before (`client_cpus`, ...) stay beside it.
+The flag strings the runners recorded before (`client_cpus`, ...) stay beside it. A layout derived
+with a floor (section 8) also states it, `"floor": {"server": {"cpus": 3, "why": "..."}}`; the AP
+matrix records the layout of each cell that asked one under `record.cell_layouts`, and each stream
+repetition's share of every side's CPUs under its `sides`.
 
 ## 6. Comparing two readings
 
@@ -150,7 +154,39 @@ that is not the subject:
 
 The core-scaling cells count the router side's cores, not its CPUs (section 2, spread order).
 
-## 8. What is out of this step
+## 8. A fan-out's shape
+
+A fan-out to N subscribers starts N programs on the server side, each taking the whole stream, so that
+side does N times the work of one subscriber while the router does the fan-out once. The tiers give the
+server side as many cores as the client side whatever N is: on a host of eight CPUs, one core of two
+threads a side, every repetition of `router/fanout/r1/16` and `/128` of both arms was skipped as
+bound by the subscribers (2026-12-09).
+
+**A floor.** A measurement may ask a role a FLOOR: the fewest CPUs it is given, in whole cores, in every
+tier, with the reason (`cpu_layout.Floor`). The first tier in which every role holds its cores and its
+floor is taken; a role given by hand with fewer CPUs than its floor is refused.
+
+**The fan-out floor** of the subscribers' side is `fanout_cpus(N)`: more than N times
+`SUBSCRIBER_CPU` over `SIDE_SATURATED` (0.9, the share at which `ap_matrix.harness_bound` reads a
+side as the bound). `SUBSCRIBER_CPU` is 1/8 of a CPU, measured: sixteen subscribers held their side's two
+CPUs at 100% over the window in both arms, so each took 2/16 of a CPU or more. That is a lower bound, as
+a saturated side says only that it wanted more: 1 subscriber asks 1 CPU (the plan's two already hold
+it), 16 ask 3 and 128 ask 18. A side sized by it can still saturate; the runner's check still catches
+that, and the share each repetition records (`sides`) is what raises the constant.
+
+| host | `router/fanout/r1/16` | `router/fanout/r1/128` |
+|---|---|---|
+| 8 CPUs, 4 cores of 2 threads | refused: 3 cores past the core of CPU 0, the server side needs 2 of them | refused |
+| 8 CPUs without SMT | client 2, server 3, router 2 (tier 4) | refused |
+| 32 CPUs, 16 cores of 2 threads | server 2 cores, 4 CPUs (tier 1, the run's own layout) | server 9 cores, 18 CPUs; router 4 cores (tier 2) |
+
+**In the AP matrix** each `fanout` cell, of either pair, asks this floor (`ap_matrix.cell_floor`)
+and runs on the layout derived with it. A cell no layout of the host holds is refused before anything is
+built, its reason under `not_measured`; its rows are NOT-MEASURED with that reason, so a run without
+them is not green. `ap_matrix.py plan --cells ...` prints the same derivation and exits 3 when a cell
+is refused; the fan-out lane's commands (`ap-fanout-m1`, `ap-fanout-m2` of `bx.toml`) ask it first.
+
+## 9. What is out of this step
 
 - The Windows runner (`scripts/host-bench/windows/perf_matrix.ps1`) has its own `-Mode idle-cpus`;
   Windows has no `/sys`, and its record keeps its flags, which a Linux reader marks LEGACY.
