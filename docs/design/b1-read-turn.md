@@ -73,4 +73,27 @@ today); it keeps what the lookup answers and when the walk dials.
 
 ## 5. Order
 
-B1a first (no behaviour moves), then B1b with B6, then B1c and B1d.
+B1a was committed first (no behaviour moves) and is measured alone; B1b with B6 comes next, as
+the largest structural step. Then the step that holds code compiled in two or more bodies by
+policy and by gate (section 6), and after it B1c and B1d.
+
+## 6. Code in two or more bodies: a policy and a gate, not annotations
+
+Whether a function's code is copied into each caller is the inliner's decision, which the build
+makes by profile, not by function. A function marked out of line by hand fixes one copy and none
+of the next ones, and a later change of the code moves the copies back without a word. The
+coordinator ruled (2026-12-09) that the copies are not paid by marking the 84 functions one by
+one, but in this order:
+
+1. **The profile.** The inlining of the size cases (the MCU images and the cases the size
+   ledger reads) is one choice of their build profile: `opt-level` `s` or `z`, the inliner's
+   threshold. Each candidate profile is measured for size and, in the same run, for speed (the
+   CPU profile and the MCU instruction counts the speed matrices read); a profile that loses
+   speed is refused, whatever it saves.
+2. **A gate.** What copies the chosen profile leaves are held by a gate that reads the line table
+   (`size_ledger_gate.py --explain --lines`): the count and bytes of wz's functions whose code
+   lies in two or more bodies at N bytes a copy or more are a ratchet, and a new copy is refused
+   unless a reason row names it.
+3. **Annotations** only where the profile does not reach, each with the measurement that
+   decided it. B1a's four are read again under the chosen profile: one the profile reaches goes,
+   one it does not keeps its measured reason.
