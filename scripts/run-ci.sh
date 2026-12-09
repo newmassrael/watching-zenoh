@@ -14747,13 +14747,21 @@ layer_c1r_mcu_multicast_e2e() {
 # R3095), and a cfg slip that emptied them would still exit 0.
 #
 layer_c1ns_nostd_members_isolated() {
-    local nostd
-    nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)" || return 1
+    local nostd="" member
+    _c1ns_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _c1ns_members() {
+        nostd="$(bash scripts/wz-verify.sh nostd_workspace_members)"
+    }
+    _runci_legs_open C1ns || return 1
+    _runci_leg nostd-members -- _c1ns_members
     for member in $nostd; do
-        (cd crates && cargo test -p "$member" --quiet) || return 1
+        _runci_leg "test.$member" --after nostd-members -- _c1ns_cargo test -p "$member" --no-fail-fast --quiet
     done
-    _runci_guarded_test "C1ns zephyr lib" \
-        cargo test -p wz-runtime-zephyr --lib --quiet || return 1
+    _runci_leg zephyr-lib -- _runci_guarded_test "C1ns zephyr lib" \
+        cargo test -p wz-runtime-zephyr --lib --quiet
+    _runci_legs_close
 }
 
 # ─── Layer C1s — wz-runtime-tokio-multicast-tests isolated test + clippy ─
