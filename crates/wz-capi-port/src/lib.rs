@@ -972,7 +972,9 @@ impl KeyPresence {
     pub fn leg(self: &Arc<Self>) -> KeyPresenceLeg {
         let leg = self.table.with(|table| {
             let leg = table.next_leg;
-            table.next_leg += 1;
+            // A subscription mints a leg for each face it is told through, which no process
+            // lives long enough to number past a u64.
+            table.next_leg = leg.wrapping_add(1);
             leg
         });
         KeyPresenceLeg {
