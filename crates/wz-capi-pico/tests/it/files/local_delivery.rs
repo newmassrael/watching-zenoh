@@ -88,9 +88,21 @@ unsafe fn open_listening(port: u16) -> z_owned_session_t {
 /// [`open_listening`], its `local-subscriber` and `local-queryable` policies at `state` where
 /// the build has the policy doors.
 unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_session_t {
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let mut cfg = listening_config(&endpoint, state);
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK
+    );
+    session
+}
+
+/// The config of a session that listens on `endpoint`, under the policies of its own delivery
+/// at `state` where the build has the policy doors, at the limits the tests here reach.
+unsafe fn listening_config(endpoint: &std::ffi::CStr, state: &std::ffi::CStr) -> z_owned_config_t {
     #[cfg(not(feature = "config-policy"))]
     let _ = state;
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     // A session's own put reaches its own subscribers, and its own get its own queryables, only
@@ -126,34 +138,52 @@ unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_sess
         ),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    cfg
 }
 
-/// A session that dials the listener on `port`: the peer whose declarations the listener counts.
-#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
-unsafe fn open_dialling(port: u16) -> z_owned_session_t {
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+/// A session of `world` that listens on `streams` under the policies of its own delivery: the
+/// session whose matching the peer's declarations reach.
+#[cfg(all(
+    feature = "locality-options-sub",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+unsafe fn open_listening_in(
+    world: &crate::world::World,
+    streams: &std::sync::Arc<crate::streams::Streams>,
+) -> crate::world::Node {
+    let mut cfg = listening_config(crate::streams::Streams::LOCATOR, c"on");
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("the listener opens")
+}
+
+/// A session of `world` that dials the listener over `streams`: the peer whose declarations the
+/// listener counts.
+#[cfg(all(
+    feature = "locality-options-sub",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
+unsafe fn open_dialling_in(
+    world: &crate::world::World,
+    streams: &std::sync::Arc<crate::streams::Streams>,
+) -> crate::world::Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
             wz_capi_pico::Z_CONFIG_CONNECT_KEY,
-            endpoint.as_ptr()
+            crate::streams::Streams::LOCATOR.as_ptr()
         ),
         Z_OK
     );
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
-        Z_OK
-    );
-    session
+    streams.carry(&mut cfg);
+    world.open(&mut cfg).expect("the dialler opens")
 }
 
 unsafe fn key(text: &std::ffi::CStr) -> z_view_keyexpr_t {
@@ -468,7 +498,13 @@ fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destinatio
     }
 }
 
-#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
+#[cfg(all(
+    feature = "locality-options-sub",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *mut c_void) {
     (*(ctx as *const Mutex<Vec<bool>>))
         .lock()
@@ -483,15 +519,23 @@ unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *
 /// its matching status and its listener answer for the session's own subscribers alone.
 /// CONTROL: a publisher on the same key whose destination is any matches the peer's subscriber,
 /// so its declaration reached the session. Turned red by a filter that counts the peers
-/// whatever its entity's destination.
-#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
+/// whatever its entity's destination. Both sessions are driven by the program on its own time over
+/// streams of its transport (`crate::world`, `crate::streams`), so the wait is a count of turns.
+#[cfg(all(
+    feature = "locality-options-sub",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
+))]
 #[test]
 fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
     let _program = crate::programs::admit();
+    let world = crate::world::World::new();
+    let streams = crate::streams::Streams::new();
     unsafe {
-        let port = free_port();
-        let mut session = open_listening(port);
-        let mut peer = open_dialling(port);
+        let session = open_listening_in(&world, &streams);
+        let peer = open_dialling_in(&world, &streams);
         let mut any = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_ANY);
         let mut own = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_SESSION_LOCAL);
         let told: &'static Mutex<Vec<bool>> = Box::leak(Box::default());
@@ -515,14 +559,10 @@ fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
 
         let heard: &'static Seen = Box::leak(Box::default());
         let mut remote = subscribe(&peer, c"demo/local/r", heard);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !matching(&any) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "CONTROL: the peer's subscriber never reached the session"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        world.until(
+            "CONTROL: the peer's subscriber to reach the session",
+            || matching(&any),
+        );
         assert!(
             !matching(&own),
             "a publisher for its own session alone counts no peer's subscriber"
@@ -541,8 +581,8 @@ fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
         z_subscriber_drop(z_subscriber_move(&mut remote));
         z_publisher_drop(z_publisher_move(&mut any));
         z_publisher_drop(z_publisher_move(&mut own));
-        z_session_drop(z_session_move(&mut peer));
-        z_session_drop(z_session_move(&mut session));
+        world.close(peer);
+        world.close(session);
     }
 }
 
@@ -734,141 +774,7 @@ fn a_sessions_own_get_reaches_its_own_background_queryable_inside_the_call() {
     }
 }
 
-/// What a slow queryable's call did: started, then finished after a pause.
+// The local calls a thread of the test's own makes while the program's thread drops or closes
+// what they run in: the host's threads are their subject.
 #[cfg(feature = "multi-thread")]
-#[derive(Default)]
-struct Slow {
-    started: AtomicUsize,
-    finished: AtomicUsize,
-    drops: AtomicUsize,
-}
-
-#[cfg(feature = "multi-thread")]
-unsafe extern "C" fn answer_slowly(_query: *const z_loaned_query_t, ctx: *mut c_void) {
-    let slow = &*(ctx as *const Slow);
-    slow.started.fetch_add(1, Ordering::SeqCst);
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    slow.finished.fetch_add(1, Ordering::SeqCst);
-}
-
-#[cfg(feature = "multi-thread")]
-unsafe extern "C" fn slow_dropped(ctx: *mut c_void) {
-    (*(ctx as *const Slow)).drops.fetch_add(1, Ordering::SeqCst);
-}
-
-/// Declare a queryable on `keyexpr` whose call is [`answer_slowly`] into `slow`: with a handle
-/// written to `queryable`, or in the background when `queryable` is None.
-#[cfg(feature = "multi-thread")]
-unsafe fn declare_slow(
-    session: &z_owned_session_t,
-    keyexpr: &std::ffi::CStr,
-    slow: &'static Slow,
-    queryable: Option<&mut z_owned_queryable_t>,
-) {
-    let mut closure: z_owned_closure_query_t = std::mem::zeroed();
-    assert_eq!(
-        z_closure_query(
-            &mut closure,
-            Some(answer_slowly),
-            Some(slow_dropped),
-            slow as *const Slow as *mut c_void
-        ),
-        Z_OK
-    );
-    let ke = key(keyexpr);
-    let code = match queryable {
-        Some(queryable) => z_declare_queryable(
-            z_session_loan(session),
-            queryable,
-            z_view_keyexpr_loan(&ke),
-            z_closure_query_move(&mut closure),
-            std::ptr::null(),
-        ),
-        None => z_declare_background_queryable(
-            z_session_loan(session),
-            z_view_keyexpr_loan(&ke),
-            z_closure_query_move(&mut closure),
-            std::ptr::null(),
-        ),
-    };
-    assert_eq!(code, Z_OK);
-}
-
-/// Another thread gets on `keyexpr` of `session`, whose own queryable is then in its call on
-/// that thread when this returns.
-#[cfg(feature = "multi-thread")]
-unsafe fn get_from_another_thread(
-    session: &z_owned_session_t,
-    keyexpr: &'static std::ffi::CStr,
-    slow: &'static Slow,
-) -> std::thread::JoinHandle<()> {
-    let at = session as *const z_owned_session_t as usize;
-    let from = std::thread::spawn(move || {
-        let replied: &'static Seen = Box::leak(Box::default());
-        get(&*(at as *const z_owned_session_t), keyexpr, replied);
-    });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while slow.started.load(Ordering::SeqCst) == 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a get from another thread never reached the session's own queryable"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    from
-}
-
-/// zenoh-pico's own test of a queryable's drop (`vendor/zenoh-pico/tests/
-/// z_api_callback_drop_on_undeclare_test.c`, its local arm): another thread gets on the key of the
-/// session's own queryable, and while the queryable's call runs on that thread its handle is
-/// dropped. The drop returns once the call finished and the closure's drop ran. Turned red by a
-/// retraction that lets the closure go under a call still running.
-#[cfg(feature = "multi-thread")]
-#[test]
-fn a_queryable_dropped_under_a_local_call_waits_for_it() {
-    let _program = crate::programs::admit();
-    unsafe {
-        let mut session = open_alone();
-        let slow: &'static Slow = Box::leak(Box::default());
-        let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-        declare_slow(&session, c"demo/local/sq", slow, Some(&mut queryable));
-        let from = get_from_another_thread(&session, c"demo/local/sq", slow);
-        z_queryable_drop(z_queryable_move(&mut queryable));
-        assert_eq!(
-            slow.finished.load(Ordering::SeqCst),
-            1,
-            "the drop returned under the queryable's call"
-        );
-        assert_eq!(slow.drops.load(Ordering::SeqCst), 1);
-        from.join().unwrap();
-        z_session_drop(z_session_move(&mut session));
-    }
-}
-
-/// The background arm of the test above: while the call of the session's own background
-/// queryable runs on another thread, the session is closed. The close returns once the call
-/// finished and the closure's drop ran, as it does for a queryable with a handle. Turned red by a
-/// close that lets a background queryable's closure go under a call still running.
-#[cfg(feature = "multi-thread")]
-#[test]
-fn a_session_closed_under_its_background_queryables_local_call_waits_for_it() {
-    let _program = crate::programs::admit();
-    unsafe {
-        let mut session = open_alone();
-        let slow: &'static Slow = Box::leak(Box::default());
-        declare_slow(&session, c"demo/local/sb", slow, None);
-        let from = get_from_another_thread(&session, c"demo/local/sb", slow);
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut session), std::ptr::null()),
-            Z_OK
-        );
-        assert_eq!(
-            slow.finished.load(Ordering::SeqCst),
-            1,
-            "the close returned under the background queryable's call"
-        );
-        assert_eq!(slow.drops.load(Ordering::SeqCst), 1);
-        from.join().unwrap();
-        z_session_drop(z_session_move(&mut session));
-    }
-}
+mod threads;

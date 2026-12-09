@@ -9,22 +9,28 @@
 //! What is asserted: each group is a link of its own, opened with its own locator; each link's
 //! Join advertises the batch its row states; a peer's Join is judged by the group of the link it
 //! came on; and a row's member cap turns away a Join past it while the other group admits more.
+//!
+//! The session is driven by the program on the program's time (`crate::world`), stepped from the
+//! test's thread, so every wait is a count of turns.
 
 #![cfg(all(
     feature = "session-groups",
     feature = "app-transport",
     feature = "peer",
     feature = "query",
-    feature = "queryable"
+    feature = "queryable",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive"
 ))]
 
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use super::app_transport_doors::{members, pico_join};
 use crate::program_transports::ProgramTransports;
+use crate::world::{Node, World};
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_datagram_facts_t, zext_internal_transport_check,
     zext_link_kind_t, zext_link_result_t, zext_link_t, zext_owned_transport_t, zext_transport_loan,
@@ -36,9 +42,8 @@ use wz_capi_pico::session_groups::{
     zext_config_group, zext_group_options_default, zext_group_options_t,
 };
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan_mut, z_session_move, zp_config_insert,
-    Z_CONFIG_LISTEN_KEY, Z_OK,
+    z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert, Z_CONFIG_LISTEN_KEY,
+    Z_OK,
 };
 
 /// The group the listen key names and the one a row adds. Synthetic: no socket is opened.
@@ -157,28 +162,25 @@ fn make_transport(net: &Arc<Net>, facts: zext_datagram_facts_t) -> *mut zext_own
     owned
 }
 
-/// A session over `transport` in the key's group, with the row `options` states beside it.
+/// A session of `world` over `transport` in the key's group, with the row `options` states
+/// beside it.
 unsafe fn open_two_groups(
+    world: &World,
     transport: *mut zext_owned_transport_t,
     options: &zext_group_options_t,
-) -> z_owned_session_t {
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    assert_eq!(
-        open_beside(transport, ROW_GROUP, options, &mut session),
-        Z_OK,
-        "a session of two groups opens over the program's transport"
-    );
-    session
+) -> Node {
+    open_beside(world, transport, ROW_GROUP, options)
+        .expect("a session of two groups opens over the program's transport")
 }
 
-/// What `z_open` answers for a session over `transport` in the key's group with a row of `row`
-/// and `options` beside it, the session in `session` when it opens.
+/// A session of `world` over `transport` in the key's group with a row of `row` and `options`
+/// beside it, or what `z_open` answered when it refused.
 unsafe fn open_beside(
+    world: &World,
     transport: *mut zext_owned_transport_t,
     row: &CStr,
     options: &zext_group_options_t,
-    session: &mut z_owned_session_t,
-) -> ZResult {
+) -> Result<Node, ZResult> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     let loaned = z_config_loan_mut(&mut cfg);
@@ -194,7 +196,7 @@ unsafe fn open_beside(
         zext_config_group(loaned, c"row".as_ptr(), row.as_ptr(), options),
         Z_OK
     );
-    z_open(session, z_config_move(&mut cfg), std::ptr::null())
+    world.open(&mut cfg)
 }
 
 /// Options of this build's size, every member at its default.
@@ -205,25 +207,24 @@ fn default_options() -> zext_group_options_t {
     options
 }
 
-fn wait_until(what: &str, within: Duration, done: impl Fn() -> bool) {
-    let deadline = Instant::now() + within;
-    while !done() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+/// Close `session` and let the program's transport go: with no thread of the session's left,
+/// its last reference goes with the program's.
+fn close(world: &World, net: &Arc<Net>, session: Node) {
+    world.close(session);
+    let_go(net);
 }
 
-/// Close `session` and let the program's transport go.
-unsafe fn close(net: &Arc<Net>, mut session: z_owned_session_t) {
-    z_close(z_session_loan_mut(&mut session), std::ptr::null());
-    z_session_drop(z_session_move(&mut session));
+/// Let the program's transport go, which nothing else holds now.
+fn let_go(net: &Arc<Net>) {
     assert!(
         net.transports.drop_transport(0),
         "the transport was made and is dropped once"
     );
-    wait_until("the transport to drop", Duration::from_secs(10), || {
-        net.drops.load(Ordering::SeqCst) == 1
-    });
+    assert_eq!(
+        net.drops.load(Ordering::SeqCst),
+        1,
+        "the transport's drop ran with the program's reference"
+    );
 }
 
 /// Each group is a link of its own, opened with its own locator, and its Join advertises what its
@@ -243,8 +244,9 @@ fn two_groups_ride_two_links_each_judged_by_its_own_row() {
     assert_ne!(own, ROW_BATCH, "the row states a batch of its own");
     let mut options = default_options();
     options.batch_bytes = ROW_BATCH;
+    let world = World::new();
     unsafe {
-        let session = open_two_groups(transport, &options);
+        let session = open_two_groups(&world, transport, &options);
         let (key, row) = (net.link_of(KEY_GROUP), net.link_of(ROW_GROUP));
         assert_ne!(key, row, "each group is a link of its own");
         assert_eq!(
@@ -252,11 +254,9 @@ fn two_groups_ride_two_links_each_judged_by_its_own_row() {
             2,
             "and no other link is opened"
         );
-        wait_until(
-            "a Join on each group's link",
-            Duration::from_secs(10),
-            || net.join_batch(key).is_some() && net.join_batch(row).is_some(),
-        );
+        world.until("a Join on each group's link", || {
+            net.join_batch(key).is_some() && net.join_batch(row).is_some()
+        });
         assert_eq!(
             net.join_batch(row),
             Some(Some(ROW_BATCH)),
@@ -269,16 +269,14 @@ fn two_groups_ride_two_links_each_judged_by_its_own_row() {
         );
         net.hand_join(key, [0x5a; 16], ROW_BATCH, c"udp/192.0.2.3:7447");
         net.hand_join(row, [0xa5; 16], ROW_BATCH, c"udp/192.0.2.4:7448");
-        wait_until(
-            "the row's peer to be a member",
-            Duration::from_secs(10),
-            || members(&session).contains(&vec![0xa5; 16]),
-        );
+        world.until("the row's peer to be a member", || {
+            members(&session).contains(&vec![0xa5; 16])
+        });
         assert!(
             !members(&session).contains(&vec![0x5a; 16]),
             "a Join of the row's batch on the key's link is judged by the key's group"
         );
-        close(&net, session);
+        close(&world, &net, session);
     }
 }
 
@@ -295,29 +293,30 @@ fn a_row_of_one_member_turns_the_second_peer_away() {
             .expect("the group batch fits the two bytes a Join states it in");
     let mut options = default_options();
     options.members = 1;
+    let world = World::new();
     unsafe {
-        let session = open_two_groups(transport, &options);
+        let session = open_two_groups(&world, transport, &options);
         let (key, row) = (net.link_of(KEY_GROUP), net.link_of(ROW_GROUP));
         net.hand_join(row, [0x11; 16], own, c"udp/192.0.2.11:7448");
-        wait_until("the row's first peer", Duration::from_secs(10), || {
+        world.until("the row's first peer", || {
             members(&session).contains(&vec![0x11; 16])
         });
         net.hand_join(row, [0x12; 16], own, c"udp/192.0.2.12:7448");
         net.hand_join(key, [0x21; 16], own, c"udp/192.0.2.21:7447");
         net.hand_join(key, [0x22; 16], own, c"udp/192.0.2.22:7447");
-        wait_until("both of the key's peers", Duration::from_secs(10), || {
+        world.until("both of the key's peers", || {
             let known = members(&session);
             known.contains(&vec![0x21; 16]) && known.contains(&vec![0x22; 16])
         });
-        // The row's second Join was handed before the key's; it is given the time they took again.
-        std::thread::sleep(Duration::from_millis(500));
+        // The row's second Join was handed before the key's; it is given turns past them.
+        world.for_ms(500);
         let known = members(&session);
         assert!(
             !known.contains(&vec![0x12; 16]),
             "the row's second peer is turned away: {known:?}"
         );
         assert_eq!(known.len(), 3, "the row's one and the key's two: {known:?}");
-        close(&net, session);
+        close(&world, &net, session);
     }
 }
 
@@ -336,22 +335,19 @@ fn two_groups_on_one_port_open_only_over_a_table_that_states_the_destination() {
     ] {
         let net = Arc::new(Net::default());
         let transport = make_transport(&net, facts);
+        let world = World::new();
         unsafe {
-            let mut session: z_owned_session_t = std::mem::zeroed();
-            let rc = open_beside(transport, SAME_PORT_GROUP, &options, &mut session);
-            assert_eq!(rc, answer, "facts {facts}");
-            if rc == Z_OK {
-                let (key, row) = (net.link_of(KEY_GROUP), net.link_of(SAME_PORT_GROUP));
-                assert_ne!(key, row, "each group is a link of its own");
-                close(&net, session);
-            } else {
-                assert!(
-                    net.transports.drop_transport(0),
-                    "the transport was made and is dropped once"
-                );
-                wait_until("the transport to drop", Duration::from_secs(10), || {
-                    net.drops.load(Ordering::SeqCst) == 1
-                });
+            match open_beside(&world, transport, SAME_PORT_GROUP, &options) {
+                Ok(session) => {
+                    assert_eq!(Z_OK, answer, "facts {facts}");
+                    let (key, row) = (net.link_of(KEY_GROUP), net.link_of(SAME_PORT_GROUP));
+                    assert_ne!(key, row, "each group is a link of its own");
+                    close(&world, &net, session);
+                }
+                Err(refused) => {
+                    assert_eq!(refused, answer, "facts {facts}");
+                    let_go(&net);
+                }
             }
         }
     }
