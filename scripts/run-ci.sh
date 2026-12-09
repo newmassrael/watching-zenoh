@@ -24938,12 +24938,17 @@ layer_e5u_router_unixpipe_forward() {
         echo "Layer E5u SKIP (unixpipe is Linux-only; host is $(uname -s))"
         return 0
     fi
-    (cd crates && cargo build -p wz-ap-demo \
-        --features routing-routes,transport-link-unixpipe --quiet) || return 1
+    _e5u_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E5u || return 1
+    _runci_leg demo -- _e5u_cargo build -p wz-ap-demo \
+        --features routing-routes,transport-link-unixpipe --quiet
     wz_test_args wz-integration-tests wz_router_unixpipe_forward
-    _runci_guarded_test "E5u router unixpipe forward" \
+    _runci_leg router-unixpipe-forward --after demo -- _runci_guarded_test "E5u router unixpipe forward" \
         cargo test -p wz-integration-tests \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
+        "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet
+    _runci_legs_close
 }
 
 # ─── Layer E6 — peer-MESH e2e (R311qg) ─────────────────────────────
