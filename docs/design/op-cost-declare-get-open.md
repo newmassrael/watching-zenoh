@@ -204,3 +204,40 @@ gone (`forget`, `took`) settles it already.
    1 and 2 leave.
 
 Measured with `put,declare-sub,get` on the host and the MCU's put, against `2a1fa7235c`.
+
+## 8. Step 4: a get's issue and its end each in one hold
+
+### 8.1 Measured basis
+
+A get takes the session's lock seven times on `35a7ead3f7` (callgrind calls a get, the difference of
+the 1,200 and 200 get runs): twice in its issue (`Session::get_on`: the hold that plans the legs,
+and a second that only ends the asker's own leg), once each where its reply and its Final are read
+(`DirectSink::record`, `Session::hand_admitted`), and three times where the ended get is handed out
+(`Session::hand_out_ended_gets`: the hold that takes its held reply, the hold that retires it, and a
+hold that finds no other). Each hold's let-go costs about 110 instructions (`LiveCore`'s drop:
+the dues and the verdicts it publishes), the second issue hold 220 with the asker's end it makes.
+zenoh-pico locks its session once to register the query (`vendor/zenoh-pico/src/net/primitives.c` @
+`_Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&ke_query);`) and
+once where the Final is read (`vendor/zenoh-pico/src/session/query.c` @
+`z_result_t _z_trigger_query_reply_final(_z_session_t *zn, _z_zint_t id) {`).
+
+### 8.2 What makes the difference
+
+The issue holds its second hold because the links' legs are not known to be the get's last where the
+build joins groups: the last leg would take the asker's own leg, but a group may still be asked, so
+the asker's leg is ended in a hold of its own after the walk of the groups, though the session joined
+none. And the hand-out of an ended get lets the lock go between finding the get, retiring it and
+finding that no other is ended, each a fresh take.
+
+### 8.3 The target structure
+
+1. **Whether a group is asked is decided in the first hold**, with the faces: where the session
+   holds no group the get reaches, the links' last leg is the get's last and takes the asker's own
+   leg, and no hold follows. A group joined after that hold is not asked, as a face that came up
+   after it is not.
+2. **The hand-out finds the next ended get in the hold that retires one**: the walk ends in the
+   hold that finds none left, not in one more take.
+3. **The faces are walked once a leg**: the face found to learn whether a leg is the last is the
+   next leg's, so a get of F faces walks them F + 1 times, not 2F + 1.
+
+Measured with `get` on the host, against the tip before it.
