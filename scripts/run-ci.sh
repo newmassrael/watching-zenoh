@@ -772,6 +772,10 @@ _runci_unreached_report() {
 #   * A leg whose dependency failed, or was itself skipped, does not run; it is
 #     recorded as `skipped: depends on <dep>` and named in the verdict.
 #   * Every other leg runs whatever its siblings did. A leg never stops the lane.
+#   * A leg whose decline helper said so (`_runci_leg_declines`, on the SKIP path
+#     of each `_*_unavailable`) passes as a decline, counted apart from the legs
+#     that ran: a close where every leg declined prints a SKIP line, not an OK
+#     line, so the decline reading sees a lane that ran nothing.
 #   * `_runci_legs_close` prints every failed and every skipped leg and returns 1
 #     if there is either; the lane returns what it returns.
 #   * A malformed leg (a name outside [a-z0-9][a-z0-9._-]*, a name declared
@@ -808,6 +812,9 @@ _RUNCI_LEGS_UNMET=()
 _RUNCI_LEGS_FAILED=()
 _RUNCI_LEGS_SKIPPED=()
 _RUNCI_LEGS_PASSED=0
+_RUNCI_LEGS_DECLINED=()
+_RUNCI_LEGS_LEG_DECLINED=""
+_RUNCI_LEGS_MARK=""
 _RUNCI_LEGS_STRAY=()
 _RUNCI_LEGS_VERDICT=""
 _RUNCI_LEGS_CLOSED=""
@@ -870,10 +877,23 @@ _runci_legs_open() {
     _RUNCI_LEGS_FAILED=()
     _RUNCI_LEGS_SKIPPED=()
     _RUNCI_LEGS_PASSED=0
+    _RUNCI_LEGS_DECLINED=()
     _RUNCI_LEGS_VERDICT=""
     _RUNCI_LEGS_CLOSED=""
     _runci_legs_unhold
     return 0
+}
+
+# What a decline helper calls as it prints its SKIP line and returns 0: the leg
+# running now ran nothing, and the close counts it apart from the legs that did.
+# A leg held for a width runs in a subshell, so there it leaves a mark the close
+# reads.
+_runci_leg_declines() {
+    if [[ -n "$_RUNCI_LEGS_MARK" ]]; then
+        : >"$_RUNCI_LEGS_MARK"
+    else
+        _RUNCI_LEGS_LEG_DECLINED=1
+    fi
 }
 
 # Forget a width and what it held. It removes nothing: a ledger opened inside a
@@ -997,10 +1017,14 @@ _runci_leg() {
         _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
         return 0
     fi
+    _RUNCI_LEGS_LEG_DECLINED=""
     "$@"
     _rl_rc=$?
     if (( _rl_rc == 0 )); then
         _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
+        if [[ -n "$_RUNCI_LEGS_LEG_DECLINED" ]]; then
+            _RUNCI_LEGS_DECLINED+=("$_rl_leg")
+        fi
     else
         echo "  ${_rl_lane} FAIL: leg ${_rl_leg} exited ${_rl_rc}" >&2
         _RUNCI_LEGS_FAILED+=("$_rl_leg")
@@ -1106,6 +1130,7 @@ _runci_legs_run_held() {
                 else
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
+                _RUNCI_LEGS_MARK="$_rl_dir/$_rl_i.declined"
                 "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 echo "$?" >"$_rl_dir/$_rl_i.rc"
             ) &
@@ -1160,6 +1185,9 @@ _runci_legs_run_held() {
             case "$_rl_word" in
                 0)
                     _RUNCI_LEGS_PASSED=$((_RUNCI_LEGS_PASSED + 1))
+                    if [[ -e "$_rl_dir/$_rl_shown.declined" ]]; then
+                        _RUNCI_LEGS_DECLINED+=("$_rl_leg")
+                    fi
                     ;;
                 after:*)
                     echo "  ${_rl_lane} leg ${_rl_leg} skipped: depends on ${_rl_word#after:}" >&2
@@ -1212,7 +1240,22 @@ _runci_legs_close() {
         _RUNCI_LEGS_VERDICT="no leg declared"
         return 1
     fi
+    local _rl_declined=${#_RUNCI_LEGS_DECLINED[@]}
+    local _rl_ran=$((_RUNCI_LEGS_PASSED - _rl_declined))
     if (( _rl_failed == 0 && _rl_skipped == 0 )); then
+        # A ledger whose every leg declined ran nothing, and says so as the decline
+        # reading reads a decline (lane_decline_read.py: a SKIP line, no work line).
+        if (( _rl_ran == 0 )); then
+            echo "  ${_rl_lane} SKIP (each of its ${_rl_declined} ledger leg(s) declined; none ran)"
+            return 0
+        fi
+        # The count of declines is spelled without the word SKIP: the line is the
+        # evidence of the legs that ran, which must not read as a decline.
+        if (( _rl_declined > 0 )); then
+            _runci_lane_did "$_rl_lane" "$_rl_ran" \
+                "ledger leg(s), each run whatever its siblings did; ${_rl_declined} more declined"
+            return 0
+        fi
         _runci_lane_did "$_rl_lane" "$_RUNCI_LEGS_PASSED" \
             "ledger leg(s), each run whatever its siblings did"
         return 0
@@ -1227,7 +1270,11 @@ _runci_legs_close() {
         echo "  ${_rl_lane}: ${_rl_skipped} leg(s) skipped because a leg they" \
              "depend on did not pass: ${_rl_list}" >&2
     fi
-    echo "  ${_rl_lane}: ${_RUNCI_LEGS_PASSED} of ${_rl_total} leg(s) passed" >&2
+    local _rl_by=""
+    if (( _rl_declined > 0 )); then
+        _rl_by=", ${_rl_declined} of them by declining"
+    fi
+    echo "  ${_rl_lane}: ${_RUNCI_LEGS_PASSED} of ${_rl_total} leg(s) passed${_rl_by}" >&2
     # No `:` and no `,`: this text ends up in the title of a `::error`
     # annotation, where both are property syntax.
     _RUNCI_LEGS_VERDICT="failed legs ${_RUNCI_LEGS_FAILED[*]-}"
@@ -1483,6 +1530,70 @@ _runci_legs_selftest() {
     _rl_expect "a width that is no count is refused" "width=1" "$_rl_out"
     _rl_expect "a width given after a leg is refused" "late=1" "$_rl_out"
     _rl_expect "and the lane with them" "settle=1" "$_rl_out"
+
+    # A leg whose decline helper said so (`_runci_leg_declines`) is counted apart from a leg that
+    # ran. A ledger whose every leg declined closes on a SKIP line, which the decline reading
+    # (scripts/lib/lane_decline_read.py, its `classify`) reads as DECLINED, at a width of one and
+    # at two; one where any leg ran closes OK with its declines counted, which reads as WORKED even
+    # when the leg that ran printed nothing; a decline that is required is a red leg.
+    _rl_declining() {
+        if [[ -n "${_RL_REQUIRE:-}" ]]; then
+            echo "  FX FAIL — required but the fixture tool is absent" >&2
+            return 1
+        fi
+        echo "  FX SKIP (the fixture tool is absent)"
+        _runci_leg_declines
+    }
+    _rl_reading() {
+        python3 -I -c 'import sys
+sys.path.insert(0, "scripts/lib")
+import lane_decline_read
+print(lane_decline_read.classify(sys.stdin.read())[0])' <<<"$1"
+    }
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_leg one -- _rl_declining
+        _runci_leg two -- _rl_declining
+        _runci_legs_close
+        echo "close=$?"
+    } 2>&1 )"
+    _rl_expect "a ledger whose every leg declined closes green" "close=0" "$_rl_out"
+    _rl_refuse "with no OK line" "FX: OK" "$_rl_out"
+    _rl_expect "and reads as declined" "DECLINED" "$(_rl_reading "${_rl_out%$'\n'close=*}")"
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        _runci_leg one -- _rl_declining
+        _runci_leg two -- _rl_declining
+        _runci_legs_close
+        echo "close=$?"
+    } 2>&1 )"
+    _rl_expect "at a width every leg declined closes green" "close=0" "$_rl_out"
+    _rl_expect "and reads as declined" "DECLINED" "$(_rl_reading "${_rl_out%$'\n'close=*}")"
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_leg quiet -- true
+        _runci_leg absent -- _rl_declining
+        _runci_legs_close
+        echo "close=$?"
+    } 2>&1 )"
+    _rl_expect "a leg that ran beside a decline closes green" "close=0" "$_rl_out"
+    _rl_expect "counting the decline apart" "FX: OK (1 ledger leg(s), each run whatever its siblings did; 1 more declined)" "$_rl_out"
+    _rl_expect "and reads as worked" "WORKED" "$(_rl_reading "${_rl_out%$'\n'close=*}")"
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_leg quiet -- true
+        _RL_REQUIRE=1
+        _runci_leg required -- _rl_declining
+        _runci_legs_close
+        echo "close=$?"
+    } 2>&1 )"
+    _rl_expect "a required decline is a red leg" "FX FAIL: leg required exited 1" "$_rl_out"
+    _rl_expect "and a red close" "close=1" "$_rl_out"
 
     if (( _rl_bad )); then
         return 1
@@ -2807,6 +2918,7 @@ _bc_unavailable() {
         return 1
     fi
     echo "Layer Bc SKIP ($1)"
+    _runci_leg_declines
     return 0
 }
 
@@ -5647,7 +5759,8 @@ layer_fm_formal_models() {
                     echo "Layer FM FAIL: docs/formal/api-trace: the trace checker could not run" >&2
                     return 1
                 fi
-                echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)" ;;
+                echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)"
+                _runci_leg_declines ;;
             *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; return 1 ;;
         esac
     }
@@ -5661,7 +5774,8 @@ layer_fm_formal_models() {
                     echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
                     return 1
                 fi
-                echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)" ;;
+                echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
+                _runci_leg_declines ;;
             *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; return 1 ;;
         esac
     }
@@ -18857,6 +18971,7 @@ _pico_cli_unavailable() {
         return 1
     fi
     echo "$1 SKIP (zenoh-pico CLI not built; run: bash scripts/build-zenoh-pico-cli.sh)"
+    _runci_leg_declines
     return 0
 }
 
@@ -20578,6 +20693,7 @@ _q_unavailable() {
         return 1
     fi
     echo "  $1 SKIP ($2)"
+    _runci_leg_declines
     return 0
 }
 
@@ -22428,6 +22544,7 @@ _z_unavailable() {
         return 1
     fi
     echo "  Layer Z SKIP ($1)"
+    _runci_leg_declines
     return 0
 }
 
@@ -28694,6 +28811,7 @@ _qa_unavailable() {
         return 1
     fi
     echo "  $1 SKIP ($2)"
+    _runci_leg_declines
     return 0
 }
 
@@ -28933,6 +29051,7 @@ _qz_unavailable() {
         return 1
     fi
     echo "  Qz SKIP ($1)"
+    _runci_leg_declines
     return 0
 }
 
