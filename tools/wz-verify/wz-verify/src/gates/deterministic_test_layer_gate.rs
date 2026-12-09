@@ -2326,6 +2326,83 @@ fn manifest_cases() -> Vec<Case> {
     ]
 }
 
+/// What each source's needles take in, and what they leave out, read from one text each.
+fn needle_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(direct(text)));
+    vec![
+        (
+            "a write of the process's environment is state every test of the process shares",
+            of("fn t() {\n    std::env::set_var(\"K\", \"v\");\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a removal from the process's environment is shared state too",
+            of("fn t() {\n    std::env::remove_var(\"K\");\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a move of the process's working directory is shared state",
+            of("fn t(dir: &Path) {\n    std::env::set_current_dir(dir).unwrap();\n}\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "a mutable static is shared state",
+            of("static mut SEEN: u32 = 0;\n"),
+            Py::strs(&["global"]),
+        ),
+        (
+            "CONTROL: a read of the environment shares nothing",
+            of("fn t() {\n    let _ = std::env::var(\"K\");\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "CONTROL: the environment a child is given is the child's own",
+            of("fn t() {\n    let _ = std::process::Command::new(\"p\").env(\"K\", \"v\");\n}\n"),
+            Py::strs(&["process"]),
+        ),
+        (
+            "CONTROL: a static that is not mutable is no reach",
+            of("static SEEN: u32 = 0;\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "the runtime's blocking pool is a thread of the test's own",
+            of("async fn t() {\n    tokio::task::spawn_blocking(|| {}).await.unwrap();\n}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "a runtime of several workers runs the test on threads of its own",
+            of("fn t() {\n    let _ = tokio::runtime::Builder::new_multi_thread();\n}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "a test that asks its runtime for workers runs on threads of its own",
+            of("#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn t() {}\n"),
+            Py::strs(&["thread"]),
+        ),
+        (
+            "CONTROL: a runtime of the test's thread alone is no thread of its own",
+            of("fn t() {\n    let _ = tokio::runtime::Builder::new_current_thread();\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "a socket of the host's own domain is a host socket",
+            of("fn t() {\n    let _ = std::os::unix::net::UnixStream::pair();\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a listener and a datagram end of the host's own domain are host sockets",
+            of("use std::os::unix::net::{UnixDatagram, UnixListener};\n"),
+            Py::strs(&["socket"]),
+        ),
+        (
+            "a socket made through socket2 is a host socket",
+            of("fn t() {\n    let _ = socket2::Socket::new;\n}\n"),
+            Py::strs(&["socket"]),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2336,6 +2413,7 @@ fn cases() -> Vec<Case> {
     all.extend(census_cases());
     all.extend(manifest_cases());
     all.extend(inline_cases());
+    all.extend(needle_cases());
     all
 }
 
@@ -2414,14 +2492,17 @@ fn inline_cases() -> Vec<Case> {
     ];
     let inline = inline_files(&tree, &crates).unwrap_or_default();
     let module = |chain: &str| format!("{held}{INLINE_SEP}{chain}");
+    let other = |chain: &str| format!("crates/wz-other/src/held.rs{INLINE_SEP}{chain}");
     let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
-    let reach = reach_of(&inline, &tree, Some(&crates[1..]), &[]).unwrap_or_default();
+    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[]).unwrap_or_default();
     let header = HEADER.join("\t");
     let table = format!(
         "{header}\n{}\tsystem\tthread,process\tits threads are its subject\n{}\tpending\tsocket\t\
-         binds a socket\n",
+         binds a socket\n{}\tsystem\tthread,process\tthe same\n{}\tpending\tsocket\tthe same\n",
         module("tests"),
-        module("gated_tests")
+        module("gated_tests"),
+        other("tests"),
+        other("gated_tests")
     );
     let findings = |text: &str| -> Vec<String> {
         match judge(&inline, text, &tree, None, &[]) {
@@ -2439,13 +2520,30 @@ fn inline_cases() -> Vec<Case> {
     let lost_row = format!("{}` reaches socket and has no row", module("gated_tests"));
     vec![
         (
-            "each outermost inline test module of a product file of an inline crate is a module",
+            "each outermost inline test module of a product file of any covered crate is a module",
             Py::strs(&inline.keys().collect::<Vec<_>>()),
             Py::strs(&[
+                other("gated_tests"),
+                other("outer::tests"),
+                other("tests"),
                 module("gated_tests"),
                 module("outer::tests"),
                 module("tests"),
             ]),
+        ),
+        (
+            "CONTROL: a test file of a crate holds no inline test module of its own",
+            Py::Bool(
+                inline
+                    .keys()
+                    .any(|path| path.starts_with("crates/wz-session-core/src/held_tests.rs")),
+            ),
+            Py::Bool(false),
+        ),
+        (
+            "an inline test module of another crate reaches what it names",
+            sources_of(&reach, &other("tests")),
+            Py::strs(&["thread", "process"]),
         ),
         (
             "an inline test module's text starts at its attributes and blanks its literals",
@@ -2626,6 +2724,11 @@ mod tests {
     #[test]
     fn deterministic_test_layer_reads_inline_test_modules_of_product_files() {
         holds(inline_cases());
+    }
+
+    #[test]
+    fn deterministic_test_layer_reads_each_sources_needles() {
+        holds(needle_cases());
     }
 
     #[test]
