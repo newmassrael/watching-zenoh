@@ -45,7 +45,7 @@ fn node(listen: &str, connect: &str, gossip: &str) -> String {
 /// puts on it listens nowhere. Whether a put of the silent leaf, made once the world rests, reached
 /// the other, which it can only over a link the silent leaf dialled to where the hub told it the
 /// other listens.
-fn leaves_meet(key: &str, hub_gossip: &str) -> bool {
+fn leaves_meet(key: &str, hub_gossip: &str) -> Result<(), String> {
     let world = World::new();
     let hub_at = format!(r#""{}""#, World::locator(0));
     let leaf_at = format!(r#""{}""#, World::locator(1));
@@ -67,7 +67,16 @@ fn leaves_meet(key: &str, hub_gossip: &str) -> bool {
     world.turns_to_rest();
     silent.put(key, "met").wait().expect("puts");
     world.turns_to_rest();
-    received.try_recv().is_ok()
+    if received.try_recv().is_ok() {
+        return Ok(());
+    }
+    let links = |session: &crate::Session| session.info().links().wait().count();
+    Err(format!(
+        "the leaves hold {} and {} links ({})",
+        links(&listening),
+        links(&silent),
+        world.reading()
+    ))
 }
 
 /// THE CONTROL of the introduction below: the same three sessions with the hub's gossip off, so
@@ -77,7 +86,7 @@ fn leaves_meet(key: &str, hub_gossip: &str) -> bool {
 #[test]
 fn a_hub_whose_gossip_is_off_introduces_no_one() {
     assert!(
-        !leaves_meet("lab/coop/gossip/hub-off", "{ enabled: false }"),
+        leaves_meet("lab/coop/gossip/hub-off", "{ enabled: false }").is_err(),
         "the hub's gossip is off and the leaves met anyway"
     );
 }
@@ -88,11 +97,12 @@ fn a_hub_whose_gossip_is_off_introduces_no_one() {
 /// whose told node is not dialled.
 #[test]
 fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
-    assert!(
-        leaves_meet("lab/coop/gossip/introduced", "{}"),
-        "the leaf that listens nowhere never reached the one that listens: the hub did not tell \
-         it where the other is, or it did not dial it"
-    );
+    if let Err(apart) = leaves_meet("lab/coop/gossip/introduced", "{}") {
+        panic!(
+            "the leaf that listens nowhere never reached the one that listens: the hub did not \
+             tell it where the other is, or it did not dial it; {apart}"
+        );
+    }
 }
 
 /// A peer whose gossip target names clients fails its open in upstream's words

@@ -193,13 +193,23 @@ fn a_router_answers_its_admin_space_in_the_expected_bytes() {
         .expect("the router asks");
     world.turns_to_rest();
     let mut lines = Vec::new();
-    while let Ok(Some(reply)) = replies.try_recv() {
-        lines.extend(line_of(&reply));
-    }
+    let mut replies_read = 0;
+    let ended = loop {
+        match replies.try_recv() {
+            Ok(Some(reply)) => {
+                replies_read += 1;
+                lines.extend(line_of(&reply));
+            }
+            Ok(None) => break "the channel is empty",
+            Err(_) => break "the channel is closed",
+        }
+    };
     let text = named(lines, &router_at);
     assert!(
         holds_the_declarations(&text),
-        "the router did not hold the client's declarations once the world rested:\n{text}"
+        "the router did not hold the client's declarations once the world rested ({replies_read} \
+         replies, then {ended}; {}):\n{text}",
+        world.reading()
     );
     if let Some(difference) = differs(&text, EXPECTED) {
         panic!("the router answered other bytes than the expected.\n{difference}");

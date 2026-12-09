@@ -371,7 +371,7 @@ impl World {
     }
 
     /// What the world holds, for the message of a failure.
-    fn reading(&self) -> String {
+    pub(crate) fn reading(&self) -> String {
         let state = self.state();
         let owing = state
             .transports
