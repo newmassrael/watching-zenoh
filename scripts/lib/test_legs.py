@@ -24,7 +24,8 @@ binary a name belongs to. Both outputs are read per test binary (`Running <targe
 listed, none failed, at least one test is listed and at least one passed. A filter that matches
 nothing, a binary whose tests all cfg out, a test the run skipped and a test that failed are each
 red, named. The names the leg ran are left in the run's directory of sets (`--sets`), one file a
-leg.
+leg. A leg whose label another command of the same layer already ran under is red too: the layer
+reads its legs back by label, and its record judges only the labels that ran.
 
 A name is `<package>|<target>|<test path>`: the package the command names (`-p`, `--package`,
 or the directory of `--manifest-path`), else the binary's crate; the target as cargo prints it
@@ -276,6 +277,16 @@ def write_leg(path: pathlib.Path, label: str, names: list[str]) -> None:
     path.write_text("".join([f"# {label}\n", *(f"{n}\n" for n in names)]), encoding="utf-8")
 
 
+def other_leg(sets: pathlib.Path, layer: str, label: str, argv: list[str]) -> pathlib.Path | None:
+    """A leg of the layer that ran another command under `label`: a layer reads its legs back by
+    label, so the two would be one leg to its record."""
+    own = leg_file(sets, layer, label, argv)
+    for path in sorted((sets / layer).glob("*.txt")) if (sets / layer).is_dir() else ():
+        if path != own and path.read_text(encoding="utf-8").split("\n", 1)[0] == f"# {label}":
+            return path
+    return None
+
+
 def read_legs(directory: pathlib.Path) -> dict[str, set[str]]:
     """The names each label ran, from the leg files of one layer's directory."""
     out: dict[str, set[str]] = {}
@@ -471,6 +482,22 @@ def selftest() -> int:
                and f"{RAN}: C9 L1{SEP}a|src/lib.rs|m::x\n" in out
                and (base / "ran").read_text(encoding="utf-8") == "1\n", (rcs, out))
 
+        said3 = io.StringIO()
+        with contextlib.redirect_stdout(said3):
+            again = [main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
+                           "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
+                           "--", "cargo", "test", "-p", "a"]),
+                     main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
+                           "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
+                           "--", "cargo", "test", "-p", "a", "m::"]),
+                     main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
+                           "--rc", "0", "--label", "L2", "--layer", "C9", "--sets", str(base / "sets"),
+                           "--", "cargo", "test", "-p", "a", "m::"])]
+        expect("a leg run again under its label passes, and another command under that label of the "
+               "same layer is refused",
+               again == [0, 1, 0] and "  L1 FAIL: another leg of layer C9 ran under this label; a label "
+               "names one leg of a layer\n" in said3.getvalue(), (again, said3.getvalue()))
+
     print(f"  test-legs selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
 
@@ -525,6 +552,9 @@ def main(argv: list[str] | None = None) -> int:
         findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
                                 args.run.read_text(encoding="utf-8", errors="replace"), args.rc,
                                 args.command)
+        if other_leg(args.sets, args.layer, args.label, args.command) is not None:
+            findings.insert(0, f"another leg of layer {args.layer} ran under this label; a label names "
+                               "one leg of a layer")
         write_leg(leg_file(args.sets, args.layer, args.label, args.command), args.label, names)
         if args.ran is not None:
             args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")

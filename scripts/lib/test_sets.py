@@ -57,7 +57,11 @@ files overlap file the same record in either order.
 
 `--check` refuses what the record replaces: a `_runci_guarded_test` given a count before its
 command, a libtest summary matched for a number of passed tests in a script or workflow, a
-count of a listing held equal to a written number, and the four retired gates. It also reads the record tables and `removed.toml`. It builds and runs
+count of a listing held equal to a written number, and the four retired gates. It refuses a label
+two legs of one function share, or one a loop runs on every turn: a layer reads its legs back by
+label and judges only the labels that ran, so a leg declined under a label another leg ran would
+read as tests gone (a label with an expansion is held when it runs, by `test_legs.py --verdict`).
+It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
 ## Timings
@@ -152,6 +156,13 @@ _PASSED_COUNT_PY = re.compile(r"ok\\{1,2}\.\s*(?:\[1-9\]\[0-9\]\*|[0-9]+|\$\{?\w
 # A count of libtest's listing (`grep -c ': test'`) held equal to a positive number written by hand.
 # A count of none says the build has no such test, which no listing of names can say.
 _LISTED_COUNT = re.compile(r"""grep\s+-c\s+["']?:\s*test\$?["']?\s*\)\s*["']?\s*(?:==?|-eq)\s*["']?0*[1-9]""")
+
+# The scripts whose guarded legs run inside a layer of `run-ci.sh` or a library it sources.
+LABEL_FILES = ("scripts/*.sh", "scripts/lib/*.sh")
+_FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_-]*)\s*\(\)\s*\{?\s*$")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_LOOP_WORD = re.compile(r"(?:^|[\s;&|(])(do|done)(?=$|[\s;&|)])")
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"|`[^`]*`")
 
 
 # ---------------------------------------------------------------------------
@@ -660,6 +671,66 @@ def guard_findings(path: str, text: str) -> list[str]:
     return out
 
 
+def guarded_calls(text: str) -> list[tuple[int, str, bool, str]]:
+    """(line, function, inside a loop, label as written) of each `_runci_guarded_test` call of a
+    shell text, its quotes kept; the function is "" outside one. Here-documents are skipped, and a
+    loop is a `do` not yet closed by its `done`."""
+    lines = text.split("\n")
+    out: list[tuple[int, str, bool, str]] = []
+    function, depth, heredoc, logical, start = "", 0, None, "", 0
+    for n, line in enumerate(lines, 1):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            continue
+        if not logical:
+            start = n
+        if line.rstrip().endswith("\\"):
+            logical += line.rstrip()[:-1] + " "
+            continue
+        logical += line
+        quoted = [m.span() for m in _QUOTED.finditer(logical)]
+        code = _code(_QUOTED.sub("''", logical))
+        here = next((m for m in _HEREDOC.finditer(logical.replace("<<<", "   "))
+                     if not any(a <= m.start() < b for a, b in quoted)), None)
+        logical = ""
+        m = _FUNCTION.match(code)
+        if m:
+            function, depth = m.group(1), 0
+        elif code.startswith("}"):
+            function, depth = "", 0
+        if "_runci_guarded_test" in code and not re.search(r"_runci_guarded_test\s*\(\)", code):
+            words = static_words(text, start)
+            if words:
+                out.append((start, function, depth > 0, words[0]))
+        for word in _LOOP_WORD.findall(code):
+            depth = depth + 1 if word == "do" else max(depth - 1, 0)
+        if here:
+            heredoc = here.group(2)
+    return out
+
+
+def label_findings(path: str, text: str) -> list[str]:
+    """A label names one leg of a layer: a layer's legs are read back by label
+    (`test_legs.read_legs`) and its record judges only the labels that ran, so a leg declined
+    under a label another leg ran would read as tests gone. A label with no shell expansion is
+    refused when another call of the same function writes it too, or when a loop runs its call;
+    one with an expansion is told apart by its value, which `test_legs.py --verdict` holds."""
+    out = []
+    seen: dict[tuple[str, str], int] = {}
+    for n, function, looped, label in guarded_calls(text):
+        if "$" in label:
+            continue
+        if looped:
+            out.append(f"{path}:{n}: every turn of a loop runs the leg {label}; put the loop's "
+                       "variable in its label, which names one leg of a layer")
+        first = seen.setdefault((function, label), n)
+        if first != n:
+            out.append(f"{path}:{n}: the label {label} names the leg at line {first} too; a label "
+                       "names one leg of a layer, so name each by what tells it apart")
+    return out
+
+
 def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
     try:
         table = row_table.parse(text)
@@ -741,9 +812,12 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
     findings = []
     me = f"scripts/lib/{pathlib.Path(__file__).name}"
     guarded = tuple(_glob(p) for p in GUARDED_FILES)
+    labelled = tuple(_glob(p) for p in LABEL_FILES)
     for rel in sorted(files):
         if rel != me and any(rx.match(rel) for rx in guarded):
             findings += guard_findings(rel, files[rel])
+        if any(rx.match(rel) for rx in labelled):
+            findings += label_findings(rel, files[rel])
     for name in RETIRED:
         if f"scripts/lib/{name}.py" in files:
             findings.append(f"scripts/lib/{name}.py: a count gate the record retired is back")
@@ -1039,6 +1113,47 @@ def selftest() -> int:
     expect("a count before the command, a matched number of passed tests and a listing counted "
            "against a positive number are refused; a listing held to none is not",
            [f.split(":")[1] for f in found] == ["1", "3", "4", "9", "10", "11", "12", "13"], found)
+    labels = ("layer_a() {\n"
+              f'    {count} "C1a one" cargo test -p a\n'
+              f'    {count} "C1a one" cargo test -p b\n'
+              f'    {count} "C1a $kind" cargo test -p a\n'
+              f'    {count} "C1a $kind" cargo test -p b\n'
+              "    for f in x y; do\n"
+              f'        {count} "C1a $f" cargo test -p a -- "$f"\n'
+              f"        {count} C1a \\\n"
+              '            cargo test -p a -- "$f"\n'
+              "    done\n"
+              "    python3 - <<'PY'\n"
+              f"{count} C1a cargo test -p a\n"
+              "PY\n"
+              f'    echo "done; {count} C1a"\n'
+              f'    [ "$rc" -eq 0 ] && {{ {count} "C1a two" cargo test -p a || rc=1; }}\n'
+              "}\n"
+              "layer_b() {\n"
+              f'    {count} "C1a one" cargo test -p a\n'
+              "}\n")
+    found = label_findings("x.sh", labels)
+    expect("a label written twice in one function and a constant label a loop runs are refused; a "
+           "label with an expansion, a here-document, a string and another function are not",
+           [f.split(":")[1] for f in found] == ["3", "8"]
+           and "names the leg at line 2 too" in found[0] and "every turn of a loop" in found[1],
+           found)
+    ticks = ("layer_c() {\n"
+             "    (cd crates \\\n"
+             "        && cargo clippy -p a \\\n"
+             "        `# the arms do not offer it` \\\n"
+             "        && cargo clippy -p b) || return 1\n"
+             f"    {count} C1c cargo test -p a\n"
+             "}\n")
+    expect("a word of a backquoted comment opens no loop",
+           guarded_calls(ticks) == [(6, "layer_c", False, "C1c")], guarded_calls(ticks))
+    expect("the calls are read with their function and loop, a continued call at its first line",
+           [(n, fn, looped, label) for n, fn, looped, label in guarded_calls(labels)]
+           == [(2, "layer_a", False, '"C1a one"'), (3, "layer_a", False, '"C1a one"'),
+               (4, "layer_a", False, '"C1a $kind"'), (5, "layer_a", False, '"C1a $kind"'),
+               (7, "layer_a", True, '"C1a $f"'), (8, "layer_a", True, "C1a"),
+               (15, "layer_a", False, '"C1a two"'), (18, "layer_b", False, '"C1a one"')],
+           guarded_calls(labels))
     fixture = ('    OUT = "test result: ok. 2 passed; 0 failed"\n'
                "    PAT = r'^test result: ok\\. 2 passed'\n"
                "    PAT = f'^test result: ok\\\\. {n} passed'\n")
@@ -1050,6 +1165,15 @@ def selftest() -> int:
         (root / "scripts" / "lib").mkdir(parents=True)
         (root / "scripts" / "run-ci.sh").write_text(f"{count} C1e cargo test -p a -- x\n")
         expect("a tree with no count guard passes", check(root) == [], check(root))
+        twice = f"{count} C1e cargo test -p a -- x\n{count} C1e cargo test -p a -- y\n"
+        expect("--check reads the labels of a dispatch script and its libraries, not a workflow's",
+               check(root, {"scripts/run-ci.sh": twice, "scripts/lib/l.sh": twice,
+                            ".github/workflows/w.yml": twice})
+               == [f"scripts/lib/l.sh:2: the label C1e names the leg at line 1 too; a label names one "
+                   "leg of a layer, so name each by what tells it apart",
+                   f"scripts/run-ci.sh:2: the label C1e names the leg at line 1 too; a label names one "
+                   "leg of a layer, so name each by what tells it apart"],
+               check(root, {"scripts/run-ci.sh": twice}))
         (root / "scripts" / "lib" / f"{RETIRED[1]}.py").write_text("")
         (root / "deploy" / "test-sets").mkdir(parents=True)
         (root / "deploy" / "test-sets" / "removed.toml").write_text(
@@ -1169,7 +1293,7 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: FAIL {line}")
         if findings:
             return 1
-        print("test-sets: PASS -- no count guard, and the records are in their form")
+        print("test-sets: PASS -- no count guard, a label to each leg, and the records are in their form")
         return 0
     return 2
 
