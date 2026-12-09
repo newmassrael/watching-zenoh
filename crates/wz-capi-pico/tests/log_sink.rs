@@ -332,8 +332,11 @@ fn an_open_refused_by_its_endpoint_tells_the_sink_why() {
 
 /// In sessions the application drives, every record is handed on a drive thread: the listener's
 /// and the dialer's, each its session's opening thread, and the end of the dialer's link, which the
-/// listener's close makes, reaches the sink on the dialer's own step. Turned red by a delivery on a
-/// thread of the library, or a link's end that tells the sink nothing.
+/// listener's close makes and the dialer's step writes, reaches the sink. The ring is the
+/// process's and a delivery hands on whatever it holds, so that record is handed on by the
+/// dialer's step, or by the listener's close where its delivery began after the record was
+/// written. Turned red by a delivery on a thread of the library, or a link's end that tells the
+/// sink nothing.
 #[cfg(all(
     feature = "peer",
     feature = "multi-thread",
@@ -437,11 +440,14 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
                     zext_session_step(z_session_loan(&session), 10, &mut report);
                 }
                 close.store(true, Ordering::SeqCst);
-                let me = std::thread::current().id();
+                let ended = format!(
+                    "link to {} ended: ",
+                    locator.to_str().expect("a locator of ASCII")
+                );
                 while !kept
                     .of("link")
                     .iter()
-                    .any(|seen| seen.thread == me && seen.message.contains("ended: "))
+                    .any(|seen| seen.message.starts_with(&ended))
                 {
                     assert!(
                         Instant::now() < deadline,
