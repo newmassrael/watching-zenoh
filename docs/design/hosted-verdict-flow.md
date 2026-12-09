@@ -425,6 +425,15 @@ number of nights, and a run that fails a lane the manifest holds as a pass
 under the same K is a red of its own: the lane's declaration is incomplete, named with both runs.
 The audited lane's pass is not reused until its declaration is repaired.
 
+**Observing first.** The plan runs first after the run, in `lane-verdicts.yml` (when a run of CI or
+Nightly on `main` ends), with `--observe`: it keys the run's head against the manifest as it stood
+before the run, reuses nothing, and says what it would have reused and how long it took; the record
+then adds the run's passes. The plan moves to the head of CI and Nightly, and steps begin to be
+skipped, only once that time and that share have been read on hosted runners. Measured on a
+workstation on 2026-12-09 (`lane_verdicts.py --check`): 240 lane steps, 232 keyed, a plan with an
+empty plan store 63 to 166 s, and 8 s with a warm one. The warm store is 513 MB, which the cache
+budget has no room for, so a hosted plan is a cold one.
+
 **What it costs and what it bounds.** The plan job is one runner for the time `lane_digest` takes
 over the run's lanes, ahead of the run's jobs; the soft-job budget of the push chain carries it. A
 landing that moves one lane runs that lane's job, and a night after a quiet day runs only its audit.
