@@ -229,11 +229,12 @@ pub struct zext_close_options_t {
 
 // The header's layout: the two members after the three words, with no padding on either width.
 const _: () = {
-    assert!(
-        core::mem::offset_of!(zext_close_options_t, on_failure)
-            == 3 * core::mem::size_of::<usize>()
-    );
-    assert!(core::mem::size_of::<zext_close_options_t>() == 3 * core::mem::size_of::<usize>() + 8);
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_close_options_t, on_failure) == size_of::<[usize; 3]>());
+    #[cfg(target_pointer_width = "64")]
+    assert!(size_of::<zext_close_options_t>() == 32);
+    #[cfg(target_pointer_width = "32")]
+    assert!(size_of::<zext_close_options_t>() == 20);
 };
 
 impl zext_open_options_t {
@@ -1015,7 +1016,7 @@ mod tests {
         };
         assert_eq!(
             <zext_close_options_t as SizedIn>::BASE,
-            3 * core::mem::size_of::<usize>(),
+            core::mem::size_of::<[usize; 3]>(),
             "the struct a program compiled before the members"
         );
         assert_eq!(
