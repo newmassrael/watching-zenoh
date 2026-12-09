@@ -59,7 +59,7 @@
 #     could run first, but every job would carry that ref: still a copy per job, and a pin to move;
 #   - a YAML anchor would hold it once per workflow, not once, and the workflow gates of this tree
 #     read each job's own text, where an alias shows no step.
-# The windows_longpaths gate of tools/wz-verify (its row POOLS) refuses a job that runs steps
+# The workflow_preamble gate of tools/wz-verify (its row POOLS) refuses a job that runs steps
 # without this one or checks out before it, as it refuses a Windows job that checks out before
 # git may write long paths.
 

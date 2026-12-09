@@ -3592,11 +3592,12 @@ layer_c0_test_discipline() {
     # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- bash scripts/wz-verify.sh soft_job_gate --check
-    # Every hosted job that may run on Windows lets git write paths past 260 characters before it
-    # checks out: the SCE submodule holds such file names, and a job written without the step
-    # fails at its checkout on every run. A text read of the workflow files.
-    _runci_leg windows_longpaths_gate.selftest -- bash scripts/wz-verify.sh windows_longpaths_gate --selftest
-    _runci_leg windows_longpaths_gate --after windows_longpaths_gate.selftest -- bash scripts/wz-verify.sh windows_longpaths_gate --check
+    # Every hosted job runs its preamble before it checks out. One that may run on Windows lets git
+    # write paths past 260 characters: the SCE submodule holds such file names, and a job written
+    # without the step fails at its checkout on every run. Every job gives the tools' pools the
+    # runner's CPUs (WZ_JOBS, scripts/lib/jobs.py). A text read of the workflow files.
+    _runci_leg workflow_preamble_gate.selftest -- bash scripts/wz-verify.sh workflow_preamble_gate --selftest
+    _runci_leg workflow_preamble_gate --after workflow_preamble_gate.selftest -- bash scripts/wz-verify.sh workflow_preamble_gate --check
     # R4268 — the planner of bx.toml's `[checks.ci]`, which hands this table to
     # the fleet as one unit per lane (docs/verdicts-in-the-fleet.md).
     _runci_leg runci_plan.selftest -- python3 scripts/lib/runci_plan.py --selftest

@@ -312,7 +312,7 @@ jobs:
       # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
       # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
       # checkout below could not write them. NTFS holds such paths; only git's setting refused.
-      # The windows_longpaths gate of tools/wz-verify holds every Windows job to this step.
+      # The workflow_preamble gate of tools/wz-verify holds every Windows job to this step.
       - name: Let git write paths longer than 260 characters
         if: runner.os == 'Windows'
         shell: bash
