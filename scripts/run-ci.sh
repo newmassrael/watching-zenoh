@@ -19149,9 +19149,11 @@ layer_f_codec_footprint() {
     # minutes of builds and an ambiguous three-cause message now reports itself
     # first, by name. The selftest runs first: a gate that cannot fail is worth
     # nothing.
-    bash scripts/wz-verify.sh witness_boundary_gate --selftest || return 1
-    bash scripts/wz-verify.sh witness_boundary_gate || return 1
-    bash scripts/measure-codec-footprint.sh || return 1
+    _runci_legs_open F || return 1
+    _runci_leg witness_boundary_gate.selftest -- bash scripts/wz-verify.sh witness_boundary_gate --selftest
+    _runci_leg witness_boundary_gate --after witness_boundary_gate.selftest -- bash scripts/wz-verify.sh witness_boundary_gate
+    _runci_leg codec-footprint -- bash scripts/measure-codec-footprint.sh
+    _runci_legs_close
 }
 
 # Open-debt item 549 — which libclang bound G.6's bindings on THIS host. A
