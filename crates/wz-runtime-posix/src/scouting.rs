@@ -336,6 +336,54 @@ impl<S: ReadableAmong> ScoutMembers<S> {
     }
 }
 
+/// What a window's group socket, alone in its window, read of two datagrams sent to its port from
+/// a socket of this host: one to the loopback address of the group's family (`.0`), one to the
+/// group (`.1`), read for `window_ms`. A socket bound to its group is never handed the first; one
+/// bound to the wildcard is, and keeps the second alone by where each was sent.
+#[cfg(all(test, feature = "scout-group-socket"))]
+pub(crate) fn group_socket_reads<S: MulticastSocket + ReadableAmong>(
+    group: IpAddr,
+    port: u16,
+    window_ms: u64,
+) -> (bool, bool) {
+    use std::time::{Duration, Instant};
+    let mut members = ScoutMembers::<S>::open(
+        group,
+        port,
+        core::iter::empty::<core::net::Ipv4Addr>(),
+        true,
+    );
+    assert_eq!(members.askers(), 1, "the group's socket, alone, which asks");
+    let (any, host) = match group {
+        IpAddr::V4(_) => (
+            IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED),
+            IpAddr::V4(core::net::Ipv4Addr::LOCALHOST),
+        ),
+        IpAddr::V6(_) => (
+            IpAddr::V6(core::net::Ipv6Addr::UNSPECIFIED),
+            IpAddr::V6(core::net::Ipv6Addr::LOCALHOST),
+        ),
+    };
+    let sender =
+        S::bind(&(), SocketAddr::new(any, 0)).unwrap_or_else(|_| panic!("a sending socket"));
+    for (to, payload) in [(host, &b"to-host"[..]), (group, &b"to-group"[..])] {
+        sender
+            .send_to(SocketAddr::new(to, port), payload)
+            .unwrap_or_else(|_| panic!("sent to {to}"));
+    }
+    let mut read = (false, false);
+    let mut buffer = [0u8; 64];
+    let deadline = Instant::now() + Duration::from_millis(window_ms);
+    while Instant::now() < deadline {
+        members.wait(5);
+        while members.drain(&mut buffer, |datagram| {
+            read.0 |= datagram == b"to-host";
+            read.1 |= datagram == b"to-group";
+        }) {}
+    }
+    read
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -394,6 +442,26 @@ mod tests {
             "the group's socket beside the ask socket where it binds"
         );
         assert_eq!(on.askers(), 1, "the group's socket listens");
+    }
+
+    /// A window's group socket reads its group and not a datagram sent to the host's address on its
+    /// port, which a socket bound to its group is never handed. Turned red by a group socket bound
+    /// to the wildcard here. CONTROL: the datagram sent to the group is read.
+    #[cfg(feature = "scout-group-socket")]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
+        let free = std::net::UdpSocket::bind("0.0.0.0:0")
+            .and_then(|probe| probe.local_addr())
+            .expect("a free port")
+            .port();
+        let (to_host, to_group) = group_socket_reads::<PosixUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 91, 78)),
+            free,
+            500,
+        );
+        assert!(to_group, "CONTROL: the datagram sent to the group is read");
+        assert!(!to_host, "a datagram sent to the host's address is not");
     }
 
     /// A window leaves out an ask member whose socket refuses what it is set, and keeps the one that

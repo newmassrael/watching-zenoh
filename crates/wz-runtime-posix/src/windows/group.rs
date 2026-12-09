@@ -352,6 +352,28 @@ mod tests {
         );
     }
 
+    /// A scouting window's group socket on this Windows host, bound to the wildcard since Windows
+    /// binds no group, reads the datagram sent to its group and not one sent to the host's own
+    /// address on its port, which the wildcard bind is handed: what a socket bound to its group
+    /// reads on every other host. Turned red by a group socket read without each datagram's
+    /// destination. CONTROL: the datagram sent to the group is read.
+    #[cfg(all(feature = "host-multicast", feature = "scout-group-socket"))]
+    #[test]
+    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+    fn a_scouting_group_socket_reads_its_group_and_not_a_datagram_sent_to_the_host() {
+        let probe = WindowsUdpSocket::bind_shared(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
+            .expect("a port");
+        let port = probe.local().port();
+        drop(probe);
+        let (to_host, to_group) = crate::scouting::group_socket_reads::<WindowsUdpSocket>(
+            IpAddr::V4(Ipv4Addr::new(239, 255, 77, 40)),
+            port,
+            500,
+        );
+        assert!(to_group, "CONTROL: the datagram sent to the group is read");
+        assert!(!to_host, "a datagram sent to the host's address is not");
+    }
+
     /// A link on this Windows host whose joined socket also holds another group's membership on
     /// its port keeps its own group's datagram and drops the other's, counting it: Winsock hands a
     /// socket the datagrams of every group it joined, so the destination check meets a foreign one
