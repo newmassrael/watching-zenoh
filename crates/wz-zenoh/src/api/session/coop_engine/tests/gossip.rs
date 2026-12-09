@@ -70,11 +70,11 @@ fn leaves_meet(key: &str, hub_gossip: &str) -> Result<(), String> {
     if received.try_recv().is_ok() {
         return Ok(());
     }
-    let links = |session: &crate::Session| session.info().links().wait().count();
+    let peers = |session: &crate::Session| session.info().peers_zid().wait().count();
     Err(format!(
-        "the leaves hold {} and {} links ({})",
-        links(&listening),
-        links(&silent),
+        "the leaves hold {} and {} peers ({})",
+        peers(&listening),
+        peers(&silent),
         world.reading()
     ))
 }
