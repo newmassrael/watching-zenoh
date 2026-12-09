@@ -445,8 +445,8 @@ pub use engine::ProgramTaskRefused;
 #[cfg(wz_owners)]
 pub use engine::RuntimeVariableRefused;
 pub use engine::{
-    BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopLinks, DialFrom,
-    DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
+    BlockedOwner, ClockMovesWord, CloseUnsettled, ComposedLinks, CoopConfig, CoopDrive, CoopLinks,
+    DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
     OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, Session,
     SessionCompression, SessionHandshakeOffer, SessionMaxLinks, SessionNamespace, SessionPubKey,
