@@ -262,6 +262,12 @@ jobs:
     permissions:
       contents: read
       statuses: write
+    # The commit this run judges: a dispatch's sha, else the run's own. The planner is not read
+    # from it but from this workflow's own revision (the checkout below): a dispatch of an older
+    # commit would run a planner that does not know this file's call to it (lane_verdicts.py
+    # --check holds the job to this shape).
+    env:
+      WZ_JUDGED_SHA: ${{ inputs.sha || github.sha }}
     outputs:
       # A plan step that wrote no outputs (a planner that did not start) runs every job.
       jobs: ${{ steps.plan.outputs.jobs || '["adminspace-lanes","allfeat-clippy","analyzer-crates","analyzer-docs","capability-cost","capture-shard","ci","codegen-verify","cross-mcu","defaults-off","feature-gates","feature-gates-peel","feature-gates-peel-2","feature-gates-peel-3","footprint","fuzz-regress","gate-provenance","interop","isolated-crates","nightly-verdict","pico-client-only","pico-dll-windows","pico-i686","routing-adminspace","session-observer","session-planes","tokio-matrices","transport-modes","validate-codegen","zephyr-admin","zephyr-mcu"]' }}
@@ -271,10 +277,12 @@ jobs:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
         run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
-      - name: Checkout
+      - name: Checkout the planner, at this workflow's own revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.sha }}
+          ref: ${{ github.workflow_sha }}
+      - name: Fetch the commit this run judges
+        run: git cat-file -e "$WZ_JUDGED_SHA^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"
 
       - name: Restore the manifest of hosted passes
         uses: actions/cache/restore@v4
@@ -286,11 +294,11 @@ jobs:
 
       # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
       # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's runs keep it.
+      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
       - name: Name the table of this commit's lanes
         id: table
         run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""
+          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore the table of this commit's lanes
@@ -312,7 +320,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
-            --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
@@ -321,7 +329,7 @@ jobs:
           fi
 
       - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
+        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
         uses: actions/cache/save@v4
         with:
           path: lane-table

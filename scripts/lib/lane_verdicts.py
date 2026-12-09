@@ -36,6 +36,9 @@ whole (its outputs and its instances are one); a job that runs makes every job i
 with no unit (bookkeeping) runs when it needs nothing or a job it needs runs. A dynamic matrix (one
 the plan writes, `matrices`) runs only its instances that are not reused. Outputs: `jobs`, `reuse`
 (the lane steps reused), `matrices`. Any failure of the plan's code is a plan that runs every job.
+The planner is the running workflow's own revision, and the commit it plans is `--rev` (a
+dispatch's `sha`): a run judging an older commit never runs that commit's planner, which need not
+know the workflow's call to it (`check_plan_job`).
 
 ## The record
 
@@ -46,10 +49,11 @@ pass at their K; a unit drawn for the audit that failed under a K held as a pass
 K is distrusted for good and the record exits 1 naming the unit and both runs.
 
     lane_verdicts.py --plan --workflow <file> --out <dir> [--manifest <file>] [--audit] [--rev <rev>]
-                     [--run <id>] [--repo <o/r>] [--apply] [--profile]
+                     [--table <file>] [--run <id>] [--repo <o/r>] [--apply] [--profile]
                      (--profile: the 40 costliest calls after the plan's seconds by phase)
     lane_verdicts.py --record --run <id> --attempt <n> --plan-file <file> --repo <o/r>
                      [--manifest <file>] --out <file>
+    lane_verdicts.py --table-key [--rev <rev>]   the cache key of <rev>'s table of lanes
     lane_verdicts.py --simulate <base>   what a night of each workflow at HEAD would run had every unit
                                          passed at <base>, the image and the actions held
     lane_verdicts.py --check      the workflows carry the plan's guards, and why each unit with no
@@ -84,6 +88,14 @@ MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}")
 #: The job every other job of a planned workflow needs, and the name its outputs are read under.
 PLAN_JOB = "plan"
 JOBS_GUARD = "contains(fromJSON(needs.plan.outputs.jobs), '{job}')"
+#: The plan job's shape (`check_plan_job`). It checks out the planner at the running workflow's
+#: own revision and plans the commit the run judges by `--rev`, fetched by a step before the
+#: planner: a planner taken from the judged commit may be older than the workflow's call to it,
+#: refuse that call, and leave every job of the run to the fallback.
+PLANNER_REF = "${{ github.workflow_sha }}"
+JUDGED_ENV = "WZ_JUDGED_SHA"
+JUDGED_REV = "${{ inputs.sha || github.sha }}"
+JUDGED_FETCH = 'git fetch --no-tags --depth=1 origin "$WZ_JUDGED_SHA"'
 STEP_GUARD = "!contains(fromJSON(needs.plan.outputs.reuse), {id})"
 #: The paths a job unit does not read: the ledger, which no build or test reads.
 LEDGER = ("docs/.atomic/", "docs/rounds/")
@@ -800,24 +812,28 @@ class PlanError(Exception):
 
 
 def cargo_loads(root: Path, rev: str, run: Callable = subprocess.run) -> str:
-    """Why cargo cannot load a workspace of the checkout at `rev`, or "". A lane's key holds the
-    manifests of its closure and not every member's (`lane_graph.workspace_files`); a member's
-    manifest that does not parse fails every call of its workspace, which this asks once of each
-    tracked workspace (`cargo metadata --no-deps`, which reads the members and resolves nothing).
-    A tree that is not the checkout cannot be asked."""
-    if git(root, "rev-parse", rev).strip() != git(root, "rev-parse", "HEAD").strip():
-        return f"{rev} is not the checkout, so cargo cannot load its workspaces"
-    locks = [p for p in git(root, "ls-files", "-z", "--", "*Cargo.lock").split("\0") if p]
-    tracked = set(git(root, "ls-files", "-z", "--", "*Cargo.toml").split("\0"))
-    for lock in sorted(locks):
-        manifest = str(Path(lock).parent / "Cargo.toml") if "/" in lock else "Cargo.toml"
-        if manifest not in tracked:
-            continue
-        proc = run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path",
-                    str(root / manifest)], cwd=root, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            said = [line for line in (proc.stderr or "").splitlines() if line.strip()]
-            return f"cargo cannot load {manifest}: {said[0] if said else f'exit {proc.returncode}'}"
+    """Why cargo cannot load a workspace of `rev`, or "". A lane's key holds the manifests of its
+    closure and not every member's (`lane_graph.workspace_files`); a member's manifest that does
+    not parse fails every call of its workspace, which this asks once of each workspace of the
+    tree (`cargo metadata --no-deps`, which reads the members and resolves nothing). `rev` need
+    not be the checkout, which holds the planner of the workflow's revision: its tree is then
+    unpacked to be asked (`lane_digest._checkout`)."""
+    import git_tree
+    import lane_digest
+
+    tree = git_tree.GitTree(root, rev)
+    blobs = {p for p, e in tree.entries.items() if e.kind == "blob"}
+    locks = sorted(p for p in blobs if p.rsplit("/", 1)[-1] == "Cargo.lock")
+    with lane_digest._checkout(root, tree) as where:
+        for lock in locks:
+            manifest = lock.rsplit("/", 1)[0] + "/Cargo.toml" if "/" in lock else "Cargo.toml"
+            if manifest not in blobs:
+                continue
+            proc = run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1", "--manifest-path",
+                        str(where / manifest)], cwd=where, capture_output=True, text=True, check=False)
+            if proc.returncode != 0:
+                said = [line for line in (proc.stderr or "").splitlines() if line.strip()]
+                return f"cargo cannot load {manifest}: {said[0] if said else f'exit {proc.returncode}'}"
     return ""
 
 
@@ -1084,6 +1100,37 @@ def check_calls(docs: dict[str, dict]) -> list[str]:
             if got != want:
                 bad.append(f"{wf} [{PLAN_JOB}]: its output {name} is not ${{{{ steps.plan.outputs.{name} || "
                            f"'{json.dumps(want, separators=(',', ':'))}' }}}}")
+        bad += check_plan_job(wf, plan)
+    return bad
+
+
+def check_plan_job(wf: str, plan: dict) -> list[str]:
+    """Findings of a plan job that would run a planner other than its workflow's own: each
+    checkout of this repository is not at `PLANNER_REF`, its env does not name the judged commit
+    (`JUDGED_ENV`), no step fetches that commit before the planner runs, or a call that plans or
+    names a table does not name that commit by `--rev`."""
+    bad: list[str] = []
+    if str((plan.get("env") or {}).get(JUDGED_ENV, "")).strip() != JUDGED_REV:
+        bad.append(f"{wf} [{PLAN_JOB}]: its env does not set {JUDGED_ENV}: {JUDGED_REV}, the commit it judges")
+    steps = plan.get("steps") or []
+    for step in steps:
+        given = step.get("with") or {}
+        if str(step.get("uses") or "").startswith("actions/checkout@") and "repository" not in given \
+                and given.get("ref") != PLANNER_REF:
+            bad.append(f"{wf} [{PLAN_JOB}]: it checks out {given.get('ref') or 'the ref of the run'}, not its "
+                       f"planner at {PLANNER_REF}")
+    fetch = next((i for i, s in enumerate(steps) if JUDGED_FETCH in str(s.get("run") or "")), None)
+    for i, step in enumerate(steps):
+        calls = [c for c in map(parse_call, call_argvs(str(step.get("run") or "")))
+                 if c is not None and c[0] in ("plan", "table-key")]
+        if not calls:
+            continue
+        name = step.get("name") or step.get("id")
+        if any(opts.get("--rev") != "$" + JUDGED_ENV for _, opts in calls):
+            bad.append(f"{wf} [{PLAN_JOB}] {name!r}: its call of the planner does not name the judged commit "
+                       f'by --rev "${JUDGED_ENV}"')
+        if fetch is None or fetch > i:
+            bad.append(f"{wf} [{PLAN_JOB}]: no step before {name!r} fetches the judged commit ({JUDGED_FETCH})")
     return bad
 
 
@@ -1420,20 +1467,26 @@ def selftest() -> int:
           len(bad) == 3 and any("'L'" in b for b in bad) and any("[b]" in b and "need" in b for b in bad)
           and any("[c]" in b for b in bad), bad)
     call = ("python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out p --manifest m.json "
-            "--run \"$GITHUB_RUN_ID\" --apply ${{ inputs.night && '--audit' || '' }}")
+            "--run \"$GITHUB_RUN_ID\" --rev \"$WZ_JUDGED_SHA\" --apply ${{ inputs.night && '--audit' || '' }}")
     check("a choice of two words is two calls, each read up to the command's end",
           call_argvs(call + " || rc=$?") == [
               ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
-               "--apply", "--audit"],
+               "--rev", "$WZ_JUDGED_SHA", "--apply", "--audit"],
               ["--plan", "--workflow", "ci.yml", "--out", "p", "--manifest", "m.json", "--run", "$GITHUB_RUN_ID",
-               "--apply"]], call_argvs(call + " || rc=$?"))
+               "--rev", "$WZ_JUDGED_SHA", "--apply"]], call_argvs(call + " || rc=$?"))
     check("a continued line is one call and a redirection ends it",
           call_argvs("python3 scripts/lib/lane_verdicts.py --record --run 1 \\\n  --attempt 2 > out.txt\necho")
           == [["--record", "--run", "1", "--attempt", "2"]])
     planned_out = {"jobs": "${{ steps.plan.outputs.jobs || '[\"a\",\"b\"]' }}",
                    "reuse": "${{ steps.plan.outputs.reuse || '[]' }}",
                    "matrices": "${{ steps.plan.outputs.matrices || '{}' }}"}
-    cdoc = {"jobs": {"plan": {"outputs": planned_out, "steps": [{"id": "plan", "run": call + " || rc=$?"}]},
+    planner_steps = [{"name": "Checkout", "uses": "actions/checkout@v4", "with": {"ref": PLANNER_REF}},
+                     {"name": "Fetch", "run": f'git cat-file -e "$WZ_JUDGED_SHA^{{commit}}" || {JUDGED_FETCH}'},
+                     {"name": "Name the table", "id": "table",
+                      "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" '
+                             '|| key=""\necho "key=$key" >> "$GITHUB_OUTPUT"'}]
+    cdoc = {"jobs": {"plan": {"env": {JUDGED_ENV: JUDGED_REV}, "outputs": planned_out,
+                              "steps": [*planner_steps, {"id": "plan", "run": call + " || rc=$?"}]},
                      "a": {}, "b": {}}}
     rec = {"jobs": {"record": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1 "
                                                  "--attempt 1 --plan-file f --repo r --out o"}]}}}
@@ -1442,12 +1495,12 @@ def selftest() -> int:
           check_calls({"ci.yml": cdoc, "lane-verdicts.yml": rec}))
     # Red if the argument the planner of 2026-12-09 refused, at one branch of an expression, passes.
     unknown = json.loads(json.dumps(cdoc))
-    unknown["jobs"]["plan"]["steps"][0]["run"] = call.replace("'--audit'", "'--nope'")
+    unknown["jobs"]["plan"]["steps"][-1]["run"] = call.replace("'--audit'", "'--nope'")
     bad = check_calls({"ci.yml": unknown})
     check("a call the script would refuse is named, and so is the plan step it leaves",
           len(bad) == 2 and "--nope" in bad[0] and "does not plan" in bad[1], bad)
     other = json.loads(json.dumps(cdoc))
-    other["jobs"]["plan"]["steps"][0]["run"] = call.replace("ci.yml", "nightly.yml")
+    other["jobs"]["plan"]["steps"][-1]["run"] = call.replace("ci.yml", "nightly.yml")
     bad = check_calls({"ci.yml": other})
     check("a plan step that plans another workflow is named", len(bad) == 1 and "does not plan ci.yml" in bad[0], bad)
     bare = json.loads(json.dumps(cdoc))
@@ -1458,6 +1511,26 @@ def selftest() -> int:
     # Red if outputs that leave every job skipped when the planner cannot start pass.
     check("outputs with no fallback, or one short of a job or of the wrong shape, are named",
           len(bad) == 2 and "output jobs" in bad[0] and '"c"' in bad[0] and "output matrices" in bad[1], bad)
+    # Red if a plan job that takes its planner from the commit it judges passes: a dispatch of a
+    # commit older than the workflow ran that commit's planner, which refused the workflow's call.
+    judged = json.loads(json.dumps(cdoc))
+    judged["jobs"]["plan"].pop("env")
+    judged["jobs"]["plan"]["steps"] = [{"name": "Checkout", "uses": "actions/checkout@v4",
+                                        "with": {"ref": "${{ inputs.sha }}"}},
+                                       {"name": "Name the table", "id": "table",
+                                        "run": 'key="$(python3 scripts/lib/lane_verdicts.py --table-key)" || key=""'},
+                                       {"id": "plan", "run": call.replace(' --rev "$WZ_JUDGED_SHA"', "") + " || rc=$?"}]
+    bad = check_calls({"ci.yml": judged})
+    check("a plan job that checks out the judged commit and plans its own checkout is named, each way",
+          len(bad) == 6 and "does not set WZ_JUDGED_SHA" in bad[0] and "checks out ${{ inputs.sha }}" in bad[1]
+          and sum("does not name the judged commit" in b for b in bad) == 2
+          and sum("fetches the judged commit" in b for b in bad) == 2, bad)
+    late = json.loads(json.dumps(cdoc))
+    steps = late["jobs"]["plan"]["steps"]
+    steps.append(steps.pop(1))
+    bad = check_calls({"ci.yml": late})
+    check("a fetch after the planner's calls is named for each call",
+          len(bad) == 2 and all("no step before" in b for b in bad), bad)
     unread = {"jobs": {"x": {"steps": [{"run": "python3 scripts/lib/lane_verdicts.py --record --run 1"}]}}}
     check("a record call short of its options is named",
           len(check_calls({"lane-verdicts.yml": unread})) == 1)
@@ -1537,8 +1610,26 @@ def selftest() -> int:
     check("a workspace cargo cannot load is named, which runs every job",
           cargo_loads(ROOT, "HEAD", fake(101)).startswith("cargo cannot load ")
           and "failed to parse manifest" in cargo_loads(ROOT, "HEAD", fake(101)))
-    check("a tree that is not the checkout cannot be asked",
-          "not the checkout" in cargo_loads(ROOT, git(ROOT, "rev-parse", "HEAD~1").strip(), fake(0)))
+    from git_tree import Fixture
+
+    read: list[tuple[str, str]] = []
+
+    def reads(argv, **kw):
+        manifest = Path(argv[argv.index("--manifest-path") + 1])
+        read.append((manifest.relative_to(kw["cwd"]).as_posix(), manifest.read_text()))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    with Fixture() as fx:
+        ws = '[workspace]\nmembers = ["a"]\n'
+        old = fx.commit({"Cargo.toml": ws, "Cargo.lock": "", "a/Cargo.toml": "[package]\n"})
+        fx.commit({"Cargo.toml": ws + "# moved\n", "b/Cargo.lock": "", "b/Cargo.toml": "[package]\n"})
+        # Red if a commit that is not the checkout is refused (the plan of a dispatch at an older
+        # commit then runs every job) or asked from the checkout's files.
+        check("a commit that is not the checkout loads its own workspaces, from its own tree",
+              cargo_loads(fx.root, old, reads) == "" and read == [("Cargo.toml", ws)], read)
+        read.clear()
+        check("the checkout's commit loads its workspaces where it is",
+              cargo_loads(fx.root, "HEAD", reads) == "" and [m for m, _ in read] == ["Cargo.toml", "b/Cargo.toml"]
+              and read[0][1].endswith("# moved\n"), read)
     check("the table's calls are the planner's own",
           parse_call(["--table-key"]) == ("table-key", {"--table-key": ""})
           and parse_call(["--plan", "--workflow", "ci.yml", "--out", "p", "--table", "t.json"])[1]["--table"] == "t.json"
