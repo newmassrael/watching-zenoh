@@ -345,6 +345,37 @@ install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kcon
 packages        = ["python3-venv"]
 needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
 
+# THE JAVA RUNTIME AND TLC the trace checker of docs/formal/api-trace runs on
+# (`scripts/lib/api_trace_check.py`): its selftest judges every recorded trace with TLC and gives no
+# verdict without it (exit 2), and Layer C0det runs that selftest twice on whatever machine takes the
+# lane (`python_selftest_determinism`), where a machine without them read NOT-MEASURED (2026-12-09,
+# a build machine of the fleet). The runtime's entry is the place and the release SCE's own
+# `[platform.linux.tools.jre]` declares, `~/.local/jre/<version>`, so a machine holds one runtime for
+# both repositories; TLC's is `~/.local/tlc/<version>`, its jar and `bin/tlc`, which answers
+# `--version` by itself and runs the jar on that runtime (`formal_tools.py`, which reads both
+# places). The versions and digests are SCE's toolchain's, copied to `scripts/formal-tools.json`
+# because bx reads a version from a file of this repository and the toolchain is the submodule's;
+# `formal_tools.py --check` (Layer C0) holds the copy to it. The install is that module's
+# `--store`, which fetches the release the pin names and admits it by its digest.
+[tools.jre]
+version_file    = "scripts/formal-tools.json"
+version_pattern = '^  "java": \{"version": "([0-9.+]+)"'
+path            = "~/.local/jre/{version}/bin/java"
+prefix_link     = "~/.local/jre/{version}"
+install         = "python3 scripts/lib/formal_tools.py --store java --prefix {prefix}"
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+needed_by       = ["api_trace_check.py", "python_selftest_determinism"]
+
+[tools.tlc]
+version_file    = "scripts/formal-tools.json"
+version_pattern = '^  "tlc": \{"version": "([0-9.]+)"'
+path            = "~/.local/tlc/{version}/bin/tlc"
+check           = "tlc {version}"
+prefix_link     = "~/.local/tlc/{version}"
+install         = "python3 scripts/lib/formal_tools.py --store tlc --prefix {prefix}"
+install_inputs  = ["scripts/lib/formal_tools.py", "scripts/formal-tools.json"]
+needed_by       = ["api_trace_check.py", "python_selftest_determinism"]
+
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on
 # purpose (`sce-rust-runtime` raises a `compile_error!`), so the workspace form

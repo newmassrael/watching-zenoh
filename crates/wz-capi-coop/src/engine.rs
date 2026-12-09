@@ -13367,8 +13367,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-settings")]
             link_settings,
         } = input;
-        // The authentication goes to the transport, which builds each link's dispatch from it; the
-        // config the engine keeps holds no password and no private key.
+        // What goes to the transport and the judge apart from the config the engine keeps.
         #[cfg(any(
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
@@ -13376,10 +13375,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "sample-verdict"
         ))]
         let mut config = config;
-        #[cfg(feature = "auth-usrpwd")]
-        let usrpwd = config.usrpwd.take();
-        #[cfg(feature = "auth-pubkey")]
-        let pubkey = config.pubkey.take();
         #[cfg(feature = "handshake-offer")]
         let handshake_offer = config.handshake_offer.take().unwrap_or_default();
         // A session that is no node keeps no south apart, the preset that announces nothing.
@@ -13509,6 +13504,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // the lend, being made after the hold.
         #[cfg(feature = "udp-listen")]
         let ports = unsafe { ports_at.assume_init() };
+        // The authentication goes to the transport, which builds each link's dispatch from it, once
+        // the plan has read the handshake its credentials make (`arena::PlanShape::of`), whose
+        // room the links' buffers hold: the config the engine keeps holds no password and no
+        // private key.
+        #[cfg(feature = "auth-usrpwd")]
+        let usrpwd = config.usrpwd.take();
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = config.pubkey.take();
         // The texts of the endpoints, each read and written once into the row the plan laid out
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.

@@ -113,10 +113,6 @@
       "wz_capi_coop::engine::direct::drop_pump": {
         "copies": 6,
         "bytes": 614
-      },
-      "wz_capi_pico::keyexpr::lent_of": {
-        "copies": 5,
-        "bytes": 607
       }
     },
     "pico-client-coop-nostd-on-use": {
@@ -247,10 +243,6 @@
       "wz_capi_coop::engine::direct::drop_pump": {
         "copies": 6,
         "bytes": 610
-      },
-      "wz_capi_pico::keyexpr::lent_of": {
-        "copies": 5,
-        "bytes": 607
       }
     },
     "pico-peer-coop": {
@@ -453,10 +445,6 @@
       "wz_capi_pico::bytes::try_box": {
         "copies": 12,
         "bytes": 611
-      },
-      "wz_capi_pico::keyexpr::lent_of": {
-        "copies": 5,
-        "bytes": 607
       },
       "wz_capi_pico::string_array::view": {
         "copies": 8,
@@ -1199,10 +1187,6 @@
       "wz_runtime_coop::faces::node": {
         "copies": 5,
         "bytes": 743
-      },
-      "wz_capi_pico::keyexpr::lent_of": {
-        "copies": 10,
-        "bytes": 734
       },
       "sce_forge_runtime::codec::put": {
         "copies": 34,

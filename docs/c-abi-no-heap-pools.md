@@ -277,7 +277,9 @@ Each link's receive buffer (`vec![0u8; rx_capacity]`), its transmit storage (`He
 frames built on the heap (`frame_encode.rs`), the received frame copied out (`RxFrame::new(batch.to_vec())`
 in `stream_link.rs`), the program-supplied transport's queues (`app_link.rs`), the TLS channel.
 
-- Bound: `PICO_UNICAST_BATCH_BYTES` (the batch), `PICO_TX_QUEUE_SIZE` (batches per priority),
+- Bound: `PICO_UNICAST_BATCH_BYTES` (the batch; each buffer and slot is the larger of it and the
+  room of the widest handshake message, `LINK_HANDSHAKE_BYTES` in `crates/wz-capi-coop/src/arena.rs`,
+  as the handshake is sent before any batch is negotiated), `PICO_TX_QUEUE_SIZE` (batches per priority),
   `APP_LINK_QUEUE_BYTES`, `DATAGRAM_FRAGMENT_BURST`; the TLS channel keeps its own arena
   (`wz-tls-mbedtls`), sized by its build.
 - Form: the link's buffers are slices of the face's part of the arena, handed to `IpDriver` as

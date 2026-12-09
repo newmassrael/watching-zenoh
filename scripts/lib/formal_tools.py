@@ -4,6 +4,8 @@
 """R4980 (no register item) -- where wz's formal checks find the TLA+ tools SCE's judge pins.
 
     formal_tools.py --install [--cache DIR]
+    formal_tools.py --store java|tlc --prefix DIR
+    formal_tools.py --check
     formal_tools.py --selftest
 
 One supply path for every reader of a TLA+ module in this tree that is not SCE's judge
@@ -20,7 +22,18 @@ into its `modules/` as SCE's installer does (`APALACHE_MODULES`); a cache whose 
 one of them is given it from the jar it holds. Java is the machine's: TLC
 and the module of Apalache run on any Java from 11.
 
-`--selftest` reads the toolchain, and checks the admission and the unpacking on literals.
+A build machine is given the Java runtime and TLC the trace checker runs on as tools of its store
+(`[tools.jre]` and `[tools.tlc]` of bx.toml), each at the place SCE's own declaration gives its
+runtime: `~/.local/jre/<version>` (the release's tree, `bin/java`) and `~/.local/tlc/<version>`
+(`tla2tools.jar`, and `bin/tlc`, which answers `--version` by itself and runs the jar on that
+runtime). `--store` installs one of them into the directory the store gives it, by the pins of
+`scripts/formal-tools.json`: bx reads a tool's version from a file of this repository, and the
+toolchain is a file of the SCE submodule, so those two entries are copied there and `--check` holds
+each to the toolchain's. Java is taken from an option, JAVA or JAVA_HOME, else the store's runtime,
+else the machine's; TLC from an option or TLA2TOOLS_JAR, else the store's, else the cache.
+
+`--selftest` reads the toolchain, and checks the admission, the unpacking, the store's
+installations and the copied pins on literals.
 """
 
 import argparse
@@ -45,6 +58,9 @@ DEFAULT_CACHE = os.path.join(os.path.expanduser("~"), ".cache", "sce-formal")
 #: `Values`, which a generated model reads, `docs/formal/transport/`).
 APALACHE_MODULES = ("Apalache", "Variants")
 APALACHE_JAR_DIR = "tla2sany/StandardModules"
+#: The pins of the tools a build machine's store keeps, copied from the toolchain (see above).
+STORE_PINS = os.path.join(REPO, "scripts", "formal-tools.json")
+STORE_TOOLS = ("java", "tlc")
 
 
 class Missing(Exception):
@@ -68,6 +84,26 @@ def pinned(name, path=TOOLCHAIN):
     return entry
 
 
+def store_place(name, pins=STORE_PINS):
+    """Where a build machine's store links the tool `name` (`java` or `tlc`) of its pin."""
+    place = {"java": "jre", "tlc": "tlc"}[name]
+    return os.path.join(os.path.expanduser("~"), ".local", place, pinned(name, pins)["version"])
+
+
+def tlc_wrapper(tlc_version, java_version):
+    """The program `bin/tlc` of the store's TLC: it answers `--version` by itself, so a check of
+    the installation starts no JVM, and runs the jar beside it on the store's Java runtime."""
+    return ("#!/bin/sh\n"
+            "# Written by formal_tools.py --store tlc: TLC %s on the Java runtime %s.\n"
+            "if [ \"$1\" = --version ]; then\n"
+            "    echo \"tlc %s\"\n"
+            "    exit 0\n"
+            "fi\n"
+            "here=\"$(dirname \"$(readlink -f \"$0\")\")/..\"\n"
+            "exec \"$HOME/.local/jre/%s/bin/java\" -cp \"$here/tla2tools.jar\" tlc2.TLC \"$@\"\n"
+            % (tlc_version, java_version, tlc_version, java_version))
+
+
 def cache_dir(option=None):
     return option or os.environ.get("SCE_FORMAL_CACHE") or DEFAULT_CACHE
 
@@ -81,6 +117,9 @@ def find_java(option=None):
         exe = os.path.join(home, "bin", "java.exe" if os.name == "nt" else "java")
         if os.path.exists(exe):
             return exe
+    stored = os.path.join(store_place("java"), "bin", "java")
+    if os.path.exists(stored):
+        return stored
     found = shutil.which("java")
     if not found:
         raise Missing("no java: give --java, JAVA or JAVA_HOME, or put java on PATH")
@@ -93,7 +132,8 @@ def tlc_jar_path(cache=None):
 
 def find_tlc_jar(option=None, cache=None):
     """The tla2tools.jar of the TLC release the toolchain pins."""
-    for cand in (option, os.environ.get("TLA2TOOLS_JAR"), tlc_jar_path(cache)):
+    for cand in (option, os.environ.get("TLA2TOOLS_JAR"),
+                 os.path.join(store_place("tlc"), "tla2tools.jar"), tlc_jar_path(cache)):
         if cand and os.path.isfile(cand):
             return cand
     raise Missing("no tla2tools.jar of TLC %s: give --tla2tools or TLA2TOOLS_JAR, or run "
@@ -152,19 +192,46 @@ def fetch(url):
 
 
 def unpack_apalache(data, dest):
-    """Unpack the release archive into `dest` (its one top directory dropped), refusing a member
-    that would land outside it."""
-    tmp = tempfile.mkdtemp(prefix="wz-apalache-", dir=os.path.dirname(dest))
+    """Unpack the Apalache release into `dest`: `unpack_release`, holding no link."""
+    unpack_release(data, dest, "the Apalache archive", links=False)
+
+
+def link_inside(member_parts, target):
+    """Whether a symbolic link at `member_parts` (below the release's top) pointing at `target`
+    stays inside the release."""
+    if target.startswith("/"):
+        return False
+    depth = len(member_parts) - 1
+    for part in target.split("/"):
+        if part == "..":
+            depth -= 1
+        elif part not in ("", "."):
+            depth += 1
+        if depth < 0:
+            return False
+    return True
+
+
+def unpack_release(data, dest, what, links):
+    """Unpack a release archive into `dest` (its one top directory dropped), refusing a member that
+    would land outside it; a symbolic link that stays inside it is kept when `links`."""
+    tmp = tempfile.mkdtemp(prefix="wz-release-", dir=os.path.dirname(dest))
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             for m in tar.getmembers():
                 parts = m.name.split("/")[1:]
                 if not parts or parts == [""]:
                     continue
-                if m.issym() or m.islnk() or ".." in parts or m.name.startswith("/"):
-                    raise Missing("the Apalache archive holds %r, which is not unpacked" % m.name)
+                inside = not (m.islnk() or ".." in parts or m.name.startswith("/"))
+                if m.issym() and not (links and link_inside(parts, m.linkname)):
+                    inside = False
+                if not inside:
+                    raise Missing("%s holds %r, which is not unpacked" % (what, m.name))
                 target = os.path.join(tmp, *parts)
-                if m.isdir():
+                if m.issym():
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    os.symlink(m.linkname, target)
+                elif m.isdir():
                     os.makedirs(target, exist_ok=True)
                 elif m.isfile():
                     os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -172,11 +239,63 @@ def unpack_apalache(data, dest):
                         shutil.copyfileobj(src, out)
                     if m.mode & 0o111:
                         os.chmod(target, 0o755)
-        if os.path.exists(dest):
+        if os.path.isdir(dest) and not os.path.islink(dest):
             shutil.rmtree(dest)
         os.replace(tmp, dest)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def store_install(name, prefix, pins, get):
+    """Install the tool `name` of `pins` into `prefix`, which must be absent or an empty directory,
+    as a build machine's store gives it: the Java runtime's tree, or TLC's jar with `bin/tlc`.
+    What is at `prefix` is a whole installation or nothing. `get(url)` returns a release's bytes
+    (`fetch` for the command)."""
+    if name not in STORE_TOOLS:
+        raise Missing("no store tool %r; the store keeps %s" % (name, ", ".join(STORE_TOOLS)))
+    if os.path.exists(prefix) and (not os.path.isdir(prefix) or os.listdir(prefix)):
+        raise Missing("%s holds something; a store's place is absent or empty" % prefix)
+    entry = pinned(name, pins)
+    data = admit(get(entry["url"]), entry["sha256"], entry["url"])
+    parent = os.path.dirname(os.path.abspath(prefix))
+    os.makedirs(parent, exist_ok=True)
+    if name == "java":
+        unpack_release(data, prefix, "the Java runtime archive", links=True)
+        if not os.path.isfile(os.path.join(prefix, "bin", "java")):
+            shutil.rmtree(prefix, ignore_errors=True)
+            raise Missing("the Java runtime archive holds no bin/java")
+    else:
+        tmp = tempfile.mkdtemp(prefix="wz-tlc-", dir=parent)
+        try:
+            with open(os.path.join(tmp, "tla2tools.jar"), "wb") as f:
+                f.write(data)
+            os.makedirs(os.path.join(tmp, "bin"))
+            program = os.path.join(tmp, "bin", "tlc")
+            with open(program, "w", encoding="utf-8") as f:
+                f.write(tlc_wrapper(entry["version"], pinned("java", pins)["version"]))
+            os.chmod(program, 0o755)
+            if os.path.isdir(prefix):
+                os.rmdir(prefix)
+            os.replace(tmp, prefix)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("formal_tools: %s %s installed at %s" % (name, entry["version"], prefix))
+
+
+def pin_findings(pins=STORE_PINS, chain=TOOLCHAIN):
+    """The copied pins against the toolchain's: each store tool's entry is the toolchain's whole."""
+    out = []
+    copied = toolchain(pins)
+    pinned_by_sce = toolchain(chain)
+    for name in STORE_TOOLS:
+        if copied.get(name) != pinned_by_sce.get(name):
+            out.append("%s pins %s as %r, and the toolchain SCE pins it as %r: copy the "
+                       "toolchain's entry" % (os.path.relpath(pins, REPO), name, copied.get(name),
+                                              pinned_by_sce.get(name)))
+    extra = sorted(set(copied) - set(STORE_TOOLS))
+    if extra:
+        out.append("%s pins %s, which no store tool is" % (os.path.relpath(pins, REPO), extra))
+    return out
 
 
 def install(cache=None):
@@ -205,6 +324,86 @@ def install(cache=None):
     take_modules(release)
     print("formal_tools: Apalache %s, its modules %s, at %s"
           % (ap["version"], ", ".join(APALACHE_MODULES), release))
+
+
+def _selftest_store(work):
+    """The store's installations and the copied pins, on literals: no network and no process."""
+    fails = []
+    jar_bytes = b"tla2tools"
+    runtime = io.BytesIO()
+    with tarfile.open(fileobj=runtime, mode="w:gz") as tar:
+        for member, body in (("jre-x/bin/java", b"#!/bin/sh\n"), ("jre-x/lib/modules", b"m")):
+            info = tarfile.TarInfo(member)
+            info.size, info.mode = len(body), 0o755
+            tar.addfile(info, io.BytesIO(body))
+        link = tarfile.TarInfo("jre-x/legal/LICENSE")
+        link.type, link.linkname = tarfile.SYMTYPE, "../lib/modules"
+        tar.addfile(link)
+    runtime = runtime.getvalue()
+    pins = os.path.join(work, "pins.json")
+    chain = os.path.join(work, "toolchain.json")
+
+    def write_pins(path, java_sha):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"java": {"version": "9.9.9+1", "url": "u:java", "sha256": java_sha},
+                       "tlc": {"version": "8.8", "url": "u:tlc",
+                               "sha256": hashlib.sha256(jar_bytes).hexdigest()}}, f)
+
+    write_pins(pins, hashlib.sha256(runtime).hexdigest())
+    got = {"u:java": runtime, "u:tlc": jar_bytes}.get
+    tlc = os.path.join(work, "store", "tlc")
+    store_install("tlc", tlc, pins, got)
+    program = os.path.join(tlc, "bin", "tlc")
+    with open(os.path.join(tlc, "tla2tools.jar"), "rb") as f:
+        if f.read() != jar_bytes:
+            fails.append("the store's TLC does not hold the admitted jar")
+    with open(program, encoding="utf-8") as f:
+        text = f.read()
+    if (not os.access(program, os.X_OK) or 'echo "tlc 8.8"' not in text
+            or '"$HOME/.local/jre/9.9.9+1/bin/java" -cp "$here/tla2tools.jar" tlc2.TLC' not in text):
+        fails.append("bin/tlc does not answer its version and run the jar on the store's runtime")
+    jre = os.path.join(work, "store", "jre")
+    os.makedirs(jre)
+    store_install("java", jre, pins, got)
+    if (not os.access(os.path.join(jre, "bin", "java"), os.X_OK)
+            or os.readlink(os.path.join(jre, "legal", "LICENSE")) != "../lib/modules"):
+        fails.append("the store's runtime is not the archive's tree, its link inside it kept")
+    for what, call in (("a place that holds something",
+                        lambda: store_install("tlc", tlc, pins, got)),
+                       ("a digest the pin does not name",
+                        lambda: store_install("tlc", os.path.join(work, "store", "t2"), pins,
+                                              {"u:tlc": b"other"}.get)),
+                       ("a tool the store does not keep",
+                        lambda: store_install("apalache", os.path.join(work, "store", "a"), pins,
+                                              got))):
+        try:
+            call()
+            fails.append("%s is installed" % what)
+        except Missing:
+            pass
+    if os.path.exists(os.path.join(work, "store", "t2")):
+        fails.append("a refused installation left its place behind")
+    escaping = io.BytesIO()
+    with tarfile.open(fileobj=escaping, mode="w:gz") as tar:
+        link = tarfile.TarInfo("jre-x/bin/java")
+        link.type, link.linkname = tarfile.SYMTYPE, "../../../etc/passwd"
+        tar.addfile(link)
+    write_pins(pins, hashlib.sha256(escaping.getvalue()).hexdigest())
+    try:
+        store_install("java", os.path.join(work, "store", "j2"), pins,
+                      {"u:java": escaping.getvalue()}.get)
+        fails.append("a runtime whose link leaves its tree is installed")
+    except Missing:
+        pass
+    write_pins(chain, hashlib.sha256(runtime).hexdigest())
+    write_pins(pins, hashlib.sha256(runtime).hexdigest())
+    if pin_findings(pins, chain):
+        fails.append("pins copied whole are a finding: %s" % pin_findings(pins, chain))
+    write_pins(pins, "0" * 64)
+    moved = pin_findings(pins, chain)
+    if len(moved) != 1 or "pins java" not in moved[0]:
+        fails.append("a copied pin that differs is not the one finding: %s" % moved)
+    return fails
 
 
 def selftest():
@@ -261,6 +460,7 @@ def selftest():
             pass
         if os.path.exists(os.path.join(work, "escape")) or os.path.exists(os.path.join(work, "bad")):
             fails.append("a refused archive left files behind")
+        fails += _selftest_store(work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for f in fails:
@@ -273,13 +473,33 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install", action="store_true")
+    mode.add_argument("--store", choices=STORE_TOOLS)
+    mode.add_argument("--check", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     ap.add_argument("--cache", help="the cache directory (default SCE_FORMAL_CACHE, else %s)"
                     % DEFAULT_CACHE)
+    ap.add_argument("--prefix", help="the store's directory of the tool (--store)")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.check:
+        try:
+            found = pin_findings()
+        except Missing as e:
+            print("formal_tools: no verdict: %s" % e, file=sys.stderr)
+            return 2
+        for f in found:
+            print("formal_tools: FAIL %s" % f, file=sys.stderr)
+        if not found:
+            print("formal_tools: %s pins %s as the toolchain does"
+                  % (os.path.relpath(STORE_PINS, REPO), ", ".join(STORE_TOOLS)))
+        return 1 if found else 0
+    if args.store and not args.prefix:
+        ap.error("--store takes --prefix DIR")
     try:
+        if args.store:
+            store_install(args.store, args.prefix, STORE_PINS, fetch)
+            return 0
         install(args.cache)
     except (Missing, OSError) as e:
         print("formal_tools: FAIL %s" % e, file=sys.stderr)

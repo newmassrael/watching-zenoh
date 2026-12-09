@@ -30,6 +30,11 @@ use wz_auth::pubkey::{PubKeyLookup, PubKeyMethod};
 use wz_auth::usrpwd::{CredentialTable, UsrPwdMethod};
 #[cfg(feature = "reassembly")]
 use wz_session_core::auth_dispatch::AuthMethod;
+#[cfg(all(
+    any(feature = "auth-usrpwd", feature = "auth-pubkey"),
+    feature = "reassembly"
+))]
+use wz_session_core::handshake_bound::AuthChains;
 
 #[cfg(feature = "reassembly")]
 use crate::session_drive::SessionRole;
@@ -70,6 +75,20 @@ impl UsrPwdAuth {
     /// Whether the session presents a user to the peers its links dial.
     pub fn presents(&self) -> bool {
         self.credential.is_some()
+    }
+
+    /// The bytes usrpwd takes in the authentication extension of each handshake message of the
+    /// session's links, on either side: of the user it presents, or the longest of its dictionary,
+    /// whose users alone a link it takes admits, and none for a session that states neither.
+    pub fn handshake_chains(&self) -> AuthChains {
+        let presented = self.credential.as_ref().map(|(user, _)| user.len());
+        let asked = self
+            .dictionary
+            .as_ref()
+            .and_then(|dictionary| dictionary.iter().map(|(user, _)| user.len()).max());
+        presented
+            .max(asked)
+            .map_or(AuthChains::NONE, wz_auth::usrpwd::handshake_chains)
     }
 
     /// The method a link on the `role` side of its handshake runs, built for that link alone so no
@@ -125,6 +144,12 @@ impl PubKeyAuth {
     /// The peer keys the session admits, the set every link's method reads.
     pub fn lookup(&self) -> &PubKeyLookup {
         &self.lookup
+    }
+
+    /// The bytes pubkey takes in the authentication extension of each handshake message of the
+    /// session's links, on either side, by the session's key and the widest a peer's may be.
+    pub fn handshake_chains(&self) -> AuthChains {
+        wz_auth::pubkey::handshake_chains(&self.key)
     }
 
     /// The method a link on the `role` side of its handshake runs, built for that link alone so no
@@ -192,6 +217,37 @@ mod usrpwd_tests {
         let auth = UsrPwdAuth::default().asking(CredentialTable::new());
         assert!(!auth.asks());
         assert!(auth.method(SessionRole::Acceptor).is_none());
+    }
+
+    /// A session's chains are those of the longest user it presents or asks, whichever side
+    /// states it, and none for a session that states nothing. Turned red by chains read off one
+    /// side alone, which a link of the other overruns, or chains counted for no method.
+    #[test]
+    fn the_chains_are_the_longest_users_it_presents_or_asks() {
+        use wz_auth::usrpwd::handshake_chains;
+        assert_eq!(UsrPwdAuth::default().handshake_chains(), AuthChains::NONE);
+        let long = alloc::vec![b'u'; 200];
+        let asking = UsrPwdAuth::default().asking(alloc::vec![
+            (b"alice".to_vec(), b"secret".to_vec()),
+            (long.clone(), b"secret".to_vec()),
+        ]);
+        assert_eq!(asking.handshake_chains(), handshake_chains(200));
+        let presenting = UsrPwdAuth::default().presenting(long, b"secret".to_vec());
+        assert_eq!(presenting.handshake_chains(), handshake_chains(200));
+        assert_eq!(
+            presenting.asking(table()).handshake_chains(),
+            handshake_chains(200),
+            "the presented user is the longer"
+        );
+        assert_eq!(
+            UsrPwdAuth::default()
+                .presenting(b"bob".to_vec(), b"secret".to_vec())
+                .asking(table())
+                .handshake_chains(),
+            handshake_chains(b"alice".len()),
+            "the dictionary's user is the longer"
+        );
+        assert_ne!(handshake_chains(200), handshake_chains(5), "CONTROL");
     }
 
     /// The printed form names neither a user nor a password. Turned red by a derived `Debug`.
