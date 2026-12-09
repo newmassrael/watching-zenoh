@@ -5,6 +5,7 @@
 # held to the width's row of the ceiling (deploy/pico_host_ceiling.json, docs/upstream-parity.md
 # D9), which only refuses growth: the release DLL carries wz's own doors and has no win target (D9
 # rule 10). The Platform workflow's `package-windows` runs it on wz's own package of each width,
+# `package-windows-single-thread` on the single-threaded library of each, by that arm's rows,
 # and `package-windows-pinned-library` on the package a pinning repository builds under its own
 # library name, so a package of another name is graded by this step and by the row wz's is: the
 # plan and the judge read the library from the package's manifest, and the case from its build.

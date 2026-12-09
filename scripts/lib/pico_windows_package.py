@@ -600,7 +600,7 @@ MACHINES = {"x64": 0x8664, "x86": 0x014C}
 CMAKE_PLATFORMS = {"x64": "x64", "x86": "Win32"}
 # What `--size-plan` writes, what scripts/host-bench/windows/size_ceiling.ps1 leaves beside a copy
 # of it, and the names of the files of that reading directory.
-SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/2"
+SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/3"
 SIZE_READING_SCHEMA = "wz-pico-size-windows-reading/2"
 # The linker a reading's reference is linked with, as its `--version` names itself: the release DLL is
 # linked by the Rust toolchain's `rust-lld` with no library of Visual Studio (`NOSTD_CONFIG`), so the
@@ -634,11 +634,16 @@ REFERENCE_CONFIG = "Release"
 # crates) is compiled with a default toolset; CMake is the one `CMAKE_REQUIREMENTS` pins by version
 # and hash, first on PATH. Moving either moves the toolchain every row states, so the rows are read
 # again on the new one in the same change.
-MSVC_TOOLSET = "14.52"
+# The toolset is named in full: a runner image's servicing moves its build within one minor version.
+# The compiler is the version the toolset's cl states in its banner, which a reading states and a row
+# is compared by; it is not derived from the toolset's name, as the two builds differ (14.52.37025's
+# cl states 19.52.37029), so a reading of another compiler is refused (`reading_pin_findings`).
+MSVC_TOOLSET = "14.52.37025"
+MSVC_COMPILER = "19.52.37029"
 CMAKE_VERSION = "4.5.1"
 # The compiler and the CMake a reading's toolchain states (`size_ceiling.ps1` writes the compiler's
-# banner first, then CMake's version): MSVC's compiler 19.<n> is the toolset 14.<n>.
-READING_MSVC_RE = re.compile(r"^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version 19\.(\d+)\.\d+ for ")
+# banner first, then CMake's version).
+READING_MSVC_RE = re.compile(r"^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version (\d+\.\d+\.\d+) for ")
 READING_CMAKE_RE = re.compile(r"; cmake version ([^;]+);")
 CMAKE_REQUIREMENTS = "scripts/requirements-cmake-windows.txt"
 # Where a Visual Studio installation states its default MSVC toolset, the one a build that sets up no
@@ -2422,7 +2427,7 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG,
-            "msvc_toolset": MSVC_TOOLSET, "cmake_version": CMAKE_VERSION}
+            "msvc_toolset": MSVC_TOOLSET, "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION}
 
 
 def features_arm_refusal(plan: dict) -> str | None:
@@ -2447,7 +2452,7 @@ def plan_mismatch(plan: dict, facts: dict) -> list[str]:
 # features of the DLL it was made for. A DLL is judged against a reading made for another only when
 # these are the same for it.
 REFERENCE_KEYS = ("arch", "vcvars", "cmake_platform", "reference_switches", "reference_cmake",
-                  "reference_config", "msvc_toolset", "cmake_version")
+                  "reference_config", "msvc_toolset", "msvc_compiler", "cmake_version")
 
 
 def reference_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -3083,16 +3088,32 @@ def shipped_core_names(text: str) -> list[str]:
     return found
 
 
+def reading_pin_findings(toolchain: str) -> list[str]:
+    """What of the toolchain a reading states (`size_ceiling.ps1`'s `toolchain`) is not the lane's
+    pin: its cl's version other than `MSVC_COMPILER`, or its CMake other than `CMAKE_VERSION`, or
+    either not stated."""
+    compiler = READING_MSVC_RE.match(toolchain)
+    cmake = READING_CMAKE_RE.search(toolchain)
+    found = []
+    if not compiler or compiler.group(1) != MSVC_COMPILER:
+        found.append(f"its compiler is {compiler.group(1) if compiler else 'not MSVC as stated'}, not the "
+                     f"pinned MSVC_COMPILER {MSVC_COMPILER}")
+    if not cmake or cmake.group(1).strip() != CMAKE_VERSION:
+        found.append(f"its CMake is {cmake.group(1).strip() if cmake else 'not stated'}, not the pinned "
+                     f"CMAKE_VERSION {CMAKE_VERSION}")
+    return found
+
+
 def off_pin_findings(rows: dict) -> list[str]:
-    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the toolset and
-    the CMake the lane builds with (`MSVC_TOOLSET`, `CMAKE_VERSION`). Every run of the lane builds
+    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the compiler and
+    the CMake the lane builds with (`reading_pin_findings`), the unit a row is compared by. Every run
+    of the lane builds
     on the pin (`pinned_instance`), so such a row is graded against a reading of another compiler:
     a lock fails whatever it reads (`pico_host_ceiling.moved_compiler`), and a ratchet, whose
     tolerance is the spread between hosts of one compiler, reads the compiler's move as the library's
     growth or gain. It is found on the tree that commits it, not first by a hosted run, and is read
     again on the pin in the change that moves the pin. A row with no reading yet is left to its own
     rule."""
-    minor = MSVC_TOOLSET.split(".")[1]
     out: list[str] = []
     for case in sorted(CASE_TARGETS):
         row = rows.get(case)
@@ -3100,13 +3121,12 @@ def off_pin_findings(rows: dict) -> list[str]:
         if not isinstance(reading, dict):
             continue
         toolchain = str(reading.get("toolchain", ""))
-        compiler = READING_MSVC_RE.match(toolchain)
-        cmake = READING_CMAKE_RE.search(toolchain)
-        if compiler and compiler.group(1) == minor and cmake and cmake.group(1).strip() == CMAKE_VERSION:
+        off = reading_pin_findings(toolchain)
+        if not off:
             continue
-        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}, not on the lane's "
-                   f"MSVC {MSVC_TOOLSET} and CMake {CMAKE_VERSION}, so no run of the lane grades it: read it "
-                   f"again on the pin (the Platform workflow's package jobs print the row each reading sets)")
+        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: {'; '.join(off)}, so "
+                   f"no run of the lane grades it: read it again on the pin (the Platform workflow's package "
+                   f"jobs print the row each reading sets)")
     return out
 
 
@@ -3137,8 +3157,8 @@ def check() -> int:
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_TOOLSET} and "
-          f"CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
+    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
+          f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
     return 1 if found or off_pin else 0
 
 
@@ -3933,6 +3953,11 @@ def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
         raise Refusal(f"{reading_dir.name}/{SIZE_READING} states its reference linked by {linker!r}, not by "
                       f"the Rust toolchain's lld-link the release DLL is linked with: give size_ceiling.ps1 "
                       f"that linker as -Linker")
+    off_pin = reading_pin_findings(toolchain)
+    if off_pin:
+        raise Refusal(f"{reading_dir.name}/{SIZE_READING} is a reading off the lane's pin, which no row is "
+                      f"compared with: {'; '.join(off_pin)}. Build on the pin, or move the pin "
+                      f"(MSVC_TOOLSET, MSVC_COMPILER, CMAKE_VERSION) and read the rows again in that change")
     return plan, reading
 
 
@@ -4201,7 +4226,7 @@ def pinned_instance(instances: list[dict]) -> dict | None:
     (`MSVC_TOOLSET`), the newest by version where more than one is; None where none is. A host keeps
     other installations for other work at their own defaults, so the one the pin names is chosen by its
     default and not as the newest."""
-    held = [one for one in instances if (one["toolset"] or "").startswith(MSVC_TOOLSET + ".")]
+    held = [one for one in instances if one["toolset"] == MSVC_TOOLSET]
     return max(held, key=lambda one: version_key(one["version"]), default=None)
 
 
@@ -4902,38 +4927,46 @@ def selftest() -> int:
            script.endswith("cl /nologo /std:c++14 /DZENOH_WINDOWS /c a.cpp\r\n") and C_STD not in script)
     pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
     vs22 = {"path": pathlib.Path("C:/VS22"), "version": "17.14.36717.8", "toolset": "14.44.35207"}
-    vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": f"{MSVC_TOOLSET}.37029"}
+    vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": MSVC_TOOLSET}
     expect("the installation whose default toolset is the pin is the one built with, whatever is installed "
            "beside it and in whatever order vswhere lists them",
            pinned_instance([vs22, vs26]) is vs26 and pinned_instance([vs26, vs22]) is vs26)
     expect("of two installations whose default is the pin, the newer is built with",
            pinned_instance([vs26, {**vs26, "version": "18.1.0.1"}])["version"] == "18.1.0.1")
     expect("cc is held to the pinned installation by the full toolset it states, and to none where none is",
-           toolset_env([vs22, vs26]) == {"VCToolsVersion": f"{MSVC_TOOLSET}.37029"} and toolset_env([vs22]) == {})
-    pin_minor = MSVC_TOOLSET.split(".")[1]
+           toolset_env([vs22, vs26]) == {"VCToolsVersion": MSVC_TOOLSET} and toolset_env([vs22]) == {})
+    pin_build = MSVC_TOOLSET.rsplit(".", 1)
+    serviced = {**vs26, "toolset": f"{pin_build[0]}.{int(pin_build[1]) + 4}"}
+    expect("an installation of another build of the pin's minor version is not the pin",
+           pinned_instance([serviced]) is None and len(toolchain_findings([serviced], pinned_cmake)) == 1)
+    compiler_build = MSVC_COMPILER.rsplit(".", 1)
+    other_build = f"{compiler_build[0]}.{int(compiler_build[1]) + 1}"
 
     def read_with(compiler: str, cmake: str) -> dict:
         return {"ratio_at_most": 1.5, "reading": {"toolchain": (
             f"Microsoft (R) C/C++ Optimizing Compiler Version {compiler} for x64; cmake version {cmake}; "
             "generator Visual Studio 18 2026 x64; linker LLD 22.1.6")}}
 
-    on_pin = read_with(f"19.{pin_minor}.37029", CMAKE_VERSION)
+    on_pin = read_with(MSVC_COMPILER, CMAKE_VERSION)
     case, other_case = "pico-api-windows-x64", "pico-api-windows-x86"
-    expect("a row of the lane read on the pinned toolset and CMake, at any build of that toolset, is no "
-           "finding, nor is an unfilled row or a case of another lane",
-           off_pin_findings({case: on_pin, other_case: read_with(f"19.{pin_minor}.40000", CMAKE_VERSION),
+    expect("a row of the lane read on the pinned compiler and CMake is no finding, nor is an unfilled "
+           "row or a case of another lane",
+           off_pin_findings({case: on_pin, other_case: on_pin,
                              "pico-release-windows-x64": {"target": "ratchet", "ratio_at_most": None},
                              "not-a-windows-case": read_with("19.44.35216", "4.2.1")}) == [])
-    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(f"19.{pin_minor}.37029", "4.2.1"),
+    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(MSVC_COMPILER, "4.2.1"),
+           "pico-api-windows-x64-with-scout-rx-verdicts": read_with(other_build, CMAKE_VERSION),
            "pico-api-windows-x64-with-udp-listen": {"ratio_at_most": 1.5, "reading": {"toolchain": "gcc 13"}},
            "pico-release-windows-x86": {"ratio_at_most": 1.5, "reading": {}}}
     found_off = off_pin_findings(off)
-    expect("a row of the lane read on another compiler, another CMake, a toolchain that is not MSVC's or "
-           "none stated is a finding each, naming the case, what it was read with and the pin",
-           len(found_off) == 4
+    expect("a row of the lane read on another compiler, another build of the pinned compiler's minor "
+           "version, another CMake, a toolchain that is not MSVC's or none stated is a finding each, "
+           "naming the case, what it was read with and the pin it misses",
+           len(found_off) == 5
            and all(any(f.startswith(f"{c}: ") for f in found_off) for c in off)
-           and all(MSVC_TOOLSET in f and CMAKE_VERSION in f for f in found_off)
-           and any("19.44.35216" in f for f in found_off)
+           and any("19.44.35216" in f and MSVC_COMPILER in f for f in found_off)
+           and any(other_build in f and MSVC_COMPILER in f for f in found_off)
+           and any("CMake is 4.2.1" in f and CMAKE_VERSION in f for f in found_off)
            and any("no stated toolchain" in f for f in found_off))
     expect("the committed table's rows of the lane are all read on the pin",
            off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling())) == [])
@@ -4970,6 +5003,7 @@ def selftest() -> int:
     expect("size_ceiling.ps1 reads plans of this schema and holds its build to the toolset and the CMake "
            "the plan states, the toolset's default and vcvarsall's alike",
            f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
+           and "$planDoc.msvc_compiler" in ps1
            and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
            and "Microsoft.VCToolsVersion.default.txt" in ps1 and "-all -products" in ps1
            and "-latest" not in ps1)
@@ -6584,7 +6618,7 @@ def selftest() -> int:
                      "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release", "msvc_toolset": MSVC_TOOLSET,
-                     "cmake_version": CMAKE_VERSION})
+                     "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
@@ -6666,8 +6700,8 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         reading_dir = pathlib.Path(tmp)
         (reading_dir / SIZE_PLAN).write_text(json.dumps({"schema": SIZE_PLAN_SCHEMA}), encoding="utf-8")
-        stated = {"schema": SIZE_READING_SCHEMA, "toolchain": "t", "date": "d", "reference_cache": {},
-                  "linker": "LLD 20.1.8"}
+        stated = {"schema": SIZE_READING_SCHEMA, "date": "d", "reference_cache": {}, "linker": "LLD 20.1.8",
+                  "toolchain": read_with(MSVC_COMPILER, CMAKE_VERSION)["reading"]["toolchain"]}
         (reading_dir / SIZE_READING).write_text(json.dumps(stated), encoding="utf-8")
         expect("a reading whose reference the Rust toolchain's lld-link linked is read",
                read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
@@ -6678,6 +6712,16 @@ def selftest() -> int:
                 expect(f"a reading whose reference was linked by {linker!r} is refused", False)
             except Refusal as err:
                 expect(f"the refusal names the linker to give ({err})", "-Linker" in str(err))
+        for toolchain in (read_with(other_build, CMAKE_VERSION)["reading"]["toolchain"],
+                          read_with(MSVC_COMPILER, "4.2.1")["reading"]["toolchain"]):
+            (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "toolchain": toolchain}),
+                                                    encoding="utf-8")
+            try:
+                read_reading(reading_dir)
+                expect(f"a reading off the pin ({toolchain}) is refused", False)
+            except Refusal as err:
+                expect(f"a reading off the pin is refused, naming what it misses ({err})",
+                       "off the lane's pin" in str(err) and (MSVC_COMPILER in str(err) or CMAKE_VERSION in str(err)))
         (reading_dir / SIZE_READING).write_text(
             json.dumps({**stated, "schema": "wz-pico-size-windows-reading/1"}), encoding="utf-8")
         try:
