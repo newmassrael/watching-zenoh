@@ -25072,8 +25072,12 @@ layer_e7b2_router_connect_add_over_the_wire() {
     # Without it the `SetKey` arm is compiled out and BOTH of those tests would pass
     # vacuously against a host that decodes the PUT and applies nothing, which is the
     # same containment argument `adminspace-write` already carries here.
-    (cd crates && cargo build -p wz-ap-demo \
-        --features router-hat-router,router-connect-reconcile,adminspace-router-linkstate,routing-peer,adminspace-write,router-config-mutate,pubsub-delete --quiet) || return 1
+    _e7b2_cargo() {
+        (cd crates && cargo "$@")
+    }
+    _runci_legs_open E7b2 || return 1
+    _runci_leg demo -- _e7b2_cargo build -p wz-ap-demo \
+        --features router-hat-router,router-connect-reconcile,adminspace-router-linkstate,routing-peer,adminspace-write,router-config-mutate,pubsub-delete --quiet
     # `--test-threads=1`: these tests bind ephemeral ports and scrape their own
     # node's zid out of a shared stderr genre; serial keeps each pair's logs
     # unambiguous.
@@ -25095,12 +25099,13 @@ layer_e7b2_router_connect_add_over_the_wire() {
         wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire \
         wz_router_hat_config_key_write_is_denied_without_the_write_permit \
         wz_router_hat_config_key_delete_restores_the_default_over_the_wire; do
-        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile || return 1
-        _runci_guarded_test "E7b2 $e7b2_test" cargo test -p wz-integration-tests \
+        wz_test_args wz-integration-tests wz_router_hat_connect_reconcile
+        _runci_leg "${e7b2_test//_/-}" --after demo -- _runci_guarded_test "E7b2 $e7b2_test" cargo test -p wz-integration-tests \
             "${WZ_TEST_ARGS[@]}" \
             -- --ignored --test-threads=1 --quiet \
-            --exact "${WZ_TEST_PREFIX}$e7b2_test" || return 1
+            --exact "${WZ_TEST_PREFIX}$e7b2_test"
     done
+    _runci_legs_close
 }
 
 # ─── Layer E7c — adminspace-router-linkstate: router admin legs CROSS-NODE E2E ───
