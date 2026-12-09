@@ -21759,6 +21759,10 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
+        # `the_default_library_exports_no_door`, the census of the exports of the pico C library
+        # with its default features (`pico_abi_symbol_census.rs`): it reads that form, which this
+        # job does not build (it states `reference`); Layer Epico builds it and runs the census
+        # count-guarded. The gate names a form a test reads that its lane does not state.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -21775,7 +21779,8 @@ layer_e_ap_demo_round_trip() {
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
+            --skip the_default_library_exports_no_door) 2>&1 \
             | tee /dev/stderr )" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
