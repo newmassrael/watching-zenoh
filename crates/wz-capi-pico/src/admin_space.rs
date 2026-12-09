@@ -521,6 +521,9 @@ fn record(out: &mut dyn PieceOut, key: &str, document: &dyn Fn(&mut dyn PieceOut
 
 /// Write `piece` into `out`. A sink that refuses it counts it ([`SliceText`],
 /// [`FixedText`]), and the text is then refused whole, so there is nothing to do here.
+// Out of line: every piece of every document is written through this one call, and the sink's
+// write in line at each piece is the same code again.
+#[inline(never)]
 fn put(out: &mut dyn PieceOut, piece: &str) {
     out.put(piece);
 }
