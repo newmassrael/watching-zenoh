@@ -156,9 +156,9 @@ typedef uint8_t zext_e2e_has_t;
  * single-threaded program and the cooperative engine drive it; a build with
  * tasks can have the library poll on a task of its own.
  *
- * THREADS. One supervisor may be called from several threads, each door under
- * its lock. The time base and the closure run inside that lock on the thread
- * that polls, so neither may call a door of its own supervisor. */
+ * THREADS. One supervisor may be called from several threads, each function
+ * under its lock. The time base and the closure run inside that lock on the
+ * thread that polls, so neither may call a function of its own supervisor. */
 
 /* One row of the program's table, owned by the supervisor while it lives. Its
  * size is fixed with this header, as an array of rows the program allocates
@@ -202,7 +202,7 @@ typedef struct zext_moved_stream_supervisor_t {
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or slots, a NULL values under
  * last-value, or a dropped time base; ZEXT_ERR_UNSUPPORTED for a time base
- * in a build without the time base's doors; Z_EINVAL for a slot_count of 0
+ * in a build without the time base's functions; Z_EINVAL for a slot_count of 0
  * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
  * value_cell of 0. */
 #if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
@@ -342,7 +342,7 @@ ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
  * holds is judged in no stream and counted.
  *
  * OWNERSHIP AND THREADS. As for the segment sender: owned from *_new until
- * *_drop, which leaves the null state; the doors take the loan; a refusal
+ * *_drop, which leaves the null state; the functions take the loan; a refusal
  * string is the program's to drop. One handle may be called from several
  * threads. */
 
@@ -645,7 +645,7 @@ zext_sample_get_e2e_verdict(const z_loaned_sample_t *sample,
 /* The reception supervisor the session was opened with, over the streams
  * the catalog of its config's zext/e2e supervises for the node; the program
  * sets its callback, its condition and the senders present, and polls it,
- * with the doors above, as it would one it made, and never drops it: the
+ * with the functions above, as it would one it made, and never drops it: the
  * session holds it until z_close. NULL for a NULL session and one whose node
  * receives no supervised stream. Requires: config-e2e and e2e-supervision. */
 #if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
@@ -654,7 +654,7 @@ zext_session_get_stream_supervisor(const z_loaned_session_t *session);
 #endif
 #endif /* ZEXT_FEATURE_CONFIG_E2E */
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_stream_supervisor_new_t)(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,

@@ -66,7 +66,7 @@ typedef uint8_t zext_instance_key_last_t;
  * capability each report is also an event of ZEXT_EVENT_SOURCE_
  * INSTANCE_KEY_DROPPED.
  *
- * The instance is the STREAM of the end-to-end doors: with e2e-receiver,
+ * The instance is the STREAM of the end-to-end functions: with e2e-receiver,
  * zext_instance_keyer_judge judges a frame in the receiver's stream of the
  * instance its payload is; with e2e-sender, zext_instance_keyer_protect
  * protects a payload on the sender's counter stream of its instance. A receiver
@@ -79,10 +79,10 @@ typedef uint8_t zext_instance_key_last_t;
  * over as bytes. A build with the proto-text capability (ZEXT_FEATURE_PROTO_TEXT
  * of the config.h of the library's build) also reads the files' text itself,
  * through zext_proto_file_t; a build without it links no text reader, and
- * the doors that read text are not declared.
+ * the functions that read text are not declared.
  *
- * OWNERSHIP AND THREADS. As for the end-to-end doors. The judging and
- * protecting doors hold the keyer's lock, then the receiver's or the
+ * OWNERSHIP AND THREADS. As for the end-to-end functions. The judging and
+ * protecting functions hold the keyer's lock, then the receiver's or the
  * sender's. Part of the unstable surface. */
 
 /* One .proto file: the name other files import it by, and its text, both
@@ -116,8 +116,8 @@ typedef struct zext_instance_keyer_options_t {
   size_t value_capacity; /* 0 keeps no last values */
 } zext_instance_keyer_options_t;
 
-/* What a keyer read of one sample, written by the doors that key a payload:
- * the instance it is, or why it is none, and the drops it reports. */
+/* What a keyer read of one sample, written by the functions that key a
+ * payload: the instance it is, or why it is none, and the drops it reports. */
 typedef struct zext_instance_key_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -292,7 +292,7 @@ zext_internal_instance_keyer_check(const zext_owned_instance_keyer_t *this_);
  * A refused call returns a ZEXT_ERR_PAYLOAD_* code (errors.h), or
  * ZEXT_ERR_OVERFLOW (-74) for a buffer too small or a storage with no room
  * left, and changes nothing, except a decode whose values do not fit the
- * storage, which leaves the payload empty. Every door that can be refused
+ * storage, which leaves the payload empty. Every function that can be refused
  * takes refusal last, which may be NULL: it holds the sentence of that call's
  * refusal, and the null state otherwise.
  *
@@ -438,10 +438,11 @@ zext_message_payload_set_bytes(zext_loaned_message_payload_t *this_,
 
 /* Read the field path names into out, which is written only on Z_OK.
  * ZEXT_ERR_PAYLOAD_PATH, _TYPE, _RANGE or _ABSENT; Z_EINVAL; ZEXT_ERR_NULL.
- * The string door writes the text and a NUL, the bytes door the bytes, and
- * len their length (without the NUL); when capacity is too small they answer
- * ZEXT_ERR_OVERFLOW with len set and out untouched, so a capacity of 0 asks for
- * the length. The string door reads an enum field as its value's name. */
+ * The string function writes the text and a NUL, the bytes function the bytes,
+ * and len their length (without the NUL); when capacity is too small they
+ * answer ZEXT_ERR_OVERFLOW with len set and out untouched, so a capacity of 0
+ * asks for the length. The string function reads an enum field as its value's
+ * name. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_payload_get_int(const zext_loaned_message_payload_t *this_,
                              const char *path, int64_t *out,
@@ -511,7 +512,7 @@ ZEXT_API bool ZEXT_CALL
 zext_internal_message_payload_check(const zext_owned_message_payload_t *this_);
 #endif
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef void (ZEXT_CALL *zext_pfn_instance_keyer_options_default_t)(
     zext_instance_keyer_options_t *this_);

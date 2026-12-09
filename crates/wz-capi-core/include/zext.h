@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * This header -- the C doors this library has and the upstream libraries do not.
+ * This header -- the C functions this library has and the upstream libraries
+ * do not.
  *
  * The drop-in headers declare upstream's functions only, drop-in and extension being
  * separate namespaces: a program that includes a drop-in header and not this one is
@@ -16,32 +17,33 @@
  *
  * Include the drop-in header of the library first; the declarations use its types.
  *
- * A door of a capability a build may leave out is declared under the macro
+ * A function of a capability a build may leave out is declared under the macro
  * the build's config.h states that capability with (ZEXT_FEATURE_*, or one of
  * zenoh-pico's Z_FEATURE_* switches), so the header declares what the library
- * it is installed with exports: a call of a door that library does not have
- * fails to compile rather than to link. Only the functions are guarded; the
- * types and constants they take stay declared in every build, so leaving a
+ * it is installed with exports: a call of a function that library does not
+ * have fails to compile rather than to link. Only the functions are guarded;
+ * the types and constants they take stay declared in every build, so leaving a
  * capability out removes functions and changes no type.
  *
- * SIZED STRUCTS. Each struct a door writes into the program's memory, and the
- * counts and the tables of calls the doors read from it, starts with size_t
- * struct_size, which the program sets to the sizeof of the struct it was
- * compiled with. A field is only ever added at the end of its struct. A door
- * writes no byte past struct_size and sets struct_size to the bytes it wrote;
- * it reads no field past struct_size, reading such a field as 0 (a call as
- * NULL); it refuses a struct_size short of the struct's base (the struct as it
- * was when it took its size, or as its own text says) with Z_EINVAL, writing
- * nothing; and it refuses a struct read from the program that is longer than
- * the library's and sets a byte past it with ZEXT_ERR_UNSUPPORTED.
+ * SIZED STRUCTS. Each struct a function writes into the program's memory, and
+ * the counts and the tables of calls the functions read from it, starts with
+ * size_t struct_size, which the program sets to the sizeof of the struct it
+ * was compiled with. A field is only ever added at the end of its struct. A
+ * function writes no byte past struct_size and sets struct_size to the bytes
+ * it wrote; it reads no field past struct_size, reading such a field as 0 (a
+ * call as NULL); it refuses a struct_size short of the struct's base (the
+ * struct as it was when it took its size, or as its own text says) with
+ * Z_EINVAL, writing nothing; and it refuses a struct read from the program
+ * that is longer than the library's and sets a byte past it with
+ * ZEXT_ERR_UNSUPPORTED.
  *
  * An options struct's *_default writes the library's defaults no further than
  * struct_size, leaving struct_size and the program's bytes past the library's
  * struct as they were, and writes nothing for a struct_size short of the
  * base: zero the struct and set struct_size before asking for the defaults,
  * e.g. zext_e2e_sender_options_t o = {.struct_size = sizeof o}; so a field
- * this library does not have reads as unset. A door that takes options reads
- * them under the rule above.
+ * this library does not have reads as unset. A function that takes options
+ * reads them under the rule above.
  */
 
 #ifndef ZEXT_H

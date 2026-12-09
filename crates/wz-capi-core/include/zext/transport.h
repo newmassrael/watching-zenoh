@@ -286,7 +286,8 @@ typedef struct zext_datagram_meta_t {
  * A table longer than the library's is taken when every byte past the
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled.
- * Requires: app-transport (every door of the program's transport). Experimental. */
+ * Requires: app-transport (every function of the program's transport).
+ * Experimental. */
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_new(zext_owned_transport_t *this_,
@@ -431,7 +432,7 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator);
 #endif
 
-/* ================================================ pointer types of the doors (rule D1) */
+/* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_new_t)(
     zext_owned_transport_t *this_, const zext_transport_t *transport);
