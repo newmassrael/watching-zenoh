@@ -9992,6 +9992,58 @@ mod namespace_egress {
     }
 }
 
+/// A liveliness get and a liveliness subscriber ask for the key expressions with the tokens under
+/// `liveliness-interest-keyexprs` = `ask` and for the tokens alone under `omit`, the session's
+/// value read where the Interest is written: the two frames differ in the `K` bit of the body
+/// header and nowhere else. Turned red by a send that asks `K` whatever the session's value.
+#[cfg(feature = "declare-interest")]
+#[test]
+fn a_liveliness_interest_asks_for_key_expressions_as_the_sessions_policy_says() {
+    use crate::policy::LivelinessInterestKeyexprs;
+    let frames_for = |value: LivelinessInterestKeyexprs| {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params
+            .policy
+            .select_liveliness_interest_keyexprs(value)
+            .expect("the policy's domain holds every value");
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+            sink_of(&link),
+            params,
+            StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(
+            actions.send_interest_liveliness_get(6, 0, Some("demo/alive")),
+            Ok(())
+        );
+        assert_eq!(
+            actions.send_interest_liveliness_subscriber(7, true, 0, Some("demo/alive")),
+            Ok(())
+        );
+        let frames = link.frames.lock().expect("no write panicked").clone();
+        assert_eq!(frames.len(), 2, "{value:?}: one frame each");
+        frames
+    };
+    let asked = frames_for(LivelinessInterestKeyexprs::Ask);
+    let omitted = frames_for(LivelinessInterestKeyexprs::Omit);
+    for (ask, omit) in asked.iter().zip(&omitted) {
+        assert_eq!(ask.len(), omit.len(), "the same bytes but one bit");
+        let differ: alloc::vec::Vec<(u8, u8)> = ask
+            .iter()
+            .zip(omit)
+            .filter(|(a, o)| a != o)
+            .map(|(a, o)| (*a, *o))
+            .collect();
+        assert_eq!(
+            differ,
+            [(0x79, 0x78)],
+            "K | T | R | N | M under ask, K clear under omit"
+        );
+    }
+}
+
 /// A session no handshake authenticated has no name for an ACL subject. Turned red by a reading
 /// that answers a name it was never given.
 #[test]

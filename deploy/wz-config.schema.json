@@ -886,6 +886,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "liveliness-interest-keyexprs": {
+              "description": "What the Interest of a liveliness subscriber and of a liveliness get asks the peer for besides its tokens.",
+              "enum": [
+                "ask",
+                "omit"
+              ],
+              "default": "ask",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             }
           },
           "additionalProperties": false

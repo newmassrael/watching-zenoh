@@ -9206,6 +9206,33 @@ Err and changes nothing a querier reads.
 # (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_n_msg_make_reply_err(&msg, &zn->_local_zid, query->_request_id, Z_RELIABILITY_DEFAULT, qos, payload, encoding,`).
 zenoh-pico = "empty"
 
+[[policy]]
+id = "liveliness-interest-keyexprs"
+kind = "choice"
+kconfig = "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS"
+choices = ["ask", "omit"]
+default = "ask"
+upstream = "Asks the peer for its key expression declarations with its tokens in the Interest of a liveliness subscriber and of a liveliness get (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the Interest asks for key expressions or not, and the peer answers so.
+wire = "visible"
+since = 2
+help = '''
+What the Interest of a liveliness subscriber and of a liveliness get asks the
+peer for besides its tokens. `ask` is upstream's, and zenoh-pico's: the
+peer's key expression declarations too, so the peer may declare an id for a
+key before it names a token by it. `omit` asks for the tokens alone, for a
+deployment whose nodes name keys by the key-id dictionary they all hold, where
+the peer needs no declaration to shorten a key. A session opened with `omit`
+is refused unless its `key-wire-form` and the value stated for each of its
+endpoints are all `shared`, and a build without the shared-key-ids capability
+and a router node refuse `omit` always.
+'''
+# zenoh-pico asks the same two kinds (`vendor/zenoh-pico/src/net/liveliness.c` @
+# `_Z_INTEREST_FLAG_KEYEXPRS | _Z_INTEREST_FLAG_TOKENS | _Z_INTEREST_FLAG_RESTRICTED | mode);`).
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and
@@ -9300,6 +9327,7 @@ tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
 # and send no declarations needs, each argued in docs/design/fixed-keys-profile.md.
@@ -9387,6 +9415,7 @@ tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
 # on wz's own behaviours in one line. A build that leaves out one of those capabilities refuses the
@@ -9471,6 +9500,7 @@ tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 redeclared-key-announce = "once"
 reply-err-key = "query-key"
+liveliness-interest-keyexprs = "ask"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────
 #

@@ -1334,6 +1334,50 @@ impl Default for ReplyErrKey {
     }
 }
 
+/// `liveliness-interest-keyexprs`: What the Interest of a liveliness subscriber and of a
+/// liveliness get asks the peer for besides its tokens. `ask` is upstream's, and
+/// zenoh-pico's: the peer's key expression declarations too, so the peer may declare an id
+/// for a key before it names a token by it. `omit` asks for the tokens alone, for a
+/// deployment whose nodes name keys by the key-id dictionary they all hold, where the peer
+/// needs no declaration to shorten a key. A session opened with `omit` is refused unless
+/// its `key-wire-form` and the value stated for each of its endpoints are all `shared`, and
+/// a build without the shared-key-ids capability and a router node refuse `omit` always.
+/// Upstream: Asks the peer for its key expression declarations with its tokens in the
+/// Interest of a liveliness subscriber and of a liveliness get (`zenoh/src/api/session.rs`
+/// @ `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LivelinessInterestKeyexprs {
+    /// `ask`.
+    Ask,
+    /// `omit`.
+    Omit,
+}
+
+impl LivelinessInterestKeyexprs {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Omit => "omit",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["ask", "omit"];
+    const ALL: [Self; 2] = [Self::Ask, Self::Omit];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Ask)
+    }
+}
+
+impl Default for LivelinessInterestKeyexprs {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1726,6 +1770,11 @@ pub struct SessionPolicy {
     /// Err (`zenoh/src/api/builders/reply.rs` @
     /// `suffix: std::borrow::Cow::Owned(self.query.key_expr().as_str().to_owned()),`).
     reply_err_key: ReplyErrKeyBound,
+    /// `liveliness-interest-keyexprs`. Upstream: Asks the peer for its key expression
+    /// declarations with its tokens in the Interest of a liveliness subscriber and of a
+    /// liveliness get (`zenoh/src/api/session.rs` @
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`).
+    liveliness_interest_keyexprs: LivelinessInterestKeyexprsBound,
 }
 
 impl SessionPolicy {
@@ -1805,6 +1854,7 @@ impl SessionPolicy {
             held_replies_at_deadline: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
             reply_err_key: Bound::build_default(),
+            liveliness_interest_keyexprs: Bound::build_default(),
         }
     }
 
@@ -2847,6 +2897,20 @@ impl SessionPolicy {
         value: ReplyErrKey,
     ) -> Result<(), OutsideDomain<ReplyErrKey>> {
         self.reply_err_key = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `liveliness-interest-keyexprs` as this snapshot holds it.
+    pub const fn liveliness_interest_keyexprs(&self) -> LivelinessInterestKeyexprs {
+        self.liveliness_interest_keyexprs.get()
+    }
+
+    /// Selects `liveliness-interest-keyexprs`, when the build's domain holds `value`.
+    pub fn select_liveliness_interest_keyexprs(
+        &mut self,
+        value: LivelinessInterestKeyexprs,
+    ) -> Result<(), OutsideDomain<LivelinessInterestKeyexprs>> {
+        self.liveliness_interest_keyexprs = Bound::select(value)?;
         Ok(())
     }
 }
@@ -10366,6 +10430,58 @@ impl PolicyField for ReplyErrKey {
     }
 }
 
+/// How `liveliness-interest-keyexprs` is held: in no byte when its domain is one value.
+type LivelinessInterestKeyexprsBound =
+    Bound<LivelinessInterestKeyexprs, { LivelinessInterestKeyexprs::HELD }>;
+
+impl PolicyValue for LivelinessInterestKeyexprs {
+    const POLICY: &'static str = "liveliness-interest-keyexprs";
+    const ALL: &'static [Self] = &[Self::Ask, Self::Omit];
+    const IDS: &'static [&'static str] = &["ask", "omit"];
+    const NAMES: &'static str = "liveliness-interest-keyexprs\0ask\0omit";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_ASK"),
+            option_env!("WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_OMIT"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Ask,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+const _: () = assert!(
+    LivelinessInterestKeyexprs::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LivelinessInterestKeyexprs>(LivelinessInterestKeyexprs::DEFAULT as usize),
+    "the default of liveliness-interest-keyexprs is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LivelinessInterestKeyexprs {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_liveliness_interest_keyexprs(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.liveliness_interest_keyexprs.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -10417,7 +10533,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 42 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 43 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10524,6 +10640,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
     PolicyEntry::of::<ReplyErrKey>(),
+    PolicyEntry::of::<LivelinessInterestKeyexprs>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -10634,11 +10751,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 41 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 42 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10751,11 +10869,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 41 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 42 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10864,11 +10983,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("declare-qos-ext", "stamped"),
         Statement::new("redeclared-key-announce", "once"),
         Statement::new("reply-err-key", "query-key"),
+        Statement::new("liveliness-interest-keyexprs", "ask"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 41 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 42 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

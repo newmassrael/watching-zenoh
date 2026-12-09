@@ -93,6 +93,19 @@ impl SnResolution {
     }
 }
 
+impl LivelinessInterestKeyexprs {
+    /// Whether a session may open under this value, `every_link_shared` saying whether its
+    /// `key-wire-form` and the value stated for each of its endpoints are all `shared`: `ask`
+    /// always, and `omit` only then. A link that does not name keys by the dictionary every node
+    /// holds needs the declarations `omit` stops asking for to read its peer's answer short.
+    pub const fn admitted(self, every_link_shared: bool) -> bool {
+        match self {
+            Self::Ask => true,
+            Self::Omit => every_link_shared,
+        }
+    }
+}
+
 /// The value of a bool policy: `on` or `off` as the build states it, or `off`, which is
 /// upstream's behaviour for every bool policy, when it states none. `None` is a word that is
 /// neither, which the generated module refuses to build with.
@@ -969,5 +982,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `ask` opens whatever the links' forms, and `omit` only where every link is `shared`.
+    /// Turned red by an `admitted` that lets `omit` through without the shared form.
+    #[test]
+    fn omitting_the_key_expressions_is_admitted_only_where_every_link_is_shared() {
+        for every_link_shared in [false, true] {
+            assert!(LivelinessInterestKeyexprs::Ask.admitted(every_link_shared));
+        }
+        assert!(LivelinessInterestKeyexprs::Omit.admitted(true));
+        assert!(!LivelinessInterestKeyexprs::Omit.admitted(false));
     }
 }

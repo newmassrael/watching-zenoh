@@ -1862,6 +1862,9 @@ pub enum KeyWireFormRefused {
     NoDictionary,
     /// The form of one endpoint is stated twice.
     LinkStatedTwice,
+    /// `liveliness-interest-keyexprs` is `omit`, and the session or one of its endpoints does not
+    /// name keys by the dictionary (`shared`), or the build has none.
+    KeyexprsOmitted,
 }
 
 impl From<TransportRefusal> for OpenError {
@@ -1946,15 +1949,13 @@ impl OpenKeyIds {
         policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Result<LinkKeyForms, OpenError> {
-        let forms = self
-            .at_open
-            .forms(policy.key_wire_form())
-            .map_err(|refused| {
-                OpenError::KeyWireForm(match refused {
-                    KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
-                    _ => KeyWireFormRefused::NoDictionary,
-                })
-            })?;
+        let forms = self.at_open.forms_under(policy).map_err(|refused| {
+            OpenError::KeyWireForm(match refused {
+                KeyIdsRefused::DuplicateLink { .. } => KeyWireFormRefused::LinkStatedTwice,
+                KeyIdsRefused::KeyexprsOmittedUnshared => KeyWireFormRefused::KeyexprsOmitted,
+                _ => KeyWireFormRefused::NoDictionary,
+            })
+        })?;
         if let Err(KeyIdsRefused::TooMany { stated, limit }) = self.at_open.check_limits(limits) {
             return Err(OpenError::KeyIdsOverLimit { stated, limit });
         }
@@ -1969,15 +1970,19 @@ impl OpenKeyIds {
     }
 
     /// Whether a session may open under `policy`'s key-wire form: only `declared`, which names a
-    /// key as upstream does, in a build that has no other. A comparison the open makes in line,
-    /// and nothing at all where the build's domain of the policy is that one value.
+    /// key as upstream does, in a build that has no other, and so only with the key expressions a
+    /// liveliness interest asks for (`liveliness-interest-keyexprs` = `ask`). Comparisons the open
+    /// makes in line, and nothing at all where the build's domain of each policy is that one value.
     #[cfg(not(feature = "shared-key-ids"))]
     #[inline(always)]
     fn admit(&self, policy: &SessionPolicy) -> Result<(), OpenError> {
-        match policy.key_wire_form() {
-            KeyWireForm::Declared => Ok(()),
-            _ => Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild)),
+        if policy.key_wire_form() != KeyWireForm::Declared {
+            return Err(OpenError::KeyWireForm(KeyWireFormRefused::NotInBuild));
         }
+        if !policy.liveliness_interest_keyexprs().admitted(false) {
+            return Err(OpenError::KeyWireForm(KeyWireFormRefused::KeyexprsOmitted));
+        }
+        Ok(())
     }
 }
 

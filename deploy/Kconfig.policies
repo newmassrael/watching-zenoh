@@ -2796,4 +2796,46 @@ config WZ_POLICY_REPLY_ERR_KEY_ALLOWS_EMPTY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS
+	prompt "liveliness-interest-keyexprs"
+	default WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	help
+	  What the Interest of a liveliness subscriber and of a liveliness get asks the
+	  peer for besides its tokens. `ask` is upstream's, and zenoh-pico's: the
+	  peer's key expression declarations too, so the peer may declare an id for a
+	  key before it names a token by it. `omit` asks for the tokens alone, for a
+	  deployment whose nodes name keys by the key-id dictionary they all hold, where
+	  the peer needs no declaration to shorten a key. A session opened with `omit`
+	  is refused unless its `key-wire-form` and the value stated for each of its
+	  endpoints are all `shared`, and a build without the shared-key-ids capability
+	  and a router node refuse `omit` always.
+	  Upstream: Asks the peer for its key expression declarations with its tokens in
+	  the Interest of a liveliness subscriber and of a liveliness get
+	  (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::TOKENS,`).
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	bool "ask"
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	bool "omit"
+
+endchoice
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_ASK
+	bool "liveliness-interest-keyexprs allows ask" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ASK
+	default y
+	help
+	  Whether `ask` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_ALLOWS_OMIT
+	bool "liveliness-interest-keyexprs allows omit" if !WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS_OMIT
+	default y
+	help
+	  Whether `omit` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 endmenu

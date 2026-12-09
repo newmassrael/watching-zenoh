@@ -15644,15 +15644,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     keyexpr_suffix,
                 );
             }
-            let interest = crate::lent_control::interest_propagated(crate::lent_control::interest(
-                interest_id,
-                InterestKinds::TOKENS,
-                history,
-                /*future=*/ true,
-                /*aggregate=*/ false,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
-            )?);
+            let interest =
+                crate::lent_control::interest_propagated(crate::lent_control::interest_exact(
+                    interest_id,
+                    crate::interest_build::liveliness_interest_kinds(
+                        self.params.policy.liveliness_interest_keyexprs(),
+                    ),
+                    history,
+                    /*future=*/ true,
+                    Some((keyexpr_mapping_id, keyexpr_suffix)),
+                )?);
             self.declare_subscriber_interest_recorded(
                 interest_id,
                 history,
@@ -15696,9 +15697,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        let interest = build_interest_liveliness_subscriber(
+        let interest = crate::interest_build::build_interest_liveliness_subscriber_asking(
             interest_id,
             history,
+            self.params.policy.liveliness_interest_keyexprs(),
             keyexpr_mapping_id,
             keyexpr_suffix,
         )?;
@@ -15809,14 +15811,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     keyexpr_suffix,
                 );
             }
-            let interest = crate::lent_control::interest(
+            let interest = crate::lent_control::interest_exact(
                 interest_id,
-                InterestKinds::TOKENS,
+                crate::interest_build::liveliness_interest_kinds(
+                    self.params.policy.liveliness_interest_keyexprs(),
+                ),
                 /*current=*/ true,
                 /*future=*/ false,
-                /*aggregate=*/ false,
-                keyexpr_mapping_id,
-                keyexpr_suffix,
+                Some((keyexpr_mapping_id, keyexpr_suffix)),
             )?;
             self.declare_get_interest_recorded(
                 interest_id,
@@ -15854,8 +15856,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         keyexpr_mapping_id: crate::wire_id::ExprId,
         keyexpr_suffix: Option<&str>,
     ) -> Result<(), SendWireError> {
-        let interest =
-            build_interest_liveliness_get(interest_id, keyexpr_mapping_id, keyexpr_suffix)?;
+        let interest = crate::interest_build::build_interest_liveliness_get_asking(
+            interest_id,
+            self.params.policy.liveliness_interest_keyexprs(),
+            keyexpr_mapping_id,
+            keyexpr_suffix,
+        )?;
         self.declare_get_interest_recorded(interest_id, keyexpr_mapping_id, keyexpr_suffix, || {
             self.dispatch_originated_interest(interest)
         })
@@ -18013,13 +18019,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-interest")]
                 {
-                    let interest = build_interest_liveliness_subscriber(
-                        interest_id,
-                        history,
-                        mapping_id,
-                        suffix.as_deref(),
-                    )
-                    .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
+                    let interest =
+                        crate::interest_build::build_interest_liveliness_subscriber_asking(
+                            interest_id,
+                            history,
+                            self.params.policy.liveliness_interest_keyexprs(),
+                            mapping_id,
+                            suffix.as_deref(),
+                        )
+                        .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let interest = self
                         .namespace_egress_interest(interest)
@@ -18037,9 +18045,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             } => {
                 #[cfg(feature = "declare-interest")]
                 {
-                    let interest =
-                        build_interest_liveliness_get(interest_id, mapping_id, suffix.as_deref())
-                            .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
+                    let interest = crate::interest_build::build_interest_liveliness_get_asking(
+                        interest_id,
+                        self.params.policy.liveliness_interest_keyexprs(),
+                        mapping_id,
+                        suffix.as_deref(),
+                    )
+                    .map_err(|e| ReplayDeclarationsError::Interest(e.into()))?;
                     #[cfg(feature = "routing-namespace")]
                     let interest = self
                         .namespace_egress_interest(interest)

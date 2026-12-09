@@ -1011,6 +1011,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["query-key", "empty"],
         "query-key",
     ),
+    (
+        "liveliness-interest-keyexprs",
+        "WZ_POLICY_LIVELINESS_INTEREST_KEYEXPRS",
+        &["ask", "omit"],
+        "ask",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
