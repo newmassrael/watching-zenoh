@@ -757,6 +757,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<usize, wz_capi_port::RedeclareRefusal>;
 
+    /// [`Self::reannounce`] of any declaration that stands, a key expression's among them, the
+    /// caller having found it standing: how many links took it.
+    fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize;
+
+    /// Tell the declaration `declared` names again, as the program declared what it declares once
+    /// more: to each face [`Self::tell_faces_again`] tells, and to each group its links reach, in the
+    /// group's own words, as [`Self::announce`] tells a new one. A refusal is that link's: the
+    /// declaration stands where it was told before.
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>);
+
     /// The write filter whose place among the Interests was `rank`, read while it stood, went,
     /// with `interest`, the Interest it held last, and `asked_groups`, the id it asked the groups
     /// by, told through the faces `links` (its set, read while it stood) admits: tell each face
@@ -1033,9 +1043,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::tables(&self.app).entity_of(declared).is_none() {
             return Err(wz_capi_port::RedeclareRefusal::Undeclared);
         }
+        Ok(self.tell_faces_again(declared, legs))
+    }
+
+    fn tell_faces_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) -> usize {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
-            return Ok(0);
+            return 0;
         }
         let place = self.place_of(declared);
         let tables = super::tables(&self.app);
@@ -1043,14 +1057,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(value) =
             declared_value(tables, declared, None).filter(|value| !matches!(value, Delta::Unnamed))
         else {
-            return Ok(0);
+            return 0;
         };
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let faces = self.engine.transport.links.places_mut(&mut self.faces);
         let mut entry = None;
         #[cfg(not(feature = "interest-answer"))]
-        return Ok(faces
+        return faces
             .placed()
             .filter(|(at, held)| {
                 held.face.up_wire(held.row).is_some_and(|wire| {
@@ -1061,11 +1075,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
                 })
             })
-            .count());
+            .count();
         // A face whose peer is told only what its kept Interests ask is told it where they do.
         #[cfg(feature = "interest-answer")]
         {
-            Ok(faces
+            faces
                 .placed_mut()
                 .map(|(at, held)| {
                     let Some(wire) = held.face.up_wire(held.row).filter(|_| {
@@ -1089,7 +1103,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ) == Telling::Told(Some(true))
                 })
                 .filter(|told| *told)
-                .count())
+                .count()
+        }
+    }
+
+    fn announce_again(&mut self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
+        self.tell_faces_again(declared, legs);
+        #[cfg(feature = "group")]
+        {
+            let tables = super::tables(&self.app);
+            if let Some(value) = declared_value(tables, declared, None) {
+                let mut entry = None;
+                self.tell_groups(
+                    &value,
+                    Some(declared),
+                    tables.links_of(declared),
+                    legs,
+                    &mut entry,
+                );
+            }
         }
     }
 

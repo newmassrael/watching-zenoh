@@ -3,8 +3,9 @@
 #
 # The one pinned Kconfig interpreter (kconfiglib, by version and hash) that the build configuration
 # reader (`scripts/lib/wz_config.py`) resolves profiles and presets with, prepared the way every
-# host prepares it: `scripts/provision-kconfiglib.sh`, which installs it in the checkout's
-# `target/kconfig-venv`, where the reader looks for it. Linux, macOS and Windows (Git Bash) alike.
+# host prepares it: `scripts/provision-kconfiglib.sh`, which installs it in the machine's
+# `~/.local/share/kconfiglib/<version>`, where the reader looks for it. Linux, macOS and Windows
+# (Git Bash) alike.
 #
 # Every job, and every composite action, whose step runs the reader or a script that reaches it
 # without provisioning it itself uses this action before that step. The one other form is the

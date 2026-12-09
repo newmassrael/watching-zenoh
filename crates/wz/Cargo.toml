@@ -67,7 +67,9 @@ workspace = true
 refused = ["domain-api", "domain-platform"]
 # The per-session slot profile (`session-lwip-fixed`) and the tokio engine refuse each other
 # (`wz-runtime-tokio`'s guards), and `api-compat-rust` reaches that engine through the zenoh
-# crate: the AP sets give up the slot profile, the MCU sets the Rust API. The zenoh-pico C library
+# crate: the AP sets give up the slot profile, the MCU sets the Rust API and every other door to
+# that crate, whose sessions the heap engine `wz-capi-coop` opens (`zenoh-engine-coop`, which the
+# advanced zenoh-ext and the storage host build on, and the REST bridge). The zenoh-pico C library
 # runs on its own lend-only engine, which the tokio engine refuses too: its set gives up the tokio
 # runtime and the Rust API, and the MCU sets give the C library up.
 feature-sets = [
@@ -76,9 +78,9 @@ feature-sets = [
     # The AP profile with the zenoh-c C ABI.
     { name = "ap-c", except = ["platform-freertos", "platform-zephyr", "platform-zephyr-fixed", "api-compat-pico", "session-lwip-fixed"] },
     # The MCU profile on FreeRTOS.
-    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
+    { name = "mcu-freertos", except = ["runtime-tokio", "platform-zephyr", "platform-zephyr-fixed", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "rest-http-bridge"] },
     # The MCU profile on Zephyr.
-    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust"] },
+    { name = "mcu-zephyr", except = ["runtime-tokio", "platform-freertos", "api-compat-c", "api-compat-pico", "api-compat-rust", "zenoh-engine-coop", "rest-http-bridge"] },
 ]
 
 # R302b — wz-runtime-tokio enters the facade as an OPTIONAL dependency
@@ -1412,12 +1414,14 @@ transport-multilink = ["wz-runtime-tokio?/transport-multilink", "wz-runtime-coop
 transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # The node's resource snapshot (the sampled snapshot of the observation plane): the hosted
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;
-# on the cooperative runtime, each link's session counts. The zenoh-pico C library's engine
-# implements the cooperative runtime's faces, so it counts too where the runtime does.
+# on the cooperative runtime, each link's session counts. The engine of the zenoh-pico and the
+# zenoh-c C libraries implements the cooperative runtime's faces, so each counts too where the
+# runtime does.
 resource-snapshot = [
     "wz-runtime-tokio?/resource-snapshot",
     "wz-runtime-coop?/resource-snapshot",
     "wz-capi-pico?/resource-snapshot",
+    "wz-capi-c?/resource-snapshot",
 ]
 
 # ============================================================

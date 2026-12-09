@@ -38,7 +38,9 @@
 //!    `--doc`, or one `--test`, `--bin`, `--example` or `--bench`); `"${WZ_TEST_ARGS[@]}"`
 //!    and `"${WZ_TEST_TARGET[@]}"` are one `--test`, which is all `wz_test_args` writes there
 //!    (`scripts/lib/test_target.sh`). A target this reader cannot see, such as one a variable
-//!    holds, is not one target.
+//!    holds, is not one target. A function that runs `cargo` with its own arguments (`cargo "$@"`,
+//!    the lanes' `_<lane>_cargo` wrappers) is read as `cargo` where it is called, and a leg's
+//!    command (`_runci_leg <leg> ... -- <command>`) is read as that command.
 //!
 //! No line of the script sets a `RETURN` trap. `run_layer` runs a lane with functrace on, so such
 //! a trap fires as every function the lane calls returns, each leg and each function inside a
@@ -126,7 +128,7 @@ pub struct Ratchet {
 /// What the script holds today. Lowered with every lane that leaves either count; never raised.
 pub const RATCHET: Ratchet = Ratchet {
     stop_lanes: 100,
-    fail_fast: 60,
+    fail_fast: 49,
 };
 
 /// A numbered line.
@@ -380,6 +382,10 @@ fn command_words(words: &[String]) -> &[String] {
             "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "!" | "time"
             | "command" | "exec" | "{" => i += 1,
             "_runci_guarded_test" => i += 2,
+            "_runci_leg" => match words[i..].iter().position(|w| w == "--") {
+                Some(dash) => i += dash + 1,
+                None => break,
+            },
             "env" => {
                 i += 1;
                 while words
@@ -403,6 +409,53 @@ fn command_words(words: &[String]) -> &[String] {
     words.get(i..).unwrap_or(&[])
 }
 
+/// Whether a simple command's words, past `command_words`, run `cargo` with the arguments of the
+/// function they are in.
+fn forwards_to_cargo(words: &[String]) -> bool {
+    let words = command_words(words);
+    words.first().map(String::as_str) == Some("cargo")
+        && words
+            .get(1)
+            .is_some_and(|w| matches!(w.as_str(), "\"$@\"" | "\"${@}\"" | "$@"))
+}
+
+static FUNCTION_OPEN: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", pyre::NONE));
+
+/// The functions of the script that run `cargo` with their own arguments, each named by the
+/// definition that holds its forwarding line: that line's own, or the nearest one above it opened
+/// at a smaller indent.
+fn cargo_wrappers(lines: &[&str]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !simple_commands(line).iter().any(|w| forwards_to_cargo(w)) {
+            continue;
+        }
+        if let Some(m) = FUNCTION_OPEN.match_(line) {
+            out.insert(m.g(2).to_string());
+            continue;
+        }
+        let indent = line.len() - py::lstrip(line).len();
+        let owner = lines[..i].iter().rev().find_map(|above| {
+            let m = FUNCTION_OPEN.match_(above)?;
+            (m.g(1).len() < indent).then(|| m.g(2).to_string())
+        });
+        out.extend(owner);
+    }
+    out
+}
+
+/// A simple command's words past `command_words`, a call of a cargo wrapper read as `cargo`.
+fn cargo_words(words: &[String], wrappers: &BTreeSet<String>) -> Vec<String> {
+    let mut words = command_words(words).to_vec();
+    if let Some(first) = words.first_mut() {
+        if wrappers.contains(first.as_str()) {
+            *first = "cargo".to_string();
+        }
+    }
+    words
+}
+
 /// A `cargo` command's subcommand and the words after it.
 fn cargo_subcommand(words: &[String]) -> Option<(&str, &[String])> {
     if words.first().map(String::as_str) != Some("cargo") {
@@ -420,14 +473,14 @@ fn cargo_subcommand(words: &[String]) -> Option<(&str, &[String])> {
 }
 
 /// Whether a `cargo test` whose words after `test` are `args` can run more than one test binary
-/// and carries no `--no-fail-fast` to run the rest after one fails.
+/// and carries no `--no-fail-fast` to run the rest after one fails. One with `--no-run` runs none.
 fn stops_at_first_binary(args: &[String]) -> bool {
     let (mut targets, mut packages, mut no_fail_fast) = (0, 0, false);
     let mut i = 0;
     while let Some(word) = args.get(i) {
         match word.as_str() {
             "--" => break,
-            "--no-fail-fast" => no_fail_fast = true,
+            "--no-fail-fast" | "--no-run" => no_fail_fast = true,
             "--workspace" | "--all" | "--tests" | "--bins" | "--examples" | "--benches"
             | "--all-targets" => targets += 2,
             "--lib" | "--doc" => targets += 1,
@@ -456,7 +509,7 @@ fn stops_at_first_binary(args: &[String]) -> bool {
 
 /// The `cargo test` commands of the script that can run more than one test binary with no
 /// `--no-fail-fast`, by line.
-fn fail_fast_tests(text: &str) -> Numbered {
+fn fail_fast_tests(text: &str, wrappers: &BTreeSet<String>) -> Numbered {
     let numbered: Numbered = text
         .split('\n')
         .enumerate()
@@ -466,7 +519,7 @@ fn fail_fast_tests(text: &str) -> Numbered {
         .into_iter()
         .filter(|(_, line)| {
             simple_commands(line).iter().any(|words| {
-                cargo_subcommand(command_words(words))
+                cargo_subcommand(&cargo_words(words, wrappers))
                     .is_some_and(|(sub, args)| sub == "test" && stops_at_first_binary(args))
             })
         })
@@ -475,7 +528,7 @@ fn fail_fast_tests(text: &str) -> Numbered {
 
 /// The checks a lane's stop-at-first lines run, one name per check: a gate by its module, any
 /// other check by its line.
-fn stop_checks(code: &[(usize, String)]) -> BTreeSet<String> {
+fn stop_checks(code: &[(usize, String)], wrappers: &BTreeSet<String>) -> BTreeSet<String> {
     let mut checks = BTreeSet::new();
     for (n, line) in code {
         if !STOP_GUARD.is_match(line) {
@@ -487,7 +540,7 @@ fn stop_checks(code: &[(usize, String)]) -> BTreeSet<String> {
         }
         let runs_check = simple_commands(line).iter().any(|words| {
             words.first().map(String::as_str) == Some("_runci_guarded_test")
-                || cargo_subcommand(command_words(words)).is_some()
+                || cargo_subcommand(&cargo_words(words, wrappers)).is_some()
         });
         if runs_check {
             checks.insert(format!("line {n}"));
@@ -608,6 +661,7 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
         );
     }
     let lines: Vec<&str> = text.split('\n').collect();
+    let wrappers = cargo_wrappers(&lines);
     for func in [
         "_runci_legs_open",
         "_runci_leg",
@@ -671,7 +725,7 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
                 ));
             }
         }
-        let checks = stop_checks(&code);
+        let checks = stop_checks(&code, &wrappers);
         if checks.len() >= 2 {
             stopping.insert(lane.clone(), checks.into_iter().collect());
         }
@@ -705,7 +759,7 @@ pub fn grade(text: &str, ratchet: &Ratchet) -> (Vec<String>, String) {
         "lane(s) off the ledger stop between two or more checks",
         stop_which,
     ));
-    let tests = fail_fast_tests(text);
+    let tests = fail_fast_tests(text, &wrappers);
     let test_which = tests
         .iter()
         .map(|(n, l)| format!("line {n} `{}`", first_chars(py::strip(l), 60)))
@@ -1062,6 +1116,35 @@ fn arms() -> Vec<Arm> {
             None,
         ),
         arm(
+            "a cargo test through the lane's wrapper",
+            in_b("_b_cargo() {\n        (cd crates && cargo \"$@\")\n    }\n    _b_cargo test --workspace"),
+            Some(FAST),
+        ),
+        arm(
+            "a one-line wrapper's test with --no-fail-fast",
+            in_b("_b_cargo() { (cd crates && cargo \"$@\"); }\n    _b_cargo test --no-fail-fast --workspace"),
+            None,
+        ),
+        arm(
+            "a cargo test that is a leg's command",
+            clean.replace("_runci_leg build -- _a_build", "_runci_leg build -- cargo test --workspace"),
+            Some(FAST),
+        ),
+        arm(
+            "a leg's command through the lane's wrapper",
+            clean.replace(
+                "    _runci_legs_open A || return 1\n",
+                "    _a_cargo() {\n        cargo \"$@\"\n    }\n    _runci_legs_open A || return 1\n",
+            )
+            .replace("_runci_leg build -- _a_build", "_runci_leg build -- _a_cargo test -p x"),
+            Some(FAST),
+        ),
+        arm(
+            "a build with --no-run runs no test binary",
+            in_b("cargo test --workspace --no-run"),
+            None,
+        ),
+        arm(
             "one package and one test target is one binary",
             in_b("(cd crates && cargo +stable test -p x --test y -- --exact z) || true"),
             None,
@@ -1245,7 +1328,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 46);
+        assert_eq!(all.len(), 51);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -1254,7 +1337,7 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 46/46 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 51/51 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
