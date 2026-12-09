@@ -123,9 +123,11 @@ put costs 306 to 330 ns more of user time, 1.40 and 1.44 times P's: that is the 
 times P's user time a batched put, 1.23 to 1.30 unbatched). The multicast throughput cells, where W wins, put
 through a group, which C1's structure leaves on the take (section 3.1).
 
-**Where (R, E).** As on Windows: wz's put on this build (`wz_face_places`, which a `threads` build that takes
-faces and keeps the face's locks has, `crates/wz-capi-coop/build.rs`) takes the session's lock, decides the
-put, looks up the filter's row and its plan, then sends each face's leg under its send place;
+**Where (R, E).** wz's put on the compared build, which is zenoh-pico's preset (`configs/zenoh-pico_defconfig`:
+`peer`, so `listen`, and `multi-thread`, so `threads`, without `face-send-places`), is the send-lock form
+(`wz_send_lock`, `crates/wz-capi-coop/build.rs`): it takes the session's send lock, then the session's lock,
+decides the put, looks up the filter's row and its plan, lets the session go and sends each face's leg under
+the send lock (`Session::fan_out_unheld`, `Session::fan_out_after_take`);
 zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and the encode
 (`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure, built on the landing candidate
 (`perf-1209-land`), removes the 306 ns and the 93 to 121 ns (M4 of section 6).
@@ -289,16 +291,51 @@ arm's library): each side's resident set by part, and which part the ping's movi
 
 ### 3.1 C1: a publisher's put is a write its declaration prepared
 
-The structure of `perf-cells-win-1209.md` section 3.1, as built on `perf-1209-land` (`PreparedPuts`,
-`crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing taken and sends to the
-faces the keeping take marked up). It is platform-free: it removes the session's take, the row's look-up and the
-plan's check from each put of a declared publisher whose word stands, where each face's leg is sent apart
-(`wz_face_places`), which this build is (2.1). A put through a group goes by the take as before; the multicast
-throughput cells, which W wins, are not its cells.
+The structure of `perf-cells-win-1209.md` section 3.1 (`PreparedPuts`,
+`crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing of the session taken and
+sends to the faces the keeping take reached). It is platform-free: it removes the session's take, the row's
+look-up and the plan's check from each put of a declared publisher whose word stands. A put through a group goes
+by the take as before; the multicast throughput cells, which W wins, are not its cells.
 
-**Expected (estimate).** The unbatched put's 306 to 330 ns of user time to P's or under, `tcp/off/thr/8` and
-`/64` from 1.09 and 1.12 to at most 1.0 on `msgs_per_s`; the batched put's 93 to 121 ns likewise; C2's pong
-put with it. **Decided by** M4: the same cells of the landing candidate against those of M1, each W over P.
+**As first built, it missed the compared build.** It was built where each face's leg is sent apart
+(`wz_face_places`). The compared build is the send-lock form (2.1), which compiles none of it: the opprofile of
+the lane's tip counted 4,065.8 instructions a put against the base's 4,065.4, and no call of `put_prepared` in
+its tree. The measurement looked at the right put; the build carried no part of the structure.
+
+**In the send-lock form.** One structure for both forms of the send places, the form's difference in one narrow
+step (`Session::send_prepared`):
+
+1. The slot, its keeping and its forgetting are the same code in both forms (the cfg `wz_prepared_puts`, either
+   form). A bare put whose slot stands builds its leg from the slot (`Session::put_prepared`, one body).
+2. The send step of the face places' form is `Session::legs_unheld`, unchanged. The send step of the send-lock
+   form takes the session's send lock alone (tried, for a put that may be dropped: one that finds it held goes by
+   the take, which drops it as before), as zenoh-pico's put takes its transmit lock alone
+   (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_session_mutex_unlock(zn);`, then `_z_send_n_msg`), and
+   sends each face of the slot's set the leg under it as the take's first pass does
+   (`Session::legs_after_take`). A face with no room is not waited for under the lock: the passes after the
+   first are the take's own (`Session::put_leg`, from its second pass, `Session::until_room` handed the first
+   pass's outcome), which take the session and name the key afresh.
+3. The take that finds the plan standing keeps the slot under the session's lock, with the faces it reads up
+   (`Session::put_leg`, its first pass).
+
+**Why a put that holds the send lock alone may read the slot.** No lock order moves: the send-lock form already
+takes the send lock before the session's lock, and the prepared put takes the first of the two. In this form a
+link is placed on a face only under the send lock and a hold of the session (`Session::look`, where a placing is owed, and
+`Session::take_link`), whose letting go forgets every slot before the send lock is let go of
+(`CoreGuard::letting_go`, `Declarations::publish_verdicts`): a put that holds the send lock reads a set whose
+faces hold the links its take read, or a face whose link went since, which `legs_after_take` passes by. An
+operation that sends (a declaration, an undeclaration) holds the send lock across its hold, so a prepared put is
+wholly before or wholly after it. A close ends the links under the session's lock alone, beside whatever a send
+that holds the send lock writes: as beside the take's own legs, which it sends with the session let go of
+(`Session::fan_out_after_take`), and a prepared put tells a closed session to the take. A hold that takes the session alone (a peer's declaration read)
+moves what a slot stands on only as that hold lets go; a put that read the slot before is a put of a take begun
+before that hold, as in the face places' form. The publisher's own undeclaration cannot run across its own put
+(the program's contract, as a take's read of the row's key relies on).
+
+**Expected (estimate).** The decision's 1,150 instructions a put (2.1) to about the slot's read and the send
+lock's take and release; the three layers and the hand-over (1,037) unchanged, which are the send path's
+(`opcost-1209`). **Decided by** the opprofile of the step against the base, 4,065.4 a put net: not lower, and
+the structure goes back, both forms with it.
 
 ### 3.2 C1k: one writer of a full stream, waiting in its send
 
